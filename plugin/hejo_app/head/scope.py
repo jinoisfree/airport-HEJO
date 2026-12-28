@@ -1,4 +1,5 @@
 """헤드 지정 값과 헤드 관리 범위 판정(`ScopeP` 구현). 범위 판정은 이 모듈 한 곳에서만 한다.
+팀장에게 보이는 「HEJO 개발」 구역의 판정(`dev_zone`)과 원문을 줄 수 있는지(`source_text_ok`)도 여기서 한다.
 
 명시 지정 검증은 부르는 쪽에서 한다. 자동 정리 담당 확보는 hire_template과 공유한다.
 저장은 생성자로 받은 `MemoryStoreP`로만 한다.
@@ -12,18 +13,43 @@ from .. import hire_template
 from ..constants import MEMORY_PROFILE
 from ..runner import HermesAdmin
 from .types import (
+    KIND_USER_FACT,
     PAUSE_MEMORY_PROFILE_MISSING,
     STATUS_REMOVED,
     STATUSES,
+    WHY_CHANGED,
+    WHY_FINANCE,
+    WHY_HEAD_ONLY,
+    WHY_MIXED,
+    WHY_NEAR_OUT,
+    WHY_NO_SOURCE,
+    WHY_NOT_LINKED,
+    WHY_NOT_MARKED,
+    WHY_OTHER_TARGET,
+    WHY_PRIVATE,
+    WHY_REMOVED,
+    WHY_SOURCE_GONE,
+    WHY_TAKEN_OUT,
+    WHY_UNMANAGED,
+    WHY_USER_FACT,
+    ZONE_AUTO,
+    ZONE_NOTE,
+    ZONE_OUT,
+    ZONE_PUT,
+    ZONE_ROUTES,
     ConvMessage,
+    DevLinks,
     HeadState,
     MemoryItem,
     MemorySource,
     MemoryStoreP,
     PurgePlan,
+    zone_digest,
+    zone_parse,
 )
 
 _NOT_REMOVED = tuple(s for s in STATUSES if s != STATUS_REMOVED)
+_AT_LEAD, _AT_HEAD, _AT_OTHER = "lead", "head", "other"  # 출처 글이 이어진 곳(`_place`)
 
 
 class Scope:
@@ -32,6 +58,8 @@ class Scope:
     def __init__(self, mem: MemoryStoreP, external=None):
         self._mem = mem
         self.external = external
+        # 개발실이 확인한 연결을 주는 함수(`DevLinks`를 돌려준다). 조립이 넣어 주고, 없으면 어느 기억도 구역 안이 아니다
+        self.dev_links = None
         self._approval_epoch = 0
 
     @property
@@ -68,6 +96,9 @@ class Scope:
                 if new.pause_reason == PAUSE_MEMORY_PROFILE_MISSING:
                     new = replace(new, paused_until=None, pause_reason=None)
             self._mem.save_state(new)
+            if old.profile and not self.is_managed(old.profile):
+                # 헤드라서 관리 중이던 직원이 관리 밖이 됐다. 다시 헤드가 돼도 거둔 구역 소속은 되살아나지 않는다
+                self._mem.clear_zone(profile=old.profile)
             self._approval_epoch += 1
             return new
 
@@ -81,6 +112,8 @@ class Scope:
             if not managed:
                 # 앞선 정리 턴의 문맥에 관리에서 빠진 직원의 글이 남을 수 있다.
                 self._mem.save_state(replace(self._mem.state(), maint_session_id=""))
+                # 정리 작업을 기다리지 않는다. 그 전에 다시 켜도 거둔 구역 소속은 되살아나지 않는다
+                self._mem.clear_zone(profile=profile)
             self._approval_epoch += 1
 
     def _managed_fn(self):
@@ -102,14 +135,17 @@ class Scope:
             if not managed(message.author_profile):
                 return False
             # 개인 자료를 읽은 세션의 답은 재검색과 정리 모델 입력 양쪽에서 제외한다.
-            if self.external is not None:
-                flags = self._mem.session_for(message.topic_id, message.author_profile)
-                if flags is not None and self.external.is_private(flags):
-                    return False
-            return True
+            return not self._private_session(message.topic_id, message.author_profile)
         if message.author_kind == "user":
             return any(managed(p) for p in message.recipients)
         return False
+
+    def _private_session(self, topic_id: str, profile: str) -> bool:
+        """그 (주제, 직원) 세션이 개인 자료를 읽었는가."""
+        if self.external is None:
+            return False
+        flags = self._mem.session_for(topic_id, profile)
+        return flags is not None and self.external.is_private(flags)
 
     def in_scope(self, message: ConvMessage) -> bool:
         return self._in_scope(message, self._managed_fn())
@@ -131,8 +167,9 @@ class Scope:
 
     # -- 기억 범위 -----------------------------------------------------------------------------------------------------
     def visible(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
-        if item.status == STATUS_REMOVED:
-            return False
+        return item.status != STATUS_REMOVED and self._all_managed(sources)
+
+    def _all_managed(self, sources: tuple[MemorySource, ...]) -> bool:
         managed = self._managed_fn()
         return all(managed(p) for s in sources for p in s.profiles)
 
@@ -155,6 +192,81 @@ class Scope:
                 if tid not in topics:
                     topics.append(tid)
         return PurgePlan(delete_ids=tuple(delete_ids), rebuild_topics=tuple(topics))
+
+    # -- 「HEJO 개발」 구역 ----------------------------------------------------------------------------------------------
+    def dev_zone(self, item: MemoryItem, sources: tuple[MemorySource, ...], links: DevLinks | None, *, by: str | None = None,
+                 marked: bool | None = None) -> str | None:
+        """검사하는 순서가 이유의 순서(`ZONE_REASONS`)다. 결과를 저장해 두지 않고 부를 때마다 새로 본다."""
+        if by is not None and by not in ZONE_ROUTES:
+            raise ValueError(f"알 수 없는 길: {by}")
+        mark = zone_parse(item.zone)
+        if item.status == STATUS_REMOVED:
+            return WHY_REMOVED
+        if item.zone == ZONE_OUT and by != ZONE_PUT:  # 뺀 것은 헤드만 다시 넣는다
+            return WHY_TAKEN_OUT
+        if item.sensitive:
+            return WHY_FINANCE
+        if item.kind == KIND_USER_FACT:
+            return WHY_USER_FACT
+        if not sources:
+            return WHY_NO_SOURCE
+        messages: list[ConvMessage] = []
+        for source in sources:
+            found = self._mem.source_messages(source, text=False)
+            if found is None:
+                return WHY_SOURCE_GONE
+            messages.extend(found)
+        if not self._all_managed(sources):
+            return WHY_UNMANAGED
+        answered = {(m.topic_id, m.author_profile) for m in messages if m.author_kind == "agent"}
+        if any(self._private_session(topic_id, profile) for topic_id, profile in answered):
+            return WHY_PRIVATE
+        places = {_place(m, links) for m in messages}
+        if _AT_OTHER in places:
+            return WHY_OTHER_TARGET
+        if places == {None}:
+            return WHY_NOT_LINKED
+        if None in places:
+            return WHY_MIXED
+        route = by or (mark.route if mark else None)
+        if _AT_HEAD in places and route != ZONE_NOTE:
+            return WHY_HEAD_ONLY
+        if mark is None and by in (None, ZONE_AUTO) and self._mem.near_out(item, sources):
+            return WHY_NEAR_OUT
+        if by is None:
+            if mark is None:
+                return WHY_NOT_MARKED
+            return None if mark.digest == zone_digest(item, sources) else WHY_CHANGED
+        if by != ZONE_PUT and not marked:  # `put`은 헤드의 말이 표시다
+            return WHY_NOT_MARKED
+        if by == ZONE_AUTO and item.user_confirmed:  # 누가 적었는지 모르는 항목이다. 필요하면 헤드가 넣는다
+            return WHY_NOT_MARKED
+        return None
+
+    def links(self) -> DevLinks | None:
+        """지금의 연결. 넣어 준 함수가 없거나 읽지 못했으면 None이고 그때는 모두 구역 밖이다(빈 값으로 바꾸지 않는다)."""
+        if self.dev_links is None:
+            return None
+        try:
+            found = self.dev_links()
+        except Exception:  # noqa: BLE001 - 읽지 못한 까닭은 구역 판정에 쓰지 않는다
+            return None
+        return found if isinstance(found, DevLinks) else None
+
+    def source_text_ok(self, source: MemorySource, links: DevLinks | None) -> bool:
+        messages = self._mem.source_messages(source, text=False)
+        return messages is not None and all(_place(m, links) == _AT_LEAD for m in messages)
+
+
+def _place(message: ConvMessage, links: DevLinks | None) -> str | None:
+    """그 글이 이어진 곳. 이어지지 않았거나 연결을 읽지 못했으면 None. 여러 곳에 걸리면 더 좁게 주는 쪽을 고른다."""
+    if links is None:
+        return None
+    if message.topic_id in links.other_topics:
+        return _AT_OTHER
+    if message.id in links.head_messages:
+        return _AT_HEAD
+    return _AT_LEAD if message.topic_id in links.lead_topics else None
 
 
 def _maint_owner(state: HeadState) -> str:

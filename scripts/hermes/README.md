@@ -46,7 +46,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.2 --report <저장소 밖 
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # 정적 검사만(Hermes를 실행하지 않는다)
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --agent-tools      # 직원 도구 추가 검사
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --learning --report <저장소 밖 보고서 파일>
-bash scripts/hermes/check-compat.sh --hermes-ref <태그> --devroom-profile  # 개발팀장 도구 프로필 대조만 관측
+bash scripts/hermes/check-compat.sh --hermes-ref <태그> --devroom-profile  # 개발팀장 도구 프로필 대조와 팀장의 읽기·기억 확인
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --skills --report <저장소 밖 보고서 파일>
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --follow-up [--plugin-src <HEJO 저장소 폴더>] --report <저장소 밖 보고서 파일>
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저장소 밖 보고서 파일>
@@ -94,7 +94,13 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
   - 둘째 호출은 정상 `status`다. 결과는 `OBSERVED Devroom second call` 줄에만 남고, 프로필 대조 거절이 아니면 판정을 바꾸지 않는다. `result=ok`이면 통로와 팀장 작업 확인까지 통과했다.
     `주의`가 붙으면 `RESULT PASS`여도 팀장이 도구를 쓰지 못하는 상태일 수 있다. `relay_unsent`는 통로가 본체에 닿지 못해 실행되지 않은 것이고, `relay_unanswered`는 보냈으나 답을 받지 못해 실행 여부를 모르는 것이다.
     `no_lead_job`은 본체가 요청 범위 홈의 프로필과 대화로 팀장 작업을 찾지 못한 거절이다.
-  - 증명하지 못하는 것: 실제 Paseo 발주, 실제 모델의 도구 선택, 운영 서버의 프로필·플러그인 설치 상태, 다른 Hermes 판의 동작.
+  - 팀장의 읽기와 기억(2026-12-29): 프로필 대조 뒤 같은 팀장으로 아홉 가지를 더 확인한다. 가짜 모델은 글에 적은 각본(`[[devroom-act:{…}]]`)대로 도구를 부르고, 받은 요청마다 도구 이름·읽은 글의 글자 수와 해시·시험 표식의 자리와 수만 기록한다.
+    전문 이어 읽기(이은 조각이 원래 글과 같고 Hermes가 자른 표시가 없음), 자동 기억 검토에서 `hejo_devroom`·`read_file`·`terminal`이 실행되지 않고 기억 도구만 됨, 건넨 기억을 거둔 뒤(빼기, 관리 끔, 도는 차례 중) 새 세션으로 가고 그 뒤 요청에 표식이 없음, 서버 알림 차례의 기억 도구, 거두기 전에 팀장 기억에 옮겨진 글을 HEJO가 고치지 않음, 구역 밖 표식 0개, 팀장의 도구 목록이다.
+    확인에 닿지 못하면 `FAIL Devroom <이름>: 미실행(<까닭>)`이다. 표식이 Hermes가 붙이는 기억 글이나 돌던 차례에 남은 것은 `OBSERVED … 잔존 있음`으로 적고 실패로 세지 않는다(막지 못하는 한계, 계약 1.9.1절 **건넨 것과 세션 교체**).
+    대역: 읽는 저장소는 임시 git 저장소와 임시 홈의 플러그인 사본에 덧붙인 대상 정책, 헤드 기억과 출처는 임시 DB의 행(헤드가 빼는 것도 그 칸을 바꿔 흉내 낸다), 커밋 전 계획과 보고는 커밋된 문서로 대신한다.
+    **고용한 팀장의 툴셋:** 고용은 복제 원본의 다른 툴셋을 끄지 않는다. 이 검사는 고용 직후에 켜져 있던 것을 `OBSERVED Devroom hired lead also enables`로 적은 뒤, 제품의 툴셋 API로 `hejo_devroom`·`hejo_vault_request`·`memory`만 남기고 확인한다. 운영 서버의 팀장이 같은 상태인지는 확인하지 않는다.
+    Hermes가 데스크톱 세션마다 붙이는 화면 도구(`read_terminal` 등, `desktop_ui` 툴셋)는 이름이 보여도 실패로 세지 않고, 불러서 답을 받지 못하는지로 판정한다.
+  - 증명하지 못하는 것: 실제 Paseo 발주, 실제 모델의 도구 선택, 운영 서버의 프로필·플러그인 설치 상태, 다른 Hermes 판의 동작, Paseo 세션이 있어야 읽히는 계획·보고의 전문 읽기, 헤드 도구로 하는 빼기.
   - 분류와 판정의 자체 시험은 `python3 -IB scripts/hermes/test_devroom_compat.py`(제품의 실제 처리기를 쓰며 Hermes와 네트워크가 필요 없다).
 - **후속 답 검사**는 `--follow-up`을 지정한 경우에만 실행한다.
   `--plugin-src`는 비교할 HEJO 저장소(worktree)의 최상위 폴더이며 읽기만 한다. 기본은 이 저장소다. 정적 검사도 그 폴더의 선언 파일로 한다.

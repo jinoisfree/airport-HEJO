@@ -41,6 +41,7 @@ from .types import (
     PAUSE_RATE_LIMIT,
     STATUS_REMOVED,
     STATUSES,
+    ZONE_OUT,
     ConsolidatorP,
     ConvMessage,
     FormatError,
@@ -283,12 +284,14 @@ class Worker:
 
     # -- 다시 만들기·지난 대화 읽기·관리 끔 -----------------------------------------------------------------------------
     def _rebuild_topic(self, topic_id: str, *, enqueue: bool = True) -> None:
-        """사용자 확인 항목과 지운 표시는 남기고 나머지를 지운 뒤 처음부터 다시 정리한다. `enqueue`가 거짓이면 정리 위치만
-        되돌리고 정리 작업은 부르는 쪽이 지난 대화 읽기(한 번에 정해진 주제 수)로 등록한다."""
+        """사용자 확인 항목과 지운 표시, 헤드가 개발 기억 구역에서 뺀 항목(`out`)은 남기고 나머지를 지운 뒤 처음부터 다시 정리한다.
+        뺀 항목이라도 출처에 관리를 끈 직원이 있으면 나머지와 같다. `enqueue`가 거짓이면 정리 위치만 되돌리고 정리 작업은
+        부르는 쪽이 지난 대화 읽기(한 번에 정해진 주제 수)로 등록한다."""
         mem = self.mem
         with mem.txn():
             for item in mem.items(topic_id=topic_id, statuses=_NOT_REMOVED):
-                if not item.user_confirmed:
+                taken_out = item.zone == ZONE_OUT and self.scope.visible(item, mem.sources(item.id))
+                if not (item.user_confirmed or taken_out):
                     mem.delete(item.id)
             mem.reset_cursors(topic_id)
             if enqueue:

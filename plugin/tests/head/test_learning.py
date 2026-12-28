@@ -82,6 +82,35 @@ async def test_compaction_restores_one_full_index(hermes_home, register, old):
         assert HEAD_GUIDE_MARKER not in await ask(env, topic)
 
 
+@pytest.mark.parametrize("broken", [False, True])
+@async_test
+async def test_compaction_also_reaches_the_leads_reading(hermes_home, register, monkeypatch, caplog, broken):
+    """AC-3: 어느 직원의 압축이든 개발팀장의 읽은 곳을 비우는 쪽에 알린다. 그쪽이 실패해도 헤드의 처리는 전과 같고 까닭의 글은 남지 않는다."""
+    async with make_env(hermes_home) as env:
+        topic, staff, session = await start(env)
+        assert env.runtime.head.learning.lead is None                          # 개발실이 없으면 알릴 곳도 없다
+        told = []
+
+        def lead(*args):
+            assert not env.runtime.store.conn.in_transaction                   # 다른 연결로 쓴다
+            told.append(args)
+            if broken:
+                raise RuntimeError(str(PRIVATE))
+
+        env.runtime.head.learning.lead = lead
+        with monkeypatch.context() as patch:                                   # atlas의 홈에서 도는 프로세스
+            patch.setattr(importlib.import_module(ROOT_NAME + ".hejo_app.adapter"), "tool_home_profile", lambda: "atlas")
+            register("atlas")[COMPACT](session_id=staff, old_session_id="before")
+        assert told == [("atlas", staff, "before")]
+        assert HEAD_GUIDE_MARKER not in await ask(env, topic)                  # 다른 직원의 압축은 헤드의 안내를 되돌리지 않는다
+        register()[COMPACT](session_id=session)
+        assert told[1][:2] == ("default", session)
+        block = await ask(env, topic)
+        assert HEAD_GUIDE_MARKER in block and HEAD_INDEX_MARKER in block
+        assert all(marker not in caplog.text for marker in PRIVATE.values())
+        assert ("RuntimeError" in caplog.text) is broken
+
+
 @async_test
 async def test_compaction_before_started(hermes_home, register):
     async with make_env(hermes_home) as env:

@@ -977,7 +977,8 @@ class PaseoConnector:
             }
         return self._read(run)
 
-    def timeline(self, session: str, limit: int = 200) -> list[dict]:
+    def timeline(self, session: str, limit: int = 200, *, full: bool = False) -> list[dict]:
+        """세션 기록의 최근 limit개(1000까지). full이 참이면 항목의 글을 자르지 않는다(팀장의 전문 읽기만 쓴다)."""
         _check_agent_id(session)
         limit = max(1, min(int(limit), 1000))
 
@@ -989,14 +990,14 @@ class PaseoConnector:
                     seq = e.get("seqStart") if isinstance(e.get("seqStart"), int) else 0
                     actor = "user" if item.get("type") == "user_message" else "parent"
                     rows.append((str(e.get("timestamp") or ""), 0, seq,
-                                 timeline_item(item, seq, actor, at=e.get("timestamp"))))
+                                 timeline_item(item, seq, actor, at=e.get("timestamp"), full=full)))
             for sub in self._subagents(conn, session):
                 for r in self._sub_rows(conn, session, sub["id"], limit):
                     item = r.get("item")
                     if isinstance(item, dict):
                         seq = r.get("seq") if isinstance(r.get("seq"), int) else 0
                         rows.append((str(r.get("timestamp") or ""), 1, seq,
-                                     timeline_item(item, seq, "child", at=r.get("timestamp"))))
+                                     timeline_item(item, seq, "child", at=r.get("timestamp"), full=full)))
             rows.sort(key=lambda t: (t[0], t[1], t[2]))
             return [t[3] for t in rows[-limit:]]
         return self._read(run)
@@ -1313,9 +1314,9 @@ def message_origin(item: Any, actor: str = "user") -> str | None:
     return "paseo"
 
 
-def timeline_item(item: dict, seq: int, actor: str, at: Any = None) -> dict:
+def timeline_item(item: dict, seq: int, actor: str, at: Any = None, *, full: bool = False) -> dict:
     """display_item에 전문(text)과 플러그인 항목 필드, 기록 시각(at), 보낸 곳(origin)을 더한다.
-    text: user_message·assistant_message·reasoning의 전문(TEXT_CHARS까지), 그 밖은 None.
+    text: user_message·assistant_message·reasoning의 전문(TEXT_CHARS까지. full이면 자르지 않는다), 그 밖은 None.
     at: Paseo 기록 항목의 timestamp 문자열 그대로(없거나 문자열이 아니면 None). 개발팀장 작업 타임라인 합치기에 쓴다.
     origin: user_message면 message_origin(hejo, workflow, paseo), 그 밖은 None. 메시지 id 자체는 싣지 않는다.
     images: 사진이 있는 user_message에만 [{id, name, mime, size}](경로 없음). 다른 항목에는 키가 없다.
@@ -1324,7 +1325,7 @@ def timeline_item(item: dict, seq: int, actor: str, at: Any = None) -> dict:
     out = display_item(item, seq, actor)
     kind = out["kind"]
     text = item.get("text") if kind in ("user_message", "assistant_message", "reasoning") else None
-    out["text"] = text[:TEXT_CHARS] if isinstance(text, str) else None
+    out["text"] = (text if full else text[:TEXT_CHARS]) if isinstance(text, str) else None
     out.update(plugin_id=None, plugin_kind=None, plugin_item_id=None, data=None,
                at=at if isinstance(at, str) and at else None, origin=message_origin(item, actor))
     if kind == "user_message" and isinstance(item.get("images"), list):

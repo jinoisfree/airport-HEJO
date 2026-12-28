@@ -27,7 +27,9 @@ from hejo_app.head.types import (
     MemorySource,
 )
 
-MEMORY_KEYS = {"id", "kind", "line", "body", "keywords", "project_id", "topic_id", "sensitive", "status", "valid_from",
+from .test_worker import office  # noqa: F401 - 고정 장치다
+
+MEMORY_KEYS ={"id", "kind", "line", "body", "keywords", "project_id", "topic_id", "sensitive", "status", "valid_from",
                "valid_to", "superseded_by", "user_confirmed", "use_count", "last_used_at", "version", "gen", "created_at",
                "updated_at"}
 DETAIL_KEYS = MEMORY_KEYS | {"sources", "links", "history"}
@@ -644,3 +646,83 @@ async def test_consolidate_and_revert(mem, clock, seed):
         await api.consolidate({"dry_run": True})
     assert _err(ei) == (409, "head_not_assigned", None)
     assert cons.calls == [False, True, False]
+
+
+# -- 개발 기억 구역(계약 1.9.1절) -------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("body", [
+    {"line": "앱에서 고친 줄"}, {"body": "앱에서 고친 본문"}, {"keywords": ["병원"]}, {"line": "고침", "remind_at": "2026-02-01"},
+    {"line": "기본 30분, 총 60분"},  # 글자가 그대로여도 사용자가 적은 것이다
+])
+def test_an_edit_in_the_app_takes_the_item_out_of_the_zone(office, body):  # noqa: F811
+    o = office
+    m = o.common()
+    others = {name: o.zone(mid) for name, mid in m.items() if name != "M2"}
+    assert o.why(m["M2"]) is None
+    r = o.api.patch_memory(m["M2"], body)
+    assert r["version"] == 2 and r["history"][-1]["reason"] == "user_edit"
+    assert o.zone(m["M2"]) == "" and o.why(m["M2"]) == "not_marked"
+    assert {name: o.zone(mid) for name, mid in m.items() if name != "M2"} == others
+
+
+def test_changing_only_the_date_keeps_the_zone(office):  # noqa: F811
+    o = office
+    m = o.common()
+    zone = o.zone(m["M2"])
+    for value in ("2026-02-01", None):
+        o.api.patch_memory(m["M2"], {"remind_at": value})
+        assert o.zone(m["M2"]) == zone and o.why(m["M2"]) is None
+    # 틀린 요청은 아무것도 바꾸지 않는다
+    for body in ({"line": "고침", "remind_at": "틀린 날짜"}, {"line": " "}, {"line": "고침", "zone": ""}):
+        with pytest.raises(ApiError):
+            o.api.patch_memory(m["M2"], body)
+        assert o.zone(m["M2"]) == zone
+
+
+def test_a_taken_out_item_stays_out_after_an_edit(office):  # noqa: F811
+    o = office
+    m = o.common()
+    o.mem.set_zone(m["M2"], "out")
+    o.api.patch_memory(m["M2"], {"line": "앱에서 고친 줄"})
+    assert o.zone(m["M2"]) == "out" and o.why(m["M2"]) == "taken_out"
+
+
+@async_test
+async def test_a_deleted_item_comes_back_without_a_mark(office):  # noqa: F811
+    """지웠다가 이전 판으로 되돌려 살아나도 미분류다. 다음 정리 시간이 표시를 다시 받아 새 표로 넣는다."""
+    o = office
+    a, b = (o.add(line, o.src(o.t1, *span), route="auto") for line, span in (("앞 결정", (1, 2)), ("뒤 결정", (3, 4))))
+    tag = o.tag(a)
+    everything = {"op": "dev", "ids": [a, b]}
+    o.answers = [[{"op": "merge", "keep": a, "drop": [b], "line": "합친 결정", "body": ""}],
+                 json.dumps({"verdicts": [{"index": 1, "ok": True}]})]
+    run = await o.cons.run()
+    assert o.why(a) is None and o.tag(a) == tag
+    o.api.delete_memory(a)
+    assert o.zone(a) == "" and o.why(a) == "removed"
+    o.api.revert(run["run_id"])
+    back = o.mem.get(a)
+    assert (back.status, back.line, back.zone, o.why(a)) == ("active", "앞 결정", "", "not_marked")
+    o.answers = [[everything]]
+    await o.cons.run()
+    assert o.why(a) is None and o.tag(a) not in (None, tag)
+
+
+@async_test
+async def test_the_app_never_sees_the_zone(office):  # noqa: F811
+    """목록·검색·상세·수정·정리 시간의 응답과 이력 어디에도 소속이 없다."""
+    o = office
+    m = o.common()
+    o.mem.set_zone(m["M3"], "out")
+    listed = o.api.list_memory({"status": "all", "limit": "100"})["items"]
+    found = o.api.list_memory({"q": "검수"})["items"]
+    assert {i["id"] for i in listed} == set(m.values()) - {m["M12"]} and found
+    assert all(set(i) - {"remind_at"} == MEMORY_KEYS for i in listed + found)
+    detail = o.api.get_memory(m["M2"])
+    assert set(detail) == DETAIL_KEYS
+    edited = o.api.patch_memory(m["M14"], {"line": "고친 줄"})
+    assert set(edited) == DETAIL_KEYS
+    o.answers = [[{"op": "dev", "ids": list(m.values())}]]
+    run = await o.api.consolidate(None)
+    text = json.dumps([listed, found, detail, edited, run], ensure_ascii=False)
+    assert "zone" not in text and "dev:" not in text and "taken_out" not in text
+    assert all("zone" not in (h.snapshot or {}) for mid in m.values() for h in o.mem.history(mid))

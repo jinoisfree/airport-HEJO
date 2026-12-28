@@ -33,11 +33,12 @@
 - 흐름: 펫/터미널(HejoApp) → HejoCore → Hermes 웹앱(표준 API + `/api/plugins/hejo_app/…`) → 플러그인 `hejo_app` → (`HermesRunner` 뒤) Hermes. 대화 원본은 플러그인 DB, 직원의 추론 맥락은 그 직원의 Hermes 세션이다.
 - 웹앱: `plugin/dashboard/webapp/`의 정적 파일(빌드 없음)이 브라우저에서 같은 로그인과 같은 API를 쓴다(계약 1.13절). 로그인 없이 공개되는 폴더라 설치별 값을 넣지 않고, 대화·인증 정보를 브라우저에 저장하지 않는다.
 - 헤드가 익힌 요령은 개인 칸이며 Hermes 소유다. HEJO는 공개 이름과 설명만 읽고 새 표시는 메모리에만 둔다. 답 평가는 개인 칸의 플러그인 DB에서 ratings.py가 다루고 글·주제와 함께 지워진다.
-- 헤드: 지정된 프로필 하나(헤드)가 HEJO 대화 전체에서 만든 헤드 기억(플러그인 DB의 `head_*` 표, 개인 칸)을 갖는다. 헤드 기능은 `plugin/hejo_app/head/`가 소유하고, DB에는 `head/memory_store.py`만(예외: `head_sms_*` 표는 `sms/cards.py`와 `sms/watch.py`가 맡는다), 범위 판정(직원별 헤드 관리 켬/끔)은 `head/scope.py`만 닿는다. 대화 메시지가 원본이고 헤드 기억은 다시 만들 수 있는 사본이다. 헤드 저장소의 디스크는 `head/files.py`만, 위임 보고의 판정은 `head/relay.py`만 맡고, 보고 전달을 만드는 길은 `HeadDesk.report` 하나다(계약 6절 **헤드 저장소**·**위임과 자동 보고**).
+- 헤드: 지정된 프로필 하나(헤드)가 HEJO 대화 전체에서 만든 헤드 기억(플러그인 DB의 `head_*` 표, 개인 칸)을 갖는다. 헤드 기능은 `plugin/hejo_app/head/`가 소유하고, DB에는 `head/memory_store.py`만(예외: `head_sms_*` 표는 `sms/cards.py`와 `sms/watch.py`가, 금고의 임시 표는 `head/__init__.py`가 맡는다), 범위 판정(직원별 헤드 관리 켬/끔)과 개발 기억 구역의 판정은 `head/scope.py`만 닿는다. 개발팀장은 헤드 기억을 `head/dev_knowledge.py`의 읽기로만 받고(구역 안의 항목만, 쓰기 없음) 헤드 DB를 열지 않는다. 대화 메시지가 원본이고 헤드 기억은 다시 만들 수 있는 사본이다. 헤드 저장소의 디스크는 `head/files.py`만, 위임 보고의 판정은 `head/relay.py`만 맡고, 보고 전달을 만드는 길은 `HeadDesk.report` 하나다(계약 6절 **헤드 저장소**·**위임과 자동 보고**).
 - 헤드 문자: 메시지 앱의 기록은 도우미(`apps/macos/HejoMessages`)만 읽고 플러그인의 `sms/`가 기능 전체를 갖는다. 받은 문자의 본문을 DB와 로그에 남기지 않는다. 문자는 사용자가 확인 카드를 눌러야만 나간다. 개발과 시험에서 실제 `~/Library/Messages`를 읽거나 실제 문자를 보내지 않는다.
 - 클로드 기억 폴더는 개인 칸이며 Claude가 소유한다. 헤드 모듈 중 `head/claude_memory.py`만 원본 디스크를 읽는다. HEJO는 파일을 수정하거나 내용을 별도로 저장하지 않는다.
 - 컴퓨터 등록부(`hermes machines`)는 개인 칸이며 Hermes가 소유한다. HEJO는 `machines.py`에서 명령으로 상태만 읽고, 파일을 직접 읽거나 고치거나 결과를 보관하지 않는다.
 - 계약 원본은 `docs/api-contract.md` 하나이고 `docs/api-examples/`는 그 일부다. 둘이 다르면 계약 오류다.
+- 구조가 바뀌면(새 모듈, 새 저장 값, 책임의 이동) 같은 개발에서 `docs/ARCHITECTURE.md`를 함께 고친다.
 
 ## 작업 규칙
 

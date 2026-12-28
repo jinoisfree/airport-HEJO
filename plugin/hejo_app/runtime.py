@@ -510,6 +510,16 @@ def _attach_local_studio(runtime: Runtime) -> None:
     service.head_dev = HeadDev(service)  # 헤드 도구의 dev_list·dev_start·dev_tell·dev_ship이 쓰는 창구
     # dev_lead 고용 뒤 지정된 팀장이 없으면 새 팀장으로 삼는다(계약 '개발팀장과 외주').
     runtime.service.on_hired = lambda template, profile: jobs.adopt_hired_lead("local", profile)
+    runtime.engine.lead = jobs.reads  # 팀장에게 글을 보내기 전에 거둔 기억이 있는지 묻는다
+    if (head := runtime.head) is not None:
+        # 개발팀장의 읽기(계약 1.9.1절). 개발실은 헤드 DB를 열지 않고 이 읽기 서비스만 받는다. 구역의 연결은 개발실의 저장된 작업에서 읽는다.
+        from .head.dev_knowledge import DevKnowledge
+        from .studio.development.material import veil
+
+        jobs.reads.knowledge = DevKnowledge(head.mem, head.scope, mask=veil)
+        jobs.reads.head_profile = head.scope.head
+        head.scope.dev_links = jobs.zone_links
+        head.learning.lead = jobs.reads.compacted
 
 
 def current_learning():

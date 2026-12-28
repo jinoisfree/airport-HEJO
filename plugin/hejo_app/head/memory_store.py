@@ -52,6 +52,8 @@ from .types import (
     SETTLE_SENT,
     STATUS_REMOVED,
     STATUSES,
+    ZONE_DEV_PREFIX,
+    ZONE_OUT,
     AnsweringTurn,
     ConvMessage,
     Delegation,
@@ -69,6 +71,7 @@ from .types import (
     ReplyInfo,
     SessionFlags,
     TopicInfo,
+    zone_parse,
 )
 
 MEMORY_ID_PREFIX = "mem_"
@@ -77,9 +80,9 @@ RUN_ID_PREFIX = "c_"  # 정리 시간 실행 id의 접두
 
 _ITEM_FIELDS = tuple(f.name for f in dc_fields(MemoryItem))
 _FIXED_FIELDS = ("id", "version", "created_at", "updated_at")
-_UPDATABLE = tuple(n for n in _ITEM_FIELDS if n not in _FIXED_FIELDS)
-# 되돌리기가 사진에서 가져오지 않는 필드(사용 기록은 내용이 아니다)
-_RESTORE_SKIP = _FIXED_FIELDS + ("use_count", "last_used_at")
+_UPDATABLE = tuple(n for n in _ITEM_FIELDS if n not in (*_FIXED_FIELDS, "zone"))  # `zone`은 `set_zone`·`clear_zone`만 쓴다
+# 되돌리기가 사진에서 가져오지 않는 필드(사용 기록과 구역 소속은 내용이 아니다)
+_RESTORE_SKIP = _FIXED_FIELDS + ("use_count", "last_used_at", "zone")
 _STATE_FIELDS = tuple(f.name for f in dc_fields(HeadState))
 _PROACTIVE_KEYS = ("enabled", "daily_limit", "quiet_start", "quiet_end")  # `save_proactive_settings`가 받는 키
 _REMIND_COLS = "r.memory_id, r.due_at, r.state, r.requested, r.attempts, r.wake_id, r.sent_at"
@@ -87,7 +90,10 @@ _REMIND_KEY = "(CASE WHEN r.requested != 0 THEN 0 ELSE 1 END)"  # 정렬 키의 
 
 # 끝난 대화 글: 사용자 글 또는 완료된 직원 답, 지워지지 않았고 비어 있지 않은 것
 _DONE_MSG = ("cleared = 0 AND text != '' AND (author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed'))")
-_MSG_COLS = "id, topic_id, seq, author_kind, author_profile, recipients, text, created_at"
+# 출처 범위 안의 글. 직원 답의 `cleared`는 지움이 아니라 사용자가 허락한 일의 도장(계약 5절 Message)이라 거르지 않는다
+_SOURCE_MSG = "(author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed'))"
+_MSG_COLS = "id, topic_id, seq, author_kind, author_profile, recipients, text, created_at, written_by"
+_MSG_COLS_NO_TEXT = _MSG_COLS.replace(" text,", " '' AS text,")
 # 미리보기를 줄 수 있는 전달. 상태는 묻지 않되 대기 중인 전달, 끼워 넣은 전달, 답이 아직 없는 후속 전달은 뺀다.
 _PREVIEW_TURN = "steer_of IS NULL AND state != 'queued' AND (follow_up_of IS NULL OR reply_message_id IS NOT NULL)"
 _TOPIC_COLS = ("t.id, t.project_id, t.title, t.flight_no, t.archived, t.last_message_at, "
@@ -219,7 +225,7 @@ class MemoryStore:
     def _conv(row: Any) -> ConvMessage:
         return ConvMessage(id=row["id"], topic_id=row["topic_id"], seq=int(row["seq"]), author_kind=row["author_kind"],
                            author_profile=row["author_profile"], recipients=_json_list(row["recipients"]),
-                           text=row["text"], created_at=row["created_at"])
+                           text=row["text"], created_at=row["created_at"], written_by=row["written_by"])
 
     def messages(self, topic_id: str, *, after_seq: int = 0, upto_seq: int | None = None) -> list[ConvMessage]:
         sql = f"SELECT {_MSG_COLS} FROM messages WHERE topic_id = ? AND seq > ? AND {_DONE_MSG}"
@@ -240,6 +246,19 @@ class MemoryStore:
     def message(self, message_id: str) -> ConvMessage | None:
         row = self.store.one(f"SELECT {_MSG_COLS} FROM messages WHERE id = ? AND {_DONE_MSG}", (message_id,))
         return self._conv(row) if row else None
+
+    def source_messages(self, source: MemorySource, *, text: bool = True) -> tuple[ConvMessage, ...] | None:
+        """그 출처 범위의 글. 양 끝은 기억을 적을 때 읽은 글이므로 하나라도 없거나, 범위 안의 사용자 글이 지워졌으면 None이다.
+        가운데의 빈 번호는 지움으로 보지 않는다(진행 중인 답은 글이 끼어들면 더 큰 번호로 옮겨 간다)."""
+        rows = self.store.all(
+            f"SELECT {_MSG_COLS if text else _MSG_COLS_NO_TEXT}, cleared FROM messages "
+            f"WHERE topic_id = ? AND seq BETWEEN ? AND ? AND {_SOURCE_MSG} ORDER BY seq",
+            (source.topic_id, source.seq_from, source.seq_to))
+        if not rows or (rows[0]["seq"], rows[-1]["seq"]) != (source.seq_from, source.seq_to):
+            return None
+        if any(r["cleared"] and r["author_kind"] == "user" for r in rows):
+            return None
+        return tuple(self._conv(r) for r in rows)
 
     def max_seq(self, topic_id: str) -> int:
         return int(self.store.scalar(f"SELECT MAX(seq) FROM messages WHERE topic_id = ? AND {_DONE_MSG}", (topic_id,), 0))
@@ -275,7 +294,7 @@ class MemoryStore:
             valid_from=row["valid_from"], valid_to=row["valid_to"], superseded_by=row["superseded_by"],
             user_confirmed=bool(row["user_confirmed"]), use_count=int(row["use_count"]), last_used_at=row["last_used_at"],
             version=int(row["version"]), gen=int(row["gen"]), rewrites=int(row["rewrites"]),
-            created_at=row["created_at"], updated_at=row["updated_at"])
+            created_at=row["created_at"], updated_at=row["updated_at"], zone=row["zone"])
 
     @staticmethod
     def _db_value(name: str, value: Any) -> Any:
@@ -287,6 +306,7 @@ class MemoryStore:
 
     def _snapshot(self, item: MemoryItem) -> dict[str, Any]:
         snap = asdict(item)
+        del snap["zone"]
         snap["keywords"] = list(item.keywords)
         snap["sources"] = [{"topic_id": s.topic_id, "seq_from": s.seq_from, "seq_to": s.seq_to, "profiles": list(s.profiles)}
                            for s in self.sources(item.id)]
@@ -343,9 +363,40 @@ class MemoryStore:
             if fields.get("status") == STATUS_REMOVED:
                 # 지운 항목은 깨우기 대상이 아니다(행은 남는 소프트 삭제라 CASCADE가 닿지 않는다)
                 self.store.run("DELETE FROM head_reminders WHERE memory_id = ?", (memory_id,))
+                self.clear_zone(memory_id=memory_id)  # 되살려도 미분류다
         item = self.get(memory_id)
         assert item is not None
         return item
+
+    # -- 구역 소속(`zone`) --------------------------------------------------------------------------------
+    def set_zone(self, memory_id: str, value: str) -> None:
+        if value not in ("", ZONE_OUT) and zone_parse(value) is None:
+            raise ValueError("알 수 없는 소속 값")
+        with self.store.txn():
+            if self.store.run("UPDATE head_memory SET zone = ? WHERE id = ?", (value, memory_id)).rowcount != 1:
+                raise KeyError(memory_id)
+
+    def clear_zone(self, *, profile: str | None = None, memory_id: str | None = None) -> int:
+        if profile is None and memory_id is None:
+            raise ValueError("직원이나 기억 id가 필요합니다.")
+        with self.store.txn():
+            where, params = "substr(zone, 1, ?) = ?", [len(ZONE_DEV_PREFIX), ZONE_DEV_PREFIX]
+            if memory_id is not None:
+                where, params = where + " AND id = ?", [*params, memory_id]
+            ids = [r["id"] for r in self.store.all(f"SELECT id FROM head_memory WHERE {where}", params)]
+            if profile is not None:
+                sources = self.sources_of(ids)
+                ids = [i for i in ids if any(profile in s.profiles for s in sources[i])]
+            for i in ids:
+                self.store.run("UPDATE head_memory SET zone = '' WHERE id = ?", (i,))
+            return len(ids)
+
+    def near_out(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
+        return any(self.store.one(
+            "SELECT 1 FROM head_memory m JOIN head_memory_sources s ON s.memory_id = m.id "
+            # 글자 그대로의 'out'이어야 뺀 항목만 담은 색인(`head_memory_zone_out`)을 쓴다
+            f"WHERE m.zone = '{ZONE_OUT}' AND m.kind = ? AND m.id != ? AND s.topic_id = ? AND s.seq_from <= ? AND s.seq_to >= ? LIMIT 1",
+            (item.kind, item.id, src.topic_id, src.seq_to, src.seq_from)) for src in sources)
 
     def get(self, memory_id: str) -> MemoryItem | None:
         row = self.store.one("SELECT * FROM head_memory WHERE id = ?", (memory_id,))
@@ -748,7 +799,7 @@ class MemoryStore:
         turn = self.store.executing_turn(topic_session_id)
         if turn is None:
             return None
-        msg = self.store.one(f"SELECT {_MSG_COLS}, written_by FROM messages WHERE id = ?", (turn.message_id,))
+        msg = self.store.one(f"SELECT {_MSG_COLS} FROM messages WHERE id = ?", (turn.message_id,))
         if msg is None:
             return None
         return AnsweringTurn(delivery_id=turn.id, session_id=turn.topic_session, message=self._conv(msg),

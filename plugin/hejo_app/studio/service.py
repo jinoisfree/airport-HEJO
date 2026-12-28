@@ -370,6 +370,16 @@ class ServiceChat:
         """팀장 대화 합치기용: id, seq, author(user·agent), profile, text, at(생성 시각)."""
         return self._run(self._history, topic_id)
 
+    def _talk(self, topic_id):
+        rows = self.service.store.all("SELECT id, seq, author_kind, text, created_at FROM messages WHERE topic_id = ? ORDER BY seq",
+                                      (topic_id,))
+        return [dict(topic=topic_id, id=r["id"], seq=int(r["seq"]), author="user" if r["author_kind"] == "user" else "agent",
+                     text=r["text"] or "", at=r["created_at"]) for r in rows]
+
+    def talk(self, topic_id: str) -> list[dict]:
+        """그 주제의 글 전부(한도 없음): topic, id, seq, author, text, at. 팀장이 자기 대화를 읽을 때(material)만 쓴다."""
+        return self._run(self._talk, topic_id)
+
     def _topic_of_session(self, profile, hermes_session_id):
         row = self.service.store.one("SELECT topic_id FROM topic_sessions WHERE profile = ? AND hermes_session_id = ?",
                                      (profile, hermes_session_id))

@@ -3,6 +3,8 @@
 - 저장은 생성자로 받은 `MemoryStoreP`로만 한다(SQL 없음). 형제 모듈 구현은 생성자 인자로 받는다.
 - `user_confirmed` 항목은 어떤 단계에서도 바꾸지 않는다.
 - `scope.visible`이 거짓인 항목과 범위 밖 글은 어떤 물음에도 넣지 않는다.
+- 「HEJO 개발」 구역의 소속이 없는 기존 기억의 표시는 모델 단계의 물음에 함께 묻는다(새 모델 차례는 없다). 판정은
+  `scope.dev_zone` 하나이고, 합친 항목은 재료가 모두 구역 안일 때만 구역 안이다(계약 1.9.1절 **개발 기억 구역**).
 - 모델을 기다리는 동안 `mem.txn()`을 잡지 않는다. 저장은 단계별로 짧게 묶는다.
 """
 
@@ -44,6 +46,7 @@ from .types import (
     STATUS_STALE,
     STATUS_SUPERSEDED,
     STATUSES,
+    ZONE_AUTO,
     ConvMessage,
     FormatError,
     MemoryItem,
@@ -53,6 +56,9 @@ from .types import (
     ModelError,
     ScopeP,
     TopicInfo,
+    zone_digest,
+    zone_new,
+    zone_renew,
 )
 
 try:
@@ -69,11 +75,13 @@ ACT_ARCHIVE, ACT_STALE, ACT_RESUMMARIZE = "archive", "stale", "resummarize"
 ACT_MERGE, ACT_CONFLICT, ACT_USER_FACT, ACT_PROJECT_SUMMARY, ACT_LINK = (
     "merge", "conflict", "promote", "project_summary", "link")  # 계약 6절 정리 시간의 action 값
 OP_USER_FACT = "user_fact"  # 모델 답의 연산 이름(보고의 action은 `promote`)
+OP_DEV = "dev"  # 모델 답의 연산 이름: 개발 이야기만 담은 항목. 내용을 바꾸지 않으므로 변경 보고에는 넣지 않는다
 
 _MODEL_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY)  # `record`는 넣지 않는다(V7.8)
 _NO_DECAY_KINDS = (KIND_RECORD,)  # 낡음·보관 전이를 받지 않는 종류(V7.8, 기록은 쌓인다)
 _ITEMS_MAX_CHARS = HEAD_SUMMARY_INPUT_MAX_CHARS // 2   # 물음에 넣는 기억 목록 글자 수
 _MSGS_MAX_CHARS = HEAD_SUMMARY_INPUT_MAX_CHARS // 2    # 물음에 넣는 사용자 글 글자 수
+_DEV_MAX_CHARS = HEAD_SUMMARY_INPUT_MAX_CHARS // 2     # 개발 표시를 묻는 목록 글자 수(넘는 항목은 이번에 묻지 않는다)
 _BODY_PREVIEW_CHARS = 300                               # 항목 본문 요약 길이
 _MSG_PREVIEW_CHARS = 1000                               # 사용자 글 하나의 길이
 _CHECK_EXCERPT_CHARS = 4000                             # 원문 대조에서 변경 하나에 붙이는 원문 글자 수
@@ -107,6 +115,12 @@ _RULES = """\
   {"op": "project_summary", "project_id": "프로젝트 id", "line": "한 줄", "body": "프로젝트 요약 전체", "keywords": ["낱말"]},
   {"op": "link", "from": "id", "to": "id", "note": "관계 설명"}
 ]}"""
+
+# 물을 항목이 있을 때만 규칙 뒤에 붙인다
+_DEV_RULES = """\
+개발 표시:
+- [개발 표시를 정할 항목]은 HEJO 개발의 대화에서 나온 항목이다. 그 가운데 한 줄·본문·키워드가 모두 HEJO 개발 이야기인 항목의 id를 ops에 {"op": "dev", "ids": ["id"]} 하나로 적는다.
+- 개인 일이나 개발과 상관없는 이야기가 조금이라도 들어 있거나 확실하지 않은 항목은 적지 않는다. 이 연산은 항목을 고치지 않는다."""
 
 _RETRY = ("앞의 답은 형식이 맞지 않습니다. 설명 없이 {\"ops\": [...]} 모양의 JSON 객체 하나만 다시 답하세요.\n\n")
 
@@ -291,11 +305,14 @@ class Consolidator:
                 project_ids.append(pid)
         if not shown and not user_msgs:
             return
-        prompt = self._prompt(shown, srcs, user_msgs, project_ids)
+        asked = self._unmarked(shown, srcs)
+        prompt = self._prompt(shown, srcs, user_msgs, project_ids, asked)
         try:
             ops = await self._ask_ops(prompt)
         except (FormatError, ModelError):
             return  # 모델 단계만 건너뛴다(규칙 단계 결과는 유지)
+        if not dry_run:
+            self._mark(asked, srcs, ops)  # 합치기보다 먼저 적는다. 합친 항목의 소속은 재료의 소속으로 정한다
 
         plans = [p for p in (self._plan(o, shown, srcs, user_msgs, project_ids) for o in ops) if p is not None]
         plans = await self._check(plans)
@@ -323,9 +340,60 @@ class Consolidator:
                 out.append(m)
         return sorted(out, key=lambda x: (x.created_at, x.topic_id, x.seq))
 
+    # 개발 기억 구역의 소속 -------------------------------------------------------------------------------------------------
+    def _unmarked(self, shown: dict[str, MemoryItem], srcs: dict[str, tuple[MemorySource, ...]]) -> list[MemoryItem]:
+        """개발 표시를 물을 항목: 물음에 실린 것 가운데 구역 밖이고, 표시만 있으면 자동 길로 들어갈 수 있는 것."""
+        links = self.scope.links()
+        if links is None:
+            return []
+        out: list[MemoryItem] = []
+        used = 0
+        for item in shown.values():
+            sources = srcs.get(item.id, ())
+            if (self.scope.dev_zone(item, sources, links) is None
+                    or self.scope.dev_zone(item, sources, links, by=ZONE_AUTO, marked=True) is not None):
+                continue
+            size = len(_dev_line(item))
+            if used + size > _DEV_MAX_CHARS:
+                continue
+            used += size
+            out.append(item)
+        return out
+
+    def _mark(self, asked: list[MemoryItem], srcs: dict[str, tuple[MemorySource, ...]], ops: list[dict[str, Any]]) -> None:
+        """모델이 표시한 항목을 다시 판정해 새 표로 넣는다. 물어본 뒤에 내용이나 출처가 바뀐 항목은 넣지 않는다."""
+        marked = {i for o in ops if o["op"] == OP_DEV for i in o["ids"]}
+        links = self.scope.links() if marked else None
+        if links is None:
+            return
+        with self.mem.txn():
+            for item in asked:
+                cur = self.mem.get(item.id) if item.id in marked else None
+                if cur is None:
+                    continue
+                sources = self.mem.sources(cur.id)
+                if (zone_digest(cur, sources) == zone_digest(item, srcs.get(item.id, ()))
+                        and self.scope.dev_zone(cur, sources, links) is not None
+                        and self.scope.dev_zone(cur, sources, links, by=ZONE_AUTO, marked=True) is None):
+                    self.mem.set_zone(cur.id, zone_new(ZONE_AUTO, cur, sources))
+
+    def _all_inside(self, items: list[MemoryItem]) -> bool:
+        links = self.scope.links()
+        return links is not None and all(self.scope.dev_zone(i, self.mem.sources(i.id), links) is None for i in items)
+
+    def _merged(self, item: MemoryItem, sources: tuple[MemorySource, ...], inside: bool) -> None:
+        """합친 항목의 소속. 재료가 모두 구역 안이었고 합친 출처로도 구역 안이면 표를 잇고, 아니면 소속을 지운다.
+        지문이 틀린 채로 두면 다음 정리 시간이 뺀 항목과 겹치는지(`near_out`)를 보지 않고 다시 물을 수 있다."""
+        links = self.scope.links() if inside else None
+        zone = zone_renew(item, sources)
+        if links is not None and self.scope.dev_zone(replace(item, zone=zone), sources, links) is None:
+            self.mem.set_zone(item.id, zone)
+        else:
+            self.mem.clear_zone(memory_id=item.id)
+
     def _prompt(self, shown: dict[str, MemoryItem], srcs: dict[str, tuple[MemorySource, ...]],
-                user_msgs: list[ConvMessage], project_ids: list[str]) -> str:
-        parts = [_RULES, "", "[기억 항목]"]
+                user_msgs: list[ConvMessage], project_ids: list[str], asked: list[MemoryItem]) -> str:
+        parts = [_RULES, *(["", _DEV_RULES] if asked else []), "", "[기억 항목]"]
         for item in shown.values():
             mark = " (사용자 확인)" if item.user_confirmed else ""
             parts.append(f"- {item.id} [{item.kind}] 주제 {item.topic_id or '-'} 프로젝트 {item.project_id or '-'}{mark}")
@@ -334,6 +402,8 @@ class Consolidator:
                 parts.append("  " + _cut(item.body, _BODY_PREVIEW_CHARS).replace("\n", "\n  "))
         if not shown:
             parts.append("(없음)")
+        if asked:
+            parts += ["", "[개발 표시를 정할 항목]", *(_dev_line(i) for i in asked)]
         parts += ["", "[프로젝트]"]
         for pid in project_ids:
             p = self.mem.project(pid)
@@ -517,8 +587,10 @@ class Consolidator:
             drops = [current(d) for d in p.drop]
             if keep is None or any(d is None for d in drops):
                 return False
-            mem.update(keep.id, run_id=run_id, reason=ACT_MERGE, sources=p.sources, line=p.line, body=p.body,
-                       keywords=p.keywords, status=STATUS_ACTIVE)
+            inside = self._all_inside([keep, *drops])  # 고치기 전에 본다
+            merged = mem.update(keep.id, run_id=run_id, reason=ACT_MERGE, sources=p.sources, line=p.line, body=p.body,
+                                keywords=p.keywords, status=STATUS_ACTIVE)
+            self._merged(merged, p.sources, inside)
             for d in p.drop:
                 mem.update(d, run_id=run_id, reason=ACT_MERGE, status=STATUS_SUPERSEDED, valid_to=now, superseded_by=keep.id)
                 mem.link(d, keep.id, "merged_into")
@@ -603,6 +675,16 @@ def _local_date(ts: str) -> str | None:
 
 def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _dev_line(item: MemoryItem) -> str:
+    """개발 표시를 물을 항목 하나. 기억 목록에 다 실리지 않는 키워드와 긴 본문을 함께 보인다(보지 못한 글에 표시하지 않게)."""
+    text = f"- {item.id}"
+    if item.keywords:
+        text += " 키워드: " + ", ".join(item.keywords)
+    if len(item.body) > _BODY_PREVIEW_CHARS:
+        text += "\n  본문 전체: " + item.body.replace("\n", "\n  ")
+    return text
 
 
 def _chunks(msgs: list[ConvMessage], limit: int) -> list[list[ConvMessage]]:
@@ -700,6 +782,9 @@ def _parse_ops(text: Any) -> list[dict[str, Any]]:
         elif name == ACT_LINK:
             out.append({"op": name, "from": _s(o, "from", nonempty=True), "to": _s(o, "to", nonempty=True),
                         "note": _s(o, "note", required=False)})
+        elif name == OP_DEV:
+            ids = o.get("ids")  # 모양이 틀리면 표시가 없는 것이다(이것 때문에 다시 묻지 않는다)
+            out.append({"op": name, "ids": [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []})
         else:
             raise FormatError("unknown_op")
     return out

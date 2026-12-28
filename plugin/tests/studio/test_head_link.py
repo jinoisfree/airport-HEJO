@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from harness import async_test
 from hejo_app.errors import ApiError
 from hejo_app.studio.development import JobService, headlink
 from hejo_app.studio.development import lead as leads
@@ -22,6 +23,7 @@ from test_development_lead import (  # noqa: F401 (env는 fixture)
     CHOICE, FOLLOW, LEAD, ME, Chat, Native, create, denied, designate, env, git, managed, order, origin, push_plugin, raw_view,
     reported, run, send_commit, status,
 )
+from test_ship import room
 
 SERVER = ME.server_id
 HOME = "helper"                 # 헤드 프로필
@@ -611,7 +613,7 @@ def test_head_methods_cannot_decide_for_the_user(dev):
     assert {k for k in after if after[k] != before[k]} <= {"commands", "revision", "updated_at", "head_origin", "relays",
                                                           "decisions"}
     noted, was = json.loads(after["decisions"]), json.loads(before["decisions"])
-    assert {k for k in noted if noted[k] != was.get(k)} == {"told"}             # 결정 기록이 아니라 이번 지시의 기록만 는다
+    assert {k for k in noted if noted[k] != was.get(k)} == {"told", "links"}    # 결정 기록이 아니라 이번 지시의 기록만 는다
     assert values(dev)["attention"] == "question"
 
 
@@ -1491,6 +1493,145 @@ def test_new_start_is_refused_when_the_first_message_did_arrive(dev):
     dev.clock[0] += 120
     denied(409, start, dev, origin="msg_2")
     assert len(rows(dev)) == 1 and rows(dev)[0]["started"] == 1
+
+
+# ---- 개발 기억 구역의 연결(계약 10절 **개발 기억 구역과 팀장의 읽기**) ----
+
+def links(env, topic="topic_1"):
+    """그 개발의 지시로 나간 관제실 글의 번호. 칸이 없으면 None."""
+    [row] = [r for r in rows(env) if r["topic_id"] == topic]
+    return json.loads(row["decisions"]).get("links")
+
+
+def test_links_gather_the_messages_whose_instructions_arrived(dev):
+    """맡긴 글과 그 뒤에 지시한 글이 차례로 쌓인다. 덮어쓰지 않고, 같은 글은 한 번이고, 다른 칸과 고친 시각은 그대로다."""
+    start(dev)
+    assert links(dev) == ["msg_1"]
+    before = rows(dev)[0]
+    tell(dev)
+    tell(dev)                                                                 # 같은 글의 재시도
+    assert links(dev) == ["msg_1", "msg_2"] and len(dev.chat.sent) == 2
+    tell(dev, origin="msg_3")
+    start(dev)                                                                # 맡긴 글의 재시도
+    assert links(dev) == ["msg_1", "msg_2", "msg_3"]
+    noted, was = json.loads(rows(dev)[0]["decisions"]), json.loads(before["decisions"])
+    assert {k for k in noted if noted[k] != was.get(k)} == {"told", "links"} and noted["told"]["origin"] == "msg_3"
+
+
+def test_the_devrooms_own_messages_are_not_linked(dev):
+    """개발실에서 사용자가 팀장에게 직접 쓴 글은 관제실 글이 아니다."""
+    job = create(dev, target="public")
+    run(dev, job, "message", "req_m", text="표에 색도 넣어 주세요")
+    assert links(dev) is None
+    tell(dev, topic=job["topic_id"])
+    run(dev, job_of(dev), "message", "req_n", text="글자도 키워 주세요")
+    assert links(dev) == ["msg_2"]
+
+
+@pytest.mark.parametrize("fail", ["rejected", "lost"])
+def test_an_instruction_that_did_not_arrive_is_not_linked(dev, fail):
+    """전달에 실패했거나 전달됐는지 모르는 지시는 넣지 않는다. 뒤에 전달이 확인되면 그때 넣는다."""
+    start(dev)
+    dev.chat.fail = fail
+    denied(409 if fail == "rejected" else 503, tell, dev)
+    assert links(dev) == ["msg_1"]
+    dev.chat.fail = None
+    tell(dev, origin="msg_3")                                                 # 다른 글의 전달이 앞의 글을 살리지 않는다
+    assert links(dev) == ["msg_1", "msg_3"]
+
+
+@pytest.mark.parametrize("why", ["service", "push"])
+def test_an_undone_instruction_leaves_no_link(dev, why):
+    """새로 맺은 짝의 지시가 거절돼 되돌아가면 연결도 없다."""
+    job = create(dev, target="public")
+    if why == "push":
+        place(dev, job)
+        with sqlite3.connect(dev.service.db_path) as db:
+            db.execute("UPDATE studio_jobs SET push_state='unknown'")
+    else:
+        dev.chat.fail = "rejected"
+    denied(409, tell, dev, topic=job["topic_id"])
+    assert links(dev) is None and dev.service.zone_links().head_messages == {}
+
+
+def test_a_late_first_message_is_linked_when_it_is_confirmed(dev):
+    dev.chat.fail = "lost"
+    denied(503, start, dev)
+    assert links(dev) is None
+    [(_, message_id)] = set(dev.chat.checks)
+    dev.chat.ids.add(message_id)
+    listed(dev)
+    assert rows(dev)[0]["started"] == 1 and links(dev) == ["msg_1"]
+
+
+def test_a_first_message_taken_on_trust_is_not_linked(dev):
+    """기록이 지워졌을 만큼 오래된 첫 전달은 짝을 두지만, 전달이 확인된 것은 아니라 연결에 넣지 않는다."""
+    dev.chat.fail = "lost"
+    denied(503, start, dev)
+    dev.clock[0] += 23 * HOUR
+    listed(dev)
+    assert rows(dev)[0]["started"] == 1 and rows(dev)[0]["head_topic_id"] == HEAD and links(dev) is None
+
+
+@async_test
+async def test_a_spoken_push_is_not_linked(hermes_home, tmp_path):
+    """푸시하라고 말한 글은 개발 지시가 아니다."""
+    async with room(hermes_home, tmp_path) as r:
+        await r.ready()
+        await r.asked()
+        assert json.loads(r.row()["decisions"])["links"] == [r.origin]
+
+
+def test_zone_links_follow_the_target_of_each_development(dev):
+    """팀장 대화 주제는 대상이 정해진 뒤에 들어간다. 헤드가 맡긴 개발은 발주 전에도 HEJO다. 보관해도 남고 지우면 빠진다."""
+    start(dev)                                                                # topic_1: 짝, 발주 전
+    free = create(dev, request_id="req_free", target="public")                # topic_2: 발주 전, 대상 미정
+    made = create(dev, request_id="req_tool", target="tool")                  # topic_3: 도구
+    found = dev.service.zone_links()
+    assert (found.lead_topics, found.other_topics, found.head_messages) == ({"topic_1"}, frozenset(), {"msg_1": "topic_1"})
+    order(dev, status(dev, made)["job"])
+    place(dev, status(dev, free)["job"])
+    found = dev.service.zone_links()
+    assert (found.lead_topics, found.other_topics) == ({"topic_1", "topic_2"}, {"topic_3"})
+    run(dev, job_of(dev), "archive", "req_arch")                              # 보관: 짝은 풀려도 연결은 남는다
+    assert rows(dev)[0]["head_topic_id"] is None and dev.service.zone_links() == found
+    dev.service = dev.make(**dev.options)                                     # 서버를 다시 켬
+    assert dev.service.zone_links() == found
+    start(dev, origin="msg_9")                                                # 같은 관제실이 다른 개발을 맡겼다
+    assert dev.service.zone_links().head_messages == {"msg_1": "topic_1", "msg_9": "topic_4"}
+    deleted(dev, status(dev, rows(dev)[0])["job"])
+    assert dev.service.zone_links().lead_topics == {"topic_2", "topic_4"}
+    assert dev.service.zone_links().head_messages == {"msg_9": "topic_4"}
+
+
+def test_the_heads_answer_is_found_by_its_delivery(dev):
+    """관제실에는 전달 없는 안내 글과 다른 직원의 답이 끼어 있다. 그 글을 빌려 쓰는 보고·깨우기·후속 전달의 글도 답이 아니다."""
+    start(dev)
+    dev.service.reads.head_profile = lambda: HOME
+    with sqlite3.connect(dev.service.db_path) as db:
+        db.execute("CREATE TABLE deliveries (message_id TEXT, recipient_profile TEXT, reply_message_id TEXT, head_relay TEXT, "
+                   "head_wake TEXT, follow_up_of TEXT)")
+        db.executemany("INSERT INTO deliveries VALUES (?,?,?,?,?,?)", [
+            ("msg_1", HOME, "msg_answer", None, None, None), ("msg_1", HOME, None, None, None, None),
+            ("msg_1", "nova", "msg_nova", None, None, None), ("msg_1", HOME, "msg_relay", "rel_1", None, None),
+            ("msg_1", HOME, "msg_wake", None, "wake_1", None), ("msg_1", HOME, "msg_more", None, None, "dlv_1"),
+            ("msg_other", HOME, "msg_else", None, None, None)])
+    assert dev.service.zone_links().head_messages == {"msg_1": "topic_1", "msg_answer": "topic_1"}
+    dev.service.reads.head_profile = lambda: None                             # 헤드가 없으면 누구의 답인지 모른다
+    assert dev.service.zone_links().head_messages == {"msg_1": "topic_1"}
+
+
+def test_unreadable_links_are_an_error_not_an_empty_value(dev, tmp_path):
+    """빈 값을 주면 관제실 글을 팀장 대화의 글로 잘못 볼 수 있다. 읽지 못했으면 예외다."""
+    start(dev)
+    dev.service.reads.head_profile = lambda: HOME                             # 이 DB에는 전달 표가 없다
+    with pytest.raises(sqlite3.Error):
+        dev.service.zone_links()
+    dev.service.reads.head_profile = lambda: None
+    with sqlite3.connect(dev.service.db_path) as db:
+        db.execute("UPDATE studio_jobs SET decisions='{'")
+    with pytest.raises(ValueError):
+        dev.service.zone_links()
 
 
 # ---- 주제 목록의 반영 전 짝 ----

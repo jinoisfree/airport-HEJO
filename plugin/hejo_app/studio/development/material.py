@@ -1,0 +1,977 @@
+"""개발팀장의 전문 읽기(계약 1.9.1절 **팀장의 읽기 op**의 material). 문서·코드·바뀐 부분·계획·팀장 대화·세션 기록을 읽기만 한다.
+
+- 받는 것은 서버가 준 번호, `from`, `next`, 낱말, 종류뿐이다. 경로는 받지 않고, 목록에 없는 것은 모두 같은 거절(not_found)이다.
+- 무엇을 읽을 수 있는지는 부른 쪽이 `Sources`로 준다. 저장·연결·신원 확인은 하지 않고 기록(로그)도 남기지 않는다.
+- 글은 통째로 가린 뒤에 나누고 찾는다. 그래서 조각의 경계에서 비밀 값이 새지 않고, 가린 값은 찾기에도 걸리지 않는다.
+- 이어 읽기 `from`과 이어 찾기 `next`는 판의 지문을 담는다. 판이 바뀌었으면 restart로 거절한다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+from bisect import bisect_right
+from dataclasses import dataclass, field
+from functools import cached_property
+from typing import Any, Callable, Iterable, Mapping
+
+from ...head import screen
+from . import flow as flows
+from . import git
+from .lead import HEAD_MARK, RELAY_PREFIX
+
+KINDS = ("docs", "plan", "report", "diff", "code", "talk")   # 찾기의 차례. 뒤에 글이 붙는 talk이 끝이다
+CHUNK = 20000            # 한 번에 주는 글자 수
+HITS = 50                # 한 번에 주는 찾은 곳 수
+ITEMS = 1000             # 세션 기록에서 받는 항목 수(연결부의 한도)
+WORD_MAX = 200
+CODE_TYPES = ("swift", "py", "js", "mjs", "sh", "css", "html", "sql", "yaml", "toml", "plist")
+
+_FIXED = ("docs/ARCHITECTURE.md", "docs/api-contract.md")
+_PAST = re.compile(r"docs/changes/[^/]+/(?:result|handoff|plan-review|verdict)\.md")
+_PLAN = re.compile(r"docs/changes/(?P<folder>[^/\\\x00-\x1f]+)/(?:handoff|design)\.md")
+# 내용을 주지 않는 파일: 가짜 비밀 값 모음, 열쇠·DB·환경 파일, 그림
+_BARRED_FILES = frozenset({"scripts/fixtures/private-samples.txt"})
+_BARRED_TYPES = frozenset({"pem", "p12", "p8", "pfx", "key", "db", "sqlite", "sqlite3",
+                           "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "ico", "icns", "svg",
+                           "pdf"})
+_FILE_MODES = ("100644", "100755")
+_FILE_BYTES = 8 * 1024 * 1024                         # 작업 사본에서 여는 계획 문서의 한도
+_LETTER = {"docs": "d", "plan": "p", "report": "r", "diff": "x", "code": "c", "talk": "t"}
+_NUMBER = re.compile(r"[dprxct][0-9a-f]{10}")
+_FROM = re.compile(r"(\d{1,12})\.([0-9a-f]{10})")
+_NEXT = re.compile(r"(\d{1,9})\.(\d{1,15})\.([0-9a-f]{10})")
+
+_MESSAGES = {
+    "invalid": "입력을 확인하세요.",
+    "not_found": "찾을 수 없습니다.",
+    "restart": "바뀌었으니 목록부터 다시 읽으세요.",
+    "unavailable": "지금은 읽지 못했습니다. 잠시 뒤 다시 하세요.",
+}
+
+
+class Denied(Exception):
+    """거절. code는 _MESSAGES의 이름이고 message는 팀장에게 그대로 줄 문장이다(경로·까닭 없음)."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+        self.message = _MESSAGES[code]
+
+
+class _Broken(Exception):
+    """원본(git·대화·Paseo)을 읽지 못했다. "없음"으로 답하지 않으려고 따로 둔다."""
+
+
+# ---- 부르는 쪽이 주는 것 ----
+
+@dataclass(frozen=True)
+class OtherPlan:
+    """계획을 함께 볼 다른 진행 개발 하나. 대상이 HEJO이고 끝나거나 보관되지 않은 것만 읽는다(아니면 여기서 버린다)."""
+    ref: str                                           # 그 개발의 번호(작업 id). 문서 번호를 만드는 데만 쓰고 답에 싣지 않는다
+    title: str
+    checkout: str
+    commit: str | None                                 # 그 작업 사본의 HEAD
+    names: tuple[str, ...]                             # 그 세션의 마지막 계획 블록이 적은 문서(plan_names)
+    public: bool = False                               # 대상이 HEJO 저장소인지
+    live: bool = False                                 # 끝나거나 취소되거나 보관되지 않았는지
+
+
+@dataclass(frozen=True)
+class Sources:
+    """이 개발에서 읽을 수 있는 것. 부를 때마다 새로 만든다. 함수는 그 종류를 볼 때만 부르고, 실패하면 예외를 올린다."""
+    public: bool                                       # 대상이 HEJO 저장소인지. 아니면 계획과 보고만 읽는다
+    checkout: str | None
+    commit: str | None                                 # 읽을 커밋(시작·계획은 HEAD, 푸시 전은 올릴 커밋)
+    base: str | None = None                            # 바뀐 부분의 기준 커밋
+    plans: tuple[str, ...] = ()                        # 자기 세션의 마지막 계획 블록이 적은 문서(plan_names)
+    others: tuple[OtherPlan, ...] = ()
+    topic: str | None = None                           # 팀장 대화의 주제
+    talk: Callable[[], list] | None = None             # 팀장 대화의 글 [{topic, seq, author, text, id?, at?}]
+    record: Callable[[], list] | None = None           # 세션 기록: 연결부의 timeline(session, ITEMS, full=True) 그대로
+    checks: Callable[[], Any] | None = None            # 시험 기록: workflow.status의 verification 원본
+    read: Mapping[str, dict] = field(default_factory=dict)   # 지금까지 읽은 곳(note가 만든 값)
+
+
+@dataclass(frozen=True)
+class Reply:
+    """답 하나. body는 팀장에게 줄 값이고, given은 읽은 곳에 더할 것(read만. note에 넣는다)이다."""
+    body: dict
+    given: dict | None = None
+
+
+def note(read: Mapping[str, dict] | None, given: dict | None) -> dict:
+    """읽은 곳에 이번에 건넨 것을 더한 새 값 {번호: {name, basis, mark, size, cut, spans}}. 글은 담지 않는다.
+    내용이 바뀐 문서는 처음부터 다시 센다."""
+    out = dict(read or {})
+    if not given:
+        return out
+    entry = {k: given[k] for k in ("name", "basis", "mark", "size", "cut")}
+    before = out.get(given["document"])
+    spans = before["spans"] if isinstance(before, dict) and before.get("mark") == given["mark"] else []
+    joined: list[list[int]] = []
+    for start, end in sorted([*(tuple(s) for s in spans), tuple(given["span"])]):
+        if joined and start <= joined[-1][1]:
+            joined[-1][1] = max(joined[-1][1], end)
+        else:
+            joined.append([start, end])
+    out[given["document"]] = dict(entry, spans=joined)
+    return out
+
+
+def reached(entry: Mapping[str, Any]) -> tuple[int, bool]:
+    """읽은 곳 하나의 (건넨 글자 수, 끝까지인지). 앞부분이 잘린 자료(cut)는 다 받아도 끝까지가 아니다."""
+    chars = sum(end - start for start, end in entry["spans"])
+    return chars, chars >= entry["size"] and entry["cut"] is None
+
+
+def plan_names(items: Any, workflow: str | None = None) -> tuple[str, ...]:
+    """세션 기록(연결부 항목)의 마지막 계획 블록(status plan)이 적은 계획 문서 이름. 계획 블록이 없으면 빈 값이다.
+
+    블록에 문서 이름이 없으면 적힌 폴더의, 폴더도 없으면 개발 흐름 번호 폴더의 두 문서로 본다. 있는지는 읽을 때 확인한다."""
+    for item in reversed(items if isinstance(items, list) else []):
+        if not isinstance(item, dict) or item.get("kind") != "assistant_message" or item.get("actor") != "parent":
+            continue
+        blocks = re.findall(r"<paseo-workflow>(.*?)</paseo-workflow>", item.get("text") or "", re.S)
+        try:
+            data = json.loads(blocks[-1]) if blocks else None
+        except ValueError:
+            continue
+        if not isinstance(data, dict) or data.get("status") != "plan":
+            continue
+        said = json.dumps(data, ensure_ascii=False)
+        found = re.findall(r"(?<![\w.-])docs/changes/\w[\w.-]*/(?:handoff|design)\.md(?![\w-])", said)
+        if not found:
+            folders = re.findall(r"(?<![\w.-])docs/changes/(\w[\w.-]*)", said)
+            folders = folders or ([workflow] if isinstance(workflow, str) and re.fullmatch(r"\w[\w.-]*", workflow) else [])
+            found = [f"docs/changes/{f.rstrip('.')}/{leaf}.md" for f in folders for leaf in ("handoff", "design")]
+        return tuple(dict.fromkeys(found))
+    return ()
+
+
+# ---- 가림 ----
+
+_CODE, _DOC, _OPEN = "code", "doc", "open"             # 코드 / 커밋된 문서 / 올리지 않은 글(커밋 전 계획·대화·보고)
+_STOP = r"\s'\"`<>()\[\]{},;"
+_TAIL = rf"[^{_STOP}]*"
+_KEY_BLOCK = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"(?:[A-Za-z0-9+/=\s\\\"',:.-]{0,20000}?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|(?:\s*[ +-]?[A-Za-z0-9+/=]{20,}(?=\s|$))+)")
+_MORE_TOKEN = re.compile(r"(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}")
+_CODE_BEARER = re.compile(r"(\bBearer[ \t]+)[A-Za-z0-9._~+/=-]{16,}", re.I)
+# 집·임시 폴더와 파일·저장소 주소. 이 컴퓨터의 주소(API 예)는 남긴다. 앞 글자는 ASCII만 본다(한글에 붙은 경로도 가린다).
+_PLACES = (
+    r"https?://(?!(?:127\.0\.0\.1|localhost)(?::\d+)?(?:[/?#]|(?![\w.:@-])))" + rf"[^{_STOP}]+",
+    rf"(?<![A-Za-z0-9])(?:file|ssh|git|ftp|wss?):/+[^{_STOP}]+",
+    rf"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+:[^{_STOP}]+",
+    rf"(?<![A-Za-z0-9.-])(?:github\.com|gitlab\.com|bitbucket\.org)[/:][^{_STOP}]+",
+    rf"%2[Ff](?:Users|home|tmp|private)%2[Ff]{_TAIL}",
+    rf"/Users/[^{_STOP}/]+(?:(?: [A-Za-z0-9._-]+){{0,3}}/{_TAIL})?",
+    rf"(?<![A-Za-z0-9_.~-])/(?:home|Volumes)/[^{_STOP}/]+(?:(?: [A-Za-z0-9._-]+){{0,3}}/{_TAIL})?",
+    rf"(?<![A-Za-z0-9_.~/-])~[A-Za-z0-9_-]*/{_TAIL}",
+    rf"(?<![A-Za-z0-9_.~-])(?:/private)?/(?:tmp|var/tmp|var/folders)/{_TAIL}",
+)
+# 가리지 않을 것의 후보: 커밋 해시(있는지 확인한 것만)와 API 경로
+_KEEP = re.compile(
+    r"(?P<commit>(?<![0-9A-Za-z])[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9A-Za-z]))"
+    r"|(?<![A-Za-z0-9_.~/@%+-])/(?:api|studio)(?![\w-])(?:/(?:[A-Za-z0-9_.-]+|\{[^{}\s/]{1,40}\}|<[^<>\s/]{1,40}>|…|\*{1,2}))*/?")
+_HASH = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9A-Za-z])")
+_UUID = re.compile(r"(?<![0-9A-Za-z-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9A-Za-z-])")
+_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
+
+
+def _wordy(value: str) -> bool:
+    """경로·칸 이름처럼 낱말로 이어진 글자인지. 무작위 값은 대소문자와 숫자가 섞여 낱말이 짧게 끊긴다."""
+    def even(part: str) -> bool:
+        words = _WORDS.findall(part)
+        return bool(words) and sum(map(len, words)) >= 3 * len(words)
+    return "+" not in value and even(value) and all(even(p) for p in re.split(r"[/_-]", value) if len(p) >= 8)
+
+
+def _is_card(m: re.Match) -> bool:
+    """코드의 카드번호 모양인지. 이어 쓴 숫자는 시각·자리 채움과 섞이므로 카드의 첫 자리와 검사 숫자가 맞는 홀로 선 것만 본다."""
+    digits = m.group(0)
+    if not digits.isdigit():
+        return True
+    around = m.string[max(m.start() - 1, 0):m.start()] + m.string[m.end():m.end() + 1]
+    total = sum(d if i % 2 == 0 else (d * 2 - 9 if d > 4 else d * 2) for i, d in enumerate(map(int, reversed(digits))))
+    return digits[0] in "23456" and total % 10 == 0 and re.search(r"[A-Za-z0-9_]", around) is None
+
+
+def _shield(text: str, rule: str, known: Iterable[str] = (), places: re.Pattern | None = None) -> tuple[str, list[int]]:
+    """가린 글과 가린 자리들(가린 글에서 `[가림]`이 시작하는 곳). 줄 수는 바뀌지 않는다.
+
+    코드는 값의 모양이 분명한 것만, 문서는 `screen.mask`로, 올리지 않은 글은 집·임시 폴더와 주소까지 가린다. `mask`가 함께 지우는
+    API 경로·낱말로 된 긴 이름·실제 커밋은 남긴다. 가린 자리는 글에 없는 글자 하나로 표시해 두었다가 마지막에 바꾼다(원래 글에
+    있던 `[가림]`과 섞이지 않게)."""
+    used = {ord(c) for c in set(text) if ord(c) >= 0xF0000}
+    spare = (chr(n) for n in range(0xF0000, 0x10FFFE) if n not in used)
+    hole, literal = next(spare), next(spare)
+
+    def filled(m: re.Match) -> str:
+        return hole + "\n" * m.group(0).count("\n")
+
+    text = _MORE_TOKEN.sub(hole, _KEY_BLOCK.sub(filled, text))
+    if rule == _CODE:
+        text = screen._PREFIXED_TOKEN.sub(hole, text)
+        text = _CODE_BEARER.sub(lambda m: m.group(1) + hole, text)
+        text = screen._RRN.sub(hole, text)
+        text = screen._CARD.sub(lambda m: hole if _is_card(m) else m.group(0), text)
+    else:
+        if rule == _OPEN and places is not None:
+            text = places.sub(hole, text)
+        text = text.replace(screen.MASK, literal)
+
+        # 경로·칸 이름은 잠시 짧은 대역으로 바꿔 둔다. "토큰: 이름"이나 "Bearer 이름"처럼 값의 자리에 있으면 대역도 함께 가려진다.
+        stand, names = "zq", []
+        while stand in text:
+            stand += "q"
+
+        def guard(m: re.Match) -> str:
+            found = m.group(0)
+            if _UUID.fullmatch(found) or ("/" in found or "_" in found) and _wordy(found):
+                names.append(found)
+                return f"{stand}{len(names) - 1:06d}{'x' * 12}"
+            return screen._b64_sub(m).replace(screen.MASK, hole)
+
+        def masked(piece: str) -> str:
+            # 긴 16진수와 무작위 값은 먼저 통째로 가린다. `mask`는 그 안의 숫자 묶음을 먼저 지워 앞뒤 조각을 남길 수 있다.
+            piece = screen._HEX.sub(hole, _UUID.sub(guard, screen._PREFIXED_TOKEN.sub(hole, piece)))
+            return screen.mask(screen._B64.sub(guard, piece))
+
+        out, at, known = [], 0, frozenset(known)
+        for m in _KEEP.finditer(text):
+            if (m.group(0) in known) if m.group("commit") else all(len(p) < 16 or _wordy(p) for p in m.group(0).split("/")):
+                out += [masked(text[at:m.start()]), m.group(0)]
+                at = m.end()
+        out.append(masked(text[at:]))
+        text = re.sub(rf"{stand}(\d{{6,}})x{{12}}", lambda m: names[int(m[1])], "".join(out))
+        text = text.replace(screen.MASK, hole).replace(literal, screen.MASK)
+    parts, holes, at = text.split(hole), [], 0
+    for part in parts[:-1]:
+        holes.append(at + len(part))
+        at += len(part) + len(screen.MASK)
+    return screen.MASK.join(parts), holes
+
+
+
+_OPEN_PLACES = re.compile("|".join(_PLACES))
+
+
+def veil(text: str) -> tuple[str, int]:
+    """올리지 않은 글의 규칙으로 가린 글과 가린 곳의 수. 헤드 기억과 대화 원문을 팀장에게 건넬 때(`knowledge`) 쓴다.
+    같은 글에는 같은 결과가 나온다(이어 읽기의 자리가 흔들리지 않는다)."""
+    out, holes = _shield(text, _OPEN, places=_OPEN_PLACES)
+    return out, len(holes)
+
+
+# ---- 자료 하나 ----
+
+def _digest(*parts: Any) -> str:
+    return hashlib.sha256("\0".join(map(str, parts)).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _number(kind: str, *parts: str) -> str:
+    return _LETTER[kind] + _digest(kind, *parts)[:10]
+
+
+@dataclass(frozen=True)
+class _Doc:
+    kind: str
+    number: str
+    name: str
+    basis: str                                         # 판. 커밋된 것은 커밋, 커밋 전 문서는 내용 해시
+    rule: str
+    mark: str                                          # 내용의 지문. 읽은 곳이 지금 글의 것인지 가린다
+    parts: tuple[tuple[str, str], ...] = ()            # (서버가 붙인 머리, 글). 세션 기록만 여럿이다
+    obj: str | None = None                             # git 개체. 글은 볼 때 읽는다
+    checkout: str | None = None
+    cut: int | None = None                             # 앞부분을 받지 못했으면 받은 것의 가장 앞 순번
+    seq: int = 0                                       # 팀장 대화의 글 번호
+
+
+_HEADING = re.compile(r"^(?:[ \t]*(?P<fence>```|~~~).*|#{1,6}[ \t]+(?P<title>.*))$", re.M)
+_DECLARED = re.compile(
+    r"^[ \t]*(?P<title>(?:(?:public|private|internal|fileprivate|open|final|static|override|async|export|default|mutating|"
+    r"nonisolated|@\w+(?:\([^)\n]*\))?)[ \t]+)*(?:def|class|func|struct|enum|extension|protocol|actor|function|init)\b.*)$", re.M)
+_HUNK = re.compile(r"^(?P<title>@@ .*)$", re.M)
+
+
+class _Page:
+    """가린 글 하나와 그 안의 자리(줄, 절 제목)."""
+
+    def __init__(self, kind: str, parts: list[tuple[str, str, list[int]]]):
+        out, self.holes, self.labels, at = [], [], [], 0
+        for label, text, holes in parts:
+            if label:
+                self.labels.append((at, label))
+                out.append(f"[{label}]\n")
+                at += len(out[-1])
+            self.holes += [at + h for h in holes]
+            out.append(text)
+            at += len(text)
+            if label:
+                out.append("\n\n")
+                at += 2
+        self.kind, self.text = kind, "".join(out)
+
+    @cached_property
+    def starts(self) -> list[int]:
+        return [0, *(m.end() for m in re.finditer("\n", self.text))]
+
+    @cached_property
+    def titles(self) -> list[tuple[int, str]]:
+        if self.kind in ("code", "diff"):
+            return [(m.start(), m["title"]) for m in (_HUNK if self.kind == "diff" else _DECLARED).finditer(self.text)]
+        found, fence, labels = [], None, [at for at, _ in self.labels]
+        for m in _HEADING.finditer(self.text):
+            item = bisect_right(labels, m.start())
+            fence = fence if fence is not None and fence[1] == item else None      # 닫지 않은 묶음은 그 글에서 끝난다
+            if m["fence"]:
+                fence = (m["fence"], item) if fence is None else None if fence[0] == m["fence"] else fence
+            elif fence is None:
+                found.append((m.start(), m["title"]))
+        return found
+
+    def title(self, at: int) -> str:
+        def last(rows):
+            i = bisect_right(rows, at, key=lambda r: r[0]) - 1
+            return rows[i] if i >= 0 else None
+        label, title = last(self.labels), last(self.titles)
+        if label is not None and title is not None and title[0] < label[0]:
+            title = None
+        return " · ".join(" ".join(t[1].split())[:120] for t in (label, title) if t is not None)
+
+    def end(self, start: int) -> int:
+        """start에서 읽을 조각의 끝: CHUNK 안의 마지막 줄 끝. 한 줄이 더 길면 그 자리에서 나누고 이어 준다."""
+        limit = start + CHUNK
+        if limit >= len(self.text):
+            return len(self.text)
+        line = self.text.rfind("\n", start, limit)
+        if line >= 0:
+            return line + 1
+        i = bisect_right(self.holes, limit - 1) - 1    # 가린 표시의 가운데는 나누지 않는다
+        if i >= 0 and start < self.holes[i] < limit < self.holes[i] + len(screen.MASK):
+            return self.holes[i]
+        return limit
+
+    def masked(self, start: int, end: int) -> int:
+        return sum(1 for h in self.holes if start <= h < end)
+
+
+def _token(doc: _Doc, page: _Page, at: int) -> str:
+    """이어 읽을 자리. 판과 자리를 함께 묶어 지어낸 값과 옛 판의 값이 통하지 않는다. 대화의 글은 뒤에만 붙으므로 앞부분으로 묶는다."""
+    seal = _digest(page.text[:at]) if doc.kind == "talk" else doc.mark
+    return f"{at}.{_digest(doc.number, doc.basis, seal, at)[:10]}"
+
+
+def _more(start: int, pin: int, stamp: str) -> str:
+    """이어 찾기·이어 보기 `next`: 몇 번째부터, 팀장 대화에서 볼 마지막 글 번호, 둘과 물음·판을 묶은 지문."""
+    return f"{start}.{pin}.{_digest(start, pin, stamp)[:10]}"
+
+
+def _barred(name: str) -> bool:
+    """내용을 주지 않는 파일 이름인지."""
+    parts = name.lower().split("/")
+    return (name in _BARRED_FILES or ".env" in parts or parts[-1].startswith(".env.") or parts[-1].endswith(".env")
+            or parts[-1].rsplit(".", 1)[-1] in _BARRED_TYPES)
+
+
+def _is_code(name: str) -> bool:
+    return "." in name.rsplit("/", 1)[-1] and name.rsplit(".", 1)[-1] in CODE_TYPES and not _barred(name)
+
+
+def _working_file(checkout: str, name: str) -> bytes | None:
+    """작업 사본의 계획 문서. 폴더마다 링크를 따라가지 않고 열어 실제 경로가 사본 안인 보통 파일만 읽는다. 아니면 None."""
+    if _PLAN.fullmatch(name) is None or _PLAN.fullmatch(name)["folder"] in (".", ".."):
+        return None
+    *folders, leaf = name.split("/")
+    opened = []
+    try:
+        opened.append(os.open(os.path.realpath(checkout), os.O_RDONLY | os.O_DIRECTORY))
+        for folder in folders:
+            opened.append(os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
+        opened.append(os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1]))
+        found = os.fstat(opened[-1])
+        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or found.st_size > _FILE_BYTES:
+            return None
+        chunks = []
+        while chunk := os.read(opened[-1], 1 << 20):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except (OSError, ValueError):
+        return None
+    finally:
+        for fd in reversed(opened):
+            os.close(fd)
+
+
+def _blob_id(data: bytes, like: str) -> str:
+    return (hashlib.sha256 if len(like) == 64 else hashlib.sha1)(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+# ---- 읽기 ----
+
+class Material:
+    """이 개발의 팀장이 읽을 자료. 답의 모양은 `{basis, text, masked}`에 필요할 때만 `next`·`cut`·`total` 등이 붙는다."""
+
+    def __init__(self, sources: Sources):
+        self._src = sources
+        self._forget()
+
+    def _forget(self) -> None:
+        """부를 때마다 원본을 새로 읽는다. 한 답 안에서는 한 번 읽은 것을 쓰므로 판이 섞이지 않는다."""
+        self._made: dict[str, list[_Doc] | _Broken] = {}
+        self._pages: dict[str, _Page] = {}
+        self._commits: dict[str, bool] = {}
+        self._files: dict[str, git.Entry] | None = None
+        self._changes: list[git.Change] | None = None
+        self._cuts: dict[str, int] = {}                # 앞부분을 받지 못한 종류 → 받은 것의 가장 앞 순번
+        self._lost: set[str] = set()                   # 일부를 읽지 못한 종류
+
+    # -- 팀장이 부르는 셋 --
+
+    def list(self, next: str | None = None) -> Reply:
+        """지금 읽을 것: 번호, 이름, 글자 수, 지금까지 읽은 곳. 길면 next로 이어 준다."""
+        self._forget()
+        start, pin = self._continue(next)
+        rows, pin, stamp = self._rows(pin)
+        if start and next != _more(start, pin, stamp):
+            raise Denied("restart")
+        shown, size, at = [], 0, start
+        while at < len(rows) and (not shown or size + len(rows[at]) + 1 <= CHUNK):
+            shown.append(rows[at])
+            size += len(rows[at]) + 1
+            at += 1
+        text = "\n".join(shown)
+        body = {"basis": self._src.commit or stamp, "text": text, "masked": text.count(screen.MASK)}
+        if at < len(rows):
+            body["next"] = _more(at, pin, stamp)
+        if self._cuts:
+            body["cut"] = dict(self._cuts)
+        return Reply(body)
+
+    def read(self, document: Any, start: Any = None) -> Reply:
+        """자료 하나를 start(답이 준 `from`)부터 CHUNK자 안에서 줄 끝까지. 끝이 아니면 `next`가 다음 `from`이다."""
+        self._forget()
+        doc = self._find_doc(document)
+        page = self._page(doc)
+        if self._binary(doc):
+            raise Denied("not_found")
+        at = 0
+        if start not in (None, "", 0, "0"):
+            found = _FROM.fullmatch(start) if isinstance(start, str) else None
+            at = int(found[1]) if found else 0
+            if found is None or at >= len(page.text) or _token(doc, page, at) != start:
+                raise Denied("restart")
+        end = page.end(at)
+        name = self._name(doc)
+        body = {"document": doc.number, "name": name, "basis": doc.basis, "size": len(page.text), "start": at,
+                "text": page.text[at:end], "masked": page.masked(at, end)}
+        if end < len(page.text):
+            body["next"] = _token(doc, page, end)
+        if doc.cut is not None:
+            body["cut"] = {doc.kind: doc.cut}
+        return Reply(body, {"document": doc.number, "name": name, "basis": doc.basis, "mark": doc.mark,
+                            "size": len(page.text), "cut": doc.cut, "span": [at, end]})
+
+    def find(self, word: Any, kind: Any = None, document: Any = None, next: str | None = None) -> Reply:
+        """낱말이 글자 그대로 든 줄: 번호, 이름, 줄 번호, 절 제목, `from`. HITS곳씩이고 next로 끝까지 이어 준다."""
+        self._forget()
+        if not isinstance(word, str) or not word.strip() or len(word) > WORD_MAX or re.search(r"[\x00\n\r]", word):
+            raise Denied("invalid")
+        if kind is not None and kind not in KINDS or kind is not None and document is not None:
+            raise Denied("invalid")
+        if kind is not None and kind not in self._kinds():
+            raise Denied("not_found")
+        start, pin = self._continue(next)
+        only = self._find_doc(document) if document is not None else None
+        scope = (only.kind,) if only else (kind,) if kind else self._kinds()
+        versions, hits, cuts, broken = [word, kind, only.number if only else None], [], {}, []
+        for each in scope:
+            try:
+                docs = [only] if only else self._docs(each)
+                if each == "talk":
+                    pin = pin if pin else max((d.seq for d in docs), default=0)
+                    docs = [d for d in docs if d.seq <= pin]
+                    versions += [each, self._src.topic, *(d.number for d in docs[:-1])]      # 끝 글은 쓰는 중일 수 있다
+                elif each in ("docs", "code"):
+                    versions += [each, self._src.commit]
+                else:
+                    versions += [each, *(f"{d.number}{d.basis}{d.mark}" for d in docs)]
+                hits += self._hits(each, docs, word, whole=kind is None and only is None)
+                if only is None and each in self._cuts or only is not None and only.cut is not None:
+                    cuts[each] = self._cuts[each]
+                if only is None and each in self._lost:
+                    versions.append("-")
+            except _Broken:
+                broken.append(each)
+                versions += [each, "-"]
+        if broken and len(broken) == len(scope):
+            raise Denied("unavailable")
+        if only is None:
+            broken += [k for k in scope if k in self._lost and k not in broken]
+        stamp = _digest(*versions)[:10]
+        if start and (next != _more(start, pin, stamp) or start >= len(hits)):
+            raise Denied("restart")
+        page = hits[start:start + HITS]
+        self._load([doc for doc, _ in page])
+        lines = [self._hit_line(doc, number, word) for doc, number in page]
+        if not hits:
+            lines.append("받은 범위에서는 찾지 못했습니다." if cuts or broken else "찾은 곳이 없습니다.")
+        for each, first in cuts.items():
+            lines.append(f"잘린 범위 밖은 보지 못함: {each}는 최근 것만 받아 #{first}보다 앞은 찾지 않았습니다.")
+        if broken:
+            lines.append(f"전부 또는 일부를 읽지 못한 종류: {', '.join(broken)}")
+        text = "\n".join(lines)
+        body = {"basis": only.basis if only else self._src.commit or stamp, "text": text, "total": len(hits),
+                "masked": text.count(screen.MASK)}
+        if start + HITS < len(hits):
+            body["next"] = _more(start + HITS, pin, stamp)
+        if cuts:
+            body["cut"] = cuts
+        return Reply(body)
+
+    # -- 이어 주기와 번호 --
+
+    @staticmethod
+    def _continue(value: Any) -> tuple[int, int]:
+        """next → (몇 번째부터, 팀장 대화에서 볼 마지막 글 번호). 없으면 처음부터다. 지문은 판을 읽은 뒤 `_more`로 맞춰 본다."""
+        if value is None or value == "":
+            return 0, 0
+        found = _NEXT.fullmatch(value) if isinstance(value, str) else None
+        if found is None or int(found[1]) == 0:
+            raise Denied("restart")
+        return int(found[1]), int(found[2])
+
+    def _kinds(self) -> tuple[str, ...]:
+        return KINDS if self._src.public else ("plan", "report")
+
+    def _find_doc(self, number: Any) -> _Doc:
+        """번호 → 자료. 없는 번호, 경로, 주지 않는 자료가 모두 같은 거절이다."""
+        if isinstance(number, str) and _NUMBER.fullmatch(number):
+            for kind in self._kinds():
+                if _LETTER[kind] == number[0]:
+                    try:
+                        found = next((d for d in self._docs(kind) if d.number == number), None)
+                    except _Broken:
+                        raise Denied("unavailable") from None
+                    if found is not None:
+                        return found
+                    if kind in self._lost:
+                        raise Denied("unavailable")
+        raise Denied("not_found")
+
+    # -- 종류마다의 자료 --
+
+    def _docs(self, kind: str) -> list[_Doc]:
+        if kind not in self._made:
+            try:
+                self._made[kind] = getattr(self, f"_make_{kind}")()
+            except _Broken as exc:
+                self._made[kind] = exc
+        found = self._made[kind]
+        if isinstance(found, _Broken):
+            raise found
+        return found
+
+    def _tree(self) -> dict[str, git.Entry]:
+        """읽을 커밋의 보통 파일(링크와 하위 저장소는 뺀다)."""
+        if self._files is None:
+            found = git.tree(self._src.checkout, self._src.commit) if self._src.checkout and self._src.commit else None
+            if found is None:
+                raise _Broken
+            self._files = {name: e for name, e in found.items() if e.kind == "blob" and e.mode in _FILE_MODES}
+        return self._files
+
+    def _committed(self, kind: str, name: str, entry: git.Entry, rule: str) -> _Doc:
+        return _Doc(kind, _number(kind, name), name, self._src.commit, rule, entry.obj, obj=entry.obj,
+                    checkout=self._src.checkout)
+
+    def _make_docs(self) -> list[_Doc]:
+        files = self._tree()
+        names = [n for n in _FIXED if n in files] + sorted(n for n in files if _PAST.fullmatch(n))
+        return [self._committed("docs", n, files[n], _DOC) for n in names]
+
+    def _make_code(self) -> list[_Doc]:
+        return [self._committed("code", n, e, _CODE) for n, e in self._tree().items() if _is_code(n)]
+
+    def _changed(self) -> list[git.Change]:
+        src = self._src
+        if self._changes is None:
+            if not src.base or not src.commit or not src.checkout:
+                self._changes = []
+            elif (found := git.diff(src.checkout, src.base, src.commit)) is None:
+                raise _Broken
+            else:
+                self._changes = found
+        return self._changes
+
+    @staticmethod
+    def _shown(change: git.Change) -> bool:
+        """바뀐 내용을 주는 파일인지. 뺀 파일과 링크·하위 저장소는 이름만 준다."""
+        return not (_barred(change.old) or _barred(change.path) or any(m not in (*_FILE_MODES, "000000") for m in change.modes))
+
+    @staticmethod
+    def _change_name(change: git.Change) -> str:
+        return change.path if change.old == change.path else f"{change.old} → {change.path}"
+
+    def _make_diff(self) -> list[_Doc]:
+        basis = f"{self._src.base}..{self._src.commit}"
+        return [_Doc("diff", _number("diff", c.path), self._change_name(c), basis,
+                     _CODE if _is_code(c.old) and _is_code(c.path) else _DOC, _digest(c.text)[:16], parts=(("", c.text),),
+                     checkout=self._src.checkout)
+                for c in self._changed() if self._shown(c)]
+
+    def _plan(self, checkout: str, commit: str | None, name: str, title: str, *ref: str) -> _Doc | None:
+        """계획 문서 하나. 읽을 커밋에 있으면 그 커밋의 글이고, 그 커밋 위에서 고치는 중이거나 아직 커밋하지 않았으면 작업 사본의 글이다."""
+        matched = _PLAN.fullmatch(name) if isinstance(name, str) else None
+        if matched is None or matched["folder"] in (".", "..") or not isinstance(checkout, str):
+            return None
+        found = git.entries(checkout, commit, [name]) if commit else {}
+        if found is None:
+            raise _Broken
+        entry = found.get(name)
+        obj = entry[2] if entry is not None and entry[0] in _FILE_MODES else None
+        if obj is None or git.head(checkout) == commit:
+            data = _working_file(checkout, name)
+            if data is not None and (obj is None or _blob_id(data, obj) != obj):
+                mark = hashlib.sha256(data).hexdigest()[:16]
+                return _Doc("plan", _number("plan", *ref, name), title, mark, _OPEN, mark,
+                            parts=(("", data.decode("utf-8", "replace")),), checkout=checkout)
+        if obj is None:
+            return None
+        return _Doc("plan", _number("plan", *ref, name), title, commit, _OPEN, obj, obj=obj, checkout=checkout)
+
+    def _make_plan(self) -> list[_Doc]:
+        src = self._src
+        found = [self._plan(src.checkout, src.commit, n, f"이 개발의 계획 {n}") for n in dict.fromkeys(src.plans)]
+        if src.public:
+            mine = {(src.checkout, n) for n in src.plans}
+            for other in src.others:
+                if other.public is not True or other.live is not True:
+                    continue
+                for name in dict.fromkeys(other.names):
+                    if (other.checkout, name) in mine:
+                        continue
+                    try:
+                        found.append(self._plan(other.checkout, other.commit, name, f"다른 개발의 계획 「{other.title}」 {name}",
+                                                other.ref))
+                    except _Broken:                    # 다른 개발의 사본을 읽지 못해도 자기 계획은 읽는다
+                        self._lost.add("plan")
+        return [d for d in found if d is not None]
+
+    def _make_talk(self) -> list[_Doc]:
+        """팀장 대화의 글마다 하나. 다른 주제(관제실)의 글이 섞여 오면 버린다."""
+        src = self._src
+        if src.talk is None or not src.topic:
+            return []
+        rows = [r for r in self._ask(src.talk, list) if isinstance(r, dict) and r.get("topic") == src.topic
+                and type(r.get("seq")) is int and isinstance(r.get("text"), str)]
+        rows.sort(key=lambda r: r["seq"])
+        if rows and rows[0]["seq"] > 1:
+            self._cuts["talk"] = rows[0]["seq"]
+        found = []
+        for row in rows:
+            text = row["text"]
+            if not text:
+                continue
+            who = "팀장" if row.get("author") != "user" else "진행 알림" if text.startswith(RELAY_PREFIX) else \
+                "헤드의 지시" if text.startswith(HEAD_MARK) else "사용자"
+            found.append(_Doc("talk", _number("talk", src.topic, str(row.get("id") or row["seq"])),
+                              " ".join(("팀장 대화", f"#{row['seq']}", who, str(row.get("at") or ""))).rstrip(), f"#{row['seq']}",
+                              _OPEN, _digest(text)[:16], parts=(("", text),), checkout=src.checkout, seq=row["seq"]))
+        return found
+
+    def _make_report(self) -> list[_Doc]:
+        """세션의 글(하나로 이은 것), 시험 기록, 바뀐 파일 이름. 하나를 읽지 못해도 나머지는 준다."""
+        found = []
+        for make in (self._record_doc, self._checks_doc, self._files_doc):
+            try:
+                found.append(make())
+            except _Broken:
+                self._lost.add("report")
+        found = [d for d in found if d is not None]
+        if "report" in self._lost and not found:
+            raise _Broken
+        return found
+
+    def _record_doc(self) -> _Doc | None:
+        src = self._src
+        if src.record is None:
+            return None
+        items = [i for i in self._ask(src.record, list) if isinstance(i, dict) and type(i.get("seq")) is int]
+        own = [i["seq"] for i in items if i.get("actor") != "child"] or [0]
+        if len(items) >= ITEMS:                        # 한도를 채웠으면 그 앞이 있을 수 있다
+            self._cuts["report"] = min(own)
+        parts = tuple((self._item_label(i), i["text"]) for i in items
+                      if i.get("kind") in ("user_message", "assistant_message") and isinstance(i.get("text"), str))
+        if not parts:
+            return None
+        mark = _digest(max(own), *(x for part in parts for x in part))[:16]
+        return _Doc("report", _number("report", "record"), "세션의 지시와 보고", f"#{max(own)}-{mark[:8]}", _OPEN, mark,
+                    parts=parts, checkout=src.checkout, cut=self._cuts.get("report"))
+
+    def _checks_doc(self) -> _Doc | None:
+        value = self._ask(self._src.checks, object) if self._src.checks is not None else None
+        rows = value if isinstance(value, (list, tuple)) else [] if value is None else [value]
+        text = "\n".join(r if isinstance(r, str) else json.dumps(r, ensure_ascii=False, sort_keys=True, default=str)
+                         for r in rows)
+        if not text:
+            return None
+        mark = _digest(text)[:16]
+        return _Doc("report", _number("report", "checks"), "세션의 시험 기록", mark, _OPEN, mark, parts=(("", text),),
+                    checkout=self._src.checkout)
+
+    def _files_doc(self) -> _Doc | None:
+        changes = self._changed()
+        if not changes:
+            return None
+        text = "\n".join(f"{c.status} {self._change_name(c)}{'' if self._shown(c) else ' (내용 없음)'}" for c in changes)
+        return _Doc("report", _number("report", "files"), f"바뀐 파일 이름 {len(changes)}개",
+                    f"{self._src.base}..{self._src.commit}", _CODE, _digest(text)[:16], parts=(("", text),),
+                    checkout=self._src.checkout)
+
+    @staticmethod
+    def _ask(fn: Callable[[], Any], shape: type) -> Any:
+        """부른 쪽이 준 원본 읽기. 실패의 글에는 경로가 섞일 수 있어 옮기지 않는다."""
+        try:
+            value = fn()
+        except Exception:
+            raise _Broken from None
+        if not isinstance(value, shape):
+            raise _Broken
+        return value
+
+    @staticmethod
+    def _item_label(item: dict) -> str:
+        if item["kind"] == "user_message":
+            who = {"hejo": "HEJO가 보낸 글", "lead": "팀장이 보낸 글", "workflow": "개발 흐름의 지시"}.get(item.get("origin"),
+                                                                                         "사용자가 Paseo에서 쓴 글")
+        else:
+            who = "하위 에이전트의 글" if item.get("actor") == "child" else "세션의 글"
+            _, card = flows.report(item["text"])
+            if card is not None:
+                who = f"세션의 보고({card['status'] if re.fullmatch(r'[a-z_-]{1,20}', card['status']) else '-'})"
+        return " ".join((f"#{item['seq']}", who, flows.stamp(item.get("at")) or "")).rstrip()
+
+    # -- 글 읽기와 가림 --
+
+    def _load(self, docs: Iterable[_Doc]) -> None:
+        """자료의 글을 한꺼번에 읽어 가린 쪽(_Page)을 만든다."""
+        todo = [d for d in dict.fromkeys(docs) if d.number not in self._pages]
+        raw: dict[tuple[str, str], bytes] = {}
+        for checkout in {d.checkout for d in todo if d.obj}:
+            objs = {d.obj for d in todo if d.obj and d.checkout == checkout}
+            found = git.blobs(checkout, objs)
+            if found is None:
+                raise _Broken
+            raw.update({(checkout, obj): data for obj, data in found.items()})
+        parts = {d.number: d.parts or (("", raw[d.checkout, d.obj].decode("utf-8", "replace")),) for d in todo}
+        for checkout in {d.checkout for d in todo if d.rule != _CODE and d.checkout}:
+            asked = {h for d in todo if d.rule != _CODE and d.checkout == checkout
+                     for _, text in parts[d.number] for h in _HASH.findall(text)} - self._commits.keys()
+            there = git.commits(checkout, asked) or set()            # 확인하지 못한 해시는 가린다
+            self._commits.update({h: h in there for h in asked})
+        known = {h for h, ok in self._commits.items() if ok}
+        for doc in todo:
+            self._pages[doc.number] = _Page(doc.kind, [(label, *_shield(text, doc.rule, known, self._places))
+                                                       for label, text in parts[doc.number]])
+
+    def _page(self, doc: _Doc) -> _Page:
+        try:
+            self._load([doc])
+        except _Broken:
+            raise Denied("unavailable") from None
+        return self._pages[doc.number]
+
+    @cached_property
+    def _places(self) -> re.Pattern:
+        """올리지 않은 글에서 가릴 곳. 작업 사본의 실제 자리도 넣는다."""
+        own = {p for c in (self._src.checkout, *(o.checkout for o in self._src.others)) if isinstance(c, str) and len(c) > 1
+               for p in (c.rstrip("/"), os.path.realpath(c))}
+        return re.compile("|".join([*(re.escape(p) + rf"(?![A-Za-z0-9_-]){_TAIL}" for p in sorted(own, key=len, reverse=True)
+                                      if len(p) > 1), *_PLACES]))
+
+    def _name(self, doc: _Doc) -> str:
+        """목록과 답에 싣는 이름. 계획의 이름에는 다른 개발의 제목(사용자가 쓴 글)이 들어 있어 올리지 않은 글처럼 가린다."""
+        return _shield(doc.name, _OPEN if doc.kind == "plan" else _CODE, places=self._places)[0]
+
+    def _binary(self, doc: _Doc) -> bool:
+        """글 파일이 아닌 코드 파일인지(git과 같은 판정). 찾기에도 나오지 않으므로 읽기에서도 주지 않는다."""
+        return doc.kind == "code" and "\0" in self._pages[doc.number].text[:8000]
+
+    # -- 찾기 --
+
+    def _hits(self, kind: str, docs: list[_Doc], word: str, *, whole: bool) -> list[tuple[_Doc, int]]:
+        """낱말이 든 (자료, 줄 번호). 커밋된 것은 git grep으로 먼저 좁히고, 가린 글에 남아 있는 것만 센다."""
+        if kind == "code":
+            return self._code_hits(docs, word)
+        if kind == "docs":
+            rows = git.grep(self._src.checkout, self._src.commit, word, ("docs",)) if docs else []
+            if rows is None:
+                raise _Broken
+            names = {name for name, _, _ in rows}
+            seen = self._planned() if whole else set()  # 같은 글을 계획으로도 보면 한 번만 센다
+            docs = [d for d in docs if d.name in names and d.obj not in seen]
+        else:
+            docs = [d for d in docs if d.obj or any(word in text or word in label for label, text in d.parts)]
+        self._load(docs)
+        found = []
+        for doc in docs:
+            page, last, at = self._pages[doc.number], 0, -1
+            while (at := page.text.find(word, at + 1)) >= 0:
+                line = bisect_right(page.starts, at)
+                if line != last:
+                    found.append((doc, line))
+                    last = line
+                at = page.starts[line] - 1 if line < len(page.starts) else len(page.text)
+        return found
+
+    def _planned(self) -> set[str]:
+        try:
+            return {d.obj for d in self._docs("plan") if d.obj}
+        except _Broken:
+            return set()
+
+    def _code_hits(self, docs: list[_Doc], word: str) -> list[tuple[_Doc, int]]:
+        by_name = {d.name: d for d in docs}
+        specs = [f"*.{t}" for t in CODE_TYPES]
+        rows = git.grep(self._src.checkout, self._src.commit, word, specs) if docs else []
+        marked = git.grep(self._src.checkout, self._src.commit, "PRIVATE KEY-----", specs) if rows else []
+        if rows is None or marked is None:
+            raise _Broken
+        rows = [r for r in rows if r[0] in by_name]
+        # 여러 줄에 걸친 열쇠 묶음이 있는 파일은 글 전체로, 나머지는 줄로 가려 본다(코드의 다른 규칙은 줄을 넘지 않는다).
+        keyed = {name for name, _, _ in marked} & {name for name, _, _ in rows}
+        self._load([by_name[n] for n in keyed])
+        plain = iter(_shield("\n".join(line for name, _, line in rows if name not in keyed), _CODE)[0].split("\n"))
+        found = []
+        for name, number, _ in rows:
+            doc = by_name[name]
+            if name in keyed:
+                page = self._pages[doc.number]
+                line = page.text[page.starts[number - 1]:].split("\n", 1)[0]
+            else:
+                line = next(plain)
+            if word in line:
+                found.append((doc, number))
+        return found
+
+    def _hit_line(self, doc: _Doc, number: int, word: str) -> str:
+        page = self._pages[doc.number]
+        start = page.starts[number - 1]
+        at = max(page.text.find(word, start), start)
+        if at + len(word) > page.end(start):           # 한 조각보다 긴 줄에서는 찾은 낱말부터 읽게 한다
+            start = at
+        return " | ".join((doc.number, self._name(doc), f"{number}줄", page.title(at) or "-",
+                           f"from {_token(doc, page, start) if start else 0}"))
+
+    # -- 목록 --
+
+    def _rows(self, pin: int) -> tuple[list[str], int, str]:
+        """목록의 줄들과 팀장 대화의 마지막 글 번호, 목록의 지문(읽은 곳은 넣지 않는다)."""
+        rows, stamp = [], [self._src.commit]
+
+        def add(title: str, docs: list[_Doc], after: Callable[[_Doc], list[str]] = lambda d: []) -> None:
+            self._load(docs)
+            if docs:
+                rows.append(f"## {title}")
+            for doc in docs:
+                rows.append(self._row(doc))
+                rows.extend(after(doc))
+                stamp.append(f"{doc.number}{doc.basis}{'' if doc.kind == 'talk' else doc.mark}")
+
+        def section(title: str, make: Callable[[], None]) -> None:
+            try:
+                make()
+            except _Broken:
+                rows.append(f"## {title}: 지금 읽지 못함")
+                stamp.append(title)
+
+        def docs() -> None:
+            found = self._docs("docs")
+            add("구조 문서", [d for d in found if d.name in _FIXED])
+            past = sum(d.name not in _FIXED for d in found)
+            if past:
+                rows.append(f"지난 개발의 기록 {past}개는 find(kind docs)로 찾아 읽습니다.")
+
+        def diff() -> None:
+            add("바뀐 부분", self._docs("diff"))
+            rows.extend(f"- | {_shield(self._change_name(c), _CODE)[0]} | 내용 없음"
+                        for c in self._changed() if not self._shown(c))
+
+        def code() -> None:
+            add("바뀌었거나 계획이 적은 코드", self._listed_code())
+            rows.append("다른 코드는 find(kind code)로 찾아 읽습니다.")
+
+        def talk() -> None:
+            nonlocal pin
+            found = self._docs("talk")
+            pin = pin or max((d.seq for d in found), default=0)
+            add("팀장 대화", [d for d in reversed(found) if d.seq <= pin])
+            if "talk" in self._cuts:
+                rows.append(f"팀장 대화는 최근 것만 받아 #{self._cuts['talk']}보다 앞은 보지 못함")
+
+        def lost(kind: str) -> None:
+            if kind in self._lost:
+                rows.append("일부는 지금 읽지 못함")
+                stamp.append(f"-{kind}")
+
+        def plan() -> None:
+            add("계획", self._docs("plan"))
+            lost("plan")
+
+        def report() -> None:
+            add("세션의 보고", self._docs("report"), self._recent_reports)
+            lost("report")
+
+        section("계획", plan)
+        section("세션의 보고", report)
+        if self._src.public:
+            for title, make in (("구조 문서", docs), ("바뀐 부분", diff), ("코드", code), ("팀장 대화", talk)):
+                section(title, make)
+        return rows or ["지금 읽을 것이 없습니다."], pin, _digest(*stamp)[:10]
+
+    def _row(self, doc: _Doc) -> str:
+        page, entry = self._pages[doc.number], self._src.read.get(doc.number)
+        state = "읽지 않음"
+        if isinstance(entry, Mapping) and entry.get("mark") == doc.mark:
+            chars, done = reached(dict(entry, cut=doc.cut))
+            state = "끝까지" if done else "받은 범위 끝까지" if chars >= len(page.text) else \
+                f"{chars:,}자({chars * 100 // max(len(page.text), 1)}%) 읽음"
+            gap = 0
+            for start, end in entry["spans"]:
+                gap = end if start <= gap else gap
+            if 0 < gap < len(page.text):
+                state += f", 이어서 from {_token(doc, page, gap)}"
+        cut = f" | 앞부분 없음(#{doc.cut}부터)" if doc.cut is not None else ""
+        return f"{doc.number} | {self._name(doc)} | {len(page.text):,}자 | {state}{cut}"
+
+    def _recent_reports(self, doc: _Doc) -> list[str]:
+        """세션 기록에서 바로 열 수 있는 최근 보고의 자리."""
+        page = self._pages[doc.number]
+        found = [(at, label) for at, label in page.labels if "세션의 보고(" in label][-5:]
+        return [f"  {label} | from {_token(doc, page, at) if at else 0}" for at, label in reversed(found)]
+
+    def _listed_code(self) -> list[_Doc]:
+        """번호를 바로 주는 코드: 이번에 바뀐 파일과 이 개발의 계획이 적은 파일. 두 개 이상에 맞는 짧은 이름은 고르지 않는다."""
+        by_name = {d.name: d for d in self._docs("code")}
+        names = {c.path for c in self._changed()}
+        mine = [d for d in self._docs("plan") if d.number in {_number("plan", n) for n in self._src.plans}]
+        self._load(mine)
+        leaves: dict[str, list[str]] = {}
+        for name in by_name:
+            leaves.setdefault(name.rsplit("/", 1)[-1], []).append(name)
+        said = re.compile(rf"[A-Za-z0-9_][A-Za-z0-9_./+-]*\.(?:{'|'.join(CODE_TYPES)})(?![A-Za-z0-9_])")
+        for doc in mine:
+            for word in set(said.findall(self._pages[doc.number].text)):
+                fits = [n for n in leaves.get(word.rsplit("/", 1)[-1], ()) if n == word or n.endswith("/" + word)]
+                names |= {word} if word in fits else set(fits) if len(fits) == 1 else set()
+        found = [by_name[n] for n in sorted(names) if n in by_name]
+        self._load(found)
+        return [d for d in found if not self._binary(d)]
