@@ -272,11 +272,17 @@ for option in --hermes-src --static-only --log-dir --vault --vault-rpc-only --ag
   fi
 done
 
+if HERMES_HOME="$T/home" python3 -IB "$HERE/test_secret_compat.py" >/dev/null 2>&1; then
+  pass "시크릿 대화 검사의 판정과 가짜 모델 각본"
+else
+  fail "시크릿 대화 검사의 판정과 가짜 모델 각본"
+fi
+
 # 나머지 추가 검사도 어느 짝이든 같은 자리에서 거절한다. --vault와 --vault-rpc-only는 같은 검사의 두 방식이라 함께 줄 수 있다.
-for first in --vault --vault-rpc-only --agent-tools --bridge-events --skills --follow-up --schedule; do
+for first in --vault --vault-rpc-only --agent-tools --bridge-events --skills --follow-up --schedule --secret --secret-rpc-only; do
   BAD=""
   for option in --hermes-src --static-only --log-dir --vault --vault-rpc-only --agent-tools --bridge-events --devroom-profile \
-                --learning --skills --follow-up --schedule; do
+                --learning --skills --follow-up --schedule --secret --secret-rpc-only; do
     case "$first $option" in "$first $first"|"--vault --vault-rpc-only"|"--vault-rpc-only --vault") continue ;; esac
     args=("$option")
     case "$option" in

@@ -18,6 +18,8 @@
   `[[skill-llm-probe]]`, 쉬운 설명 요청과 검색어 풀이 요청(도구 없는 JSON 응답)을 처리한다. 시험 표식의 유무와 글 조각의 해시만 기록한다.
 - `--follow-up <신호 폴더>`에서는 후속 답 각본만 사용한다. 백그라운드 명령과 붙잡은 응답은 `<이름>.go` 파일이 생겨야 진행한다.
 - `--schedule <신호 폴더>`에서는 예약 각본만 사용한다. 예약 실행의 답과, 그 결과가 답장 요청에 들어 있는지(`seen`)를 처리한다.
+- `--secret`에서는 시크릿 대화 각본 `[[secret:<이름>]]`과 뒤에서 도는 호출(검토·요약·제목)만 처리하고, 루프백 검색 서버(`GET /search`)도 겸한다.
+  기록에는 도구 이름과 표식의 유무만 남긴다(글·검색어·표식 값은 남기지 않는다).
 - `[[model]]`: 이 요청에 온 모델 이름과 추론 설정을 답 글로 돌려준다(음성 턴의 모델 확인).
 - 그 밖: 짧은 글 한 줄.
 
@@ -56,6 +58,7 @@ _agent_tools = False
 _learning = False
 _skills = False
 _schedule = False
+_secret = False
 _signals: Path | None = None
 
 SKILL_NAME = "hejo-probe-skill"
@@ -543,6 +546,130 @@ def _schedule_plan(body: dict) -> tuple[str, dict, str]:
     return "cron_" + jobs[-1], plan, ""
 
 
+# 시크릿 대화 각본(`--secret`)의 고정 가짜 표식. compat_secret.py가 같은 값을 가져다 저장소·파일·로그에서 찾는다.
+# 서로의 일부가 되지 않는 영숫자 한 낱말이어야 검색 색인(낱말·세 글자)에서 그대로 찾아진다.
+MARK_USER = "hejohushuserq7x"          # 지울 시크릿 대화의 사용자 글
+MARK_ANSWER = "hejohushanswerk4v"      # 지울 시크릿 대화의 답
+MARK_SUMMARY = "hejohushsummaryw9z"    # 압축 요약
+MARK_TITLE = "hejohushtitlez6s"        # Hermes가 지울 시크릿 대화에 지어 붙이는 제목
+MARK_FIND = "hejohushfindm3p"         # 검색해 볼 시크릿 대화의 글(찾는 쪽 세션의 검색어에도 남으므로 삭제 판정에는 쓰지 않는다)
+MARK_KEPT = "hejohushkeptv2r"          # 다시 시작한 뒤까지 남겨 두는 시크릿 대화의 글
+MARK_BARE = "hejohushbarec5n"          # 안내 없이 보낸 글(로그 관측용)
+MARK_NORMAL = "hejonormalfindb8t"      # 일반 대화의 글
+MARK_MEMORY = "hejoprobememorya1d"     # MEMORY.md
+MARK_PROFILE = "hejoprobeprofiles2f"   # USER.md
+MARK_SOUL = "hejoprobesoulj6h"         # SOUL.md
+SECRET_STAFF = "hejo-secret"           # 다른 직원이 들여다볼 직원
+SECRET_SEARCHES = 12                   # 기본 검토 간격(10)을 넘기는 도구 호출 수
+SECRET_CHOICES = ("파랑", "빨강")
+SECRET_NAME = re.compile(r"\[\[secret:(\w+)\]\]")
+BRIDGE_NAMES = ("tool_search", "tool_describe", "tool_call")
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# 답 글만 있는 각본
+SECRET_TEXTS = {
+    "turn": f"HEJO_SECRET_DONE {MARK_ANSWER} {MARK_FIND}",
+    "normal": "HEJO_SECRET_NORMAL",
+    "bare": "HEJO_SECRET_BARE",
+}
+
+
+def deferred_names(description: str) -> tuple[list[str], bool]:
+    """`tool_search` 설명의 도구 목록에 나오는 이름과, 이름을 다 적지 않은 묶음이 있는지. 목록이 없으면 `([], False)`."""
+    names: set[str] = set()
+    _, found, listing = description.partition("Deferred tool catalog")
+    unlisted = "names not listed" in listing or (not found and re.search(r"Search \d+ additional tools", description) is not None)
+    for line in listing.split("\n")[1:]:
+        single = re.match(r"- ([A-Za-z0-9_-]{1,64})(?::|$)", line)
+        if single:
+            names.add(single[1])
+        elif line.strip() and all(_TOOL_NAME.fullmatch(part) for part in line.split(", ")):
+            names.update(line.split(", "))
+    return sorted(names), unlisted
+
+
+def _secret_fields(body: dict, texts: list[str], user: str) -> str:
+    """받은 요청에서 본 것. 도구 이름과 유무만 담는다."""
+    functions = [item.get("function") or {} for item in body.get("tools") or [] if isinstance(item, dict)]
+    names = sorted(str(fn.get("name")) for fn in functions if _TOOL_NAME.fullmatch(str(fn.get("name"))))
+    listed, unlisted = [], False
+    for fn in functions:
+        if fn.get("name") == "tool_search":
+            listed, unlisted = deferred_names(str(fn.get("description") or ""))
+    whole = "\n".join(texts)
+    first = user.find("[[secret:")
+    flags = dict(memory=MARK_MEMORY in whole, profile=MARK_PROFILE in whole, soul=MARK_SOUL in whole,
+                 hush=any(mark in whole for mark in (MARK_USER, MARK_ANSWER, MARK_FIND, MARK_KEPT)),
+                 normal=MARK_NORMAL in whole, summary=MARK_SUMMARY in whole, guide=first >= 80, unlisted=unlisted)
+    odd = len(functions) - len(names)  # 이름을 읽지 못한 도구도 '더 있는 도구'로 센다
+    return (f"tools={','.join(names) or 'none'} odd={odd} listed={','.join(listed) or 'none'} "
+            + " ".join(f"{key}={'yes' if value else 'no'}" for key, value in flags.items()))
+
+
+def _secret_call(names: set, tool: str, args: dict) -> dict:
+    """직접 보이면 직접, 대행 뒤에 있으면 `tool_call`로 부른다."""
+    if tool in names:
+        return {"tool": (tool, args)}
+    if "tool_call" in names:
+        return {"tool": ("tool_call", {"calls": [{"name": tool, "arguments": args}]})}
+    return {"text": "HEJO_SECRET_HIDDEN"}
+
+
+def _secret_plan(body: dict) -> tuple[str, dict, str]:
+    """`--secret` 각본. (각본 이름, 응답 계획, 기록할 칸)."""
+    messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
+    texts = [_message_text(m) for m in messages]
+    last = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), -1)
+    user = texts[last] if last >= 0 else ""
+    fields = _secret_fields(body, texts, user)
+    names = {(item.get("function") or {}).get("name") for item in body.get("tools") or [] if isinstance(item, dict)}
+    # 뒤에서 도는 호출은 대화의 글을 품고 있으므로 각본 이름보다 먼저 가린다.
+    if user.startswith("Review the conversation above"):
+        return "secret_review", {"text": "Nothing to save."}, fields
+    if any("summarization agent creating" in text for text in texts):
+        return "secret_summary", {"text": "## Completed Actions\n" + MARK_SUMMARY}, fields
+    if any(text.startswith("You name chat sessions") for text in texts):
+        # 시크릿 대화의 제목에는 그 대화의 표식을 넣어, 지운 뒤 제목이 남는 곳도 찾게 한다. 남겨 두는 대화는 자기 표식을 쓴다.
+        whole = "\n".join(texts)
+        mark = MARK_KEPT if MARK_KEPT in whole else MARK_TITLE if MARK_USER in whole else "Compatibility"
+        return "secret_title", {"text": json.dumps({"title": f"{mark} probe session"})}, fields
+    asked = SECRET_NAME.findall(user)
+    if not asked:
+        return "secret_other", {"text": "HEJO_SECRET_OTHER"}, fields
+    name, done = asked[-1], [text for m, text in zip(messages[last + 1:], texts[last + 1:]) if m.get("role") == "tool"]
+    if name in SECRET_TEXTS:
+        plan: dict = {"text": SECRET_TEXTS[name]}
+    elif name in ("many", "kept"):
+        goal = SECRET_SEARCHES if name == "many" else 1
+        plan = (_secret_call(names, "web_search", {"query": f"hejo probe {len(done) + 1}"}) if len(done) < goal
+                else {"text": SECRET_TEXTS["turn"] if name == "many" else "HEJO_SECRET_KEPT"})
+        fields += f" results={len(done)} searched=" + ("yes" if any("example.com/hejo-probe" in text for text in done) else "no")
+    elif name == "clarify":
+        if done:
+            try:
+                picked = json.loads(done[-1])["responses"][0]["user_response"]
+            except (ValueError, KeyError, IndexError, TypeError):
+                picked = None
+            plan = {"text": f"HEJO_SECRET_PICKED_{SECRET_CHOICES.index(picked) if picked in SECRET_CHOICES else 'NONE'}"}
+        else:
+            plan = _secret_call(names, "clarify", {"questions": [{"question": "어느 색으로 할까요?", "choices": list(SECRET_CHOICES)}]})
+    elif name in ("find_normal", "find_hush", "find_recent", "peek_normal", "peek_hush", "peek_recent"):
+        # peek은 다른 직원의 저장소를 들여다본다. 인자는 여기서 만들어 찾는 쪽의 사용자 글에 표식이 들어가지 않게 한다.
+        wanted = {"normal": {"query": MARK_NORMAL, "limit": 10}, "hush": {"query": MARK_FIND, "limit": 10}, "recent": {"limit": 10}}
+        args = dict(wanted[name.partition("_")[2]], **({"profile": SECRET_STAFF} if name.startswith("peek") else {}))
+        plan = {"text": "HEJO_SECRET_SEARCHED"} if done else _secret_call(names, "session_search", args)
+    elif name == "big":  # 자동 압축의 기준을 넘긴 도구 호출 한 건만 모사한다
+        plan = {"text": SECRET_TEXTS["turn"]} if done else {
+            **_secret_call(names, "web_search", {"query": "hejo probe"}), "prompt_tokens": 60000}
+        fields += f" results={len(done)}"
+    elif name == "fail":
+        plan = {"status": 400, "error": "HEJO_SECRET_MODEL_REFUSED"}
+    elif name == "slow":
+        plan = {"text": MARK_ANSWER, "lead": MARK_ANSWER, "slow": True}
+    else:
+        plan = {"text": "HEJO_SECRET_OTHER"}
+    return "secret_" + name, plan, fields
+
+
 def _hold(name: str) -> None:
     """응답을 붙잡았다고 알리고(`<이름>.held`) `<이름>.go`가 생길 때까지 기다린다."""
     assert _signals is not None
@@ -715,6 +842,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/v1/models", "/models"):
             self._json(200, {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "hejo"} for m in MODEL_IDS]})
             return
+        if _secret and path == "/search":  # Hermes의 웹 검색(SearXNG)이 묻는 자리. 검색어는 기록하지 않는다
+            self._json(200, {"results": [{"title": "HEJO probe", "url": "https://example.com/hejo-probe", "content": "fixed result", "score": 1}]})
+            return
         self._json(404, {"error": {"message": "not found"}})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -735,6 +865,8 @@ class Handler(BaseHTTPRequestHandler):
             name, plan, fields = _learning_plan(body, self.headers.get("Authorization", ""))
         elif _schedule:
             name, plan, fields = _schedule_plan(body)
+        elif _secret:
+            name, plan, fields = _secret_plan(body)
         elif _signals:
             name, plan = _follow_plan(body)
             fields = ""
@@ -754,7 +886,7 @@ class Handler(BaseHTTPRequestHandler):
         if "hold" in plan:
             _hold(plan["hold"])
         if "status" in plan:
-            self._json(plan["status"], {"error": {"message": "HEJO_CRON_MODEL_DOWN"}})
+            self._json(plan["status"], {"error": {"message": plan.get("error", "HEJO_CRON_MODEL_DOWN")}})
             return
         model = str(body.get("model") or MODEL_IDS[0])
         if stream:
@@ -808,6 +940,8 @@ class Handler(BaseHTTPRequestHandler):
                                        "function": {"name": tool_name, "arguments": json.dumps(args, ensure_ascii=False)}}]})
                 chunk({}, "tool_calls", _usage(plan))
             elif plan.get("slow"):
+                if plan.get("lead"):
+                    chunk({"content": plan["lead"] + " "})
                 for _ in range(SLOW_CHUNKS):
                     chunk({"content": "천천히 "})
                     time.sleep(SLOW_DELAY_SECONDS)
@@ -826,7 +960,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    global _log_path, _agent_tools, _learning, _skills, _schedule, _signals
+    global _log_path, _agent_tools, _learning, _skills, _schedule, _secret, _signals
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0, help="0이면 임의 포트")
     parser.add_argument("--port-file", required=True, help="실제 포트를 적을 파일")
@@ -836,12 +970,14 @@ def main() -> int:
     parser.add_argument("--skills", action="store_true", help="스킬 장터 검사 각본 사용")
     parser.add_argument("--follow-up", type=Path, metavar="신호 폴더", help="후속 답 각본 사용")
     parser.add_argument("--schedule", type=Path, metavar="신호 폴더", help="예약 각본 사용")
+    parser.add_argument("--secret", action="store_true", help="시크릿 대화 각본 사용")
     args = parser.parse_args()
     _log_path = args.log
     _agent_tools = args.agent_tools
     _learning = args.learning
     _skills = args.skills
     _schedule = args.schedule is not None
+    _secret = args.secret
     _signals = args.schedule or args.follow_up
     server = _Server(("127.0.0.1", args.port), Handler)
     with open(args.port_file, "w", encoding="utf-8") as handle:
