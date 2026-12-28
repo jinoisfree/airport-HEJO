@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import enum
+import json
 import re
 import sys
 import types
@@ -16,10 +17,13 @@ from pathlib import Path
 
 import pytest
 
+from fake_customers import card_board
+from harness import async_test, make_env
 from hejo_app.customer_channel import row_to_message
 from hejo_app.customer_reader import PersistenceCustomerSessions
 from hejo_app.hermes_gateway import HermesCompat
 from hejo_app.runner import CustomerSessionsUnavailable
+from test_stage10_sync import connect, messages_of, sid, topics_of
 
 
 class PersistenceError(Exception):
@@ -57,6 +61,7 @@ class Store:
     fail: Exception | None = None
     queries: list = field(default_factory=list)
     reads: list = field(default_factory=list)
+    lineage_reads: list = field(default_factory=list)
 
 
 class FakePersistence:
@@ -89,6 +94,7 @@ class FakePersistence:
             limit: int | None = 20
 
         def lineage(session_id):
+            fake.store.lineage_reads.append(session_id)
             chain = [session_id]
             while chain[0] in fake.store.parents:
                 chain.insert(0, fake.store.parents[chain[0]])
@@ -163,6 +169,54 @@ def test_lists_only_roots_of_the_given_sources_oldest_first_in_the_profile_home(
     query = store.store.queries[0]
     assert (query.include_children, query.project_compression_tips, query.include_archived, query.include_hidden) == (False, False, True, True)
     assert store.opened == [tmp_path / "hroot" / "profiles" / "black-cow"]
+
+
+def test_answered_customers_stay_listed_under_the_source_in_their_id(store):
+    """HEJO에서 답하면 Hermes가 `source`를 `desktop`으로 바꾼다. 출처는 세션 id의 앞부분으로 가린다."""
+    store.store.sessions_rows = [
+        ("naver_talk_b", "desktop", "/w", "고객 B", 30.0), ("instagram_a", "desktop", "/w", "고객 A", 10.0),
+        ("instagram_c", "instagram", "/w", "고객 C", 20.0), ("instagram_a2", "desktop", "/w", "고객 A", 40.0),
+        ("20260101_chat", "desktop", "/w", "일반 대화", 5.0), ("instagramx", "desktop", "/w", "일반 대화", 6.0),
+        ("20260101_odd", "instagram", "/w", "고객 대화가 아님", 7.0)]
+    store.store.parents = {"instagram_a2": "instagram_a", "20260101_chat": "20260101_root"}
+    found = PersistenceCustomerSessions().list_root_sessions("black-cow", ("instagram", "naver_talk"))
+    assert [(s.id, s.source) for s in found] == [
+        ("instagram_a", "instagram"), ("instagram_c", "instagram"), ("naver_talk_b", "naver_talk")]
+    # 5초마다 도는 조회라 고객 대화가 아닌 세션의 계보는 읽지 않는다
+    assert sorted(store.store.lineage_reads) == ["instagram_a", "instagram_a2", "instagram_c", "naver_talk_b"]
+
+
+def test_answered_customers_of_a_source_that_is_not_connected_are_left_out(store):
+    store.store.sessions_rows = [("instagram_a", "desktop", "/w", "고객 A", 10.0), ("naver_talk_b", "desktop", "/w", "고객 B", 20.0)]
+    found = PersistenceCustomerSessions().list_root_sessions("black-cow", ("naver_talk",))
+    assert [s.id for s in found] == ["naver_talk_b"]
+    assert store.store.lineage_reads == ["naver_talk_b"]
+
+
+@async_test
+async def test_an_answered_customer_comes_back_with_only_the_new_card_after_the_topic_is_deleted(store, tmp_path):
+    def card(n: int, label: str) -> Row:
+        call = {"id": f"call_{n}", "type": "function",
+                "function": {"name": "conduit_show", "arguments": json.dumps(card_board(label, next_buttons=()), ensure_ascii=False)}}
+        return Row(n, "assistant", None, f"c{n}", (call,), {"customer_delivery_id": f"cd_{n}"}, 1767225630.0 + n)
+
+    async with make_env(tmp_path / "h", customers=PersistenceCustomerSessions()) as env:
+        pid, ws = await connect(env)
+        root = sid(1)
+        store.store.sessions_rows = [(root, "instagram", ws, "고객 A", 1.0)]
+        store.store.transcripts[root] = [card(1, "보냄")]
+        await env.runtime.customers.run_once()
+        first, = await topics_of(env, pid)
+        store.store.sessions_rows = [(root, "desktop", ws, "고객 A", 1.0), ("20260101_chat", "desktop", ws, "일반 대화", 2.0)]
+        await env.ok(await env.delete(f"/topics/{first['id']}"))
+        await env.runtime.customers.run_once()
+        assert await topics_of(env, pid) == []
+        store.store.transcripts[root].append(card(2, "새 문의"))
+        await env.runtime.customers.run_once()
+        second, = await topics_of(env, pid)
+        assert second["id"] != first["id"]
+        assert second["origin"] == {"kind": "customer", "source": "instagram", "hermes_session_id": root}
+        assert [m["text"] for m in await messages_of(env, second["id"])] == [card_board("새 문의")["markdown"]]
 
 
 def test_history_walks_the_lineage_skips_summaries_and_dedupes_by_message_uid(store):

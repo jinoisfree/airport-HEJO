@@ -13,6 +13,8 @@ from typing import Any, Callable
 from .hermes_gateway import HermesCompat, profile_home
 from .runner import CustomerRow, CustomerSession, CustomerSessionsUnavailable, HermesError, HermesUnavailable
 
+RESUMED_SOURCE = "desktop"  # HEJO에서 답한 고객 대화의 `source`. Hermes가 이어받으며 바꾸므로 출처는 세션 id의 앞부분으로 가린다
+
 
 class PersistenceCustomerSessions:
     def __init__(self, compat: HermesCompat | None = None) -> None:
@@ -60,20 +62,20 @@ class PersistenceCustomerSessions:
     def list_root_sessions(self, profile: str, sources: tuple[str, ...]) -> list[CustomerSession]:
         def work(store: Any, mods: tuple[Any, Any]) -> list[CustomerSession]:
             sess = mods[0]
-            query = sess.SessionQuery(sources=tuple(sources), include_children=False, project_compression_tips=False,
+            query = sess.SessionQuery(sources=(*sources, RESUMED_SOURCE), include_children=False, project_compression_tips=False,
                                       include_archived=True, include_hidden=True)
             found: list[tuple[float, CustomerSession]] = []
             for entry in store.sessions.list_sessions(query, sess.SessionWindow(limit=None)):
                 row = entry.session
                 session_id = str(row.session_id)
+                source = next((s for s in sources if session_id.startswith(f"{s}_")), None)
+                if source is None:
+                    continue  # 고객 대화가 아니다. 주기마다 도는 조회라 이런 세션의 계보는 읽지 않는다
                 lineage = store.lineage.lineage(session_id)
                 if lineage and str(lineage[0]) != session_id:
                     continue  # 압축으로 이어진 뒤쪽 세션
-                source = row.source
-                if source not in sources:
-                    continue
                 found.append((float(row.started_at or 0), CustomerSession(
-                    id=session_id, source=str(source), cwd=row.cwd or None, title=row.title or None)))
+                    id=session_id, source=source, cwd=row.cwd or None, title=row.title or None)))
             found.sort(key=lambda item: item[0])  # 오래된 고객부터(편명이 문의 순서를 따르게)
             return [session for _, session in found]
 
