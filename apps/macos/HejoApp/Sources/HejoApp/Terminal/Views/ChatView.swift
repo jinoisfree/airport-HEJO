@@ -482,12 +482,21 @@ private struct ReplyVisibility: ViewModifier {
 struct ChatViewport: PreferenceKey, Equatable, Sendable {
     var first: ChatReadingPosition.Row?
     var bottom = false
+    /// 지난 글 자리(`OlderMessages`)가 보이는 높이.
+    var olderRoom: CGFloat = 0
+    /// 그 자리에 실제로 보이는 글이 있는가. 흐르는 답과 대기 카드는 그 위가 비어도 보이므로 세지 않는다.
+    var showsOlderRow = false
     static let defaultValue = ChatViewport()
+
+    /// 지난 글 자리가 보이는데 글이 하나도 없다. 게으른 목록이 제 높이를 실제보다 길게 어림하면 그렇다. 1pt까지는 반올림 오차로 본다.
+    var isBlank: Bool { olderRoom > 1 && !showsOlderRow }
 
     static func reduce(value: inout Self, nextValue: () -> Self) {
         let next = nextValue()
         if value.first == nil { value.first = next.first }
         value.bottom = value.bottom || next.bottom
+        value.olderRoom = max(value.olderRoom, next.olderRoom)
+        value.showsOlderRow = value.showsOlderRow || next.showsOlderRow
     }
 }
 
@@ -719,13 +728,16 @@ struct MessageList: View {
         ScrollViewReader { proxy in
             ScrollView {
                 // 게으른 목록은 그리지 않은 행의 높이를 어림한다. 줄마다 자라는 답을 그 안에 두면 어림이 실제의 몇 배로 부풀어, 끝까지 내려도
-                // 빈 화면만 남는다. 모두 배치하면 여는 데 몇 배가 걸린다. 그래서 자라는 글만 목록 밖에 둔다. 지난 글은 바뀔 때만 다시 그린다
-                // (다시 그릴 때마다 새로 어림해 보던 자리가 밀린다).
+                // 빈 화면만 남는다. 모두 배치하면 여는 데 몇 배가 걸린다. 그래서 자라는 글만 목록 밖에 두고, 그래도 비면 그때만 모두
+                // 옮긴다(`settle`). 지난 글은 바뀔 때만 다시 그린다(다시 그릴 때마다 새로 어림해 보던 자리가 밀린다).
                 VStack(alignment: .leading, spacing: BubbleEntrance.rowSpacing) {
                     topFooter(state)
                     if tailStart > 0 {
                         OlderMessages(rows: Array(keys[..<tailStart]), isVisible: showsOlder) { row($0, destination: destination) }
                             .equatable()
+                            // 글과 자리를 같은 배치에서 읽어야 둘이 어긋나 빈 화면으로 잘못 보지 않는다.
+                            .transformPreference(ChatViewport.self) { $0.showsOlderRow = $0.first != nil }
+                            .background { measureOlderRoom() }
                             .onGeometryChange(for: Bool.self) { proxy in
                                 guard let viewport = proxy.bounds(of: .scrollView) else { return true }
                                 return viewport.minY < proxy.size.height
@@ -756,7 +768,8 @@ struct MessageList: View {
                 // 패딩 전 스택의 높이 = 기준선(맨 아래 표식의 아래 끝). 거리 = 기준선 − 보이는 영역 아래 끝(하단 여백 제외).
                 .onGeometryChange(for: ChatScrollReading.Sample?.self) { proxy in
                     guard let visible = proxy.bounds(of: .scrollView) else { return nil }
-                    return ChatScrollReading.Sample(top: visible.minY, distance: proxy.size.height - visible.maxY, height: visible.height)
+                    return ChatScrollReading.Sample(
+                        top: visible.minY, distance: proxy.size.height - visible.maxY, height: visible.height, width: visible.width)
                 } action: { sample in
                     if let sample { scrollChanged(sample) }
                 }
@@ -772,7 +785,7 @@ struct MessageList: View {
                 prefetch(from: old, to: value)
                 rememberIfSettled()
                 // 보이던 글이 사라진 소식은 높이가 바뀐 소식보다 늦게 올 수 있다.
-                if !showsRows { evaluateSoon() }
+                if value.isBlank { evaluateSoon() }
             }
             .task(id: destination) {
                 if let destination { await settle(destination, proxy: proxy) }
@@ -928,9 +941,6 @@ struct MessageList: View {
         return ids
     }
 
-    /// 보이는 영역에 글이나 맨 아래 표식이 있는가.
-    private var showsRows: Bool { viewport.first != nil || viewport.bottom }
-
     /// 맨 아래에 고정된 동안이면(또는 이미 맞추는 중이면) 이번 증가를 따라간다.
     /// 끼어든 내 글로 가는 중이면 기억만 한다. 그 맞추기가 끝날 때 맨 아래가 보이면 이어서 따라가고, 아니면 버린다.
     private func rememberGrowth() {
@@ -1009,6 +1019,16 @@ struct MessageList: View {
             if case .row(let row) = destination, row.id == id, row.fraction > 0 {
                 Color.clear.frame(height: 1).id("reading-offset").padding(.top, row.fraction * height)
             }
+        }
+    }
+
+    /// 지난 글 자리가 보이는 높이를 잰다. 글이 그려졌는지와 상관없이 목록이 차지한 자리 전체를 본다.
+    private func measureOlderRoom() -> some View {
+        GeometryReader { geometry in
+            let visible = geometry.bounds(of: .scrollView) ?? .zero
+            Color.clear.preference(
+                key: ChatViewport.self,
+                value: ChatViewport(olderRoom: max(0, min(visible.maxY, geometry.size.height) - max(visible.minY, 0))))
         }
     }
 
@@ -1093,11 +1113,11 @@ struct MessageList: View {
             // 어림 높이는 목록이 다시 그려져야 실제 높이로 고쳐지므로, 이어 맞출 때마다 한 번 다시 그린다.
             continues = MessageScrollPolicy.continuesFollowing(
                 followPending: scrollReading.followPending, attempt: scrollReading.followAttempts, distance: scrollReading.distance)
-            if !showsRows, let last = model.pendingForSelectedTopic.last?.id
-                ?? model.chatRows.last(where: { !SilentReply.isSilent($0.message) })?.id {
-                // 맨 아래인데 빈 자리다. 표식 대신 마지막 글을 가리켜야 목록이 그 글을 만든다. 남은 몇 pt는 다음 번에 내린다.
-                proxy.scrollTo(last, anchor: .bottom)
-                // 이 이동으로 위쪽 좌표가 줄어도 사용자가 올린 것으로 보지 않게 견줄 자리를 지운다.
+            if viewport.isBlank, tail.takeOlder() {
+                // 맨 아래인데 지난 글 자리가 비었다. 게으른 목록 안의 글로 옮기면 높이를 다시 어림해 도로 비므로, 받아 둔 글을 모두 목록 밖에서 그린다.
+                // 옮기면 높이가 바뀌므로 반드시 한 번 더 돌아 맨 아래로 내린다.
+                continues = true
+                // 이때 위쪽 좌표가 줄어도 사용자가 올린 것으로 보지 않게 견줄 자리를 지운다.
                 scrollReading.evaluatedTop = nil
                 followPass += 1
             } else if continues {
@@ -1168,12 +1188,15 @@ struct MessageList: View {
         reading.top = sample.top
         reading.distance = sample.distance
         if OwnMessageScroll.followsHeightChange(previous: reading.height, current: sample.height, pinnedToBottom: pinnedToBottom) {
-            reading.heightChanged = true
+            reading.sizeChanged = true
             reading.height = sample.height
         } else if reading.height == nil || !pinnedToBottom {
             // 고정된 동안의 작은 변화는 기준을 그대로 두어 쌓이면 알아채게 한다.
             reading.height = sample.height
         }
+        // 폭이 바뀌면 글이 다시 접혀 내용 높이가 바뀐다.
+        if pinnedToBottom, let width = reading.width, width != sample.width { reading.sizeChanged = true }
+        reading.width = sample.width
         evaluateSoon()
     }
 
@@ -1192,9 +1215,9 @@ struct MessageList: View {
         let reading = scrollReading
         reading.evaluationPending = false
         guard let top = reading.top, let distance = reading.distance else { return }
-        // 맨 아래를 보던 중 입력칸이나 전달 줄이 목록의 보이는 높이를 바꿨다: 고정을 풀지 않고 다시 맨 아래로 맞춘다.
-        if reading.heightChanged {
-            reading.heightChanged = false
+        // 맨 아래를 보던 중 입력칸·전달 줄·창 크기가 목록의 보이는 크기를 바꿨다: 고정을 풀지 않고 다시 맨 아래로 맞춘다.
+        if reading.sizeChanged {
+            reading.sizeChanged = false
             if settledTopicID == topic.id, model.presentation.pendingFocusTopicID != topic.id, ownTarget == nil, !model.messages.hasMoreBelow,
                distance > MessageScrollPolicy.alreadyAtBottomEpsilon {
                 reading.evaluatedTop = top
@@ -1218,7 +1241,7 @@ struct MessageList: View {
         let settled = MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID)
         let pinned = MessageScrollPolicy.pinnedToBottom(previous: pinnedToBottom, viewportMoved: moved || !settled, distance: distance)
         if settled, model.presentation.pendingFocusTopicID != topic.id, !latestRequested, !model.messages.hasMoreBelow,
-           MessageScrollPolicy.lostBottom(pinnedToBottom: pinned, showsRows: showsRows) {
+           MessageScrollPolicy.lostBottom(pinnedToBottom: pinned, isBlank: viewport.isBlank) {
             followGrowth()
         }
         guard pinned != pinnedToBottom else { return }
@@ -1270,8 +1293,9 @@ private struct LatestMessageSlot: View {
         var top: CGFloat
         /// 기준선 − 보이는 영역 아래 끝.
         var distance: CGFloat
-        /// 보이는 영역의 높이.
+        /// 보이는 영역의 높이와 폭.
         var height: CGFloat
+        var width: CGFloat
     }
 
     @Published var pinnedToBottom = false
@@ -1280,8 +1304,9 @@ private struct LatestMessageSlot: View {
     var top: CGFloat?
     var distance: CGFloat?
     var height: CGFloat?
-    /// 맨 아래에 고정된 동안 보이는 높이가 바뀌었다.
-    var heightChanged = false
+    var width: CGFloat?
+    /// 맨 아래에 고정된 동안 보이는 높이나 폭이 바뀌었다.
+    var sizeChanged = false
     /// 고정을 마지막으로 정할 때의 위쪽 좌표.
     var evaluatedTop: CGFloat?
     var evaluationPending = false

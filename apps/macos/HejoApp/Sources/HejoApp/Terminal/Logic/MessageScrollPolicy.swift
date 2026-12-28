@@ -21,6 +21,10 @@
 // 따라가기 멈춤(작업 30166788, 7절): 맨 아래로 내린 직후에는 게으른 목록의 어림 높이 때문에 거리가 잠시 수백 pt로 읽힌다. 앱이 바빠
 // 맞추기가 그때 깨어나면 하단 표식만 보고 끝났고, 바로 뒤의 고정 판정이 그 거리로 고정을 풀어 이후 조각을 모두 놓쳤다.
 // 고침: 따라갈 증가가 남았음을 기억하고, 실제 거리가 허용값 안에 들어온 뒤에만 맞추기를 끝낸다.
+//
+// 맨 아래인데 빈 화면(작업 a5bd90f3): 게으른 목록이 제 높이를 실제 글보다 길게 어림하면 화면에 걸친 끝부분에 글이 하나도 없다. 하단 표식이나
+// 흐르는 답이 보인다고 괜찮다고 보면 놓친다. 개발실 창처럼 목록 끝을 차지하는 것이 있으면 특히 잘 드러난다.
+// 고침: 지난 글 자리가 보이는데 글이 없으면(`ChatViewport.isBlank`) 받아 둔 글을 모두 게으른 목록 밖에서 그린다(`MessageTail.takeOlder`).
 import Foundation
 import HejoCore
 
@@ -130,9 +134,9 @@ enum MessageScrollPolicy {
         return distance > bottomTolerance
     }
 
-    /// 맨 아래를 잃었는가: 맨 아래에 고정돼 있는데 보이는 글이 하나도 없다. 끝까지 내린 직후 게으른 목록이 전체 높이를 크게
-    /// 잘못 어림하면 빈 자리만 남는다. 글이 보이면(활동 단계를 펼친 때 등) 끌어내리지 않는다.
-    static func lostBottom(pinnedToBottom: Bool, showsRows: Bool) -> Bool { pinnedToBottom && !showsRows }
+    /// 맨 아래를 잃었는가: 맨 아래에 고정돼 있는데 지난 글 자리가 비었다(`ChatViewport.isBlank`). 끝까지 내린 직후 게으른 목록이 전체 높이를
+    /// 크게 잘못 어림하면 빈 자리만 남는다. 지난 글이 보이면(활동 단계를 펼친 때 등) 끌어내리지 않는다.
+    static func lostBottom(pinnedToBottom: Bool, isBlank: Bool) -> Bool { pinnedToBottom && isBlank }
 
     /// '따라갈 것 남음'이 켜진 동안 스크롤 위치나 내용 높이가 바뀌었을 때 할 일.
     enum FollowStep: Equatable {
