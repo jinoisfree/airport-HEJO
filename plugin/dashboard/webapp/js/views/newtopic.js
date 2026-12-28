@@ -42,6 +42,8 @@ function mount(body, { projectId }, deps) {
   const project = () => store.get().projects.find((item) => item.id === projectId);
 
   const warning = h('p', { class: 'newtopic-line error-text', role: 'status', hidden: true });
+  const placeName = h('span');
+  const place = h('p', { class: 'newtopic-place', testid: 'newtopic-place' }, icon('folder'), placeName);
   const recipient = h('p', { class: 'sr-only', testid: 'newtopic-recipient', role: 'status' });
   const chips = h('div', { class: 'newtopic-strip' });
   const input = h('textarea', {
@@ -62,7 +64,7 @@ function mount(body, { projectId }, deps) {
   const retryButton = h('button', { class: 'btn btn-primary', type: 'button', testid: 'newtopic-retry', hidden: true }, '다시 보내기');
   const actions = h('div', { class: 'newtopic-actions' }, attachButton, spinner, cancelButton, sendButton, retryButton);
   const card = h('div', { class: 'newtopic', testid: 'newtopic' },
-    warning, h('h2', { class: 'newtopic-title' }, '무엇을 할까요?'), recipient, h('div', {}, chips, field), notice, secretBox, actions);
+    warning, h('h2', { class: 'newtopic-title' }, '무엇을 할까요?'), place, recipient, h('div', {}, chips, field), notice, secretBox, actions);
   body.append(card);
 
   const strip = mountStrip(chips, deps, () => key);
@@ -144,6 +146,8 @@ function mount(body, { projectId }, deps) {
     const isBlocked = canEdit && !members.length;
     const headChange = headWarning(state, projectId, owner);
 
+    setText(placeName, project()?.name ?? '');
+    place.hidden = !project();
     setText(warning, headChange || '');
     warning.hidden = !headChange;
     chips.classList.toggle('newtopic-filled', Boolean(state.uploads[key]?.length));

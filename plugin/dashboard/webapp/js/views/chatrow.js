@@ -188,13 +188,13 @@ function mountMine(node, body, deps) {
     return [h('span', { class: 'chatrow-tower' }, '↘ TWR'), h('span', { class: 'chatrow-caption' }, caption),
       h('button', { class: 'chatrow-origin press tap', type: 'button', testid: 'message-delegation', data: { topicId: origin }, on: { click: () => session.selectTopic(origin) } }, '원래 대화 보기')];
   });
-  const drawReceipt = slot(receipt, (isVoice, delivered, isRead) => {
-    const text = delivered ? ' · 읽음' : '읽음';
+  const drawReceipt = slot(receipt, (isVoice, sent, isRead) => {
+    const text = sent ? ' · 읽음' : '읽음';
     const isNew = wasRead === false && isRead;
     wasRead = isRead;
     return [
       isVoice && h('span', { class: 'chatrow-voice', testid: 'message-voice', role: 'img', 'aria-label': '음성으로 보냄' }, icon('waveform'), '음성'),
-      h('span', { class: 'chatrow-delivery' }, delivered,
+      h('span', { class: 'chatrow-delivery' }, sent,
         // 아직 읽지 않았어도 자리를 비워 둔다. 나중에 나타나도 줄이 움직이지 않는다.
         isRead ? h('span', { class: isNew ? 'chatrow-read chatrow-read-new' : 'chatrow-read', testid: 'message-read' }, text)
           : h('span', { class: 'chatrow-unread', 'aria-hidden': 'true' }, text)),
@@ -205,7 +205,8 @@ function mountMine(node, body, deps) {
     update(message, context) {
       drawRoute(message.route?.origin_topic_id ?? null, message.route?.authored === 'head');
       files.update(message);
-      drawReceipt(Boolean(message.voice), receiverText(message, context), isRead(context.deliveries));
+      const sent = [shortTime(message.created_at, new Date(message.created_at)), receiverText(message, context)].filter(Boolean).join(' · ');
+      drawReceipt(Boolean(message.voice), sent, isRead(context.deliveries));
     },
     destroy: files.destroy,
   };

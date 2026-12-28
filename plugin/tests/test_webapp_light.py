@@ -29,7 +29,7 @@ from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait, example
 from harness import async_test, send, wait_for
 from hejo_app import runtime as rt_mod
-from hejo_app.runner import ModelOption
+from hejo_app.runner import AppliedItem, ModelOption, ModelRef
 from test_secure_input_browser import _executable
 from webapp_cdp import HEIGHT, SAFE_AREA, WIDTH, Page, css, launch, open_page
 from webapp_server import HEAD, OTHER, OWNER, User, WebappServer, World, assign_head, build_world, webapp_server
@@ -239,7 +239,7 @@ async def shows_place(page: Page, name: str | None) -> None:
 
 
 async def open_plus(page: Page) -> None:
-    """첨부, 지난 글, 추론, 허용이 있는 더하기 목록."""
+    """첨부와 지난 글이 있는 더하기 목록."""
     await page.tap(css("composer-plus"))
     await page.shows(PLUS)
 
@@ -678,13 +678,13 @@ async def _past_answer(s: Stage) -> None:
     await s.page.shows(TEXT, "도구를 썼어요.")
 
 
-@scene("plus", "composer-attach", "composer-recall", "setting-reasoning", "setting-permission", within=PLUS)
+@scene("plus", "composer-attach", "composer-recall", within=PLUS)
 async def _plus(s: Stage) -> None:
     await s.page.shows(TEXT, ANSWER)
     await open_plus(s.page)
 
 
-@scene("wide-plus", "composer-attach", "composer-recall", "setting-reasoning", "setting-permission", within=PLUS, width=700)
+@scene("wide-plus", "composer-attach", "composer-recall", within=PLUS, width=700)
 async def _wide_plus(s: Stage) -> None:
     await _plus(s)
 
@@ -804,7 +804,7 @@ async def _drawer(s: Stage) -> None:
     await s.page.shows(css("topic-item"), "내일 할 일")
 
 
-@scene("drawer-project", "drawer-back", "drawer-new", "topic-item", within=".drawer-scroll")
+@scene("drawer-project", "drawer-back", "drawer-new", "topic-item", within=DRAWER)
 async def _drawer_project(s: Stage) -> None:
     await pick_project(s.page, s.world.project_id)
 
@@ -817,7 +817,7 @@ async def _drawer_right(s: Stage) -> None:
     await s.page.until(lambda: s.page.evaluate("document.querySelector('.drawer-panel').getBoundingClientRect().right === innerWidth"), "오른쪽 서랍이 다 열림")
 
 
-@scene("drawer-empty", "drawer-back", "drawer-new", within=".drawer-scroll", before=no_topic)
+@scene("drawer-empty", "drawer-back", "drawer-new", within=DRAWER, before=no_topic)
 async def _drawer_empty(s: Stage) -> None:
     await pick_project(s.page, s.project)
     await s.page.shows(css("drawer-empty"), "주제가 없어요")
@@ -938,32 +938,31 @@ async def _shield(s: Stage) -> None:
     await s.page.shows(css("shield-guide"))
 
 
-@scene("model", "model-option", "@이전 모델 (1)", "sheet-close", within=SHEET, before=models)
-async def _model(s: Stage) -> None:
-    await open_sheet(s.page, "setting-model", "model")
+@scene("agent", "agent-model", "permission-option", "sheet-close", within=SHEET, before=models)
+async def _agent(s: Stage) -> None:
+    await open_sheet(s.page, "setting-model", "agent")
+    await s.page.shows(css("permission-option") + ":not(:disabled)")
+
+
+@scene("agent-models", "agent-back", "model-option", "@이전 모델 (1)", "sheet-close", within=SHEET, before=models)
+async def _agent_models(s: Stage) -> None:
+    await _agent(s)
+    await s.page.tap(css("agent-model"))
     await s.page.shows(css("model-option"))
 
 
-@scene("reasoning", "reasoning-option", "sheet-close", within=SHEET)
-async def _reasoning(s: Stage) -> None:
-    await open_plus(s.page)
-    await open_sheet(s.page, "setting-reasoning", "reasoning")
+async def picked_level(s: Stage) -> None:
+    await s.env.ok(await s.env.put(settings_path(s), {"reasoning": "High"}))
 
 
-@scene("permission", "permission-option", "sheet-close", within=SHEET)
-async def _permission(s: Stage) -> None:
-    await open_plus(s.page)
-    await open_sheet(s.page, "setting-permission", "permission")
+@scene("agent-picked", "agent-model", "agent-reasoning-reset", "permission-option", "sheet-close", within=SHEET, before=picked_level)
+async def _agent_picked(s: Stage) -> None:
+    await _agent(s)
 
 
-@scene("wide-reasoning", "reasoning-option", "sheet-close", within=SHEET, width=700)
-async def _wide_reasoning(s: Stage) -> None:
-    await _reasoning(s)
-
-
-@scene("wide-permission", "permission-option", "sheet-close", within=SHEET, width=700)
-async def _wide_permission(s: Stage) -> None:
-    await _permission(s)
+@scene("wide-agent", "agent-model", "permission-option", "sheet-close", within=SHEET, width=700)
+async def _wide_agent(s: Stage) -> None:
+    await _agent(s)
 
 
 @scene("context", "context-compress", "sheet-close", within=SHEET)
@@ -1251,7 +1250,7 @@ NOT_BUTTONS = {
     "login-username", "login-password", "login-error", "stream-state", "topic-title",
     "drawer", "drawer-shade", "drawer-search", "drawer-empty", "drawer-stream", "drawer-user",
     "topics-empty", "newtopic", "newtopic-input", "newtopic-recipient",
-    "newtopic-notice", "newtopic-guide","office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
+    "newtopic-notice", "newtopic-guide", "newtopic-place", "agent-reasoning", "office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
     "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
     "message-avatar", "message-read", "message-voice", "message-deep", "message-activity", "message-cleared", "rate-error",
     "composer-input", "composer-notice", "outbox-item", "attach-input", "attach-item", "attach-error", "photo-view", "photo-error",
@@ -1334,7 +1333,7 @@ async def test_ac1_sizes_match_the_design(browser, hermes_home, scheme):
         assert [pill["top"], waiting["top"]] == pytest.approx([SAFE_AREA["top"] + 12.5] * 2, abs=0.5)
         assert [WIDTH - pill["right"], pill["left"] - waiting["right"]] == pytest.approx([14, 8], abs=0.5)
         assert [boxes[css(name)]["width"] for name in ("voice-call", "chathead-menu")] == pytest.approx([38, 38], abs=0.5)
-        first = await size(s.page, css("message"))
+        first = await size(s.page, ".chat-list > :first-child")
         assert first["top"] - boxes[css("header-open")]["bottom"] == pytest.approx(13, abs=0.5)
         # 대화는 경계 없이 화면 양옆과 바닥까지 닿고, 입력창은 그 위에 떠서 홈 막대에 닿지 않는다
         for selector in ("#card", "#chat", "#dock"):
@@ -2658,6 +2657,7 @@ async def _clipboard(page: Page) -> str:
 async def test_ac9_chathead_copy_copies_the_whole_conversation_and_only_reads(browser, hermes_home):
     async with stage(browser, hermes_home, before=long_chat) as s:
         await s.page.shows(TEXT, "80번 글.")
+        await s.only("POST", "/topics/[^/]+/read", {"seq": 80})  # 읽음 표시는 글이 보인 뒤에 나간다
         writes = [r for r in s.server.requests if r.path.startswith(API) and r.method != "GET"]
         await _topicmenu(s)
         await s.page.tap(css("chathead-copy"))
@@ -2752,68 +2752,707 @@ async def saved_settings(s: Stage) -> dict[str, Any]:
     return await s.env.ok(await s.env.get(settings_path(s)))
 
 
+AGENT, SHEET_BODY = css("sheet", name="agent"), ".sheet-body"
+LEVELS = ("Low", "Medium", "High", "Max")
+LEVEL = ".agent-level .agent-value"   # 막대 위의 글자. 고른 값이나 `High (기본)`이다
+ROW = css("permission-option")
+KEYS = {"Tab": 9, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "End": 35, "Home": 36, "Escape": 27}
+SONNET = {"provider": "anthropic", "id": "claude-sonnet-5-2"}
+LONG = {"provider": "anthropic", "id": "claude-sonnet-5-2-very-long-example-name-for-a-model-that-never-fits"}   # 규칙 밖의 ID는 그대로 보인다
+
+
+def base_level(s: Stage, effort: str | None) -> None:
+    """직원의 Hermes 기본 추론. None은 정하지 않은 것이다."""
+    s.fake.profile_config[HEAD] = {"agent": {"reasoning_effort": effort}} if effort else {}
+
+
+async def set_agent(s: Stage, **change: Any) -> None:
+    """화면을 거치지 않고 바꾼다. 다른 기기에서 고른 것과 같고 `only`가 세지 않는다."""
+    await s.env.ok(await s.env.put(settings_path(s), change))
+
+
+def ready(effort: str | None = "high", *, refused: str | None = None, **change: Any) -> Callable[[Stage], Awaitable[None]]:
+    """직원 기본 모델은 Opus 5.6이다. `refused`는 저장됐지만 직원이 쓰지 못한 항목이다(답 하나가 끝나야 드러난다)."""
+    async def before(s: Stage) -> None:
+        with_models(s)
+        if change.get("model") == LONG:
+            s.fake.models[HEAD].append(ModelOption("anthropic", LONG["id"], LONG["id"], 200000, "Anthropic", False, subscription_route=True))
+        s.fake.main_models[HEAD] = ModelRef("anthropic", "claude-opus-5-6")
+        base_level(s, effort)
+        if change:
+            await set_agent(s, **change)
+        if refused:
+            s.fake.apply_overrides = {refused: AppliedItem(applied=False, reason="모델이 지원하지 않음")}
+            await answer(s)
+    return before
+
+
+async def view(page: Page, width: int, height: int = HEIGHT) -> None:
+    await page.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 3, "mobile": True})
+
+
+async def finger(page: Page, kind: str, *point: float) -> None:
+    await page._touch(f"touch{kind}", *point)
+
+
+async def places(page: Page) -> list[tuple[float, float]]:
+    """막대의 네 단계 가운데. 손잡이는 막대의 양 끝에서 반지름만큼 안쪽을 다닌다. 창이 다 열린 뒤에 잰다."""
+    await page._point(".agent-bar")
+    box = await page.box(".agent-bar")
+    radius = box["height"] / 2
+    return [(box["left"] + radius + (box["width"] - 2 * radius) * index / 3, box["top"] + radius) for index in range(4)]
+
+
+async def colour(page: Page, x: float, y: float) -> tuple[int, int, int]:
+    """화면에 실제로 그려진 점 하나의 색."""
+    shot = await page.call("Page.captureScreenshot", {"format": "png", "clip": {"x": x, "y": y, "width": 1, "height": 1, "scale": 1}})
+    data, at, packed = base64.b64decode(shot["data"]), 8, b""
+    while at < len(data):
+        length = struct.unpack(">I", data[at:at + 4])[0]
+        if data[at + 4:at + 8] == b"IDAT":
+            packed += data[at + 8:at + 8 + length]
+        at += length + 12
+    return tuple(zlib.decompress(packed)[1:4])  # 첫 화소는 어느 필터로 적어도 제 값이다
+
+
+async def knobs(page: Page) -> list[str]:
+    """흰 손잡이가 그려진 단계. 가운데의 점을 피해 위쪽을 본다."""
+    return [level for level, (x, y) in zip(LEVELS, await places(page), strict=True) if min(await colour(page, x, y - 10)) > 240]
+
+
+async def press_key(page: Page, key: str) -> None:
+    for kind in ("keyDown", "keyUp"):
+        await page.call("Input.dispatchKeyEvent", {"type": kind, "key": key, "code": key, "windowsVirtualKeyCode": KEYS[key]})
+
+
+async def focused(page: Page) -> str | None:
+    return await page.evaluate("document.activeElement?.dataset.testid ?? null")
+
+
+async def reopen(s: Stage, shown: str, *, effort: str | None, level: str | None = None) -> None:
+    """서버의 값을 바꾸고 창을 다시 연다. 창은 열 때 새로 읽는다."""
+    if await s.page.count(AGENT):
+        await close_sheet(s.page)
+    base_level(s, effort)
+    await set_agent(s, reasoning=level)
+    await open_sheet(s.page, "setting-model", "agent")
+
+    async def told() -> bool:
+        return any(text == shown or text.startswith(shown + " · ") for text in await s.page.texts(LEVEL))
+    await s.page.until(told, f"막대의 글자 {shown}")
+
+
+async def rows_at(page: Page) -> list[float]:
+    """막대와 허용 정도 네 줄의 위쪽."""
+    return await page.evaluate(f"[...document.querySelectorAll({json.dumps('.agent-bar, ' + ROW)})].map((el) => el.getBoundingClientRect().top)")
+
+
+async def checked(page: Page) -> list[str | None]:
+    """허용 정도에서 체크가 보이는 줄."""
+    return [value for value, isOn in await page.evaluate(
+        f"[...document.querySelectorAll({json.dumps(ROW)})].map((el) => [el.dataset.value, el.querySelector('.setting-check').checkVisibility({{visibilityProperty: true}})])") if isOn]
+
+
+@pytest.mark.parametrize("before, level, spoken", [
+    (ready("medium", reasoning="High"), "High", ("Opus 5.6", "High", "Ask")),
+    (ready("high"), "High", ("Opus 5.6", "High", "Ask")),
+    (ready(None), "추론 기본", ("Opus 5.6", "Hermes 기본", "Ask")),
+    (ready("high", permission="Plan"), "High", ("Opus 5.6", "High", "Plan (미적용)")),
+    (ready("medium", refused="reasoning", reasoning="High"), "미적용", ("Opus 5.6", "High (미적용)", "Ask")),
+    (ready("high", refused="model", model=SONNET), "미적용", ("Sonnet 5.2 (미적용)", "High", "Ask")),
+], ids=["picked", "agent-default", "hermes-default", "plan", "refused-level", "refused-model"])
 @async_test
-async def test_ac10_model_option_is_saved_and_can_be_reset(browser, hermes_home):
-    async with on_scene(browser, hermes_home, "model") as s:
-        picked, reset = {"model": {"provider": "anthropic", "id": "claude-sonnet-5-2"}}, {"model": None}
+async def test_ac10_the_chip_tells_the_model_and_the_level(browser, hermes_home, before, level, spoken):
+    async with stage(browser, hermes_home, before=before) as s:
+        chip = css("setting-model")
+        want = f"{spoken[0].removesuffix(' (미적용)')} · {level}"
+
+        async def told() -> bool:
+            return await s.page.evaluate(f"document.querySelector({json.dumps(chip)}).textContent") == want
+        await s.page.until(told, f"칩의 글자 {want}")
+        [name] = await s.page.attrs(chip, "aria-label")
+        model, reasoning, permission = name.split(", ")
+        assert all(want in part for want, part in zip(spoken, (model, reasoning, permission), strict=True)), name
+        assert name.count("(미적용)") == sum("(미적용)" in part for part in spoken)
+
+
+@async_test
+async def test_ac10_the_window_is_named_after_the_agent_and_saves_only_for_that_agent(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        await _recipients(s)  # 랜딩 페이지에서 담당 mira가 아닌 atlas에게 쓴다
+        await open_sheet(s.page, "setting-model", "agent")
+        assert await s.page.texts(".sheet-title") == ["Atlas 설정"]
+        note = ".agent-note"
+        assert await s.page.texts(note) == ["이 대화에서 이 직원에게만 적용돼요."]
+        order = [css("agent-model"), ".agent-bar", *(css("permission-option", value=value) for value in ("Ask", "Accept edits", "Plan", "Bypass")), note]
+        boxes = [await size(s.page, selector) for selector in order]
+        assert all(above["bottom"] <= below["top"] for above, below in zip(boxes, boxes[1:]))
+        await finger(s.page, "Start", *(await places(s.page))[1])
+        await finger(s.page, "End")
+        await s.only("PUT", f"/topics/{s.world.topic_id}/agents/atlas/settings", {"reasoning": "Medium"})
+        await s.only("PUT", ".*/settings", None)
+
+
+# 모델 목록 ----
+@async_test
+async def test_ac10_the_model_list_takes_the_place_of_the_settings(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "agent") as s:
+        height = (await size(s.page, ".sheet-panel"))["height"]
+        for turn in (1, 2):
+            read = s.server.count("GET", API + "/models")
+            await s.page.tap(css("agent-model"))
+            await s.page.shows(css("model-option", value="anthropic/claude-sonnet-5-2"))
+            await wait_for(lambda: s.server.count("GET", API + "/models") > read, 10)
+            await asyncio.sleep(SETTLE)
+            assert s.server.count("GET", API + "/models") == read + 1, f"{turn}번째로 연 목록"
+            assert await focused(s.page) == "agent-back"
+            assert await s.page.count(".agent-bar") == 0
+            assert (await size(s.page, ".sheet-panel"))["height"] >= height - 0.5
+            if turn == 2:
+                await s.page.type(".setting-search", "sonnet")
+                await s.page.gone(css("model-option", value="anthropic/claude-opus-5-6"))
+                assert await s.page.count(css("model-option")) == 1
+                assert (await size(s.page, ".sheet-panel"))["height"] >= height - 0.5
+            await s.page.tap(css("agent-back"))
+            await s.page.shows(css("agent-model"))
+            assert await focused(s.page) == "agent-model"
+            assert await s.page.count(css("model-option")) == 0
+        await s.only("PUT", settings_path(s))
+
+
+@async_test
+async def test_ac10_picking_a_model_saves_it_once_and_returns_to_the_settings(browser, hermes_home):
+    async with stage(browser, hermes_home, before=ready()) as s:
+        await _agent_models(s)
         await s.page.tap(css("model-option", value="anthropic/claude-sonnet-5-2"))
-        await s.only("PUT", settings_path(s), picked)
-        await s.page.shows(css("setting-model"), "Sonnet 5.2")
+        await s.page.shows(css("agent-model"), "Sonnet 5.2")
+        await s.only("PUT", settings_path(s), {"model": SONNET})
+        assert await s.page.count(AGENT) == 1 and await focused(s.page) == "agent-model"
         assert (await saved_settings(s))["model"]["value"]["id"] == "claude-sonnet-5-2"
-        await open_sheet(s.page, "setting-model", "model")
+        await s.page.tap(css("agent-model"))
+        await s.page.shows(css("model-option", value="default"), "직원 기본값으로")
         await s.page.tap(css("model-option", value="default"))
-        await s.only("PUT", settings_path(s), picked, reset)
-        await s.page.shows(css("setting-model"), "model-example-1 (기본)")
+        await s.page.shows(css("agent-model"), "Opus 5.6 (기본)")
+        await s.only("PUT", settings_path(s), {"model": SONNET}, {"model": None})
+
+
+@pytest.mark.parametrize("returned", [False, True], ids=["list", "back-in-settings"])
+@async_test
+async def test_ac10_escape_closes_the_window_at_once(browser, hermes_home, returned):
+    async with on_scene(browser, hermes_home, "agent-models") as s:
+        if returned:
+            await s.page.tap(css("agent-back"))
+            await s.page.shows(css("agent-model"))
+        await press_key(s.page, "Escape")
+        await s.page.gone(SHEET)
 
 
 @async_test
-async def test_ac10_reasoning_option_is_saved_and_can_be_reset(browser, hermes_home):
-    async with on_scene(browser, hermes_home, "reasoning") as s:
-        await s.page.tap(css("reasoning-option", value="High"))
-        await s.page.gone(SHEET)
+async def test_ac10_the_last_model_can_be_reached_above_the_keyboard(browser, hermes_home):
+    """검색칸을 누르면 키보드가 열려 보이는 높이가 준다. 열기 전의 높이를 붙들면 창의 아래가 화면 밖에 남는다."""
+    names = "alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike november".split()   # 이름이 달라야 `이전 모델`로 접히지 않는다
+
+    async def many(s: Stage) -> None:
+        s.fake.models[HEAD] = [ModelOption("anthropic", f"claude-{name}-5-2", f"Claude {name} 5.2", 200000, "Anthropic", name == "alpha",
+                                           subscription_route=True) for name in names]
+    async with stage(browser, hermes_home, before=many) as s:
+        await _agent(s)
+        await s.page.tap(css("agent-model"))
+        last = css("model-option", value="anthropic/claude-november-5-2")
+        await s.page.shows(last)
+        assert len(await s.page.texts(css("model-option"))) == len(names)
+        await view(s.page, WIDTH, 480)
+
+        async def shrunk() -> bool:
+            return (await size(s.page, ".sheet-panel"))["bottom"] <= 480.5
+        await s.page.until(shrunk, "창이 줄어든 화면 안에 있음")
+        await s.page.evaluate(f"(() => {{ const body = document.querySelector('{SHEET_BODY}'); body.scrollTop = body.scrollHeight; }})()")
+        await asyncio.sleep(SETTLE)
+        assert (await size(s.page, last))["bottom"] <= 480
+        await s.page.tap(last)
+        await s.only("PUT", settings_path(s), {"model": {"provider": "anthropic", "id": "claude-november-5-2"}})
+
+
+@async_test
+async def test_ac10_the_model_command_opens_the_list_and_back_leads_to_the_settings(browser, hermes_home):
+    async with stage(browser, hermes_home, before=models) as s:
+        await write(s.page, "/모델")
+        await s.page.shows(css("model-option"))
+        assert await s.page.texts(".sheet-title") == ["모델"]
+        await s.page.tap(css("agent-back"))
+        await s.page.shows(css("agent-model"))
+        assert await focused(s.page) == "agent-model"
+        [name] = await s.page.texts(".sheet-title")
+        assert name.endswith(" 설정")
+
+
+@pytest.mark.parametrize("width", [320, 393])
+@pytest.mark.parametrize("picked", [SONNET, LONG], ids=["short", "long"])
+@async_test
+async def test_ac10_a_picked_model_never_widens_the_window(browser, hermes_home, picked, width):
+    """모델을 직접 골라야 되돌리기 줄이 생긴다. 고르지 않은 상태로 재면 고치기 전에도 통과한다."""
+    assert len(LONG["id"]) >= 50
+    async with stage(browser, hermes_home, before=ready(model=picked), width=width) as s:
+        await _agent(s)
+        found = await s.page.evaluate(f"""(() => {{
+            const row = document.querySelector('{css("agent-model")}');
+            return [row.scrollWidth - row.clientWidth, row.lastElementChild.getBoundingClientRect().right - row.getBoundingClientRect().right];
+        }})()""")
+        assert found[0] <= 0 and found[1] <= 0, f"모델 줄의 넘침과 화살표 {found}"
+        await s.page.tap(css("agent-model"))
+        await s.page.shows(css("model-option", value="default"))
+        await s.page.shows(css("model-option", value=f"anthropic/{picked['id']}"))
+        found = await s.page.evaluate(f"""(() => {{
+            const body = document.querySelector('{SHEET_BODY}'), rows = [...body.querySelectorAll('.setting-rows')].find((el) => el.checkVisibility());
+            const edge = rows.getBoundingClientRect().right;
+            const checks = [...body.querySelectorAll('.setting-check')].filter((el) => el.checkVisibility({{visibilityProperty: true}}));
+            return {{content: body.scrollWidth, room: body.clientWidth, checks: checks.map((el) => el.getBoundingClientRect().right - edge)}};
+        }})()""")
+        print("넘침", found)
+        assert len(found["checks"]) == 1
+        assert found["content"] <= found["room"], found
+        assert max(found["checks"]) <= 0, found
+
+
+MANY = ("claude-opus-5-6", "claude-sonnet-5-2", "claude-haiku-5-5", "claude-fable-5-2", "claude-alpha-5", "claude-beta-5", "claude-gamma-5", "claude-delta-5")
+
+
+@pytest.mark.parametrize("count, row", [(3, 1), (8, 4), (8, 5), (8, 6)], ids=["over-the-bar", "over-ask", "over-edits", "over-plan"])
+@async_test
+async def test_ac10_pressing_a_model_twice_changes_only_the_model(browser, hermes_home, count, row):
+    """두 번째 누름은 목록이 사라진 자리에 나온 막대나 허용 줄에 닿는다."""
+    async def before(s: Stage) -> None:
+        await ready("low", permission="Bypass")(s)
+        s.fake.models[HEAD] = [ModelOption("anthropic", name, name, 200000, "Anthropic", False, subscription_route=True) for name in MANY[:count]]
+    async with stage(browser, hermes_home, before=before) as s:
+        await _agent_models(s)
+        chosen = css("model-option", value=f"anthropic/{MANY[row]}")
+        point = await s.page._point(chosen)
+        for _ in range(2):
+            await finger(s.page, "Start", *point)
+            await finger(s.page, "End")
+            await asyncio.sleep(0.12)
+        await s.page.shows(css("agent-model"))
+        under = await s.page.evaluate("((x, y) => [...document.querySelectorAll('.agent-bar, .setting-row')].some((el) => {"
+                                      " const box = el.getBoundingClientRect(); return box.top < y && y < box.bottom && box.left < x && x < box.right; }))(%s, %s)" % tuple(point))
+        assert under, "두 번째 누름의 자리에 고를 것이 없다"
+        await s.only("PUT", settings_path(s), {"model": {"provider": "anthropic", "id": MANY[row]}})
+        assert await s.page.count(css("confirm")) == 0
+        await s.page.tap(css("permission-option", value="Ask"))  # 잠깐 뒤에는 다시 눌린다
+        await s.only("PUT", settings_path(s), None, {"permission": "Ask"})
+
+
+@async_test
+async def test_ac10_the_focus_ring_is_drawn_inside_the_cards(browser, hermes_home):
+    """카드는 넘친 것을 자른다. 바깥에 그린 테두리는 보이지 않는다."""
+    async with on_scene(browser, hermes_home, "agent") as s:
+        for selector in (css("agent-model"), css("permission-option", value="Plan")):
+            await press_key(s.page, "Tab")  # Tab을 쓰면 테두리를 그린다
+            ring = await s.page.evaluate(f"""(() => {{
+                const node = document.querySelector({json.dumps(selector)});
+                node.focus();
+                const {{outlineStyle, outlineWidth, outlineOffset}} = getComputedStyle(node);
+                return [node.matches(':focus-visible'), outlineStyle, parseFloat(outlineWidth) + parseFloat(outlineOffset)];
+            }})()""")
+            assert ring[:2] == [True, "solid"] and ring[2] <= 0, ring
+
+
+# 추론 막대 ----
+@async_test
+async def test_ac10_pressing_a_level_saves_it_once_even_where_the_knob_already_stands(browser, hermes_home):
+    """기본이 Low면 손잡이는 이미 Low에 서 있다. 고르지 않은 것이므로 Low도 저장해야 한다."""
+    async with stage(browser, hermes_home, before=ready("low")) as s:
+        sent: list[dict[str, Any]] = []
+        for index, level in enumerate(LEVELS):
+            await reopen(s, "Low (기본)", effort="low")
+            await finger(s.page, "Start", *(await places(s.page))[index])
+            await finger(s.page, "End")
+            sent.append({"reasoning": level})
+            assert await s.only("PUT", settings_path(s), *sent) == sent
+            await s.page.shows(LEVEL, level)
+            assert await knobs(s.page) == [level]
+            assert (await saved_settings(s))["reasoning"]["value"] == level
+
+
+@async_test
+async def test_ac10_the_agents_own_level_can_be_picked_but_the_picked_one_is_not_sent_again(browser, hermes_home):
+    async with stage(browser, hermes_home, before=ready("high")) as s:
+        await reopen(s, "High (기본)", effort="high")
+        for _ in range(2):
+            await finger(s.page, "Start", *(await places(s.page))[2])
+            await finger(s.page, "End")
+            assert await s.only("PUT", settings_path(s), None) == [{"reasoning": "High"}]
+
+
+@async_test
+async def test_ac10_sliding_away_and_back_saves_only_where_the_finger_left(browser, hermes_home):
+    async with stage(browser, hermes_home, before=ready("low")) as s:
+        await reopen(s, "Low (기본)", effort="low")
+        at = await places(s.page)
+        await finger(s.page, "Start", *at[0])
+        for index in (1, 2, 1, 0):
+            await finger(s.page, "Move", *at[index])
+            await s.page.shows(LEVEL, LEVELS[index])
+        await s.only("PUT", settings_path(s))
+        await finger(s.page, "End")
+        assert await s.only("PUT", settings_path(s), None) == [{"reasoning": "Low"}]
+
+
+@async_test
+async def test_ac10_a_value_from_elsewhere_does_not_move_the_knob_under_the_finger(browser, hermes_home):
+    async with stage(browser, hermes_home, before=ready("low")) as s:
+        await reopen(s, "Low (기본)", effort="low")
+        at = await places(s.page)
+        await finger(s.page, "Start", *at[0])
+        await finger(s.page, "Move", *at[3])
+        await s.page.shows(LEVEL, "Max")
+        await set_agent(s, reasoning="Medium")
+        s.server.cut_streams()
+        await s.page.shows(css("setting-model"), "Medium", timeout=20)  # 새 값이 화면까지 왔다
+        await asyncio.sleep(SETTLE)
+        assert [text[:3] for text in await s.page.texts(LEVEL)] == ["Max"] and await knobs(s.page) == ["Max"]
+        await finger(s.page, "End")
+        assert await s.only("PUT", settings_path(s), None) == [{"reasoning": "Max"}]
+        await s.page.shows(css("setting-model"), "Max")
+        assert await knobs(s.page) == ["Max"]
+
+
+@async_test
+async def test_ac10_a_mouse_can_leave_the_bar_while_sliding(browser, hermes_home):
+    """손가락과 달리 마우스는 막대가 붙잡아야 밖에서 떼어도 막대로 온다."""
+    async with stage(browser, hermes_home, before=ready("low")) as s:
+        await reopen(s, "Low (기본)", effort="low")
+        at = await places(s.page)
+
+        async def mouse(kind: str, x: float, y: float) -> None:
+            await s.page.call("Input.dispatchMouseEvent", {
+                "type": kind, "x": x, "y": y, "button": "left", "buttons": 0 if kind == "mouseReleased" else 1, "clickCount": 1})
+        await mouse("mousePressed", *at[1])
+        for kind, point in (("mouseMoved", at[2]), ("mouseMoved", (at[2][0], at[2][1] + 60)), ("mouseReleased", (at[2][0], at[2][1] + 60))):
+            await mouse(kind, *point)
         await s.only("PUT", settings_path(s), {"reasoning": "High"})
-        await open_plus(s.page)
-        await s.page.shows(css("setting-reasoning"), "High")  # 목록의 줄이 지금 값을 함께 보인다
-        await open_sheet(s.page, "setting-reasoning", "reasoning")
-        await s.page.tap(css("reasoning-option", value="default"))
-        await s.page.gone(SHEET)
-        await s.only("PUT", settings_path(s), {"reasoning": "High"}, {"reasoning": None})
-        await _reasoning(s)
-        await s.page.shows(css("reasoning-option", value="High"))
-        await s.page.gone(css("reasoning-option", value="default"))
+        for kind in ("mousePressed", "mouseReleased"):
+            await mouse(kind, *at[3])
+        await s.only("PUT", settings_path(s), None, {"reasoning": "Max"})
+
+
+@pytest.mark.parametrize("begin", [".agent-bar", css("permission-option", value="Plan")], ids=["level", "permission"])
+@async_test
+async def test_ac10_scrolling_the_window_saves_nothing(browser, hermes_home, begin):
+    async with stage(browser, hermes_home, before=ready("low")) as s:
+        await view(s.page, WIDTH, 480)
+        await reopen(s, "Low (기본)", effort="low")
+        x, y = (await places(s.page))[2] if begin == ".agent-bar" else await s.page._point(begin)
+        top = f"document.querySelector('{SHEET_BODY}').scrollTop"
+        start = await s.page.evaluate(top)  # 누를 자리를 재며 이미 조금 내려가 있을 수 있다
+        await finger(s.page, "Start", x, y)
+        for step in range(1, 13):
+            await finger(s.page, "Move", x, y - 10 * step)
+            await asyncio.sleep(0.02)
+        await finger(s.page, "End")
+
+        async def scrolled() -> bool:
+            return await s.page.evaluate(top) > start + 40
+        await s.page.until(scrolled, "창이 스크롤됨")
+        await s.only("PUT", settings_path(s))
+        assert await s.page.texts(LEVEL) == ["Low (기본)"]
+        await s.page.evaluate(f"{top} = 0")
+        assert await knobs(s.page) == ["Low"]
+        assert await checked(s.page) == ["Ask"]
 
 
 @async_test
-async def test_ac10_permission_option_is_saved(browser, hermes_home):
-    async with on_scene(browser, hermes_home, "permission") as s:
-        await s.page.tap(css("permission-option", value="Plan"))
-        await s.only("PUT", settings_path(s), {"permission": "Plan"})
-        assert (await saved_settings(s))["permission"]["value"] == "Plan"
-        await open_plus(s.page)
-        await s.page.shows(css("setting-permission"), "Plan")
+async def test_ac10_sliding_down_onto_the_permissions_saves_only_the_level(browser, hermes_home):
+    async with stage(browser, hermes_home, before=ready("low")) as s:
+        await reopen(s, "Low (기본)", effort="low")
+        at, bypass = await places(s.page), await s.page._point(css("permission-option", value="Bypass"))
+        await finger(s.page, "Start", *at[0])
+        for point in (at[1], at[2], at[3], (at[3][0], bypass[1])):
+            await finger(s.page, "Move", *point)
+        await finger(s.page, "End")
+        assert await s.only("PUT", settings_path(s), None) == [{"reasoning": "Max"}]
+        assert await s.page.count(css("confirm")) == 0 and await checked(s.page) == ["Ask"]
 
 
-@pytest.mark.parametrize("agreed", [True, False])
+@pytest.mark.parametrize("effort, shown, picked, key, saved", [
+    ("high", "High (기본)", None, "ArrowLeft", "Medium"), ("high", "High (기본)", None, "ArrowRight", "Max"),
+    ("high", "High (기본)", None, "ArrowDown", "Medium"), ("high", "High (기본)", None, "ArrowUp", "Max"),
+    ("high", "High (기본)", None, "Home", "Low"), ("high", "High (기본)", None, "End", "Max"),
+    ("low", "Low (기본)", None, "ArrowLeft", "Low"), ("max", "Max (기본)", None, "ArrowRight", "Max"),
+    ("xhigh", "Extra High (기본)", None, "ArrowLeft", "Low"), ("xhigh", "Extra High (기본)", None, "ArrowRight", "Low"),
+    (None, "Hermes 기본", None, "ArrowLeft", "Low"), (None, "Hermes 기본", None, "ArrowRight", "Low"),
+    ("high", "Low", "Low", "ArrowLeft", None), ("high", "Low", "Low", "ArrowRight", "Medium"),
+])
 @async_test
-async def test_ac10_bypass_is_saved_only_after_the_question(browser, hermes_home, agreed):
-    async with on_scene(browser, hermes_home, "permission") as s:
+async def test_ac10_keys_move_the_level_by_one(browser, hermes_home, effort, shown, picked, key, saved):
+    async with stage(browser, hermes_home, before=ready(effort)) as s:
+        await reopen(s, shown, effort=effort, level=picked)
+        await s.page.evaluate(f"document.querySelector('{css('agent-reasoning')}').focus()")
+        await press_key(s.page, key)
+        wanted = [{"reasoning": saved}] if saved else []
+        assert await s.only("PUT", settings_path(s), *wanted) == wanted
+        await s.page.shows(LEVEL, saved or picked)
+
+
+@async_test
+async def test_ac10_three_quick_keys_end_at_the_last_level(browser, hermes_home):
+    """화면은 다음 프레임에 그려진다. 그려 둔 값에서 세면 세 번 눌러도 한 칸만 간다."""
+    async with stage(browser, hermes_home, before=ready("high")) as s:
+        await reopen(s, "Low", effort="high", level="Low")
+        await s.page.evaluate(f"document.querySelector('{css('agent-reasoning')}').focus()")
+        await asyncio.gather(*(press_key(s.page, "ArrowRight") for _ in range(3)))
+        await wait_for(lambda: s.sent("PUT", settings_path(s))[-1:] == [{"reasoning": "Max"}], 10)
+        await asyncio.sleep(SETTLE)
+        assert s.sent("PUT", settings_path(s))[-1] == {"reasoning": "Max"}
+        assert (await saved_settings(s))["reasoning"]["value"] == "Max"
+
+
+@async_test
+async def test_ac10_the_same_level_twice_at_once_is_sent_once(browser, hermes_home):
+    """그려 둔 값과 견주면 다음 프레임 전의 두 번째 키가 한 번 더 보낸다."""
+    async with stage(browser, hermes_home, before=ready("high")) as s:
+        await reopen(s, "Low", effort="high", level="Low")
+        await s.page.evaluate(f"document.querySelector('{css('agent-reasoning')}').focus()")
+        await asyncio.gather(*(press_key(s.page, "End") for _ in range(2)))
+        await s.only("PUT", settings_path(s), {"reasoning": "Max"})
+
+
+@async_test
+async def test_ac10_a_screen_reader_can_change_the_level_without_keys(browser, hermes_home):
+    """화면 읽기는 키나 누름 없이 range의 값을 바꾼다."""
+    async with stage(browser, hermes_home, before=ready("low")) as s:
+        await reopen(s, "Low (기본)", effort="low")
+        await s.page.evaluate(f"""(() => {{
+            const range = document.querySelector('{css("agent-reasoning")}');
+            range.value = '2';
+            for (const type of ['input', 'change']) range.dispatchEvent(new Event(type, {{bubbles: true}}));
+        }})()""")
+        await s.only("PUT", settings_path(s), {"reasoning": "High"})
+        await s.page.shows(LEVEL, "High")
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+@async_test
+async def test_ac10_an_unpicked_level_is_grey_and_an_unknown_one_has_no_knob(browser, hermes_home, scheme):
+    async with stage(browser, hermes_home, before=ready("high")) as s:
+        await s.page.color_scheme(scheme)
+
+        async def track() -> list[tuple[int, int, int]]:
+            """Low와 Medium 사이, High와 Max 사이의 막대 색."""
+            at = await places(s.page)
+            return [await colour(s.page, (at[left][0] + at[left + 1][0]) / 2, at[left][1] - 10) for left in (0, 2)]
+
+        await reopen(s, "High (기본)", effort="high")
+        assert await knobs(s.page) == ["High"]
+        filled, empty = await track()
+        assert max(filled) - min(filled) <= 30 and filled != empty, "고르지 않은 막대는 회색"
+        for effort, shown in (("xhigh", "Extra High (기본)"), ("none", "추론 끔 (기본)"), (None, "Hermes 기본")):
+            await reopen(s, shown, effort=effort)
+            assert await s.page.texts(LEVEL) == [shown]
+            assert set(await track()) == {empty}
+            assert {await colour(s.page, x, y - 10) for x, y in await places(s.page)} == {empty}, f"{shown}에는 손잡이가 없음"
+        await reopen(s, "High", effort="high", level="High")
+        assert await knobs(s.page) == ["High"]
+        red, green, blue = (await track())[0]
+        assert green > red + 30 and green > blue + 30, "고른 막대는 초록"
+
+
+@async_test
+async def test_ac10_the_level_can_be_given_back_to_the_agent(browser, hermes_home):
+    async with stage(browser, hermes_home, before=ready("high")) as s:
+        reset = css("agent-reasoning-reset")
+        await reopen(s, "High (기본)", effort="high")
+        assert await s.page.count(reset) == 0 and "agent-reasoning-reset" not in await buttons(s.page, "body")
+        await reopen(s, "Low", effort="high", level="Low")
+        assert await s.page.texts(reset) == ["직원 기본값으로"]
+        await s.page._point(reset)  # 창이 다 올라온 뒤에 잰다
+        tall = await s.page.evaluate(f"""(() => {{
+            const el = document.querySelector('{reset}'), box = el.getBoundingClientRect(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+            return [-21.5, 21.5].map((dy) => document.elementFromPoint(x, y + dy) === el);
+        }})()""")
+        assert tall == [True, True], "위아래로 43px이 모두 이 버튼"
+        await s.page.tap(reset)
+        assert await s.only("PUT", settings_path(s), None) == [{"reasoning": None}]
+        assert await s.page.texts(LEVEL) == ["High (기본)"]
+        assert await focused(s.page) == "agent-reasoning"
+        assert await s.page.count(reset) == 0
+
+
+# 허용 정도 ----
+@async_test
+async def test_ac10_permissions_are_saved_with_the_window_open(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "agent") as s:
+        sent: list[dict[str, Any]] = []
+        for value in ("Accept edits", "Plan", "Ask"):
+            await s.page.tap(css("permission-option", value=value))
+            sent.append({"permission": value})
+            assert await s.only("PUT", settings_path(s), *sent) == sent
+            assert await s.page.count(AGENT) == 1 and await checked(s.page) == [value]
+            assert (await saved_settings(s))["permission"]["value"] == value
+            marked = [text for text in await s.page.texts(ROW) if "(미적용)" in text]
+            assert [text.splitlines()[0] for text in marked] == ([] if value == "Ask" else [f"{value} (미적용)"])
+
+
+@pytest.mark.parametrize("current, agreed", [("Ask", True), ("Ask", False), ("Plan", False)])
+@async_test
+async def test_ac10_bypass_is_saved_only_after_the_question(browser, hermes_home, current, agreed):
+    async with stage(browser, hermes_home, before=ready(permission=current)) as s:
+        await _agent(s)
         await s.page.tap(css("permission-option", value="Bypass"))
         await s.page.shows(css("confirm"), "Bypass로 바꿀까요?")
         await s.only("PUT", settings_path(s))
         await s.page.tap(css("confirm-ok" if agreed else "confirm-cancel"))
         await s.page.gone(css("confirm"))
         await s.only("PUT", settings_path(s), *([{"permission": "Bypass"}] if agreed else []))
+        assert await s.page.count(AGENT) == 1 and await checked(s.page) == ["Bypass" if agreed else current]
 
 
 @async_test
-async def test_ac10_change_while_answering_says_it_applies_next(browser, hermes_home):
-    async with stage(browser, hermes_home) as s:
+async def test_ac10_nothing_can_be_picked_until_the_setting_is_read(browser, hermes_home):
+    held: list[Any] = []
+
+    async def slow(s: Stage) -> None:
+        held.append(s.server.hold("GET", API + settings_path(s)))
+    async with stage(browser, hermes_home, before=slow) as s:
+        await open_sheet(s.page, "setting-model", "agent")
+        assert await s.page.count(ROW + ":disabled") == 4
+        row = await s.page.box(css("permission-option", value="Plan"))
+        await s.page.shows(LEVEL, "미확인")
+        assert await knobs(s.page) == [] and await s.page.count(css("agent-reasoning") + ":disabled") == 1
+        for point in ((row["left"] + 100, row["top"] + 20), (await places(s.page))[0]):
+            await finger(s.page, "Start", *point)
+            await finger(s.page, "End")
+        await s.only("PUT", settings_path(s))
+        held[0].release()
+        await s.page.gone(ROW + ":disabled")
+        assert await checked(s.page) == ["Ask"]
+        await finger(s.page, "Start", *(await places(s.page))[0])
+        await finger(s.page, "End")
+        await s.only("PUT", settings_path(s), {"reasoning": "Low"})
+
+
+@pytest.mark.parametrize("refused, change, place, shown", [
+    ("reasoning", {"reasoning": "High"}, LEVEL, "High (미적용)"), ("model", {"model": SONNET}, css("agent-model"), "Sonnet 5.2 (미적용)"),
+], ids=["level", "model"])
+@async_test
+async def test_ac10_the_window_marks_what_was_saved_but_not_used(browser, hermes_home, refused, change, place, shown):
+    async with stage(browser, hermes_home, before=ready("low", refused=refused, **change)) as s:
+        await _agent(s)
+        await s.page.shows(place, shown)
+        [page] = await s.page.texts(f"{AGENT} .agent-page")
+        assert page.count("(미적용)") == 1
+
+
+# 오류와 안내 ----
+@pytest.mark.parametrize("width", [320, 393])
+@async_test
+async def test_ac10_a_failed_save_is_told_in_both_places_and_the_values_return(browser, hermes_home, width):
+    async with stage(browser, hermes_home, before=ready("low", reasoning="Medium"), width=width) as s:
+        await _agent(s)
+        at, rows = await places(s.page), await rows_at(s.page)
+        room = await s.page.box(".agent-page > .setting-lines")
+        assert room["height"] > 30, room  # 글이 없어도 두 줄 자리가 있다
+        s.server.fail("PUT", API + settings_path(s), 503, BUSY, times=2)
+        await finger(s.page, "Start", *at[3])
+        await finger(s.page, "End")
+        for place in (AGENT, ".composer-card"):
+            await s.page.shows(f"{place} {css('setting-error')}", "설정을 저장하지 못했어요")
+        reason, room = await s.page.box(f"{AGENT} {css('setting-error')}"), await s.page.box(".agent-page > .setting-lines")
+        assert reason["top"] + reason["height"] <= room["top"] + room["height"], (reason, room)
+        await s.page.shows(LEVEL, "Medium")
+        assert await knobs(s.page) == ["Medium"] and await rows_at(s.page) == rows
+        await s.page.tap(css("permission-option", value="Plan"))
+        await s.only("PUT", settings_path(s), {"reasoning": "Max"}, {"permission": "Plan"})
+        await s.page.shows(f"{AGENT} {css('setting-error')}", "설정을 저장하지 못했어요")
+        assert await checked(s.page) == ["Ask"] and await rows_at(s.page) == rows
+
+
+@pytest.mark.parametrize("width, height", [(320, 568), (HEIGHT, 393)], ids=["small", "landscape"])
+@async_test
+async def test_ac10_a_failed_save_is_seen_without_scrolling_on_a_low_screen(browser, hermes_home, width, height):
+    async with stage(browser, hermes_home, before=ready("low", reasoning="Medium")) as s:
+        await view(s.page, width, height)
+        await _agent(s)
+        s.server.fail("PUT", API + settings_path(s), 503, BUSY)
+        await finger(s.page, "Start", *(await places(s.page))[3])
+        await finger(s.page, "End")
+        error = f"{AGENT} {css('setting-error')}"
+        await s.page.shows(error, "설정을 저장하지 못했어요")
+        found = await s.page.evaluate(f"""(() => {{
+            const box = document.querySelector({json.dumps(error)}).getBoundingClientRect();
+            const covers = (y) => Boolean(document.elementFromPoint(box.x + 20, y)?.closest('.setting-lines'));
+            return [box.top, box.bottom, innerHeight, covers(box.bottom - 4), covers(innerHeight - 4)];
+        }})()""")
+        assert 0 < found[0] and found[1] <= found[2] and found[3:] == [True, True], found  # 아래로 다른 줄이 비치지 않는다
+
+
+@pytest.mark.parametrize("width", [320, 393])
+@async_test
+async def test_ac10_a_change_while_answering_is_told_in_both_places_and_moves_nothing(browser, hermes_home, width):
+    async with stage(browser, hermes_home, before=ready("low"), width=width) as s:
         await answering(s)
-        await _reasoning(s)
-        await s.page.tap(css("reasoning-option", value="High"))
+        await _agent(s)
+        at, rows = await places(s.page), await rows_at(s.page)
+        await finger(s.page, "Start", *at[2])
+        await finger(s.page, "End")
         await s.only("PUT", settings_path(s), {"reasoning": "High"})
-        await s.page.gone(SHEET)  # 고르면 창이 닫히고 안내는 입력창에 남는다
-        await s.page.shows(f".composer-card {css('setting-notice')}", "다음 답부터 적용돼요")
+        for place in (AGENT, ".composer-card"):
+            await s.page.shows(f"{place} {css('setting-notice')}", "다음 답부터 적용돼요")
+        assert await rows_at(s.page) == rows
+        # 안내가 있는 채로 실패하면 창에는 오류만 남는다
+        s.server.fail("PUT", API + settings_path(s), 503, BUSY)
+        await s.page.tap(css("permission-option", value="Plan"))
+        await s.page.shows(f"{AGENT} {css('setting-error')}", "설정을 저장하지 못했어요")
+        assert await s.page.count(f"{AGENT} {css('setting-notice')}") == 0
+        assert await rows_at(s.page) == rows
+
+
+# 자리 ----
+@async_test
+async def test_ac10_the_plus_list_has_only_the_file_and_the_past_chat(browser, hermes_home):
+    async with on_scene(browser, hermes_home, "plus") as s:
+        assert await s.page.texts(PLUS + " button") == ["파일 첨부", "지난 글 불러오기"]
+
+
+@pytest.mark.parametrize("level, options", [
+    ("High", {"reasoning": "High"}), ("Medium", {"reasoning": "Medium"}), ("추론 기본", {"effort": None}), ("Extra High", {"effort": "xhigh"}),
+    ("미적용", {"reasoning": "High", "refused": "reasoning"}),
+])
+@async_test
+async def test_ac10_the_level_is_never_cut_on_the_narrowest_screen(browser, hermes_home, level, options):
+    async with stage(browser, hermes_home, before=ready(**options, model=LONG), width=320) as s:
+        await answering(s)
+        await s.page.type(INPUT, "이것도")
+        await s.page.shows(SEND)
+        await s.page.shows(STOP)
+        await s.page.shows(css("setting-model"), level)
+        found = await s.page.evaluate(f"""(() => {{
+            const chip = document.querySelector('{css("setting-model")}');
+            const text = [...chip.querySelectorAll('span')].find((el) => el.textContent === {json.dumps(level)});
+            const [box, room, ring] = [text, chip, document.querySelector('{css("setting-context")}')].map((el) => el.getBoundingClientRect());
+            return {{left: box.left - room.left, right: room.right - box.right, ring: ring.left - box.right, cut: text.scrollWidth - text.clientWidth,
+                page: Math.max(document.documentElement.scrollWidth, document.querySelector('#app').scrollWidth) - innerWidth}};
+        }})()""")
+        print("칩", level, found)
+        assert found["left"] >= 0 and found["right"] >= 0 and found["ring"] >= 0, found
+        assert found["cut"] <= 0 and found["page"] <= 0, found
+
+
+@async_test
+async def test_ac10_a_wide_screen_keeps_the_window_narrow_and_centred(browser, hermes_home):
+    async with stage(browser, hermes_home, before=models, width=1024) as s:
+        for arrange in (_agent, None):
+            if arrange:
+                await arrange(s)
+            else:
+                await s.page.tap(css("agent-model"))
+                await s.page.shows(css("model-option"))
+            left, right = await s.page.evaluate(f"""(() => {{
+                const boxes = [...document.querySelectorAll('{SHEET_BODY} :is(button, input, p, .agent-bar)')].map((el) => el.getBoundingClientRect()).filter((box) => box.width > 0);
+                return [Math.min(...boxes.map((box) => box.left)), Math.max(...boxes.map((box) => box.right))];
+            }})()""")
+            assert right - left <= 560
+            assert left == pytest.approx(1024 - right, abs=1)
 
 
 @async_test
@@ -2859,6 +3498,13 @@ def opens(name: str) -> Callable[[Stage], Awaitable[None]]:
     return check
 
 
+def _opens_agent(place: str) -> Callable[[Stage], Awaitable[None]]:
+    """직원 설정 창의 설정(`agent-model`)이나 모델 목록(`agent-back`)이 바로 보인다."""
+    async def check(s: Stage) -> None:
+        await s.page.shows(f'{css("sheet", name="agent")} {css(place)}')
+    return check
+
+
 async def _stops(s: Stage) -> None:
     await s.only("POST", f"/topics/{s.topic}/interrupt", None)
     await s.page.shows(css("message-state", state="cancelled"))
@@ -2889,8 +3535,8 @@ async def _asks_archive(s: Stage) -> None:
 
 
 COMMANDS: dict[str, tuple[str, Callable[[Stage], Awaitable[None]]]] = {
-    "new": ("새주제", opens("newtopic")), "project": ("프로젝트", _opens_drawer), "model": ("모델", opens("model")),
-    "effort": ("추론", opens("reasoning")), "permission": ("권한", opens("permission")), "stop": ("중지", _stops),
+    "new": ("새주제", opens("newtopic")), "project": ("프로젝트", _opens_drawer), "model": ("모델", _opens_agent("agent-back")),
+    "effort": ("추론", _opens_agent("agent-model")), "permission": ("권한", _opens_agent("agent-model")), "stop": ("중지", _stops),
     "context": ("사용량", opens("context")), "compress": ("압축", _compresses), "rename": ("제목", opens("rename")),
     "copy": ("복사", _copies), "call": ("통화", _calls), "archive": ("보관", _asks_archive), "help": ("도움말", opens("help")),
     "skills": ("스킬", opens("skills")),
@@ -2920,7 +3566,7 @@ async def test_ac11_command_menu_lists_every_command_and_runs_the_pressed_one(br
         await s.page.shows(css("menu", kind="command"))
         assert await s.page.attrs(css("menu-item"), "data-id") == list(COMMANDS)
         await s.page.tap(css("menu-item", id="model"))
-        await s.page.shows(css("sheet", name="model"))
+        await s.page.shows(css("sheet", name="agent"))
         assert await s.page.value(INPUT) == ""
 
 
@@ -3013,7 +3659,7 @@ async def test_ac12_command_while_composing_leaves_no_letters(browser, hermes_ho
     async with stage(browser, hermes_home) as s:
         await compose_open(s.page, INPUT, "/", "모")
         await s.page.tap(css("menu-item", id="model"))
-        await s.page.shows(css("sheet", name="model"))
+        await s.page.shows(css("sheet", name="agent"))
         await stays(s.page, INPUT, "")
         await s.only("POST", f"/topics/{s.topic}/messages")
 

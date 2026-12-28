@@ -1,12 +1,14 @@
 // 채팅 속 결과물 칩과, 칩을 누르면 화면을 덮는 보기.
-// 결과물은 믿을 수 없는 글이다. 웹페이지와 그림도 실행하거나 그리지 않고 원문 글자로 보인다(계약 1.13절).
+// 결과물은 믿을 수 없는 입력이다. 웹페이지와 SVG 그림도 실행하거나 그리지 않고 원문 글자로 보인다. PNG·JPG 파일은 canvas에만 그린다(계약 1.13절).
 import { parseCsv } from '../artifacts.js';
 import { ARTIFACT_KIND, LIMITS, errorText } from '../contract.js';
 import { h } from '../dom.js';
 import { renderMarkdown } from '../markdown.js';
 import { waitingCount } from '../store.js';
+import { createPhotoStage } from './attachments.js';
 
 const FORMAT = { xlsx: 'Excel', docx: 'Word', md: '마크다운', txt: '글' };
+const PHOTO_MIMES = ['image/png', 'image/jpeg'];
 
 /** 제목 아래 한 줄. 문구는 맥 앱과 같고 판은 2판부터 붙인다. @param {import('../contract.js').ArtifactChip} chip */
 export function artifactDetail({ state, kind, version }) {
@@ -29,7 +31,7 @@ export function artifactChip(chip, open) {
     h('span', { class: 'artifact-chip-title' }, chip.title), h('span', { class: 'artifact-chip-detail' }, detail)));
 }
 
-export function mountArtifact(root, { store, session, ui }) {
+export function mountArtifact(root, { store, session, ui, attach }) {
   let view = null;
 
   const render = () => {
@@ -41,7 +43,7 @@ export function mountArtifact(root, { store, session, ui }) {
     }
     if (!artifact) return;
     if (!view) {
-      view = createView(artifact, session, ui);
+      view = createView(artifact, session, ui, attach);
       root.replaceChildren(view.node);
       view.node.focus({ preventScroll: true });
     }
@@ -57,9 +59,10 @@ export function mountArtifact(root, { store, session, ui }) {
   };
 }
 
-function createView(artifact, session, ui) {
+function createView(artifact, session, ui, attach) {
   let shown;         // 지금 그린 내용이나 오류. 읽는 중이면 null
-  let url = null;    // 저장하는 파일의 임시 주소. 보기를 닫을 때 버린다
+  let url = null;    // 저장하는 파일의 임시 주소. 다시 저장하거나 보기를 닫을 때 버린다
+  let photo = null;  // 사진 파일의 칸. 보기를 닫을 때만 정리한다
   const close = () => session.closeArtifact();
   const save = h('button', { class: 'btn', type: 'button', testid: 'artifact-save', on: { click: saveFile } });
   const saveError = h('p', { class: 'error-text', testid: 'artifact-save-error', role: 'alert' });
@@ -84,16 +87,29 @@ function createView(artifact, session, ui) {
     if (isElsewhere) ui.open('waiting');
   }
 
-  function discard() {
+  function dropUrl() {
     if (url) URL.revokeObjectURL(url);
     url = null;
+  }
+
+  function discard() {
+    dropUrl();
+    photo?.destroy();
+  }
+
+  function photoNodes({ file }) {
+    photo = createPhotoStage({
+      load: () => attach.fileImage({ id: artifact.id, version: artifact.version, mime: file.mime }),
+      label: `사진 ${file.name}`, explain: explainPhoto, ownsBitmap: true,
+    });
+    return [fileInfo(file, [save, saveError]), photo.node];
   }
 
   /** 브라우저가 열지 않고 저장만 하도록 형식을 알 수 없는 파일로 넘긴다. */
   async function saveFile() {
     const file = await session.readArtifactFile();
     if (!file) return;
-    discard();
+    dropUrl();
     url = URL.createObjectURL(new Blob([file.bytes], { type: 'application/octet-stream' }));
     h('a', { href: url, download: file.name }).click();
   }
@@ -114,6 +130,7 @@ function createView(artifact, session, ui) {
       if (next !== shown) {
         shown = next;
         if (error) body.replaceChildren(...failure(error));
+        else if (PHOTO_MIMES.includes(content?.file?.mime)) body.replaceChildren(...photoNodes(content));
         else if (content) body.replaceChildren(...contentNodes(content, [save, saveError]));
         else body.replaceChildren(h('p', { class: 'artifact-message', role: 'status' }, '여는 중이에요'));
       }
@@ -133,6 +150,13 @@ function contentNodes({ kind, content, file, file_preview: preview }, saving) {
   if (kind === 'file') return [fileInfo(file, saving), ...previewNodes(preview)];
   return [note('여기서는 원문만 보여요. 맥 앱에서 열면 화면으로 볼 수 있어요.'),
     h('div', { class: 'md-code' }, h('pre', {}, h('code', {}, content)))];
+}
+
+/** 다시 받아도 같은 두 가지만 여기서 설명한다. */
+function explainPhoto({ code, width, height }) {
+  if (code === 'photo_damaged') return ['사진을 열 수 없어요', "'원본 저장'을 누르면 파일을 그대로 받을 수 있어요."];
+  if (code === 'photo_too_large') return ['사진이 커서 여기서는 열 수 없어요', `가로 ${width}, 세로 ${height}픽셀이에요. '원본 저장'을 누르면 열어 볼 수 있어요.`];
+  return null;
 }
 
 const paper = (...children) => h('div', { class: 'artifact-paper md' }, children);

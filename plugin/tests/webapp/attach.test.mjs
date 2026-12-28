@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ApiError } from '../../dashboard/webapp/js/api.js';
-import { createAttach, isLocked } from '../../dashboard/webapp/js/attach.js';
+import { createAttach, isLocked, photoSize } from '../../dashboard/webapp/js/attach.js';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
 import { clearPrivate, createStore } from '../../dashboard/webapp/js/store.js';
-import { follow, grip, mountStrip, sheets, sizeText } from '../../dashboard/webapp/js/views/attachments.js';
+import { createPhotoStage, follow, grip, mountStrip, sheets, sizeText } from '../../dashboard/webapp/js/views/attachments.js';
 
 const MIB = 1024 * 1024;
 const NEW = 'new:p1';
@@ -26,11 +26,26 @@ const heic = (name, size = 10) => new FakeFile(name, 'image/heic', size);
 const TEN = photo('', 10).base64();
 const many = (count, make) => Array.from({ length: count }, (_, i) => make(`${i + 1}`));
 
+const u16 = (value) => [value >> 8, value & 0xFF];
+const u32 = (value) => [...u16(value >>> 16), ...u16(value & 0xFFFF)];
+const pngFile = (width, height) => Uint8Array.from([
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, ...u32(13), 0x49, 0x48, 0x44, 0x52, ...u32(width), ...u32(height), 8, 2, 0, 0, 0, ...u32(0)]);
+/** JPEG의 구간 하나. 길이에는 길이를 적은 2바이트가 들어간다. */
+const part = (kind, body) => [0xFF, kind, ...u16(body.length + 2), ...body];
+/** 크기를 적은 구간(SOF). 세로가 먼저다. */
+const frame = (kind, width, height) => part(kind, [8, ...u16(height), ...u16(width), 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+const scan = [...part(0xDA, [3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]), 1, 2, 3, 0xFF, 0xD9];
+const jpegFile = (...parts) => Uint8Array.from([0xFF, 0xD8, ...parts.flat(), ...scan]);
+const jfif = part(0xE0, [0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
+/** 앞에 160×120의 작은 사진이 통째로 든 EXIF 구간 */
+const exif = part(0xE1, [0x45, 0x78, 0x69, 0x66, 0, 0, ...jpegFile(jfif, frame(0xC0, 160, 120))]);
+
 /** 올리기와 사진 읽기는 붙잡아 두고 시험이 ok·fail로 끝낸다. */
 function setup() {
   const store = createStore();
   const uploads = [];
   const reads = [];
+  const files = [];
   const bitmaps = [];
   const refusals = [];
   const forgetters = [];
@@ -42,7 +57,7 @@ function setup() {
     });
   });
   const env = {
-    store, uploads, reads, bitmaps, refusals, unreadable: new Set(), undecodable: new Set(), size: [100, 50], pauses: 0,
+    store, uploads, reads, files, bitmaps, refusals, unreadable: new Set(), undecodable: new Set(), size: [100, 50], pauses: 0,
     canvases: [], drawArea: Infinity, saveArea: Infinity, jpegSize: 10, saving: null, topics: [],
     chips: (key = 't1') => store.get().uploads[key] ?? [],
     states: (key = 't1') => env.chips(key).map((item) => `${item.name}:${item.state}`),
@@ -77,6 +92,7 @@ function setup() {
   const api = {
     uploadAttachment: (topicId, body) => held(uploads, { topicId, body }),
     attachment: (topicId, id) => held(reads, { topicId, id }),
+    artifactFile: (id, version) => held(files, { id, version }),
   };
   class FileReader {
     readAsDataURL(file) {
@@ -534,6 +550,84 @@ test('사진을 받는 사이 로그아웃하면 그림을 남기지 않는다',
   assert.equal(env.reads.length, 3, '앞 사용자가 본 사진을 다시 쓰지 않는다');
 });
 
+// ---- 파일 결과물의 사진 ----
+
+test('가로와 세로를 파일 머리에서 읽는다. JPEG는 구간의 길이를 따라 건너뛴다', () => {
+  const read = (bytes) => { const size = photoSize(bytes); return size && [size.width, size.height]; };
+  assert.deepEqual(read(pngFile(9000, 6000)), [9000, 6000]);
+  assert.deepEqual(read(pngFile(3_000_000_000, 1)), [3_000_000_000, 1]);
+  const baseline = jpegFile(jfif, part(0xDB, Array(65).fill(1)), frame(0xC0, 4032, 3024));
+  assert.deepEqual(read(baseline), [4032, 3024]);
+  assert.deepEqual(read(jpegFile(jfif, frame(0xC2, 1200, 800))), [1200, 800], '점진식');
+  assert.deepEqual(read(jpegFile(exif, jfif, frame(0xC0, 4032, 3024))), [4032, 3024], 'EXIF 안의 작은 사진이 아니다');
+  const tables = [0xC4, 0xC8, 0xCC].map((kind) => frame(kind, 1, 1));
+  assert.deepEqual(read(jpegFile(...tables, [0xFF, 0xFF], frame(0xCF, 640, 480))), [640, 480], '크기가 아닌 C4·C8·CC와 채움 FF');
+  const inside = Uint8Array.from([1, 2, 3, ...pngFile(60, 40)]);
+  assert.deepEqual(read(inside.subarray(3)), [60, 40]);
+
+  const unreadable = {
+    '빈 파일': [], '서명뿐인 PNG': [...pngFile(1, 1).slice(0, 8), ...Array(2000).fill(0)], '잘린 PNG': pngFile(60, 40).slice(0, 23),
+    '크기가 0인 PNG': pngFile(60, 0), '크기가 0인 JPEG': jpegFile(frame(0xC0, 0, 40)), '크기 앞에서 잘린 JPEG': jpegFile(exif, jfif).slice(0, exif.length + 10),
+    '크기 도중에 잘린 JPEG': baseline.slice(0, baseline.length - scan.length - 12), '크기 없이 그림이 온 JPEG': jpegFile(jfif),
+    '크기가 그림 뒤에 있는 JPEG': [...jpegFile(jfif), ...frame(0xC0, 60, 40)], '길이가 틀린 JPEG': [0xFF, 0xD8, 0xFF, 0xE0, 0, 0, ...frame(0xC0, 60, 40)],
+    'PDF': [0x25, 0x50, 0x44, 0x46, 0x2D, ...Array(40).fill(0x31)],
+  };
+  for (const [name, bytes] of Object.entries(unreadable)) assert.equal(photoSize(Uint8Array.from(bytes)), null, name);
+});
+
+/** 결과물의 사진을 `bytes`로 받는다. */
+async function openFile(env, bytes, mime = 'image/png') {
+  const image = env.attach.fileImage({ id: 'art_1', version: 2, mime });
+  image.catch(() => {});
+  await settle();
+  await env.files.at(-1).ok({ name: '현장.png', bytes });
+  return image;
+}
+
+test('파일 결과물의 사진은 받은 바이트 그대로 풀고 줄이며, 간직하지 않는다', async () => {
+  const env = setup();
+  env.size = [4032, 3024];
+  const bytes = jpegFile(jfif, frame(0xC0, 4032, 3024));
+  const first = await openFile(env, bytes, 'image/jpeg');
+  assert.deepEqual([env.files[0].id, env.files[0].version, first.width, first.height], ['art_1', 2, 2048, 1536]);
+  const { source } = env.bitmaps[0];
+  assert.deepEqual([source.type, new Uint8Array(await source.arrayBuffer())], ['image/jpeg', bytes]);
+  assert.equal(env.open(), 1, '줄이기 전의 큰 그림은 바로 버린다');
+  assert.notEqual(await openFile(env, bytes), first);
+  assert.equal(env.files.length, 2);
+});
+
+test('5,000만 화소를 넘는 사진은 풀지 않고 크기를 알린다', async () => {
+  const env = setup();
+  for (const bytes of [pngFile(10_000, 5000), jpegFile(frame(0xC0, 8064, 6048))]) await openFile(env, bytes);
+  assert.equal(env.bitmaps.length, 2, '한도까지와 아이폰의 4,800만 화소 사진은 연다');
+  env.bitmaps.length = 0;
+  for (const [bytes, width, height] of [[pngFile(10_000, 5001), 10_000, 5001], [jpegFile(exif, frame(0xC2, 9000, 6000)), 9000, 6000]]) {
+    await assert.rejects(openFile(env, bytes), { kind: 'invalid', code: 'photo_too_large', width, height });
+  }
+  assert.equal(env.bitmaps.length, 0);
+});
+
+test('크기를 읽을 수 없으면 풀지 않고, 풀 수 없으면 깨진 파일이다. 받지 못한 이유는 그대로 알린다', async () => {
+  const env = setup();
+  await assert.rejects(openFile(env, pngFile(60, 40).slice(0, 20)), { kind: 'invalid', code: 'photo_damaged' });
+  assert.equal(env.bitmaps.length, 0);
+  env.undecodable.add(undefined); // 받은 사진에는 이름이 없다
+  await assert.rejects(openFile(env, pngFile(60, 40)), { kind: 'invalid', code: 'photo_damaged' });
+  env.undecodable.clear();
+  const lost = assert.rejects(env.attach.fileImage({ id: 'art_1', version: 1, mime: 'image/png' }), { kind: 'network', code: null });
+  await settle();
+  await env.files.at(-1).fail('network');
+  await lost;
+  assert.equal((await openFile(env, pngFile(60, 40))).closed, false, '앞의 실패가 다음 사진을 막지 않는다');
+  const late = assert.rejects(env.attach.fileImage({ id: 'art_1', version: 1, mime: 'image/png' }));
+  await settle();
+  await env.logout();
+  await env.files.at(-1).ok({ name: '현장.png', bytes: pngFile(60, 40) });
+  await late;
+  assert.equal(env.bitmaps.length, 1, '받는 사이 로그아웃하면 풀지 않는다');
+});
+
 // ---- 화면 ----
 
 /** 화면 모듈이 쓰는 만큼만 흉내 낸 노드. */
@@ -546,6 +640,7 @@ class FakeNode {
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); this.parent = null; }
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener(type, fn) { this.on[type] = fn; }
+  focus() {}
   getContext() { return { drawImage(bitmap) { if (bitmap.closed) throw new Error('닫힌 그림'); } }; }
   find(match) { return [...(match(this) ? [this] : []), ...this.children.flatMap((child) => child.find(match))]; }
   ids(testid) { return this.find((node) => node.dataset.testid === testid); }
@@ -668,6 +763,78 @@ test('사진을 불러오지 못하면 버튼으로 다시 불러온다. 다시 
   await settle();
   await env.reads[2].fail('not_found', 'attachment_not_found');
   assert.deepEqual([body.ids('photo-error').length, body.ids('photo-retry').length], [1, 0]);
+});
+
+test('채팅 사진은 닫았다 다시 열어도 보이고, 풀 수 없으면 이유를 알린다', async () => {
+  const env = setup();
+  const open = (id) => {
+    const body = new FakeNode('div');
+    return { body, close: sheets.photo.mount(body, { topicId: 't1', attachment: { id, name: '바다.png' } }, { attach: env.attach }) };
+  };
+  const drawn = ({ body }) => body.ids('photo-view')[0].children.map((node) => node.tag);
+  const first = open('att_1');
+  await settle();
+  await env.reads[0].ok({ mime: 'image/png', data_base64: 'AAAA' });
+  assert.deepEqual(drawn(first), ['canvas']);
+  first.close();
+  const second = open('att_1');
+  await settle();
+  assert.deepEqual([drawn(second), env.reads.length, env.open()], [['canvas'], 1, 1]);
+  second.close();
+
+  const late = open('att_2');
+  await settle();
+  late.close();
+  await env.reads[1].ok({ mime: 'image/png', data_base64: 'AAAA' });
+  assert.deepEqual(drawn(late), ['p'], '닫은 뒤 온 사진은 그리지 않는다');
+  const again = open('att_2');
+  await settle();
+  assert.deepEqual([drawn(again), env.reads.length], [['canvas'], 2], '늦게 온 사진도 다음에 열 때 쓴다');
+
+  const broken = open('att_3');
+  await settle();
+  await env.reads[2].ok({ mime: 'image/png', data_base64: '***' });
+  assert.equal(broken.body.ids('photo-error')[0].textContent, '사진을 불러오지 못했어요이 기기에서 볼 수 없는 그림이에요.');
+  assert.equal(broken.body.ids('photo-retry').length, 0);
+});
+
+test('결과물 사진은 그린 뒤에도, 늦게 와서 버린 뒤에도 그림을 남기지 않는다', async () => {
+  const env = setup();
+  const open = () => {
+    const { node, destroy } = createPhotoStage({ load: () => env.attach.fileImage({ id: 'art_1', version: 1, mime: 'image/png' }), label: '사진 현장.png', ownsBitmap: true });
+    return { node, destroy, tags: () => node.children.map((child) => child.tag) };
+  };
+  const photo = open();
+  await settle();
+  await env.files[0].fail('network');
+  photo.node.ids('photo-retry')[0].on.click();
+  await settle();
+  await env.files[1].ok({ name: '현장.png', bytes: pngFile(100, 50) });
+  assert.deepEqual([photo.tags(), env.bitmaps.length, env.open()], [['canvas'], 1, 0]);
+  const [canvas] = photo.node.children;
+  assert.equal(canvas.attributes['aria-label'], '사진 현장.png');
+  photo.destroy();
+  assert.deepEqual([canvas.width, canvas.height], [0, 0]);
+
+  const late = open();
+  await settle();
+  late.destroy();
+  await env.files[2].ok({ name: '현장.png', bytes: pngFile(100, 50) });
+  assert.deepEqual([late.tags(), env.bitmaps.length, env.open()], [['p'], 2, 0]);
+});
+
+test('사진 칸은 설명할 오류만 제 문구로 바꾼다', async () => {
+  const errors = [{ kind: 'invalid', code: 'photo_damaged' }, { kind: 'network', code: null }];
+  const { node } = createPhotoStage({
+    load: async () => { throw errors.shift(); }, label: '사진',
+    explain: ({ code }) => (code === 'photo_damaged' ? ['제목', '설명'] : null),
+  });
+  await settle();
+  assert.deepEqual([node.ids('photo-error')[0].textContent, node.ids('photo-retry').length], ['제목설명', 0]);
+  const other = createPhotoStage({ load: async () => { throw errors.shift(); }, label: '사진', explain: () => null });
+  await settle();
+  assert.match(other.node.ids('photo-error')[0].textContent, /^사진을 불러오지 못했어요서버에 연결하지 못했어요/);
+  assert.equal(other.node.ids('photo-retry').length, 1);
 });
 
 // ---- 화면의 계산 ----

@@ -74,7 +74,6 @@
 .composer-plus-item:focus-visible { outline-offset: -2px; }
 .composer-plus-item:disabled { opacity: .35; }
 .composer-plus-name { flex: none; }
-.composer-plus-value { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--field-dim); font-size: 13px; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 
 .composer-actions { position: relative; display: flex; flex: none; gap: 6px; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .composer-round { background: #f2a900; color: #1a1400; font-size: 19px; }

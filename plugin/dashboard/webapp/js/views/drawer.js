@@ -1,4 +1,4 @@
-// 서랍. 왼쪽은 검색과 새 주제, 최근 대화, 프로젝트, 연결·알림·계정이고 오른쪽은 지금 프로젝트의 주제다. 한 번에 한쪽만 나오므로 같은 판을 쓴다.
+// 서랍. 왼쪽은 검색과 최근 대화, 프로젝트, 연결·알림·계정이고 오른쪽은 지금 프로젝트의 주제다. 새 주제 ＋는 두 쪽 모두 목록 위에 뜬다. 한 번에 한쪽만 나오므로 같은 판을 쓴다.
 // 밀기의 판정은 swipe.js, 열렸는지는 state.drawer, 목록의 내용은 state.recents와 state.found가 갖는다. 여기서는 그리고 움직인다.
 import { STATUS_TONE, errorText } from '../contract.js';
 import { marksOf, topicSummary } from '../counts.js';
@@ -311,7 +311,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     on: { input: typed, keydown: submit },
   });
   const erase = h('button', { class: 'drawer-erase tap', type: 'button', 'aria-label': '검색어 지우기', hidden: true, on: { click: eraseSearch } }, icon('close'));
-  const create = h('button', { class: 'drawer-new press tap', type: 'button', testid: 'drawer-new', 'aria-haspopup': 'dialog', on: { click: make } }, icon('plus'));
+  const create = h('button', { class: 'drawer-new press', type: 'button', testid: 'drawer-new', 'aria-haspopup': 'dialog', on: { click: make } }, icon('plus'));
   const back = h('button', { class: 'drawer-back press-row', type: 'button', testid: 'drawer-back', 'aria-label': '뒤로', on: { click: leave } }, icon('chevron-right'));
   const pathName = h('h2', { class: 'drawer-path-name' });
   const path = h('div', { class: 'drawer-path' }, back, pathName);
@@ -384,8 +384,8 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
     projectRows.get(from)?.node.focus({ preventScroll: true });
   }
 
-  /** ＋가 새 주제를 만들 프로젝트. 검색은 모든 프로젝트의 것이라 지금 프로젝트로 본다. */
-  const target = (state) => (query ? state.projectId : inProject ?? state.projectId);
+  /** ＋가 새 주제를 만들 프로젝트. 처음 화면이면 지금 대화의 것이다. */
+  const target = (state) => inProject ?? state.projectId;
 
   function make() {
     const state = store.get();
@@ -444,12 +444,13 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
   // ---- 그리기 ----
 
   const field = h('label', { class: 'drawer-field' }, icon('search'), search, erase);
-  const top = h('div', { class: 'drawer-top' }, h('div', { class: 'drawer-tools' }, field, create), path);
+  const top = h('div', { class: 'drawer-top' }, field, path);
   const scroll = h('div', { class: 'drawer-scroll' }, top, home, results);
   const foot = h('div', { class: 'drawer-foot' }, problem, person,
     h('div', { class: 'drawer-line' }, h('div', { class: 'drawer-link' }, stream, reconnect), notify, account));
   const shade = h('div', { class: 'drawer-shade', testid: 'drawer-shade', on: { click: () => ui.closeDrawer() } });
-  const panel = h('section', { class: 'drawer-panel', testid: 'drawer', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' }, scroll, foot);
+  const panel = h('section', { class: 'drawer-panel', testid: 'drawer', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' },
+    scroll, h('div', { class: 'drawer-seat' }, create), foot);
   const layer = h('div', { class: 'drawer' }, shade, panel);
 
   function draw() {
@@ -480,6 +481,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window }, {
 
     const project = state.projects.find((item) => item.id === target(state));
     create.setAttribute('aria-label', project ? `${project.name}에 새 주제` : '새 주제');
+    create.hidden = Boolean(query); // 모든 프로젝트의 결과라 어디에 만들지 알 수 없다
     drawFoot(state);
     // 초점이 있던 줄이나 버튼이 사라졌으면 서랍에 둔다.
     if (hadFocus && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });

@@ -1,4 +1,4 @@
-// 입력창과 새 주제 카드의 첨부 줄, 보낸 사진 보기. 모양과 문구는 맥 AttachmentChipView·TopicStartCardView, 그림은 모두 canvas다.
+// 입력창과 새 주제 카드의 첨부 줄, 사진 보기(보낸 사진과 파일 결과물). 모양과 문구는 맥 AttachmentChipView·TopicStartCardView, 그림은 모두 canvas다.
 import { isLocked, isNewTopic } from '../attach.js';
 import { RETRYABLE_KINDS, errorText } from '../contract.js';
 import { h, icon } from '../dom.js';
@@ -182,7 +182,7 @@ export function mountStrip(root, { attach, store }, readKey) {
   };
 }
 
-// ---- 보낸 사진 보기 ----
+// ---- 사진 보기 ----
 
 const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
 
@@ -242,28 +242,60 @@ function bindZoom(stage, canvas) {
   stage.addEventListener('pointercancel', release);
 }
 
-function mountPhoto(body, { topicId, attachment }, { attach }) {
+/**
+ * 사진 하나를 불러와 확대하고 옮겨 보는 칸. 만들면 바로 불러온다.
+ * @param {{load: () => Promise<ImageBitmap>, label: string, explain?: (error: Error) => [string, string]|null, ownsBitmap?: boolean}} options
+ *   explain은 오류의 제목과 설명이다. null이면 여기의 문구를 쓴다.
+ *   ownsBitmap은 받은 그림이 이 칸의 것인지다. 캐시의 그림을 닫으면 다시 열 때 그릴 수 없다.
+ */
+export function createPhotoStage({ load, label, explain = () => null, ownsBitmap = false }) {
   let isOpen = true;
-  const stage = h('div', { class: 'attach-stage', testid: 'photo-view' });
-  body.append(stage);
-  load();
-  return () => { isOpen = false; };
+  let canvas = null;
+  const node = h('div', { class: 'attach-stage', testid: 'photo-view', tabindex: '-1' });
+  show();
 
-  async function load() {
-    stage.replaceChildren(h('p', { class: 'attach-message', role: 'status' }, '사진을 불러오는 중…'));
+  /** 누른 단추가 사라지기 전에 초점을 칸으로 옮긴다. 초점이 화면 밖으로 나가면 Esc로 닫히지 않는다. */
+  function reload() {
+    node.focus({ preventScroll: true });
+    show();
+  }
+
+  async function show() {
+    node.replaceChildren(h('p', { class: 'attach-message', role: 'status' }, '사진을 불러오는 중…'));
+    let bitmap;
     try {
-      const bitmap = await attach.image(topicId, attachment);
+      bitmap = await load();
       if (!isOpen) return;
-      const canvas = drawing(bitmap, { class: 'attach-photo', role: 'img', 'aria-label': `보낸 사진 ${attachment.name}` });
-      stage.replaceChildren(canvas);
-      bindZoom(stage, canvas);
+      canvas = drawing(bitmap, { class: 'attach-photo', role: 'img', 'aria-label': label });
+      node.replaceChildren(canvas);
+      bindZoom(node, canvas);
     } catch (error) {
       if (!isOpen) return;
-      stage.replaceChildren(h('div', { class: 'attach-message', testid: 'photo-error', role: 'alert' },
-        h('p', {}, '사진을 불러오지 못했어요'), h('p', { class: 'dim-text' }, textOf(error)),
-        RETRYABLE_KINDS.includes(error.kind) && h('button', { class: 'btn press attach-reload', type: 'button', testid: 'photo-retry', on: { click: load } }, '다시 불러오기')));
+      const [title, detail] = explain(error) ?? ['사진을 불러오지 못했어요', textOf(error)];
+      node.replaceChildren(h('div', { class: 'attach-message', testid: 'photo-error', role: 'alert' },
+        h('p', {}, title), h('p', { class: 'dim-text' }, detail),
+        RETRYABLE_KINDS.includes(error.kind) && h('button', { class: 'btn press attach-reload', type: 'button', testid: 'photo-retry', on: { click: reload } }, '다시 불러오기')));
+    } finally {
+      if (ownsBitmap) bitmap?.close();
     }
   }
+
+  return {
+    node,
+    /** 늦게 온 사진은 그리지 않는다. */
+    destroy() {
+      isOpen = false;
+      if (!ownsBitmap || !canvas) return;
+      canvas.width = 0; // 사파리는 canvas의 메모리를 늦게 놓는다
+      canvas.height = 0;
+    },
+  };
+}
+
+function mountPhoto(body, { topicId, attachment }, { attach }) {
+  const { node, destroy } = createPhotoStage({ load: () => attach.image(topicId, attachment), label: `보낸 사진 ${attachment.name}` });
+  body.append(node);
+  return destroy;
 }
 
 export const sheets = {

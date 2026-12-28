@@ -27,7 +27,7 @@ const CONNECT = {
 };
 
 export function mountChat(root, deps) {
-  const { store, session, ui } = deps;
+  const { store, session, ui, now } = deps;
   const failureText = h('p', {});
   const failureRetry = h('button', { class: 'chat-retry press tap', type: 'button', testid: 'chat-reload', on: { click: retry } }, '재시도');
   const failure = h('div', { class: 'chat-failure', role: 'alert', hidden: true }, icon('warning'), failureText, failureRetry);
@@ -49,6 +49,7 @@ export function mountChat(root, deps) {
   let topicId = null;
   let entries = new Map();   // 메시지 id → {row, message}
   let shown = [];            // 그린 줄. 화면 순서와 같다
+  const days = new Map();    // 날짜 줄의 글자 → 노드. 글이 아니라서 shown과 entries에 넣지 않는다
   let low = null;            // 그린 범위의 첫 순번과 마지막 순번. 끝까지 그렸으면 high는 Infinity
   let high = Infinity;
   let drawn = NONE;          // 마지막으로 그린 chat.items
@@ -119,6 +120,7 @@ export function mountChat(root, deps) {
     topicId = next;
     for (const { row } of entries.values()) row.destroy();
     entries = new Map();
+    days.clear();
     list.replaceChildren();
     live.textContent = '';
     shown = []; low = null; high = Infinity; hasMoreAbove = false; loaded = false; lastSeq = -1;
@@ -140,12 +142,22 @@ export function mountChat(root, deps) {
       row.node.remove();
       entries.delete(id);
     }
+    // 불러온 글 전체가 아니라 그린 글로 정한다. 아직 붙이지 않은 앞의 글 때문에 줄이 먼저 빠지면 보던 자리가 밀린다.
+    const today = new Date(now());
+    const labels = new Map([...dayStarts(range)].map(([id, date]) => [id, dayLabel(date, today)]));
+    const used = new Set(labels.values());
+    for (const [label, node] of days) if (!used.has(label)) { node.remove(); days.delete(label); }
 
     const lastId = items.at(-1)?.id;
     const latestId = visible.findLast(isReply)?.id;
     const solo = soloOf(state);
     const drawnSeq = range.findLast(({ id }) => entries.has(id))?.seq ?? -1; // 이미 그려 둔 줄 가운데 마지막 순번
     let cursor = list.firstChild;
+    /** 차례가 이미 맞으면 다시 끼우지 않는다. */
+    const seat = (node) => {
+      if (node === cursor) cursor = cursor.nextSibling;
+      else list.insertBefore(node, cursor);
+    };
     shown = range.map((message) => {
       let entry = entries.get(message.id);
       const before = entry?.message;
@@ -157,8 +169,8 @@ export function mountChat(root, deps) {
         isInstagram, isSecret, buttons: message.id === lastId ? buttons : null,
         isSolo: solo !== null && message.author_profile === solo, isLatest: message.id === latestId,
       }));
-      if (row.node === cursor) cursor = cursor.nextSibling;
-      else list.insertBefore(row.node, cursor);
+      if (labels.has(message.id)) seat(dayNode(labels.get(message.id)));
+      seat(row.node);
       if (loaded && before !== message) arrive(entry, before, { hadText, isLast: message.id === lastId, isInserted: message.seq < drawnSeq, state });
       return entry;
     });
@@ -168,6 +180,11 @@ export function mountChat(root, deps) {
     // 아래를 다 그리기 전에는 마지막 답이 어느 것인지 모른다.
     watchReply(high === Infinity ? shown.findLast(({ message }) => isReply(message))?.row.node ?? null : null);
     drawn = items;
+  }
+
+  function dayNode(label) {
+    if (!days.has(label)) days.set(label, h('div', { class: 'chat-day', role: 'separator', 'aria-label': label }, label));
+    return days.get(label);
   }
 
   /** 그릴 범위. 보는 자리부터 그리고 나머지는 프레임마다 나눠 붙인다. */
@@ -549,6 +566,27 @@ function nearest(messages, seq) {
   let best = 0;
   messages.forEach((message, index) => { if (Math.abs(message.seq - seq) < Math.abs(messages[best].seq - seq)) best = index; });
   return best;
+}
+
+/**
+ * 글 id → 그 글부터 시작하는 날짜(이 기기의 0시). 끼어든 글 뒤의 답은 앞 날짜를 가지므로 바로 앞 글이 아니라 지금까지의 가장 늦은 날짜와 견준다.
+ * 시각을 읽을 수 없는 글은 건너뛴다.
+ */
+function dayStarts(messages) {
+  const starts = new Map();
+  let latest = -Infinity;
+  for (const { id, created_at: at } of messages) {
+    const date = new Date(at || NaN);
+    date.setHours(0, 0, 0, 0);
+    if (date > latest) { starts.set(id, date); latest = date; }
+  }
+  return starts;
+}
+
+/** '12월 26일 토요일'. 올해가 아니면 앞에 해를 붙인다. */
+function dayLabel(date, now) {
+  const day = `${date.getMonth() + 1}월 ${date.getDate()}일 ${'일월화수목금토'[date.getDay()]}요일`;
+  return date.getFullYear() === now.getFullYear() ? day : `${date.getFullYear()}년 ${day}`;
 }
 
 /** 마지막 글이 버튼 있는 고객 카드면 그 버튼 상태, 아니면 null. 값이 그대로면 `before`를 돌려주어 줄을 다시 그리지 않는다. */

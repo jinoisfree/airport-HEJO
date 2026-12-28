@@ -166,6 +166,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
      터미널이 아닌 곳에서 실행하면 묻지 않고 거절한다.
    - 거절하거나 다시 켜지 못하면 설치가 실패로 끝나고 설치 기록이 없어 게시도 거절된다. 답이 끝난 뒤 같은 명령을 다시 실행한다.
    - HEJO 본체(웹 서비스)는 켜질 때 자기 커밋을 실행 기록(`$HERMES_HOME/hejo_app/running.json`)에 적는다. 앱 게시(`scripts/package/publish-app.sh`)는 설치 기록과 실행 기록이 앱과 같은 커밋일 때만 된다(다르면 종료 6).
+   - 0.8.18 이하에서 만든 전용 프로필 `hejo-hire`와 `hejo-memory`가 있으면 업데이트한 뒤 승인받아 한 번 지운다. 다음에 쓸 때 기본 직원에서 복제하는 새 방식으로 다시 만들어진다. `hejo-hire`를 지우지 않으면 새 직원이 모델 연결과 도구를 물려받지 못한다.
 5. **상태 확인:** `bash scripts/hermes/health.sh --username <이름> --password-file <권한 600 파일>`(비밀번호 로그인)과 앱 설정 창의 연결 탭('Hermes 호환')에서
    `hermes.status`가 `ok`이고 `missing`이 비었는지 본다(`health.sh`는 `incompatible`이면 종료 9).
 6. **되돌리기:** 문제가 Hermes 쪽이면 Hermes를 이전 버전으로 되돌린다. HEJO는 아래 [이전 판으로 되돌리는 순서](#이전-판으로-되돌리는-순서)를 따른다.
@@ -181,6 +182,8 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
    sqlite3 -readonly "$HERMES_HOME/hejo_app/hejo.db" \
      "SELECT (SELECT count(*) FROM topics WHERE secret = 1), (SELECT count(*) FROM secret_sessions WHERE deleted_at IS NULL);"
    ```
+
+   둘째 수가 줄지 않으면 같은 방법으로 `SELECT profile, count(*) FROM secret_sessions WHERE deleted_at IS NULL GROUP BY profile;`를 실행해 직원별로 본다. 이름을 바꾼 직원이면 이름을 되돌리고 기다린다. 지운 직원이면 기록이 남았는지 HEJO로는 확인할 수 없다.
 
 3. DB 사본을 만들고 SSD에도 한 벌 둔다. 그날의 자동 사본(`data-<날짜>.bin`)은 하루 한 벌뿐이라 이것을 대신하지 않는다.
 
@@ -213,6 +216,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 - 헤드 알림: 새 판이 정해진 글로 남긴 알림은 그대로 보이지만 옛 헤드는 그 내용을 모른다. 답할 때 무슨 일인지 함께 적는다.
 - SSD 백업: HEJO 자료의 새 백업과 7일 정리가 알림 없이 멈춘다. 새 판으로 다시 올릴 생각이면 SSD의 사본을 그대로 둔다.
 - iCloud 백업: 옛 앱이 설정을 읽지 못해 외부 대화의 백업도 멈춘다. 옛 앱에서 '자동 백업 끄기'를 누르고 같은 암호로 다시 켠다. 그때까지 올린 파일은 손으로 정리한다.
+- 시크릿 대화: 지운 대화의 턴별 마지막 답은 새 판이 8일 뒤에 정리하던 것이라 옛 판에서는 Hermes에 남을 수 있다. 새 판으로 다시 올리면 이어서 정리한다.
 - 기기 허용: 대부분 꺼진 것으로 보이고 예전 허용이 되살아날 수 있다. 기기 허용 화면을 한 번 본다.
 - 0.8.12나 그보다 낮은 판으로 내릴 때는 먼저 아티팩트의 '매일 새로 만들기'를 모두 끈다. 옛 판은 그 예약을 일반 글로 보낸다.
 

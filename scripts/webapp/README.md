@@ -27,7 +27,8 @@ cd plugin && uv run python tests/webapp_server.py --demo
 ```bash
 cd plugin
 HEJO_TEST_BROWSER=<시험용 Chromium 실행 파일> HEJO_WEBAPP_SHOTS=<캡처를 남길 폴더> \
-  uv run --with pytest python -m pytest -q -rs tests/test_webapp_browser.py tests/test_webapp_drawer.py tests/test_webapp_light.py
+  uv run --with pytest python -m pytest -q -rs tests/test_webapp_browser.py tests/test_webapp_light.py \
+  tests/test_webapp_drawer.py tests/test_webapp_days.py tests/test_webapp_photo.py tests/test_webapp_newbutton.py
 ```
 
 `HEJO_WEBAPP_SHOTS`는 선택이다. 없으면 캡처를 남기지 않는다.

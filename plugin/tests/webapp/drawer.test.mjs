@@ -527,6 +527,31 @@ test('자모가 풀린 붙여넣기도 모아서 찾고, 모두 지우면 바로
   assert.equal(lab.named('findTopics').length, 1, '빈칸만으로는 찾지 않는다');
 });
 
+test('검색어를 넣은 동안에는 새 주제 단추가 없고, 지우면 보던 프로젝트의 것으로 다시 나온다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  const names = () => lab.all('drawer-new').map((node) => node.getAttribute('aria-label'));
+  assert.deepEqual(names(), ['관제실에 새 주제']);
+  lab.type('보고');
+  lab.pass(250);
+  assert.deepEqual(names(), []);
+  await lab.found({ items: [topic('b', 8, { project_id: 'web' })] });
+  assert.deepEqual(names(), [], '결과가 와도 없다');
+  lab.type('');
+  assert.deepEqual(names(), ['관제실에 새 주제']);
+  lab.all('project-item')[1].click();
+  lab.type('보고');
+  lab.pass(250);
+  assert.deepEqual(names(), []);
+  lab.type('');
+  assert.deepEqual(names(), ['랜딩 페이지에 새 주제']);
+  lab.type('보고');
+  lab.pass(250);
+  await lab.close();
+  await lab.open();
+  assert.deepEqual(names(), ['관제실에 새 주제'], '검색한 채 닫았다 다시 열었다');
+});
+
 test('Enter는 첫 결과를 연다. 한글 조합을 끝내는 Enter는 무시한다', async (t) => {
   const lab = setup(t);
   await lab.open();
