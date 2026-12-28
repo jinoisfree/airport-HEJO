@@ -162,6 +162,7 @@ class CustomerChannelSync:
         self._wake: asyncio.Event | None = None
         self._cycle_lock: asyncio.Lock | None = None
         self._unavailable: dict[str, str] = {}  # 읽기 실패 사유가 그대로면 5초마다 같은 경고를 되풀이하지 않는다
+        self._waits: dict[str, status.CardWait] = {}  # 앞 주기에 고객 카드 대기였던 주제
 
     def _warn_unavailable(self, key: str, what: str, reason: str) -> None:
         if self._unavailable.get(key) != reason:
@@ -209,7 +210,7 @@ class CustomerChannelSync:
 
     # -- 한 주기 ------------------------------------------------------------------------------------------------
     async def run_once(self) -> CycleStats:
-        """연결된 프로젝트마다 발견 → 가져오기. 프로젝트(와 주제)마다 실패를 가둔다."""
+        """연결된 프로젝트마다 발견 → 가져오기, 그 뒤 달라진 고객 카드 대기 알리기. 프로젝트(와 주제)마다 실패를 가둔다."""
         stats = CycleStats()
         if self.reader is None:
             return stats
@@ -226,7 +227,21 @@ class CustomerChannelSync:
                 except Exception as exc:  # noqa: BLE001
                     stats.skipped += 1
                     log.warning("고객 채널 동기화 실패(프로젝트 %s): %s", row["id"], type(exc).__name__)
+            self._announce_waits()
         return stats
+
+    def _announce_waits(self) -> None:
+        """앞 주기와 견줘 고객 카드 대기가 되거나 풀린 주제를 알린다(계약 11.4절 10항 (f)). 시간만 지나도 바뀌므로 읽기에 실패한 주기에도,
+        연결이 풀린 프로젝트의 주제도 본다. 다른 경로가 이미 알린 변화는 `Announcer`가 다시 내지 않는다."""
+        waits = {w.topic_id: w for w in status.card_waits(self.store)}
+        for topic_id, wait in {**self._waits, **waits}.items():
+            if self._waits.get(topic_id) == waits.get(topic_id):
+                continue
+            if topic_id not in waits and status.topic_status(self.store, wait.project_id, topic_id) == "BOARDING":
+                continue  # 사장의 글로 풀렸다. 엔진이 그 글의 message.created 뒤에 알린다
+            self.announcer.agent(wait.project_id, wait.author_profile, topic_id)
+            self.announcer.topic(topic_id, takeoff_allowed=False)
+        self._waits = waits
 
     def _channel(self, project_id: str) -> Channel | None:
         row = self.store.one("SELECT customer_channel, customer_connected_at, workspace_path FROM projects WHERE id = ?", (project_id,))
