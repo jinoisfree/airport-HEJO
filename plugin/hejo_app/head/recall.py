@@ -197,10 +197,11 @@ class Recall:
         return bool(head) and flags.profile == head
 
     # -- 계획 -----------------------------------------------------------------------------------------------------
-    def plan(self, flags: SessionFlags, user_text: str) -> RecallPlan:
+    def plan(self, flags: SessionFlags, user_text: str, *, secret: bool = False) -> RecallPlan:
+        """`secret`이면 역할 안내와 내보내기 상태 안내를 빼고 목차와 관련 기억만 넣는다(계약 6절 **시크릿 대화**)."""
         if not self._is_head(flags):
             return RecallPlan("", False, False, ())
-        guide = flags.guide_sent_at is None
+        guide = flags.guide_sent_at is None and not secret
         index = self._index(flags.index_sent_at)
         recall, ids = self._recall(flags, user_text)
         revision, snapshot = None, None
@@ -227,7 +228,8 @@ class Recall:
         export_notice = ""
         if self._external is not None and user_text.strip() and len(user_text) <= 512:
             try:
-                export_notice = self._external.export_notice(flags, user_text)
+                if not secret:
+                    export_notice = self._external.export_notice(flags, user_text)
                 if not export_notice:
                     conversations = self._external.head_search(flags, user_text, count)
             except (ValueError, OSError, ApiError):
