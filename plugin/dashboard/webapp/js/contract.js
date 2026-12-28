@@ -86,6 +86,7 @@ const CODE_TEXT = Object.freeze({
   agent_busy: '답하는 중에는 압축할 수 없어요. 답이 끝난 뒤 다시 해 주세요.',
   delivery_not_retryable: '다시 시도할 수 없는 글이에요. 대화를 다시 확인해 주세요.',
   head_not_assigned: '헤드가 지정되지 않았어요. 맥 앱 설정에서 헤드를 정해 주세요.',
+  secret_unsupported: '서버의 HEJO를 업데이트하면 쓸 수 있어요. 글은 보내지 않았어요.', // 웹앱이 붙이는 코드(newtopic.js)
   setting_conflict: '이미 처리됐거나 그 사이 값이 바뀌어 되돌릴 수 없어요.',
   setting_not_found: '이 설정 변경을 찾지 못했어요. 지워졌을 수 있어요.',
   sms_card_not_found: '이 문자 카드를 찾지 못했어요. 지워졌을 수 있어요.',
@@ -107,7 +108,7 @@ export function errorText(error) {
  * @typedef {{id: string, name: string, kind: string, lead_profile: string|null, status: string, members: Member[]}} Project
  * @typedef {{id: string, project_id: string, title: string, flight_code: string, status: string, archived: boolean,
  *   default_recipient: {profile: string, reason: string}|null, pending_count: number, created_at: string, updated_at: string,
- *   last_message_at: string|null, origin: {kind: string}|null}} Topic
+ *   last_message_at: string|null, origin: {kind: string}|null, secret?: true}} Topic
  * @typedef {{id: string, name: string, mime: string, size: number, kind: 'image'|'file'}} Attachment
  * @typedef {{id: string, kind: string, name: string, label: string, context: string|null, state: 'running'|'done'|'failed'}} Activity
  * @typedef {{id: string, topic_id: string, seq: number, author_kind: 'user'|'agent', author_profile: string|null, text: string,
@@ -162,7 +163,8 @@ export function errorText(error) {
  * @property {Object<string, true>} responding
  * @property {Object<string, string>} notices   대기 id → 알림 문구. 카드가 사라진 뒤에도 남고 session.dismissNotice나 주제 전환으로 지운다
  * @property {Send[]} sends
- * @property {Object<string, {text: string, to: string[]}>} drafts   열쇠는 draftKey(주제 id 또는 'new:<projectId>')
+ * @property {Object<string, {text: string, to: string[], secret?: true}>} drafts   열쇠는 draftKey(주제 id 또는 'new:<projectId>').
+ *   secret은 새 주제 카드의 시크릿 모드
  *
  * 아래 가지는 적힌 모듈 하나만 쓴다.
  * @property {Object<string, number>} sentSeq                    outbox.js. 주제 id → 내가 보낸 마지막 글의 seq

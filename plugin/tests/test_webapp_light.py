@@ -892,10 +892,17 @@ async def open_newtopic(page: Page) -> None:
     await open_sheet(page, "drawer-new", "newtopic")
 
 
-@scene("newtopic", "newtopic-attach", "newtopic-send", "newtopic-cancel", within=SHEET)
+@scene("newtopic", "newtopic-secret", "newtopic-attach", "newtopic-send", "newtopic-cancel", within=SHEET)
 async def _newtopic(s: Stage) -> None:
     await open_newtopic(s.page)
     await s.page.type(css("newtopic-input"), "새로 시작할 일")
+
+
+@scene("newtopic-secret", "newtopic-secret", "newtopic-send", "newtopic-cancel", within=SHEET)
+async def _newtopic_secret(s: Stage) -> None:
+    await _newtopic(s)
+    await s.page.tap(css("newtopic-secret"))
+    await s.page.shows(css("newtopic-guide"), "이 대화는 새로 기억하지 않아요")
 
 
 @scene("newtopic-unknown", "newtopic-retry", "newtopic-cancel", within=SHEET)
@@ -1244,7 +1251,7 @@ NOT_BUTTONS = {
     "login-username", "login-password", "login-error", "stream-state", "topic-title",
     "drawer", "drawer-shade", "drawer-search", "drawer-empty", "drawer-stream", "drawer-user",
     "topics-empty", "newtopic", "newtopic-input", "newtopic-recipient",
-    "newtopic-notice", "office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
+    "newtopic-notice", "newtopic-guide","office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
     "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
     "message-avatar", "message-read", "message-voice", "message-deep", "message-activity", "message-cleared", "rate-error",
     "composer-input", "composer-notice", "outbox-item", "attach-input", "attach-item", "attach-error", "photo-view", "photo-error",
@@ -2268,6 +2275,57 @@ async def test_ac7_newtopic_cancel_sends_nothing(browser, hermes_home):
         await s.page.gone(SHEET)
         await s.only("POST", started(s))
         assert topic_count(s) == 1
+
+
+@async_test
+async def test_secret_newtopic_refused_by_an_old_server_is_told_and_can_be_sent_plain(browser, hermes_home):
+    """시크릿을 켜고 글을 모두 지웠다 다시 써도 본문에 실린다. 모르는 서버면 까닭을 알리고, 끄면 일반 주제로 보낸다."""
+    async with stage(browser, hermes_home) as s:
+        s.server.fail("POST", API + started(s), 400, {"error": {"code": "invalid_request", "message": "시험용 거절", "details": {"field": "secret"}}})
+        await _newtopic_secret(s)
+        await s.page.evaluate(f"""(() => {{
+            const input = document.querySelector({json.dumps(css('newtopic-input'))});
+            input.value = '';
+            input.dispatchEvent(new Event('input', {{bubbles: true}}));
+        }})()""")
+        await s.page.type(css("newtopic-input"), "다시 쓴 일")
+        await s.page.tap(css("newtopic-send"))
+        await s.page.shows(css("newtopic-notice"), "서버의 HEJO를 업데이트하면 쓸 수 있어요. 글은 보내지 않았어요.")
+        assert topic_count(s) == 1
+        await s.page.tap(css("newtopic-secret"))
+        await s.page.tap(css("newtopic-send"))
+        await s.page.gone(SHEET)
+        first, second = await s.only("POST", started(s), {"text": "다시 쓴 일", "secret": True}, {"text": "다시 쓴 일"})
+        assert "secret" not in second and topic_count(s) == 2
+
+
+@pytest.mark.parametrize("height", [HEIGHT, 480, 367], ids=["full", "keyboard", "small-phone-keyboard"])
+@async_test
+async def test_secret_newtopic_card_keeps_its_rows_apart_on_a_narrow_phone(browser, hermes_home, height):
+    """폭 375px에서 붙인 파일과 거절 까닭까지 보일 때 줄이 겹치지 않고, 키보드가 올라와도 모두 누를 수 있다."""
+    async with stage(browser, hermes_home, width=375) as s:
+        await _newtopic(s)
+        await s.page.attach(f"{SHEET} {css('attach-input')}", s.files(("보고서.txt", b"report")))
+        await s.page.shows(f"{SHEET} {CHIP}")
+        await s.page.call("Emulation.setDeviceMetricsOverride", {"width": 375, "height": height, "deviceScaleFactor": 3, "mobile": True})
+        await s.page.tap(css("newtopic-secret"))
+        await s.page.shows(css("newtopic-notice"), "시크릿 대화에는 파일과 사진을 붙일 수 없어요.")
+        assert await s.page.evaluate("document.activeElement.dataset.testid") == "newtopic-input", "스위치를 눌러도 키보드가 닫히지 않는다"
+        rows = [css(name) for name in ("newtopic-input", "newtopic-notice", "newtopic-secret", "newtopic-guide", "newtopic-cancel")]
+        for scheme in ("dark", "light"):
+            await s.page.color_scheme(scheme)
+            await s.page.shot(f"newtopic-secret-{height}-{scheme}")
+        boxes = [await size(s.page, row) for row in rows]
+        assert all(above["bottom"] <= below["top"] for above, below in zip(boxes, boxes[1:]))
+        assert boxes[2]["height"] >= 44 and all(box["left"] >= 0 and box["right"] <= 375 for box in boxes)
+        await s.page.tap(f"{SHEET} {css('attach-remove')}")
+        await s.page.gone(css("newtopic-notice"))
+        await s.page.tap(css("newtopic-attach"))
+        await s.page.shows(css("newtopic-notice"), "시크릿 대화에는 파일과 사진을 붙일 수 없어요.")
+        await s.page.tap(css("newtopic-secret"))
+        await s.page.gone(css("newtopic-guide"))
+        await s.page.tap(css("newtopic-cancel"))
+        await s.page.gone(SHEET)
 
 
 # -- AC 8: 첨부 -----------------------------------------------------------------------------------------------------

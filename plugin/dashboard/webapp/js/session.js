@@ -1,5 +1,6 @@
 // 로그인, 스트림과 다시 읽기의 순서, 사용자의 선택과 동작. 상태를 바꾸는 규칙은 store.js에 있다.
 import { ApiError } from './api.js';
+import { isNewTopic } from './attach.js';
 import { LIMITS, TIMING, errorText } from './contract.js';
 import { openSettingSeq } from './settingchanges.js';
 import { openSmsSeq } from './smscards.js';
@@ -520,7 +521,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     const page = { ...value, items: value.items.filter((item) => !deleted.has(item.id)) };
     const { drafts, sends } = store.get();
     const written = [...new Set([...Object.keys(drafts), ...sends.map((item) => item.topicId)])]
-      .filter((id) => [projectId, undefined].includes(topicOf(id)?.project_id));
+      .filter((id) => !isNewTopic(id) && [projectId, undefined].includes(topicOf(id)?.project_id));
     store.update((state) => mergeTopicPage(state, projectId, page, mode, events, openTopic));
     const { topics, topicId } = store.get();
     openTopic = topics.items.find((item) => item.id === topicId) || openTopic;

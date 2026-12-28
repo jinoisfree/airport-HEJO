@@ -16,7 +16,7 @@ const PROJECT = { id: 'p1', name: '랜딩', lead_profile: 'atlas', members: MEMB
 const RESULT = { topic: { id: 't9', project_id: 'p1' }, message: { id: 'm1' }, deliveries: [{ id: 'd1', message_id: 'm1' }], recipient_rule: 'lead' };
 const settle = () => new Promise((resolve) => { setImmediate(resolve); });
 
-const contractError = (status, code) => new ApiError({ kind: 'invalid', status, code, contract: true });
+const contractError = (status, code, details = null) => new ApiError({ kind: 'invalid', status, code, details, contract: true });
 const lost = () => new ApiError({ kind: 'network', code: 'connection_failed' });
 
 function setup({ files = [], inline } = {}) {
@@ -392,10 +392,244 @@ test('쓴 글이 있으면 닫지 않고, 이유는 보내는 중에만 알린�
   }
 });
 
-test('글이나 첨부가 있으면 내용이 있는 카드다', () => {
+test('글이나 첨부가 있으면 내용이 있는 카드다. 시크릿만 켠 카드는 아니다', () => {
   const state = initialState();
   assert.equal(hasContent(state, 'p1'), false);
   assert.equal(hasContent({ ...state, drafts: { [KEY]: { text: ' ', to: [] } } }, 'p1'), true);
   assert.equal(hasContent({ ...state, uploads: { [KEY]: [{ id: 'u1' }] } }, 'p1'), true);
   assert.equal(hasContent({ ...state, uploads: { [KEY]: [] } }, 'p1'), false);
+  assert.equal(hasContent({ ...state, drafts: { [KEY]: { text: '', to: [], secret: true } } }, 'p1'), false);
+});
+
+// -- 시크릿 모드 --
+
+const SECRET_GUIDE = '이미 아는 기억은 쓰지만 이 대화는 새로 기억하지 않아요. 대화와 웹 검색만 되고, 파일과 사진은 붙일 수 없어요.';
+const NO_FILES = '시크릿 대화에는 파일과 사진을 붙일 수 없어요.';
+const OLD_SERVER = '서버의 HEJO를 업데이트하면 쓸 수 있어요. 글은 보내지 않았어요.';
+
+/** 카드가 쓰는 만큼만 흉내 낸 노드. 이벤트는 부모로 올라간다. */
+class FakeNode {
+  constructor(tag, text = '') {
+    Object.assign(this, {
+      tag, text, children: [], parent: null, dataset: {}, attributes: {}, heard: [], value: '', selectionStart: 0, disabled: false,
+      classList: { toggle() {} }, style: { setProperty() {} },
+    });
+  }
+  get textContent() { return this.text + this.children.map((child) => child.textContent).join(''); }
+  set textContent(text) { this.replaceChildren(); this.text = text; }
+  get hidden() { return 'hidden' in this.attributes; }
+  set hidden(isHidden) { if (isHidden) this.attributes.hidden = ''; else delete this.attributes.hidden; }
+  append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); } }
+  replaceChildren(...nodes) { for (const child of [...this.children]) child.remove(); this.append(...nodes); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); this.parent = null; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  addEventListener(type, fn) { this.heard.push({ type, fn }); }
+  focus() {}
+  blur() {}
+  click() { if (!this.disabled) this.fire('click'); }
+  fire(type, more = {}) {
+    const event = { type, target: this, prevented: false, preventDefault() { event.prevented = true; }, ...more };
+    for (let node = this; node; node = node.parent) for (const item of node.heard) if (item.type === type) item.fn(event);
+    return event;
+  }
+  ids(testid) { return [...(this.dataset.testid === testid ? [this] : []), ...this.children.flatMap((child) => child.ids(testid))]; }
+}
+globalThis.Node = FakeNode;
+globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+globalThis.document = {
+  createElement: (tag) => new FakeNode(tag),
+  createTextNode: (text) => new FakeNode('#text', text),
+  importNode: (node) => node,
+  getElementById: () => ({ content: { querySelector: () => new FakeNode('svg') } }),
+};
+
+/** 진짜 세션·전송과 이어진 카드. 첨부만 대역이다. `answer`는 새 주제 요청의 답이다. */
+async function openCard({ answer = () => RESULT, project = PROJECT } = {}) {
+  const bodies = [];
+  const lookups = [];
+  const topicsRead = [];
+  const added = [];
+  const empty = { items: [], page: { limit: 30, before: null, after: null } };
+  const api = {
+    status: async () => ({ auth_required: true }), me: async () => ({ user_id: 'user_1' }),
+    projects: async () => [project], project: async () => project, head: async () => ({ profile: '', project_id: null }), agents: async () => ({ items: [] }),
+    topics: async (id) => { topicsRead.push(id); return empty; }, messages: async () => empty, recentTopics: async () => ({ items: [], truncated: false }),
+    unreadTopics: async () => ({ items: [] }), pending: async () => ({ items: [], truncated: false, card_topics: [] }),
+    topic: async (id) => { lookups.push(id); throw new ApiError({ kind: 'not_found', status: 404, code: 'topic_not_found', contract: true }); },
+    async startTopic(_id, body) { bodies.push(structuredClone(body)); return answer(bodies.length); },
+  };
+  const store = createStore();
+  const settled = async () => { for (let i = 0; i < 5; i += 1) { await settle(); await new Promise((resolve) => { setTimeout(resolve, 1); }); } };
+  const ui = { close() { store.update((s) => ({ ...s, sheet: null })); }, toast() {}, confirm: async () => false };
+  let stream;
+  const session = createSession({
+    api, store, ui, window: {}, createEventStream: (handlers) => { stream = handlers; return { start() {}, stop() {}, wake() {}, lastId: () => null }; },
+  });
+  await session.boot();
+  stream.onState('live');
+  stream.onReady({ resumed: false });
+  await settled();
+  const setFiles = (files) => store.update((s) => ({ ...s, uploads: files.length ? { [KEY]: files } : {} }));
+  const attach = {
+    add: (_key, files) => added.push(...files), ready: () => true, onRefuse: () => () => {}, clear: () => setFiles([]),
+    inline: async () => (store.get().uploads[KEY] ?? []).map(({ name, mime }) => ({ name, mime, data_base64: 'YQ==' })),
+  };
+  let ids = 0;
+  const starts = createStarts({ api, store, session, ui, attach, newId: () => `c${(ids += 1)}`, now: () => 0 });
+  const env = {
+    store, session, bodies, lookups, topicsRead, added, settled, picks: 0,
+    get: (name) => env.root.ids(name === 'attach-input' ? name : `newtopic-${name}`)[0],
+    isOn: () => env.get('secret').attributes['aria-checked'] === 'true',
+    notice: () => (env.get('notice').hidden ? '' : env.get('notice').textContent),
+    async write(text) { Object.assign(env.get('input'), { value: text, selectionStart: text.length }); env.get('input').fire('input'); await settled(); },
+    async press(name) { env.get(name).click(); await settled(); },
+    /** 붙인 첨부. 칩은 attach.test.mjs가 본다. */
+    async setFiles(...names) { setFiles(names.map((name) => ({ id: name, name, mime: 'text/plain', size: 1, kind: 'file', state: 'ready', error: null }))); await settled(); },
+    /** 닫고(열려 있었다면) 새로 연다. */
+    open() {
+      env.close?.();
+      env.root = new FakeNode('div');
+      store.update((s) => ({ ...s, sheet: { name: 'newtopic', arg: { projectId: 'p1' } } }));
+      env.close = sheets.newtopic.mount(env.root, { projectId: 'p1' }, { store, session, starts, attach });
+      env.get('attach-input').addEventListener('click', () => { env.picks += 1; });
+    },
+  };
+  env.open();
+  return env;
+}
+
+test('AC-7.1·7.2 새 카드의 시크릿 모드는 꺼져 있고, 켜면 설명이 보인다', async () => {
+  const env = await openCard();
+  assert.deepEqual([env.isOn(), env.get('guide').textContent, env.get('secret').textContent], [false, '', '시크릿 모드']);
+  await env.press('secret');
+  assert.deepEqual([env.isOn(), env.get('guide').textContent], [true, SECRET_GUIDE]);
+  await env.press('secret');
+  assert.deepEqual([env.isOn(), env.get('guide').textContent, env.store.get().drafts], [false, '', {}]);
+});
+
+test('켠 시크릿은 글을 지우고 다시 쓰고 목록을 다시 읽어도 남아 본문에 실린다', async () => {
+  const env = await openCard();
+  await env.press('secret');
+  await env.write('처음 쓴 글');
+  await env.write('');
+  assert.equal(env.isOn(), true);
+  await env.write('다시 쓴 글');
+  const before = env.topicsRead.length;
+  await env.session.reload();
+  await env.settled();
+  assert.ok(env.topicsRead.length > before, '목록을 다시 읽었다');
+  assert.deepEqual([env.isOn(), env.get('input').value, env.lookups], [true, '다시 쓴 글', []]);
+  await env.press('send');
+  assert.deepEqual(env.bodies, [{ text: '다시 쓴 글', client_message_id: 'c1', secret: true }]);
+  assert.deepEqual([env.store.get().drafts, env.store.get().sheet], [{}, null], '보내면 함께 지운다');
+  env.open();
+  assert.equal(env.isOn(), false);
+});
+
+test('끈 채로 보내거나 켰다가 끄면 본문에 secret 칸이 없다', async () => {
+  for (const presses of [0, 2]) {
+    const env = await openCard();
+    await env.write('일');
+    for (let i = 0; i < presses; i += 1) await env.press('secret');
+    await env.press('send');
+    assert.deepEqual(env.bodies, [{ text: '일', client_message_id: 'c1' }]);
+  }
+});
+
+test('취소하거나 글 없이 닫으면 꺼지고, 쓰던 글이 있으면 다시 열어도 켜져 있다', async () => {
+  const env = await openCard();
+  await env.press('secret');
+  env.open();
+  assert.deepEqual([env.isOn(), env.store.get().drafts], [false, {}]);
+  await env.press('secret');
+  await env.write('쓰던 글');
+  env.open();
+  assert.deepEqual([env.isOn(), env.get('input').value], [true, '쓰던 글']);
+  await env.press('cancel');
+  env.open();
+  assert.deepEqual([env.isOn(), env.get('input').value], [false, '']);
+});
+
+test('AC-1.4 결과를 모를 때 다시 보내는 본문도 secret이 같고, 그사이 바꿀 수 없다', async () => {
+  for (const isOn of [true, false]) {
+    const env = await openCard({ answer: (count) => { if (count === 1) throw lost(); return RESULT; } });
+    await env.write('일');
+    if (isOn) await env.press('secret');
+    await env.press('send');
+    assert.equal(env.get('secret').disabled, true);
+    await env.press('secret');
+    assert.equal(env.isOn(), isOn);
+    await env.press('retry');
+    assert.equal(env.bodies.length, 2);
+    assert.deepEqual(env.bodies[1], env.bodies[0]);
+    assert.equal(env.bodies[1].secret, isOn ? true : undefined);
+  }
+});
+
+test('AC-7.5 켜면 고르기·붙여 넣기·끌어다 놓기로 파일을 붙일 수 없고 까닭이 보인다', async () => {
+  const file = { name: 'a.png' };
+  const ways = {
+    pick: (env) => env.get('attach').click(),
+    paste: (env) => env.get('input').fire('paste', { clipboardData: { files: [file], getData: () => '' } }),
+    drop: (env) => env.get('input').fire('drop', { dataTransfer: { files: [file], types: ['Files'] } }),
+  };
+  for (const [name, act] of Object.entries(ways)) {
+    const env = await openCard();
+    await env.write('일');
+    await env.press('secret');
+    assert.deepEqual([env.get('attach').attributes['aria-disabled'], env.notice()], ['true', '']);
+    const event = act(env);
+    if (event) assert.equal(event.prevented, true, name);
+    assert.deepEqual([env.notice(), env.added, env.picks], [NO_FILES, [], 0], name);
+    assert.equal(env.get('send').disabled, false, '붙지 않았으므로 글은 보낼 수 있다');
+    await env.press('secret');
+    assert.deepEqual([env.get('attach').attributes['aria-disabled'], env.notice()], ['false', '']);
+  }
+  const plain = await openCard();
+  ways.pick(plain);
+  ways.paste(plain);
+  assert.deepEqual([plain.picks, plain.added, plain.notice()], [1, [file], ''], '끄면 지금처럼 붙는다');
+  assert.equal(ways.drop(plain).prevented, false);
+});
+
+test('AC-7.5 먼저 붙인 파일은 버리지 않고, 뺄 때까지 보내기를 막는다', async () => {
+  const env = await openCard();
+  await env.write('일');
+  await env.setFiles('보고서.txt');
+  await env.press('secret');
+  assert.deepEqual([env.notice(), env.get('send').disabled, env.store.get().uploads[KEY].length], [NO_FILES, true, 1]);
+  env.get('input').fire('keydown', { key: 'Enter', metaKey: true });
+  await env.settled();
+  assert.deepEqual(env.bodies, []);
+  await env.setFiles();
+  assert.deepEqual([env.notice(), env.get('send').disabled], ['', false]);
+  await env.setFiles('보고서.txt');
+  await env.press('secret');
+  assert.deepEqual([env.notice(), env.get('send').disabled], ['', false], '시크릿을 끄면 붙인 채로 보낸다');
+  await env.press('send');
+  assert.deepEqual([env.bodies.length, env.bodies[0].attachments.length, 'secret' in env.bodies[0]], [1, 1, false]);
+});
+
+test('옛 서버가 secret을 모르면 업데이트를 알리고, 글을 두어 끄고 보낼 수 있다', async () => {
+  const env = await openCard({
+    answer: (count) => { if (count === 1) throw contractError(400, 'invalid_request', { field: 'secret' }); return RESULT; },
+  });
+  await env.write('일');
+  await env.press('secret');
+  await env.press('send');
+  assert.deepEqual([env.notice(), env.get('input').value, env.isOn()], [OLD_SERVER, '일', true]);
+  await env.press('secret');
+  await env.press('send');
+  assert.deepEqual(env.bodies[1], { text: '일', client_message_id: 'c2' });
+
+  const other = await openCard({ answer: () => { throw contractError(400, 'invalid_request', { field: 'text' }); } });
+  await other.write('일');
+  await other.press('secret');
+  await other.press('send');
+  assert.equal(other.notice(), '요청을 처리할 수 없어요.', '다른 칸의 거절은 업데이트 탓이 아니다');
+});
+
+test('금융 공간의 새 주제 카드에는 시크릿 모드가 없다', async () => {
+  const isHidden = async (project) => (await openCard({ project })).get('secret').parent.hidden;
+  assert.deepEqual([await isHidden({ ...PROJECT, kind: 'finance' }), await isHidden({ ...PROJECT, kind: 'general' })], [true, false]);
 });
