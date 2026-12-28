@@ -28,6 +28,9 @@ def seen(tools="clarify,web_search,x_search", listed="none", **fields):
     return {**row, **fields}
 
 
+NUMBER_COLUMNS = {table: list(columns) for table, columns in secret.NUMBER_TABLES.items()}
+
+
 def store(*rows, match=0, retired=()):
     return {"rows": list(rows), "match": {"messages_fts": match}, "retired": set(retired)}
 
@@ -119,11 +122,17 @@ class JudgeTest(unittest.TestCase):
         self.bad(secret.judge_numbers(store(worker), cleaned=True), "자취")
         self.bad(secret.judge_numbers(store({"table": "sessions", "column": "id", "key": ""}), cleaned=True), "sessions.id")
 
-    def test_journal(self):
-        self.good(secret.judge_journal(["revision", "session_id"]))
-        self.good(secret.judge_journal([]))
-        for columns in (["revision", "session_id", "title"], ["session_id"], ["revision", "note"]):
-            self.bad(secret.judge_journal(columns), "칸이 다름")
+    def test_number_tables(self):
+        self.good(secret.judge_number_tables(NUMBER_COLUMNS, ["user", "todo"]))
+        self.good(secret.judge_number_tables(dict.fromkeys(NUMBER_COLUMNS, []), []))
+        for table, columns in ((secret.JOURNAL, ["revision", "session_id", "title"]), (secret.JOURNAL, ["session_id"]),
+                               (secret.RARE, ["session_id", "kind", "id", "content"])):
+            self.bad(secret.judge_number_tables({**NUMBER_COLUMNS, table: columns}, []), f"{table}의 칸이 다름")
+        self.bad(secret.judge_number_tables(NUMBER_COLUMNS, ["user", "새 종류"]), "모르는 종류 1가지")
+        rare = {"table": secret.RARE, "column": "session_id", "key": "", "columns": NUMBER_COLUMNS[secret.RARE]}
+        self.good(secret.judge_numbers(store(rare), cleaned=True))
+        self.bad(secret.judge_numbers(store({**rare, "column": "kind"}), cleaned=True), f"{secret.RARE}.kind")
+        self.bad(secret.judge_erased(store(rare), cleaned=False), "번호 표시")
         row = {"table": secret.JOURNAL, "column": "session_id", "key": "", "columns": ["revision", "session_id"]}
         self.good(secret.judge_numbers(store(row), cleaned=True))
         self.bad(secret.judge_numbers(store({**row, "columns": ["revision", "session_id", "title"]}), cleaned=True), secret.JOURNAL)
@@ -216,8 +225,7 @@ class LookTest(unittest.TestCase):
             db.executescript(f"DROP TABLE IF EXISTS {secret.JOURNAL}; CREATE TABLE {secret.JOURNAL}(revision INTEGER PRIMARY KEY, session_id TEXT{extra});"
                              f"INSERT INTO {secret.JOURNAL}(session_id) VALUES ('gone-1')")
             db.close()
-            columns = secret.ask(self.db, lambda db: secret.columns_of(db, secret.JOURNAL))
-            return secret.judge_journal(columns)[0], secret.judge_numbers(secret.look(self.db, ["gone-1"], match=False), cleaned=True)[0]
+            return secret.judge_number_tables(*secret.ask(self.db, secret.number_tables))[0], secret.judge_numbers(secret.look(self.db, ["gone-1"], match=False), cleaned=True)[0]
 
         self.assertEqual(left(""), (True, True))
         self.assertEqual(left(", title TEXT"), (False, False))

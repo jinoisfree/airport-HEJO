@@ -87,12 +87,12 @@ async def test_every_message_is_checked_and_only_the_first_opens_a_limited_sessi
 
 
 @async_test
-async def test_an_agent_without_tools_still_gets_a_limited_session(hermes_home):
+async def test_an_agent_without_usable_tools_can_still_ask_back(hermes_home):
     async with secret_env(hermes_home) as env:
         project, _ = await new_topic(env, lead="mira")
         env.fake.profile_toolsets["mira"] = {"memory", "terminal"}
         await begin(env, project)
-        assert [c["toolsets"] for c in env.fake.calls_of("open_session")] == [[]]
+        assert [c["toolsets"] for c in env.fake.calls_of("open_session")] == [["clarify"]]
 
 
 @async_test
@@ -181,7 +181,7 @@ async def test_a_limited_session_that_cannot_open_is_not_replaced_by_a_plain_one
         env.fake.open_session = refuse
         started = await begin(env, project)
         assert failure(env, started["deliveries"][0]["id"]) == ("failed", "hermes_error", "이 Hermes는 시크릿 대화를 지원하지 않습니다.")
-        assert tried == [[]] and env.fake.calls_of("run_turn") == []
+        assert tried == [["clarify"]] and env.fake.calls_of("run_turn") == []
         assert session_of(env, started["topic"]["id"]) is None and ledger(env) == []
 
 

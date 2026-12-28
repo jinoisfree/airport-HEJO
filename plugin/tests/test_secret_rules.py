@@ -47,7 +47,7 @@ def test_an_agent_that_cannot_keep_the_promise_is_refused_with_a_reason(config, 
     assert said is not None and reason in said and said.endswith("니다.")
 
 
-def test_only_reading_tools_that_are_on_are_handed_over():
+def test_only_reading_tools_that_are_on_are_handed_over_and_asking_back_always_is():
     def on(*names: str) -> list[Toolset]:
         return [Toolset(name=name, configured=True, enabled=True) for name in names]
 
@@ -56,7 +56,7 @@ def test_only_reading_tools_that_are_on_are_handed_over():
     assert secret.toolsets(everything) == ["search", "x_search", "clarify", "hejo_head"]
     off = Toolset(name="web", configured=True, enabled=False)
     assert secret.toolsets([off, *on("clarify", "memory")]) == ["clarify"]
-    assert secret.toolsets([off]) == []  # 도구 없이 대화만 한다
+    assert secret.toolsets([off]) == secret.toolsets([]) == ["clarify"]
 
 
 def test_the_guide_fills_what_hermes_writes_to_its_log():

@@ -51,7 +51,10 @@ DAY = 86400
 TOMBSTONES = ("gateway.terminal_admission.v1.", "gateway.terminal_identity.v1.", "gateway.terminal_worker.v1.")
 RESULT = "gateway.admission.result.v1."
 NUMBERS = ("gateway.retired_session.v1.", "gateway.retired_route.v1.", "gateway.mutation.v1.")
-JOURNAL, JOURNAL_COLUMNS = "sessions_change_journal", ("revision", "session_id")  # 세션 목록의 변경 기록. 이 두 칸뿐일 때만 번호 표시다
+# 지운 세션의 번호가 남는 표와 그 칸 전부. 칸이 정확히 이것뿐일 때만 번호 표시다(글이나 제목이 들어갈 칸이 없다).
+JOURNAL, RARE = "sessions_change_journal", "message_rare_rows"  # 세션 목록의 변경 기록, 드문 종류의 글이 있는 줄 번호(v1.1.0부터)
+NUMBER_TABLES = {JOURNAL: ("revision", "session_id"), RARE: ("session_id", "kind", "id")}
+RARE_KINDS = frozenset({"todo", "absorbed", "user"})
 SHADOWS = ("_data", "_idx", "_docsize", "_config")
 STORE_FILES = ("state.db", "state.db-wal", "state.db-shm")
 
@@ -164,7 +167,7 @@ def judge_search(normal_id, secret_id, seen):
 
 def kind_of(row, retired):
     """저장소 한 줄의 분류: 삭제 자취·번호 표시·그 밖(표.열 또는 state_meta의 접두어)."""
-    if row["table"] == JOURNAL and row["column"] == "session_id" and tuple(row.get("columns", ())) == JOURNAL_COLUMNS:
+    if row["column"] == "session_id" and tuple(row.get("columns", ())) == NUMBER_TABLES.get(row["table"]):
         return "번호 표시"
     if row["table"] != "state_meta":
         return f"{row['table']}.{row['column']}"
@@ -202,9 +205,17 @@ def judge_numbers(store, *, cleaned):
     return verdict(f"세션 번호가 남은 곳 {', '.join(sorted(left))}" if left else None)
 
 
-def judge_journal(columns):
-    """변경 기록 표에 글이나 제목이 들어갈 칸이 없는가. 표가 없는 판(빈 목록)은 남을 것도 없다."""
-    return verdict(None if not columns or tuple(columns) == JOURNAL_COLUMNS else f"{JOURNAL}의 칸이 다름 {','.join(columns)}")
+def judge_number_tables(columns, kinds):
+    """번호만 남는 표에 글이나 제목이 들어갈 칸과 값이 없는가. 표가 없는 판(빈 목록)은 남을 것도 없다."""
+    return verdict(*(f"{table}의 칸이 다름 {','.join(columns[table])}" if columns[table] and tuple(columns[table]) != expected else None
+                     for table, expected in NUMBER_TABLES.items()),
+                   None if set(kinds) <= RARE_KINDS else f"{RARE}에 모르는 종류 {len(set(kinds) - RARE_KINDS)}가지")
+
+
+def number_tables(db):
+    columns = {table: columns_of(db, table) for table in NUMBER_TABLES}
+    kinds = [row[0] for row in db.execute(f"SELECT DISTINCT kind FROM {RARE}")] if "kind" in columns[RARE] else []
+    return columns, kinds
 
 
 def judge_titled(titles, mark):
@@ -798,7 +809,7 @@ class Probe:
         link, store, who = self.link(name), self.store(name), f"({name})"
         self.check(f"지우기 전에는 표식이 찾아짐{who}", judge_present(look(store, HUSH[:2])))
         neighbors = fingerprints(store, skip=ids)
-        self.check(f"변경 기록 표에 번호 칸뿐{who}", judge_journal(ask(store, lambda db: columns_of(db, JOURNAL))))
+        self.check(f"번호만 남는 표에 번호와 종류뿐{who}", judge_number_tables(*ask(store, number_tables)))
 
         def titles():
             marks = ",".join("?" * len(ids))

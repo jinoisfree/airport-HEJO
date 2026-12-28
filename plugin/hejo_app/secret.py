@@ -1,7 +1,7 @@
 """시크릿 대화의 규칙(계약 6절 **시크릿 대화**). Hermes를 부르지 않는다.
 
 - 거절(`refusal`): 이 직원의 Hermes 설정으로는 대화가 다른 곳에 남거나, 도구 제한을 따르지 않거나, 지울 때 놓칠 수 있으면 이유를 준다.
-- 도구(`toolsets`): 직원에게 켜진 것 가운데 새로 적거나 사본을 남기지 않는 것만 고른다.
+- 도구(`toolsets`): 되묻기와, 직원에게 켜진 것 가운데 새로 적거나 사본을 남기지 않는 것만 고른다.
 - 장부(`remember`): 연 세션을 적는다. 주인 주제가 사라진 줄이 지울 세션이다(`secret_sessions.py`).
 """
 
@@ -17,6 +17,8 @@ TITLE = "시크릿 대화"
 
 # 직원에게 켜진 도구 묶음 → 시크릿 세션에 넘기는 묶음. 웹은 검색만 준다: 페이지를 열면 그 사본이 Hermes에 기한 없이 남는다.
 TOOLSETS = {"web": "search", "x_search": "x_search", "clarify": "clarify", "hejo_head": "hejo_head"}
+# 되묻기는 꺼 둔 직원에게도 준다. 이것이 없으면 Hermes가 xAI 열쇠가 있는 직원에게 넘기지 않은 X 검색을 끼워 넣는다.
+_ALWAYS = "clarify"
 
 # Hermes가 내장 기능으로 읽는 값(`agent/memory_provider.py`, `plugins/context_engine`)과 참으로 읽는 글자(`utils/env.py`)
 _CORE_MEMORY = frozenset({"", "default", "builtin", "built-in", "none"})
@@ -78,9 +80,9 @@ def refusal(config: Any, external: Collection[str] = ()) -> str | None:
 
 
 def toolsets(available: Iterable[Toolset]) -> list[str]:
-    """시크릿 세션에 넘길 도구 묶음. 켜진 것이 없으면 빈 목록이고, 그러면 도구 없이 대화만 한다."""
+    """시크릿 세션에 넘길 도구 묶음."""
     enabled = {item.name for item in available if item.enabled}
-    return [given for name, given in TOOLSETS.items() if name in enabled]
+    return [given for name, given in TOOLSETS.items() if name in enabled or name == _ALWAYS]
 
 
 def guide(*, head: bool) -> str:
