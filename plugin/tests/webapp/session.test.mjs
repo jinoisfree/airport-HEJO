@@ -1005,6 +1005,17 @@ test('열려 있지 않은 주제가 목록에서 빠지면 쓰던 글이 있을
   assert.equal(env.count('topic'), reads, '쓰던 글이 없으면 읽지 않는다');
 });
 
+test('새 주제 카드에 쓰던 초안은 주제가 아니라서 목록을 다시 읽어도 조회하거나 지우지 않는다', async () => {
+  const env = await setup().ready();
+  const draft = { text: '새로 시작할 일', to: [], secret: true };
+  env.session.setDraft('new:p1', draft);
+  env.on.topic = () => { throw fail('not_found', 'topic_not_found'); };
+  const reads = env.count('topics');
+  await env.live(true);
+  assert.ok(env.count('topics') > reads);
+  assert.deepEqual([env.count('topic'), env.asked, env.state.drafts], [0, [], { 'new:p1': draft }]);
+});
+
 test('서버의 판이 바뀌면 다시 이어질 때 판마다 한 번 묻고, 같거나 읽지 못하면 묻지 않는다', async () => {
   const env = setup();
   let version = '"1"';

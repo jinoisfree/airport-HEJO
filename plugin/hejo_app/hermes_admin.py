@@ -22,7 +22,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from .adapter import process_hermes_home
+from . import secret
+from .adapter import external_process, process_hermes_home
 from .constants import AVATAR_MAX_BYTES, FINANCE_TOOLSET, HEAD_TOOLSET, HIRE_PROFILE, MEMORY_PROFILE, PROFILE_NAME_PATTERN
 from .hermes_gateway import GatewayPool, RpcError, profile_home, unavailable
 from .hire import valid_profile_name
@@ -295,6 +296,31 @@ class HermesAdminAdapter:
         available = self._public(profile, self._available_toolsets)
         # 레지스트리 표에 없는 툴셋 = 이 프로세스에서 모름 → 연결된 것으로 본다(연결 필요로 보이지 않게).
         return [Toolset(name=name, configured=available.get(name, True), enabled=enabled) for name, enabled in states.items()]
+
+    def secret_toolsets(self, profile: str) -> list[str]:
+        """시크릿 세션에 넘길 도구 묶음(계약 6절 **시크릿 대화**). 거절할 직원이거나 설정·모델 목록을 읽지 못하면 `HermesError`다."""
+        def work(home: Path) -> dict[str, Any] | None:
+            from hermes_cli.config import load_config, read_user_config_raw  # type: ignore[import-not-found]
+
+            try:
+                read_user_config_raw(home / "config.yaml")  # `load_config`는 깨진 파일을 알리지 않고 기본값이나 예전 값을 준다
+                return load_config()
+            except Exception:  # noqa: BLE001 - 읽지 못한 이유는 `secret.refusal`이 한 문장으로 준다
+                return None
+
+        config = self._public(profile, work)
+        options = self.pool.call(profile, "model.options", {})
+        providers = options.get("providers") if isinstance(options, dict) else None
+        if not isinstance(providers, list):
+            raise HermesError("이 직원의 모델 목록을 읽지 못해 시크릿 대화를 시작하지 않았습니다.")
+        rows = sorted((row for row in providers if isinstance(row, dict) and row.get("slug")), key=external_process)  # 이름이 겹치면 외부 실행기로 본다
+        # 설정에는 제공자의 별명이 적혀 있을 수 있다.
+        known = {name: external_process(row) for row in rows for name in (row["slug"], *(row.get("aliases") or []))}
+        given = secret.toolsets(self.list_toolsets(profile))
+        reason = secret.refusal(config, known, given)
+        if reason is not None:
+            raise HermesError(reason)
+        return given
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
         with self._writes:

@@ -517,6 +517,21 @@ test('마지막 답이 지난 답이 되면 도구가 숨고, 다시 마지막�
   assert.deepEqual(toolsOf(row), [], '전에 꺼냈어도 다시 숨는다');
 });
 
+test('시크릿 대화의 답에는 평가 버튼과 저장 실패 글이 없고 복사는 남는다 (AC-3.3)', () => {
+  const { row: open } = setup();
+  const message = agent({ rating: 'good' });
+  const failed = { value: 'good', saving: false, error: { kind: 'network' } };
+  const row = open(message, { rating: failed });
+  assert.deepEqual([toolsOf(row), text(row, 'rate-error')], [TOOLS, '평가를 저장하지 못했어요.']);
+  row.update(message, { ...CONTEXT, rating: failed, isSecret: true });
+  assert.deepEqual([toolsOf(row), text(row, 'rate-error')], [['message-copy'], null], '같은 글이어도 시크릿인 줄 알면 다시 그린다');
+
+  const past = open(message, { isLatest: false, isSecret: true });
+  assert.equal(toggleOf(past).textContent, `${clockOf(message)} 답 복사`, '없는 평가를 화면 낭독기에 말하지 않는다');
+  toggleOf(past).click();
+  assert.deepEqual(toolsOf(past), ['message-copy']);
+});
+
 test('꺼낼 도구가 없는 글은 시각이 단추가 아니다', () => {
   const { row: open } = setup();
   assert.equal(toggleOf(open(agent({ state: 'streaming', text: '' }), { isLatest: false })), null);

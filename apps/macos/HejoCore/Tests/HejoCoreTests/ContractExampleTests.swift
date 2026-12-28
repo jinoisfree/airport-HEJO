@@ -748,6 +748,18 @@ private let baseCases: [String: ExampleCase] = [
                 clientMessageID: "cmid_example_3")
         })
     },
+    "topics-start-secret.json": .plugin { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(projectID: "proj_example_3", text: "다음 주에 할 이야기를 미리 정리해 보고 싶어", secret: true)
+        })
+    },
+    "topics-start-secret-attachment.json": .plugin(.invalidRequest) { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(
+                projectID: "proj_example_3", text: "이 화면을 봐 줘",
+                attachments: [TopicStartAttachment(name: "a.png", mime: "image/png", data: Data(base64Encoded: "iVBORw0KGgo=")!)], secret: true)
+        })
+    },
     "topics-start-no-recipient.json": .plugin(.noRecipient) { client in
         .model(try await rejectedAsHejoError { try await client.startTopic(projectID: "proj_example_2", text: "이번 달 지출을 정리해줘") })
     },
@@ -2266,7 +2278,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 438개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 440개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2276,7 +2288,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 438)
+        #expect(checked == 440)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2295,14 +2307,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 462 + 이벤트 19 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 464 + 이벤트 19 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
-        #expect(onDisk.count == 482)
+        #expect(onDisk.count == 484)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 19)
-        #expect(pluginCases.count == 438)
+        #expect(pluginCases.count == 440)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")

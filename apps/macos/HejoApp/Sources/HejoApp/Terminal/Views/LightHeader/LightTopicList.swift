@@ -66,7 +66,8 @@ struct LightTopicList: View {
                 Circle().fill(unread ? palette.accent : .clear).frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(topic.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    Text("\(topic.flightCode) · \(status.rawValue)").font(.mono(11)).foregroundStyle(palette.dim)
+                    Text(CustomerOriginText.line("\(topic.flightCode) · \(status.rawValue)", topic: topic))
+                        .font(.mono(11)).foregroundStyle(palette.dim)
                 }
                 Spacer(minLength: 0)
                 if selected { Image(systemName: "checkmark").foregroundStyle(palette.ok) }
@@ -76,7 +77,9 @@ struct LightTopicList: View {
         }
         .buttonStyle(.hejo(.row))
         .onHover { if $0 { highlighted = topic.id } }
-        .accessibilityLabel("\(topic.title), \(topic.flightCode), \(status.rawValue)\(unread ? ", 읽지 않은 답" : "")")
+        .accessibilityLabel(
+            CustomerOriginText.accessibilityLabel("\(topic.title), \(topic.flightCode), \(status.rawValue)", topic: topic)
+                + (unread ? ", 읽지 않은 답" : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .help(topic.title)
     }

@@ -78,7 +78,8 @@ export function mountHeader({ bar, tools, call }, { store, session, ui, window }
     setText(title, name);
     setText(place, where && `${where} · `);
     place.hidden = !where;
-    setText(text, words);
+    // 자리가 모자라면 프로젝트 이름과 상태의 끝이 줄고 '시크릿'은 남는다.
+    setText(text, opened?.secret ? `시크릿 · ${words}` : words);
     status.dataset.tone = tone;
     status.dataset.state = state.stream;
     // 프로젝트를 모르는 글은 아직 서버에 묻는 중이다. 세지 않는 금융 대화일 수 있어 알 때까지 켜지 않는다.

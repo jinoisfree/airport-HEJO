@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable, Literal, Protocol
+from typing import Any, AsyncIterator, Callable, Literal, Protocol, Sequence
 
 ApprovalChoice = Literal["once", "session", "always", "deny"]
 
@@ -116,6 +116,7 @@ class ModelOption:
     provider_name: str = ""
     current: bool = False
     subscription_route: bool = False
+    external: bool = False  # 외부 실행기로 도는 제공자(도구 제한을 따르지 않는다). 시크릿 대화에서 고를 수 없다
 
 
 @dataclass(frozen=True)
@@ -196,8 +197,20 @@ class HermesRunner(Protocol):
     def list_profiles(self) -> list[HermesProfile]: ...
 
     def open_session(
-        self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None
-    ) -> OpenedSession: ...
+        self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None,
+        toolsets: Sequence[str] | None = None,
+    ) -> OpenedSession:
+        """`toolsets`가 `None`이 아니면 그 도구만 갖는 시크릿 세션이다(고르는 규칙은 `secret.toolsets`). 다른 대화의 검색에 나오지 않는다. 이 Hermes가
+        도구 제한이나 세션 지우기를 지키지 못하면 열지 않고 `HermesUnsupported`를 올린다."""
+        ...
+
+    def delete_sessions(self, profile: str, session_ids: Sequence[str]) -> list[str]:
+        """HEJO가 연 시크릿 세션을 Hermes에서 지우고, 아직 지우지 못한 id를 돌려준다. 이미 없는 세션은 지운 것이다."""
+        ...
+
+    def clear_deleted(self, profile: str) -> None:
+        """Hermes가 지운 세션마다 남기는 자취 가운데 7일이 지난 것을 정리한다. 세션은 지우지 않는다."""
+        ...
 
     def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]: ...
 
@@ -258,6 +271,10 @@ class HermesAdmin(Protocol):
         ...
 
     def list_toolsets(self, profile: str) -> list[Toolset]: ...
+
+    def secret_toolsets(self, profile: str) -> list[str]:
+        """이 직원의 시크릿 세션에 넘길 도구 묶음(`secret.toolsets`). 시크릿 대화를 할 수 없는 직원이면 `HermesError(이유)`."""
+        ...
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None: ...
 

@@ -201,6 +201,14 @@
    "profile"
   ]
  },
+ "newtopic-secret": {
+  "branch": "NEW",
+  "data": []
+ },
+ "newtopic-guide": {
+  "branch": "NEW",
+  "data": []
+ },
  "newtopic-attach": {
   "branch": "NEW",
   "data": []

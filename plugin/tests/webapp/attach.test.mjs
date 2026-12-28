@@ -43,7 +43,7 @@ function setup() {
   });
   const env = {
     store, uploads, reads, bitmaps, refusals, unreadable: new Set(), undecodable: new Set(), size: [100, 50], pauses: 0,
-    canvases: [], drawArea: Infinity, saveArea: Infinity, jpegSize: 10, saving: null,
+    canvases: [], drawArea: Infinity, saveArea: Infinity, jpegSize: 10, saving: null, topics: [],
     chips: (key = 't1') => store.get().uploads[key] ?? [],
     states: (key = 't1') => env.chips(key).map((item) => `${item.name}:${item.state}`),
     open: () => bitmaps.filter((item) => !item.closed).length,
@@ -72,6 +72,7 @@ function setup() {
       return result;
     },
     onForget(fn) { forgetters.push(fn); return () => {}; },
+    topicOf: (id) => env.topics.find((topic) => topic.id === id) ?? null,
   };
   const api = {
     uploadAttachment: (topicId, body) => held(uploads, { topicId, body }),
@@ -611,6 +612,36 @@ test('칩의 이름은 JPEG로 바뀐 뒤를 따르고, 바꾸지 못하면 고�
   env.attach.remove('t1', env.chips()[1].id);
   await painted();
   assert.equal(view.notice(), '');
+});
+
+const SECRET = '시크릿 대화에는 파일과 사진을 붙일 수 없어요.';
+
+test('시크릿 주제에서 고르거나 붙여 넣은 파일과 사진은 칩도 올리기도 없이 이유가 보인다 (AC-7.5)', async () => {
+  const env = setup();
+  env.topics = [{ id: 't1', secret: true }, { id: 't2' }];
+  const view = strip(env);
+  const [input] = view.root.ids('attach-input');
+  input.files = [photo('a.png'), heic('b.heic'), paper('c.pdf')];
+  input.on.change();
+  await painted();
+  assert.deepEqual([env.chips(), env.uploads.length, env.bitmaps.length, view.notice()], [[], 0, 0, SECRET], '고르기');
+  await env.add([photo('붙여 넣음.png')]);
+  assert.deepEqual([env.chips(), env.uploads.length, view.notice()], [[], 0, SECRET], '붙여 넣기');
+
+  await env.add([paper('일반.pdf')], 't2');
+  assert.deepEqual([env.refused(), env.uploads.map(({ topicId }) => topicId)], [['t2', ''], ['t2']], '일반 주제는 그대로 올린다');
+  await env.add([paper('새 주제.pdf')], NEW);
+  assert.deepEqual([env.refused(), env.states(NEW)], [[NEW, ''], ['새 주제.pdf:ready']], '새 주제 카드는 여기서 막지 않는다');
+});
+
+test('시크릿인 줄 모를 때 붙여 실패한 파일은 알게 된 뒤 다시 올리지 않는다 (AC-7.5)', async () => {
+  const env = setup();
+  await env.add([paper('a.pdf')]);
+  await env.uploads[0].fail('invalid', 'invalid_request');
+  env.topics = [{ id: 't1', secret: true }];
+  env.attach.retry('t1', env.chips()[0].id);
+  await settle();
+  assert.deepEqual([env.refused(), env.uploads.length], [['t1', SECRET], 1]);
 });
 
 test('파일 고르기 칸은 종류를 정하지 않는다. HEIC를 달라고 하면 아이폰이 JPEG로 바꿔 주지 않는다', () => {

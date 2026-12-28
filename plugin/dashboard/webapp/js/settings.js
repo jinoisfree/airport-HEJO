@@ -416,7 +416,11 @@ export function createSettings({ api, store, session, ui }) {
     patch('context', key, { compressing: true, error: null });
     const result = await session.request(() => api.compress(topicId, profile));
     if (result.stale) return { ok: false, error: null, value: null };
-    if (!result.ok) return fail(result.error);
+    if (!result.ok) {
+      // 시크릿 대화의 압축은 직원의 설정 때문에 거절될 수 있다. 진짜 오류와 코드가 같아 둘 다에 맞는 글을 보인다.
+      const isSecret = result.error.code === 'hermes_error' && session.topicOf(topicId)?.secret;
+      return fail(isSecret ? { ...result.error, code: 'secret_compress' } : result.error);
+    }
     const { compressed, ...value } = result.value;
     nextRun(contextRuns, key); // 압축 전에 읽기 시작한 값이 덮지 않게 한다.
     patch('context', key, { value, loading: false, compressing: false, error: null });

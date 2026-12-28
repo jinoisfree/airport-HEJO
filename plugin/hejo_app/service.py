@@ -24,7 +24,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, finance_space, hire_template, reads, toolset_guide, voice_guide
+from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, finance_space, hire_template, reads, secret as secret_mod, toolset_guide, voice_guide
 from .finance_store import state_for
 from .artifacts import guide as artifact_guide
 from .artifacts.repo import ArtifactContext, ArtifactRepo
@@ -222,6 +222,11 @@ def _check_attachment_counts(kinds: list[str]) -> None:
         raise errors.too_many_attachments("image", ATTACHMENT_MAX_IMAGES, images)
     if len(kinds) > ATTACHMENT_MAX_TOTAL:
         raise errors.too_many_attachments("total", ATTACHMENT_MAX_TOTAL, len(kinds))
+
+
+def _secret_attachments() -> errors.ApiError:
+    """시크릿 대화는 첨부를 받지 않는다: Hermes가 올린 파일의 사본을 남기고 지울 방법을 주지 않는다."""
+    return errors.invalid_request("시크릿 대화에는 파일과 사진을 붙일 수 없습니다.", "attachments")
 
 
 START_KEY_PREFIX = "topic_start:"
@@ -805,7 +810,10 @@ class Service:
             topic_title.clear_project(self.store, project_id)  # 주제들의 제목 대기 표시(주제 행이 지워지기 전에)
             prefix = _start_key(project_id, "")
             self.store.run("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))  # 시작 멱등 기록
-            self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))  # 외래 키 연쇄 삭제(Hermes 세션은 지우지 않는다)
+            for row in self.store.all("SELECT id FROM topics WHERE project_id = ? AND secret = 1", (project_id,)):
+                self.bus.forget_topic(row["id"])  # 시크릿 대화의 글은 이벤트 기록에도 남기지 않는다
+            # 외래 키 연쇄 삭제. 여기서 Hermes 세션은 지우지 않는다(시크릿 대화의 세션은 장부 `secret_sessions`를 보고 따로 지운다)
+            self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))
         for head_topic_id in unlinked or ():
             dev_announce.emit_dev(self.bus, self.views, head_topic_id)  # 남는 헤드 주제의 `dev_link`가 사라졌다
         for origin_topic_id in waiting:
@@ -1027,13 +1035,14 @@ class Service:
         self.announcer.topic(topic_id)  # topic.updated(reason: created, previous_status: null, takeoff: false)
         return self.views.topic_by_id(topic_id)
 
-    def _insert_topic(self, topic_id: str, project_id: str, title: str, now: str) -> int:
-        """다음 편명으로 주제 행을 만들고 프로젝트의 `next_flight_no`를 올린다(부르는 쪽의 트랜잭션 안). 쓴 편명을 돌려준다."""
+    def _insert_topic(self, topic_id: str, project_id: str, title: str, now: str, *, secret: bool = False) -> int:
+        """다음 편명으로 주제 행을 만들고 프로젝트의 `next_flight_no`를 올린다(부르는 쪽의 트랜잭션 안). 쓴 편명을 돌려준다.
+        `secret`을 적는 곳은 여기뿐이다(만든 뒤에는 바뀌지 않는다)."""
         flight_no = int(self.store.scalar("SELECT next_flight_no FROM projects WHERE id = ?", (project_id,)))
         self.store.run("UPDATE projects SET next_flight_no = ?, updated_at = ? WHERE id = ?", (flight_no + 1, now, project_id))
         self.store.run(
-            "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
-            (topic_id, project_id, flight_no, title, now, now),
+            "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at, secret) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+            (topic_id, project_id, flight_no, title, now, now, int(secret)),
         )
         return flight_no
 
@@ -1059,9 +1068,14 @@ class Service:
         한 트랜잭션(만료된 시작 기록 정리·편명·주제·첨부 행·메시지·전달·세션·제목 대기 표시·멱등 기록, 응답 본문도 이 안에서 만든다)
         → 커밋 → 이벤트·전달 실행 예약. 4xx는 커밋 전에만 나고 아무것도 바꾸지 않는다. 어느 단계든 실패하면 이 요청이 쓴 파일을 모두
         지우고 예외를 다시 올린다(DB는 트랜잭션이 되돌린다). 커밋 뒤에는 어떤 경우에도 전달 실행이 예약된다.
+
+        `secret`이 참이면 시크릿 대화다(계약 6절). 제목은 글에서 따지 않고 직원에게 맡기지도 않는다.
         """
         body = _require_object(body)
-        _only_fields(body, {"text", "to", "attachments", "client_message_id", "finance_context", "artifact_context"})
+        _only_fields(body, {"text", "to", "attachments", "client_message_id", "finance_context", "artifact_context", "secret"})
+        secret = body.get("secret", False)
+        if not isinstance(secret, bool):
+            raise errors.invalid_request("secret은 true 또는 false여야 합니다.", "secret")
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
         client_message_id = _client_message_id(body)
@@ -1070,15 +1084,19 @@ class Service:
             raw_items = []
         if not isinstance(raw_items, list) or not all(isinstance(item, dict) for item in raw_items):
             raise errors.invalid_request("attachments는 {name, mime, data_base64} 객체의 배열이어야 합니다.", "attachments")
+        if secret and raw_items:
+            raise _secret_attachments()
         fields = []
         for item in raw_items:
             _only_fields(item, {"name", "mime", "data_base64"})
             fields.append(_attachment_fields(item))
         # 프로젝트 확인을 멱등 조회보다 먼저 한다: 없는 프로젝트는 키 모양과 무관하게 404다(만든 프로젝트 id에는 `:`가 없다, ids.py).
         project = self._project_row(project_id)
-        finance_context = finance_guide.parse(body, finance_project=project["kind"] == FINANCE_PROJECT_KIND)
-        artifact_context = artifact_guide.parse_context(
-            self.artifacts, body, topic_id=None, excluded=project["kind"] == FINANCE_PROJECT_KIND)
+        finance = project["kind"] == FINANCE_PROJECT_KIND
+        if secret and finance:
+            raise errors.invalid_request("금융 공간에서는 시크릿 대화를 할 수 없습니다.", "secret")
+        finance_context = finance_guide.parse(body, finance_project=finance)
+        artifact_context = artifact_guide.parse_context(self.artifacts, body, topic_id=None, excluded=finance or secret)
         # 멱등 조회: 24시간 안의 기록이 있으면 처음 응답 그대로(이벤트 없음). 만료된 기록은 없는 것으로 취급한다(지우기는 쓰기 단계에서).
         if client_message_id is not None:
             saved = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_start_key(project["id"], client_message_id),))
@@ -1106,14 +1124,16 @@ class Service:
             topic_id = new_id("topic")
             with self.store.txn():
                 self._sweep_start_records()  # 만료된 기록만 지운다(같은 키의 만료 기록 자리에 새 기록을 넣을 수 있게). 실패하면 함께 되돌려진다.
-                self._insert_topic(topic_id, project["id"], topic_title.derive_title(text), now)
+                title = secret_mod.TITLE if secret else topic_title.derive_title(text)
+                self._insert_topic(topic_id, project["id"], title, now, secret=secret)
                 for attachment_id, (name, mime, _encoded), data, kind in zip(written, fields, decoded, kinds):
                     attachments_mod.insert_row(self.store, attachment_id, topic_id, name, mime, len(data), kind)
                 message_id, delivery_ids = self._insert_user_message(
                     topic_id, project["id"], text, recipients, written, "queue", now, finance_context=finance_context)
                 if artifact_context is not None:
                     self.artifacts.add_request(message_id, topic_id, artifact_context)
-                topic_title.mark_pending(self.store, topic_id)
+                if not secret:
+                    topic_title.mark_pending(self.store, topic_id)
                 response = {"topic": self.views.topic_by_id(topic_id), **self._message_response(message_id, delivery_ids, rule)}
                 if client_message_id is not None:
                     self.store.run(
@@ -1245,6 +1265,8 @@ class Service:
         voice = voice_guide.parse(body, head_project=project["kind"] == HEAD_PROJECT_KIND)
         if voice is not None and body.get("artifact_context") is not None:  # 아티팩트 조회보다 먼저: 없는 아티팩트여도 404가 아니라 400이다
             raise errors.invalid_request("artifact_context는 voice와 함께 쓸 수 없습니다.", "voice")
+        if voice is not None and topic["secret"]:
+            raise errors.invalid_request("시크릿 대화에서는 음성으로 말할 수 없습니다.", "voice")
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
         client_message_id = _client_message_id(body)
@@ -1258,6 +1280,8 @@ class Service:
             attachment_ids = []
         if not isinstance(attachment_ids, list) or not all(isinstance(a, str) and a for a in attachment_ids):
             raise errors.invalid_request("attachments는 첨부 id 문자열의 배열이어야 합니다.", "attachments")
+        if attachment_ids and topic["secret"]:
+            raise _secret_attachments()
         attachment_ids = list(dict.fromkeys(attachment_ids))
         now = self.store.now_ts()
         cutoff = format_ts(self.clock.now() - timedelta(seconds=CLIENT_MESSAGE_TTL_SECONDS))
@@ -1274,7 +1298,8 @@ class Service:
         if voice is not None and (not head or to not in ([], [head])):  # 멤버 검사보다 먼저: 다른 직원이면 400이다(계약 6절)
             raise voice_guide.wrong_target()
         artifact_context = artifact_guide.parse_context(
-            self.artifacts, body, topic_id=topic_id, excluded=format_guide._customer_topic(self.store, topic_id) or project["kind"] == FINANCE_PROJECT_KIND)
+            self.artifacts, body, topic_id=topic_id,
+            excluded=bool(topic["secret"]) or format_guide._customer_topic(self.store, topic_id) or project["kind"] == FINANCE_PROJECT_KIND)
         if artifact_context is not None:  # 고치기는 그 아티팩트를 만든 직원 한 명에게만, 새 전달로 간다(계약 6절 **고치기 맥락**)
             if mode != "queue":
                 raise errors.invalid_request("artifact_context는 mode: steer와 함께 쓸 수 없습니다.", "mode")
@@ -1323,6 +1348,7 @@ class Service:
             (message_id, topic_id, seq, text, json.dumps(recipients), now, now, json.dumps(attachment_ids) if attachment_ids else None,
              finance_context, head_route, head_brief, voice),
         )
+        steer = mode == "steer" and not secret_mod.is_secret(self.store, topic_id)  # Hermes는 끼워 넣은 글의 원문을 로그에 적는다
         for profile in recipients:
             self.store.run(
                 "INSERT OR IGNORE INTO topic_sessions(id, topic_id, profile, created_at) VALUES (?, ?, ?, ?)",
@@ -1332,7 +1358,7 @@ class Service:
             delivery_id = new_id("delivery")
             delivery_ids.append(delivery_id)
             # 진행 중인 답이 있으면 그 답에 끼워 넣는다(수신자마다 따로 판단). 실행 중인 차례에 답이 아직 없으면 대기열로 간다
-            running = self.store.executing_turn(session["id"]) if mode == "steer" else None
+            running = self.store.executing_turn(session["id"]) if steer else None
             if running is not None and running.reply_message_id is not None:
                 self.store.run(  # `started_at`은 보내기 직전에 엔진이 적는다
                     "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
@@ -1432,6 +1458,8 @@ class Service:
         topic = self._topic_row(topic_id)
         body = _require_object(body)
         _only_fields(body, {"name", "mime", "data_base64"})
+        if topic["secret"]:
+            raise _secret_attachments()
         name, mime, encoded = _attachment_fields(body)
         if topic["archived"]:
             raise errors.ApiError(409, "topic_archived", "보관된 주제에는 첨부를 올릴 수 없습니다.")
@@ -1649,10 +1677,12 @@ class Service:
         topic = self._agent_target(topic_id, profile)
         update = settings_mod.parse_update(body)
         if update.get("model") is not None:
-            allowed = {(m.provider, m.id) for m in await self._hermes(self.runner.list_models, profile)}
-            wanted = (update["model"]["provider"], update["model"]["id"])
-            if wanted not in allowed:
+            allowed = {(m.provider, m.id): m for m in await self._hermes(self.runner.list_models, profile)}
+            chosen = allowed.get((update["model"]["provider"], update["model"]["id"]))
+            if chosen is None:
                 raise errors.invalid_value("model은 /models 목록에 있는 모델이어야 합니다.", "model")
+            if chosen.external and topic["secret"]:
+                raise errors.invalid_value("이 모델은 도구 제한을 따르지 않는 외부 실행기로 돌아 시크릿 대화에서 쓸 수 없습니다.", "model")
         settings_mod.save(self.store, topic_id, profile, update)
         return settings_mod.view(self.store, topic_id, profile, topic["created_at"])
 
@@ -1979,7 +2009,7 @@ class Service:
 
     async def compress(self, topic_id: str, profile: str, body: Any) -> dict[str, Any]:
         """(주제, 직원) 세션의 대화를 Hermes `session.compress`로 압축하고 컨텍스트 값을 갱신해 돌려준다."""
-        self._agent_target(topic_id, profile)
+        topic = self._agent_target(topic_id, profile)
         if body is not None:
             _only_fields(_require_object(body), set())
         session = self.store.one("SELECT * FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
@@ -1989,6 +2019,8 @@ class Service:
                 raise errors.agent_busy(profile)
             ref = SessionRef(profile=profile, hermes_session_id=session["hermes_session_id"])
             async with self.engine.session_lock(session["id"]):  # 압축하는 동안 새 전달이 시작되지 않는다
+                if topic["secret"]:  # Hermes는 압축할 때의 설정을 읽는다. 지금 설정으로 시크릿 대화를 할 수 없으면 이유를 돌려주고 끝낸다
+                    await self._hermes(self.admin.secret_toolsets, profile)
                 result = await self._hermes(self.runner.compress, ref)
             if result is not None:
                 compressed = True

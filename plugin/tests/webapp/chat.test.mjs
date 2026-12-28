@@ -472,6 +472,16 @@ test('마지막 답은 하나뿐이고, 새 답이 끝나면 앞의 답도 다�
   assert.deepEqual(flags('isLatest'), ['m3'], '숨은 답은 세지 않는다');
 });
 
+test('시크릿 주제의 답에는 평가 버튼이 없다. 글이 먼저 오고 주제가 나중에 와도 그때 사라진다 (AC-3.3)', (t) => {
+  const lab = setup(t, { height: 60 });
+  const topicOf = (more) => ({ topics: { items: [{ id: 't1', project_id: 'head', origin: null, ...more }], loading: false, error: null } });
+  lab.open('t1', [mine('m1', 1), agent('m2', 2)]);
+  lab.change(topicOf({}));
+  assert.deepEqual([lab.seen('rate-good').length, lab.seen('message-copy').length, flags('isSecret')], [1, 1, []]);
+  lab.change(topicOf({ secret: true }));
+  assert.deepEqual([lab.seen('rate-good').length, lab.seen('message-copy').length, flags('isSecret')], [0, 1, ['m1', 'm2']]);
+});
+
 test('열린 주제가 없으면 주제 고르기가 서랍을 연다', (t) => {
   const lab = setup(t, { height: 60 });
   lab.change({ topicId: null, chat: emptyChat(null) });

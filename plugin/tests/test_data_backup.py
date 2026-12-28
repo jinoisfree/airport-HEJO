@@ -28,9 +28,9 @@ from uuid import uuid4
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from fake_hermes import Complete, Delta
+from fake_hermes import Complete, Delta, ToolEnd, ToolStart
 from harness import REPO_ROOT, TestClock, async_test, make_env, messages, new_topic, send
-from hejo_app import data_backup
+from hejo_app import data_backup, secret
 from hejo_app.clock import format_ts
 from hejo_app.finance_store import state_for
 from hejo_app.head import recall_backup
@@ -374,6 +374,56 @@ async def test_deleted_text_and_credentials_leave_no_trace(hermes_home, ssd, tmp
         assert store.scalar("SELECT COUNT(*) FROM push_subscriptions") == 1
         assert store.scalar("SELECT COUNT(*) FROM events") > 0
         assert store.scalar("SELECT value FROM meta WHERE key = 'push_gate'") == "fake-value-of-push_gate"
+
+
+@async_test
+async def test_secret_topics_are_not_in_the_copy(hermes_home, ssd, tmp_path):
+    """시크릿 대화의 글과 번호가 사본의 어디에도 없고 일반 대화는 그대로 있다. 원본은 바뀌지 않는다. 장부만 담아, 되살리면 Hermes의
+    기록도 지워지게 한다. 표식은 JSON 안에서도 그대로 보이도록 영문으로 쓴다."""
+    async with make_env(hermes_home) as env:
+        store = env.runtime.store
+        project, _ = await new_topic(env, lead="mira")
+
+        async def talk(mark: str, **body) -> str:
+            env.fake.script("mira", ToolStart("t1", "web_search", f"{mark} search"), ToolEnd("t1", "web_search"),
+                            Delta(f"{mark} answer"), Complete())
+            started = await env.ok(await env.post(f"/projects/{project}/topics/start", {
+                "text": f"{mark} question", "client_message_id": f"{mark}-start", **body}), 201)
+            topic = started["topic"]["id"]
+            await env.idle()
+            await env.ok(await env.post(f"/topics/{topic}/messages", {"text": f"{mark} again", "client_message_id": f"{mark}-next"}), 201)
+            await env.idle()
+            await env.ok(await env.request("PATCH", f"/topics/{topic}", body={"title": f"{mark} title"}))
+            # 시크릿 대화에는 생기지 않는 기억도, 있다면 색인까지 함께 빠져야 한다
+            store.run("INSERT INTO head_memory(id, kind, topic_id, line, created_at, updated_at) VALUES (?, 'decision', ?, ?, ?, ?)",
+                      (f"mem-{mark}", topic, f"{mark} memory", store.now_ts(), store.now_ts()))
+            return topic
+
+        plain, hidden = await talk("PLAINQZ"), await talk("HIDDENXW", secret=True)
+        session = store.scalar("SELECT hermes_session_id FROM topic_sessions WHERE topic_id = ?", (hidden,))
+        secret.remember(store, "mira", session)
+        numbers = [hidden, *(row["id"] for table in ("messages", "deliveries", "topic_sessions")
+                             for row in store.all(f"SELECT id FROM {table} WHERE topic_id = ?", (hidden,)))]
+        before = list(store.conn.iterdump())
+        assert len(numbers) == 1 + 4 + 2 + 1 and "HIDDENXW" in "".join(before)
+        payload = env.runtime.head.external.data.snapshot(0)
+        assert list(store.conn.iterdump()) == before
+
+    files = unpacked(payload)
+    everything_in = b"".join(files.values()).lower()
+    # 글자 조각 색인은 소문자 세 글자씩 담는다
+    assert [word for word in ("hiddenxw", "hid", "nxw", *numbers) if word.lower().encode() in everything_in] == []
+    path = tmp_path / "copy.db"
+    path.write_bytes(files["hejo.db"])
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT id FROM topics WHERE title = 'PLAINQZ title'").fetchall() == [(plain,)]
+        assert db.execute("SELECT text FROM messages WHERE topic_id = ? ORDER BY seq", (plain,)).fetchall() == [
+            ("PLAINQZ question",), ("PLAINQZ answer",), ("PLAINQZ again",), ("mira의 답: PLAINQZ again",)]
+        assert db.execute("SELECT m.id FROM head_memory_fts f JOIN head_memory m ON m.seq = f.rowid "
+                          "WHERE head_memory_fts MATCH 'plainqz'").fetchall() == [("mem-PLAINQZ",)]
+        assert db.execute("SELECT DISTINCT topic_id FROM topic_departures").fetchall() == [(plain,)]
+        assert db.execute("SELECT profile, hermes_session_id, deleted_at FROM secret_sessions").fetchall() == [("mira", session, None)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 # -- 되살리기 ------------------------------------------------------------------------------------------------------

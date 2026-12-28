@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, settings as settings_mod, topic_title, voice_guide
+from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, secret as secret_mod, settings as settings_mod, topic_title, voice_guide
 from .artifacts import files as artifact_files, guide as artifact_guide, intake
 from .artifacts.files import FileBlob, FileRejected
 from .artifacts.repo import ArtifactRepo
@@ -110,6 +110,7 @@ class Engine:
         self.daily_task: asyncio.Task | None = None
         self.head = None  # `head.Head`(runtime이 넣는다). 없으면 헤드 기억 주입·정리 알림이 없다
         self.artifacts: ArtifactRepo | None = None  # runtime이 넣는다. 없으면 안내·저장이 없다
+        self.secret_toolsets: Callable[[str], list[str]] | None = None  # `HermesAdmin.secret_toolsets`(runtime이 넣는다). 없으면 시크릿 글을 보내지 않는다
         # 연결 스레드에서 온 자동 차례를 넘길 웹 루프. 아직 모르면 `_auto_waiting`에 모았다가 `bind_loop`에서 시작한다
         self._auto_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -315,6 +316,12 @@ class Engine:
                 if not self._is_open(d["id"]):
                     return
         topic = self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
+        # 시크릿 대화(계약 6절): 설정은 언제든 바뀌므로 글을 보낼 때마다 확인한다. 할 수 없으면 `HermesError(이유)`로 이 전달이 닫힌다
+        toolsets: list[str] | None = None
+        if topic["secret"]:
+            if self.secret_toolsets is None:
+                raise HermesError(secret_mod.refusal(None))
+            toolsets = await self._call(self.secret_toolsets, profile)
         workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (topic["project_id"],))
         # 보고 전달(헤드가 넘긴 일의 결과를 헤드에게 돌려주는 전달, 계약 6절 **위임과 자동 보고**): 턴의 글은 원래 사용자 글이 아니라
         # 보고 글이다. 만들 수 없으면 실패로 닫는다(원래 글로 대신 보내지 않는다). 관리 요청 해석·첨부·브리핑·저장소 줄도 없다.
@@ -339,6 +346,8 @@ class Engine:
                              error_message="알릴 글을 만들 수 없습니다.", text=None)
                 return
             result, guidance = None, None
+        elif topic["secret"]:  # 말로 하는 설정·예약은 다른 곳에 글을 남긴다
+            result, guidance = None, None
         else:
             result, guidance = await self.natural(topic, profile, user_msg)
         if result is not None:
@@ -356,13 +365,16 @@ class Engine:
         if hermes_session_id is None:
             opened = await self._call(
                 self.runner.open_session, profile, idempotency_key=session["id"], title=routing.flight_code(topic["flight_no"]),
-                cwd=workspace or None,
+                cwd=workspace or None, **({} if toolsets is None else {"toolsets": toolsets}),
             )
             hermes_session_id = opened.hermes_session_id
-            # 새 Hermes 세션이면 그 세션 기록에는 서식·금융 역할·아티팩트 안내가 없다 → 표시도 지운다(계약 9.4절 6항 b, 9.6절, 9.8절)
-            self.store.run(
-                "UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL, finance_guide_sent_at = NULL, "
-                "artifact_guide_sent_at = NULL WHERE id = ?", (hermes_session_id, workspace or None, session["id"]))
+            with self.store.txn():
+                # 새 Hermes 세션이면 그 세션 기록에는 서식·금융 역할·아티팩트 안내가 없다 → 표시도 지운다(계약 9.4절 6항 b, 9.6절, 9.8절)
+                self.store.run(
+                    "UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL, finance_guide_sent_at = NULL, "
+                    "artifact_guide_sent_at = NULL WHERE id = ?", (hermes_session_id, workspace or None, session["id"]))
+                if topic["secret"]:  # 여는 사이 주제가 지워졌어도 적는다. 그래야 주인 없는 세션으로 찾아 지운다
+                    secret_mod.remember(self.store, profile, hermes_session_id)
             if self.head is not None:
                 self.head.reset_session(session["id"])  # 헤드 안내·목차 표시도 같다(9.7절)
             session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (session["id"],))
@@ -393,6 +405,9 @@ class Engine:
         # 3) 턴
         if not self._is_open(d["id"]):
             return  # 세션을 여는 동안 사용자가 중단함: Hermes 턴을 시작하지 않는다
+        if topic["secret"]:
+            await self._secret_turn(d, reply, ref, session, user_msg, plan)
+            return
         await self._turn(d, reply, ref, session, topic, user_msg, plan, guidance, relay_id, relay_text, wake_id)
 
     async def _wake_ready(self, ref: SessionRef) -> bool:
@@ -405,6 +420,27 @@ class Engine:
         except Exception as exc:  # noqa: BLE001
             log.warning("깨우기 턴의 자동 허락 끄기를 적용하지 못했습니다: %s", type(exc).__name__)
             return False
+
+    async def _secret_turn(self, d: Any, reply: Any, ref: SessionRef, session: Any, user_msg: Any,
+                           plan: context_attach.ContextPlan) -> None:
+        """시크릿 대화의 턴(계약 6절). 맥락은 시크릿 안내 → (헤드면) 목차와 관련 기억 → 앞선 글 → 서식 안내뿐이고, 답에서 제목·평가·
+        검색 결과 사진을 받지 않는다. 안내가 턴마다 맨 앞이어야 Hermes가 로그에 적는 앞부분에 사용자의 글이 들어가지 않는다."""
+        profile = d["recipient_profile"]
+        is_head = self.head is not None and self.head.scope.head() == profile
+        memory, head_plan = "", None
+        if is_head:
+            memory, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], None, secret=True)
+        guide_pending = format_guide.needed(self.store, session)
+        parts = (secret_mod.guide(head=is_head), memory, plan.block, format_guide.with_guide(None, profile) if guide_pending else None)
+        request = TurnRequest(session=ref, delivery_id=d["id"], text=user_msg["text"], context_block="\n\n".join(filter(None, parts)))
+
+        def accepted() -> None:
+            if guide_pending:
+                format_guide.mark_sent(self.store, session["id"])
+            if head_plan is not None:
+                self.head.delivered(session["id"], head_plan)
+
+        await self._listen(d, request, _ReplyStream(d["topic_id"], reply["id"]), plan, accepted=accepted)
 
     async def _turn(self, d: Any, reply: Any, ref: SessionRef, session: Any, topic: Any, user_msg: Any,
                     plan: context_attach.ContextPlan, guidance: str | None, relay_id: str | None, relay_text: str | None,
@@ -593,8 +629,9 @@ class Engine:
     # -- 답의 아티팩트(계약 6절 **아티팩트**) ------------------------------------------------------------------------
     # 후속 답은 원래 전달로 판정하므로, 두 함수의 `d`에 자기 전달 대신 `follow_up_of`의 전달을 준다.
     def _saves_artifacts(self, d: Any) -> bool:
-        """이 전달의 답에서 아티팩트를 저장하는가: 보고·깨우기 전달, 고객 채널, 금융 공간은 아니다."""
+        """이 전달의 답에서 아티팩트를 저장하는가: 보고·깨우기 전달, 시크릿 대화, 고객 채널, 금융 공간은 아니다."""
         return (self.artifacts is not None and not d["head_relay"] and not d["head_wake"]
+                and not secret_mod.is_secret(self.store, d["topic_id"])
                 and not format_guide._customer_topic(self.store, d["topic_id"])
                 and not finance_space.is_finance(self.store, d["project_id"]))
 
@@ -1281,7 +1318,8 @@ class Engine:
         if status == "complete":
             self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan,
                          tokens=tokens, photo=photo, at=at, artifacts=artifacts)
-            if self.head is not None:  # 완료 처리가 끝난 뒤 헤드 기억 정리를 예약한다(헤드 쪽 실패는 완료에 영향이 없다)
+            # 완료 처리가 끝난 뒤 헤드 기억 정리를 예약한다(헤드 쪽 실패는 완료에 영향이 없다). 시크릿 대화는 정리하지 않는다
+            if self.head is not None and not secret_mod.is_secret(self.store, d["topic_id"]):
                 self.head.completed(d["topic_id"])
         elif status == "interrupted" and d["id"] in self._interrupting:
             # 이 플러그인이 중단을 보내는 중이다(`interrupt`가 표시해 둠): 그 중단과 같은 결과이고 아직 보내지 않은 steer도 함께 닫는다.

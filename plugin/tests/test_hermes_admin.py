@@ -22,7 +22,7 @@ import pytest
 
 from harness import async_test, make_env
 from fake_hermes import FakeHermes
-from hejo_app import hermes_admin
+from hejo_app import hermes_admin, secret
 from hejo_app.hermes_admin import HermesAdminAdapter, _in_profile_home
 from hejo_app.runner import (
     HermesConfirmationRequired,
@@ -496,6 +496,85 @@ def test_toolset_configured_is_true_when_registry_is_unreadable(fake_gateway, ga
     admin = HermesAdminAdapter(gateway_pool)
     assert [(t.name, t.enabled, t.configured) for t in admin.list_toolsets("mira")] == [("terminal", True, True), ("web", False, True)]
     assert fake_gateway.violations == []
+
+
+# -- 시크릿 대화의 도구와 거절(계약 6절 **시크릿 대화**) --------------------------------------------------------------
+def test_secret_toolsets_follow_that_agents_own_switches(fake_gateway, gateway_pool, public):
+    fake_gateway.toolsets["mira"] = {"web": True, "clarify": True, "terminal": True, "memory": True, "x_search": False}
+    fake_gateway.toolsets["default"] = {"web": False, "terminal": True}
+    admin = HermesAdminAdapter(gateway_pool)
+    assert sorted(admin.secret_toolsets("mira")) == sorted(secret.toolsets(admin.list_toolsets("mira")))
+    assert {"search", "clarify"} <= set(admin.secret_toolsets("mira")) and "search" not in admin.secret_toolsets("default")
+    assert not {"web", "terminal", "memory", "x_search"} & set(admin.secret_toolsets("mira"))
+    assert ("mira", "model.options", {}) in fake_gateway.calls  # 그 직원의 모델 목록이다
+    assert fake_gateway.violations == [] and public.writes == []
+
+
+def test_secret_refusal_reads_the_config_of_that_agents_home_every_time(fake_gateway, gateway_pool, public):
+    admin = HermesAdminAdapter(gateway_pool)
+    public.configs[_cfg_path(public, "default")] = {"memory": {"provider": "mem-example"}}
+    admin.secret_toolsets("mira")  # 다른 직원의 설정은 상관없다
+    with pytest.raises(HermesError, match="외부 기억"):
+        admin.secret_toolsets("default")
+    public.configs[_cfg_path(public, "mira")] = {"compression": {"in_place": False}}  # 대화 중에 설정이 바뀌었다
+    with pytest.raises(HermesError, match="압축"):
+        admin.secret_toolsets("mira")
+
+
+@pytest.mark.parametrize("name", ["agent-cli", "agent-alias"])
+@pytest.mark.parametrize("config", [lambda name: {"model": {"provider": name}}, lambda name: {"fallback_providers": [{"provider": name}]}])
+def test_secret_refusal_knows_external_process_providers_from_the_model_list(fake_gateway, gateway_pool, public, config, name):
+    public.configs[_cfg_path(public, "mira")] = config(name)
+    admin = HermesAdminAdapter(gateway_pool)
+    fake_gateway.providers = [{"slug": "agent-cli", "aliases": ["agent-alias"], "auth_type": "api_key", "models": []}]
+    admin.secret_toolsets("mira")
+    fake_gateway.providers[0]["auth_type"] = "external_process"
+    with pytest.raises(HermesError, match="외부 실행기"):
+        admin.secret_toolsets("mira")
+
+
+def test_secret_refusal_sees_the_hidden_providers_and_the_tools_that_are_really_given(fake_gateway, gateway_pool, public):
+    admin = HermesAdminAdapter(gateway_pool)
+    path = _cfg_path(public, "mira")
+    fake_gateway.providers = [{"slug": "mine", "aliases": ["custom:mine"], "auth_type": "api_key", "models": []}]
+    hidden = {"model_catalog": {"excluded_providers": ["agent-cli"]}}
+    public.configs[path] = {"model": {"provider": "custom:mine"}, **hidden}
+    admin.secret_toolsets("mira")  # 별명으로 적었어도 목록에 보이는 제공자다
+    public.configs[path] = {"model": {"provider": "agent-alias"}, **hidden}
+    with pytest.raises(HermesError, match="숨긴 제공자"):
+        admin.secret_toolsets("mira")
+
+    public.configs[path] = {"mcp_servers": {"search": {"url": "https://example.com"}}}
+    fake_gateway.toolsets["mira"] = {"web": False}
+    assert "search" not in admin.secret_toolsets("mira")  # 넘기지 않는 이름이면 섞이지 않는다
+    fake_gateway.toolsets["mira"] = {"web": True}
+    with pytest.raises(HermesError, match="MCP 서버 이름"):
+        admin.secret_toolsets("mira")
+
+
+@pytest.mark.parametrize("broken", ["read_user_config_raw", "load_config"])
+def test_secret_is_refused_when_the_config_cannot_be_read(fake_gateway, gateway_pool, public, monkeypatch, broken):
+    def fail(*_args):
+        raise OSError("/private/example/config.yaml")
+
+    monkeypatch.setattr(sys.modules["hermes_cli.config"], broken, fail)  # 깨진 파일이면 Hermes의 `load_config`는 기본값을 준다
+    with pytest.raises(HermesError, match="설정을 읽지 못해") as caught:
+        HermesAdminAdapter(gateway_pool).secret_toolsets("mira")
+    assert "config.yaml" not in str(caught.value)
+
+
+@pytest.mark.parametrize("providers", [None, "x"])
+def test_secret_is_refused_when_the_model_list_has_no_providers(fake_gateway, gateway_pool, public, providers):
+    fake_gateway.providers = providers
+    with pytest.raises(HermesError, match="모델 목록을 읽지 못해"):
+        HermesAdminAdapter(gateway_pool).secret_toolsets("mira")
+
+
+@pytest.mark.parametrize("method", ["model.options", "profiles.describe"])
+def test_secret_is_refused_when_hermes_does_not_answer(fake_gateway, gateway_pool, public, method):
+    fake_gateway.trouble(method, "storage_unavailable")
+    with pytest.raises(HermesError):
+        HermesAdminAdapter(gateway_pool).secret_toolsets("mira")
 
 
 def test_set_model_confirmation_and_failure(fake_gateway, gateway_pool, public):

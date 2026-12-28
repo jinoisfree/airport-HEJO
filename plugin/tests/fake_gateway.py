@@ -17,6 +17,8 @@
   `admission_conflict`(`field: request_id`)를 준다. `crash()`는 게이트웨이가 갑자기 꺼졌다 켜진 모습이다(돌던 접수가 `unknown`, 줄이 멈춤).
   실제 Hermes(v1.0.6·v1.0.8)에서 본 동작이다(`check-compat.sh`의 '다시 접수'). 실행 횟수는 `session.messages`의 사용자 행으로 센다.
 - `trouble(메서드, …)`은 그 메서드의 다음 요청 하나를 거절하거나 응답 없이 연결을 끊는다. `after`면 요청을 처리한 뒤에 그런다.
+- `session.create`를 같은 `request_id`로 다시 부르면 요청이 모두 같을 때만 그 세션을 준다(Hermes `session_rules/local_create.py`). `session.prune`은
+  끝나지 않은 접수가 있는 세션을 건너뛰고, 없는 번호는 세지 않는다(실제 Hermes v1.0.6에서 본 모양). 구독은 지우기를 막지 않는다.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ PARAMS: dict[str, tuple[set[str], set[str]]] = {
     "prompt.resolve_unknown": ({"admission_id", "execution_generation", "session_id"}, {"admission_id", "execution_generation", "session_id"}),
     "session.steer": ({"execution_generation", "profile", "session_id", "text"}, {"session_id", "execution_generation", "text"}),
     "session.info": ({"session_id"}, {"session_id"}),
+    "session.prune": ({"empty", "filters", "ids", "never_active_days"}, set()),
     "image.attach_bytes": ({"content_base64", "data", "ext", "filename", "profile", "session_id"}, {"session_id"}),
     "file.attach": ({"data_url", "name", "path", "profile", "session_id", "staged_upload"}, {"session_id"}),
     "profiles.list": ({"include_sessions", "profile"}, set()),
@@ -162,6 +165,7 @@ class Session:
     held: bool = False         # 참이면 줄 선 접수를 시작하지 않는다(`queue_held`). `hold_queue()`로 바꾼다
     ledger: dict[str, dict[str, Any]] = field(default_factory=dict)  # `input_id` → 접수 행. 끝난 것도 남는다
     contents: dict[str, dict[str, Any]] = field(default_factory=dict)  # HEJO 전달 번호 → 처음 접수한 내용
+    request: dict[str, Any] = field(default_factory=dict)  # 이 세션을 연 `session.create`의 파라미터
 
     @property
     def pumping(self) -> bool:
@@ -177,6 +181,8 @@ class FakeGateway:
         self.unknown: set[str] = set()             # 이 Hermes에 없는 메서드(-32601)
         self.capabilities = list(CAPABILITIES)
         self.sources = ["acp", "cli", "gui", "oneshot", "tool", "tui"]
+        self.create_parameters = ["client", "cwd", "request_id", "title", "toolsets"]
+        self.known_toolsets = {"clarify", "hejo_head", "search", "terminal", "web", "x_search"}  # `session.create`의 `toolsets`로 받는 이름
         self.attach_fail: bool | set[str] = False  # 이름 집합이면 그 프로필만 붙지 못한다(지워진 직원)
         self.attach_count = 0
         self.expensive: set[str] = set()
@@ -186,6 +192,8 @@ class FakeGateway:
         self.profiles: dict[str, dict[str, Any]] = {"default": {"description": ""}, "mira": {"description": "디자이너"}}
         self.toolsets: dict[str, dict[str, bool]] = {"mira": {"terminal": True, "web": False}, "default": {"terminal": True, "web": False}}
         self.models: dict[str, tuple[str, str]] = {"mira": ("example-provider", "model-example-1")}
+        self.providers: Any = [{"slug": "example-provider", "name": "Example", "is_current": True, "models": ["model-example-1", "model-example-2"],
+                                "capabilities": {"model-example-2": {"context_window": 900000}}}]  # `model.options`의 제공자
         self.projects: dict[str, list[dict[str, Any]]] = {}
         self.sessions: dict[str, Session] = {}
         self.aliases: dict[str, str] = {}          # 저장 id → 붙는 id
@@ -469,15 +477,22 @@ class FakeGateway:
             return {"server_requests": ["approval", "clarify"]}
         if method == "runtime.describe":
             return {"instance_id": "inst", "profile_id": f"/fake/{profile}", "authority_epoch": 1, "capabilities": list(self.capabilities),
-                    "session_create": {"sources": list(self.sources), "parameters": ["client", "cwd", "request_id", "title"]}}
+                    "session_create": {"sources": list(self.sources), "parameters": list(self.create_parameters)}}
         if method == "session.create":
             if params.get("source") not in self.sources:
-                raise Refusal(4001, "invalid_params")
+                raise Refusal(4001, "invalid_params", {"field": "source"})
+            if "toolsets" in params and (not isinstance(params["toolsets"], list) or set(params["toolsets"]) - self.known_toolsets):
+                raise Refusal(4001, "invalid_params", {"field": "toolsets", "detail": "unknown or invalid toolset name"})
             existing = next((s for s in self.sessions.values() if s.profile == profile and s.request_id == params.get("request_id")), None)
-            session = existing or Session(id=f"local-{uuid.uuid4().hex[:16]}", profile=profile, request_id=str(params.get("request_id")), cwd=params.get("cwd"))
+            if existing is not None and existing.request != params:
+                raise Refusal(4001, "invalid_params", {"field": "request_id", "detail": "a resumed request_id must carry the same frozen request"})
+            session = existing or Session(id=f"local-{uuid.uuid4().hex[:16]}", profile=profile, request_id=str(params.get("request_id")),
+                                          cwd=params.get("cwd"), request=params)
             self.sessions[session.id] = session
             session.subscribers.add(ws)
             return self._snapshot(session)
+        if method == "session.prune":
+            return self._prune(profile, params)
         if method == "session.resume":
             session = self._session(ws, profile, params.get("session_id"), subscribed=False)
             cursor = self._cursors.pop((id(ws), session.id), None)
@@ -581,8 +596,7 @@ class FakeGateway:
             self.toolsets[name] = dict(self.toolsets.get(str(params.get("clone_from")), {"terminal": True, "web": False}))
             return {"ok": True, "name": name, "path": f"/fake/{name}", "model_set": False, "mirrored": {}, "warnings": []}
         if method == "model.options":
-            return {"providers": [{"slug": "example-provider", "name": "Example", "is_current": True, "models": ["model-example-1", "model-example-2"],
-                                   "capabilities": {"model-example-2": {"context_window": 900000}}}], "model": "model-example-1", "provider": "example-provider"}
+            return {"providers": self.providers, "model": "model-example-1", "provider": "example-provider"}
         if method == "profiles.describe":
             name = str(params.get("name"))
             return {"name": name, "toolsets": [{"name": k, "enabled": v} for k, v in sorted(self.toolsets.get(name, {}).items())], "skills": []}
@@ -608,6 +622,20 @@ class FakeGateway:
             self.projects.setdefault(profile, []).append(project)
             return {"project": project}
         raise Refusal(-32601, "unknown_method")  # pragma: no cover - PARAMS 밖은 위에서 걸렀다
+
+    def _prune(self, profile: str, params: dict[str, Any]) -> dict[str, Any]:
+        """`ids`와 `filters`(출처만 본다. 나이는 흉내 내지 않는다)만 안다."""
+        ids, filters = params.get("ids"), params.get("filters")
+        if (ids is None) == ("filters" not in params) or (ids is not None and (not isinstance(ids, list) or len(ids) > 500)):
+            raise Refusal(4001, "invalid_params")
+        mine = {s.id: s for s in self.sessions.values() if s.profile == profile}
+        picked = [s for s in mine.values() if s.id in ids] if ids is not None else [s for s in mine.values() if s.request.get("source") == filters["source"]]
+        busy = sorted(s.id for s in picked if s.rows)
+        for session in picked:
+            if session.id not in busy:
+                del self.sessions[session.id]
+        deleted = len(picked) - len(busy)
+        return {"deleted": deleted, "skipped_ids": busy} if ids is not None else {"deleted": deleted}
 
     async def _submit(self, session: Session, params: dict[str, Any]) -> dict[str, Any]:
         delivery = str(params.get("submission_id") or params.get("input_id"))

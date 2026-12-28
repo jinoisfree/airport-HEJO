@@ -16,8 +16,13 @@
 .newtopic-input::placeholder { color: var(--field-dim); opacity: 1; }
 .newtopic-locked .newtopic-input, .newtopic-locked .newtopic-strip { opacity: .75; }
 
+/* 스위치 줄. notify.css가 뒤에 오므로 이름을 겹쳐 적는다 */
+.newtopic-secret.newtopic-secret { min-height: var(--tap); padding: 0; border-radius: 8px; }
+.newtopic-guide { color: var(--card-dim); }
+
 .newtopic-actions { display: flex; align-items: center; gap: 8px; }
 .newtopic-attach { display: grid; flex: none; place-items: center; width: 28px; height: 28px; margin-right: auto; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--field-ink); font-size: 16px; }
+.newtopic-attach[aria-disabled="true"] { opacity: .5; }
 .newtopic-spinner { flex: none; width: 16px; height: 16px; margin-right: 4px; border: 2px solid var(--track); border-top-color: var(--arc); border-radius: 50%; animation: newtopic-spin .8s linear infinite; }
 @keyframes newtopic-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {

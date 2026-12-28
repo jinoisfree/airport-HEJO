@@ -32,6 +32,12 @@ export const isEditable = (state, projectId) => ['failed', undefined].includes(s
 export const hasContent = (state, projectId) =>
   Boolean(state.drafts[draftKey(projectId)]?.text || state.uploads[draftKey(projectId)]?.length);
 
+/** 시크릿 모드를 켰는가. 초안과 같은 칸에 있어 초안을 버리면 함께 꺼진다. */
+export const isSecret = (state, projectId) => state.drafts[draftKey(projectId)]?.secret === true;
+
+/** 시크릿 대화에는 첨부를 붙일 수 없다. 먼저 붙인 것은 버리지 않고, 뺄 때까지 보내지 않는다. */
+export const hasSecretFiles = (state, projectId) => isSecret(state, projectId) && Boolean(state.uploads[draftKey(projectId)]?.length);
+
 const fold = (text) => text.normalize('NFC').toLowerCase();
 
 function findMember(token, members) {
@@ -139,7 +145,8 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
       ui.toast(DELETED_TEXT, { tone: 'error' });
       session.reload();
     } else {
-      fail(run, failure);
+      // 옛 서버는 secret을 모르는 칸이라며 거절한다.
+      fail(run, failure.details?.field === 'secret' ? { kind: failure.kind, code: 'secret_unsupported' } : failure);
     }
   }
 
@@ -147,8 +154,9 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
     async start(projectId) {
       const state = store.get();
       const text = state.drafts[draftKey(projectId)]?.text || '';
+      const secret = isSecret(state, projectId);
       const { state: rule, members } = draftRecipient(state, projectId);
-      if (!isEditable(state, projectId) || !isSendable(text) || !members.length) return;
+      if (!isEditable(state, projectId) || !isSendable(text) || !members.length || hasSecretFiles(state, projectId)) return;
       const run = { projectId, clientId: newId(), firstSentAt: now(), body: null };
       runs.set(projectId, run);
       show(run, 'sending');
@@ -163,6 +171,7 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
       run.body = { text: text.trim(), client_message_id: run.clientId };
       if (rule === 'mentioned') run.body.to = members.map((member) => member.profile); // 없으면 서버가 담당에게 보낸다.
       if (attachments.length) run.body.attachments = attachments;
+      if (secret) run.body.secret = true;
       await send(run);
     },
 

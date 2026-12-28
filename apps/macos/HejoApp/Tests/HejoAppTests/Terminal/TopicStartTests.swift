@@ -735,3 +735,291 @@ final class TopicStartWindow {
         #expect(overlay.contains("title: \"주제 제목 바꾸기\"") && overlay.contains("title: \"프로젝트 이름 바꾸기\""))
     }
 }
+
+// MARK: 시크릿 대화(계약 6절 **시크릿 대화**)
+
+/// 시크릿 모드로 시작하기, 첨부를 막기, 이미 있는 시크릿 주제의 첨부·삭제 대상.
+@Suite(.serialized, .oneWindow) @MainActor struct SecretTopicStartTests {
+    private static let toggle = "topicstart.secret"
+    private static let guide = "topicstart.secret.guide"
+
+    private func note(_ name: String = "메모.txt") -> PendingFile {
+        PendingFile(name: name, mime: "text/plain", data: Data("내용".utf8))
+    }
+
+    /// 임시 폴더의 `.json` 파일(관제실에서는 외부 대화 가져오기로 해석되는 모양).
+    private func jsonFile() throws -> URL {
+        let root = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(root) }
+        let url = URL(fileURLWithPath: String(cString: root)).appendingPathComponent(UUID().uuidString + ".json")
+        try Data("[]".utf8).write(to: url)
+        return url
+    }
+
+    private func secret(_ topic: String) -> String { topic.dropLast() + #","secret":true}"# }
+
+    /// 실제 창에서 토글을 마우스로 누른다.
+    private func press(_ window: NSWindow) async throws {
+        try #require(await waitUntil { !RowInteraction.find(window, identifier: Self.toggle).isEmpty }, "토글이 화면에 없다")
+        let node = try #require(RowInteraction.find(window, identifier: Self.toggle).first)
+        if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+        await SkillClick.click(window, node)
+    }
+
+    // AC-7.1·7.2 [창]: 새 카드의 토글은 꺼져 있고, 누르면 켜지며 설명이 보인다. 다시 누르면 되돌아가고, 닫았다 열면 꺼져 있다.
+    @Test func toggleStartsOffShowsTheGuideAndResetsInANewCard() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let m = h.model
+        let screen = await TopicStartWindow(m)
+        defer { screen.close() }
+        await openCard(m)
+        #expect(await waitUntil { screen.title(of: Self.toggle) == "시크릿 모드" }, "토글 이름이 화면에 없다: \(screen.screenStrings() ?? [])")
+        #expect(m.topicStart?.secret == false && !screen.shows(TopicStartText.secretGuide))
+
+        try await press(screen.window)
+        #expect(await waitUntil { m.topicStart?.secret == true }, "토글을 눌러도 켜지지 않는다")
+        #expect(await waitUntil {
+            screen.shows("이미 아는 기억은 쓰지만 이 대화는 새로 기억하지 않아요. 대화와 웹 검색만 되고, 파일과 사진은 붙일 수 없어요.")
+        }, "설명이 화면에 없다")
+
+        try await press(screen.window)
+        #expect(await waitUntil { m.topicStart?.secret == false && !screen.shows(TopicStartText.secretGuide) }, "되돌려지지 않는다")
+
+        try await press(screen.window)
+        #expect(await waitUntil { m.topicStart?.secret == true })
+        await m.perform(.dismissOverlay)
+        await openCard(m)
+        #expect(m.topicStart?.secret == false, "새로 연 카드에서는 꺼져 있다")
+    }
+
+    // AC-7.1 [창]: 가장 좁은 라이트 창의 카드 너비에서도 토글과 단추가 겹치지 않고 설명이 여러 줄로 다 보인다.
+    @Test func narrowCardKeepsToggleButtonsAndGuideWhole() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let m = h.model
+        await openCard(m, text: "메일 확인해 줘")
+        m.setTopicStartSecret(true)
+        let width = LightWindowLayout.minimumSize.width - 24 - 32
+        let window = RowInteraction.show(TopicStartCardView(model: m).frame(width: width).fixedSize(), size: CGSize(width: width + 40, height: 420))
+        defer { RowInteraction.close(window) }
+        func frame(_ id: String) -> CGRect { RowInteraction.find(window, identifier: id).first?.frame ?? .zero }
+        #expect(await waitUntil { frame(Self.guide).height > 0 && frame("topicstart.send").width > 0 })
+        let toggle = frame(Self.toggle), cancel = frame("topicstart.cancel"), send = frame("topicstart.send"), guide = frame(Self.guide)
+        #expect(toggle.maxX <= cancel.minX && cancel.maxX <= send.minX, "겹친다: \(toggle) \(cancel) \(send)")
+        #expect(send.maxX - toggle.minX <= width + 1, "카드 밖으로 나갔다")
+        let whole = NSAttributedString(string: TopicStartText.secretGuide, attributes: [.font: NSFont.systemFont(ofSize: 11)])
+            .boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin])
+        #expect(guide.width <= width + 1 && guide.height >= whole.height - 2, "설명이 잘렸다: \(guide), 다 보이려면 \(whole)")
+    }
+
+    // AC-1.4: 켜고 보내면 `secret: true`가 실리고, 결과를 몰라 잠긴 동안에는 바꿀 수 없으며, `다시 보내기`의 본문도 같다. 끄면 키가 없다.
+    @Test func startAndRetryCarryTheSameSecretValue() async throws {
+        let responder = SequenceResponder([.failure(.timedOut), .created(StartFixture.result(title: "시크릿 대화"))])
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path) { responder.next($0) }
+            StartFixture.install($0, topicTitle: "시크릿 대화")
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        await openCard(m, text: "메일 확인해 줘")
+        m.setTopicStartSecret(true)
+        _ = await m.perform(.sendTopicStart)
+        #expect(m.topicStart?.phase == .unknownResult)
+        m.setTopicStartSecret(false)
+        #expect(m.topicStart?.secret == true, "잠긴 카드에서는 바꿀 수 없다")
+        #expect(await m.perform(.retryTopicStart) == nil)
+        let posts = h.server.sent("POST", StartFixture.path)
+        try #require(posts.count == 2)
+        #expect(posts[0].json["secret"] == .bool(true) && posts[1].json["secret"] == .bool(true))
+        #expect(posts[0].bodyText == posts[1].bodyText)
+
+        // 켰다가 끄고 보내면 일반 주제와 같은 본문이다.
+        await openCard(m, text: "메일 확인해 줘")
+        m.setTopicStartSecret(true)
+        m.setTopicStartSecret(false)
+        #expect(await m.perform(.sendTopicStart) == nil)
+        #expect(h.server.sent("POST", StartFixture.path).count == 3)
+        #expect(h.server.sent("POST", StartFixture.path).last?.json["secret"] == nil)
+    }
+
+    // 옛 서버의 거절(`400`, `details.field: "secret"`): 업데이트 안내가 보이고 글과 토글은 그대로다. 끄면 안내가 사라지고 일반 주제로 보낼 수 있다.
+    @Test func oldServerRejectionAsksForAnUpdateAndKeepsTheText() async throws {
+        let responder = SequenceResponder([
+            .error(400, code: "invalid_request", message: "알 수 없는 필드입니다: secret", details: #"{"field":"secret"}"#),
+            .created(StartFixture.result()),
+        ])
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path) { responder.next($0) }
+            StartFixture.install($0)
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        await openCard(m, text: "메일 확인해 줘")
+        m.setTopicStartSecret(true)
+        let expected = "서버의 HEJO를 업데이트하면 쓸 수 있어요. 글은 보내지 않았어요."
+        #expect(await m.perform(.sendTopicStart) == expected)
+        #expect(m.topicStart?.notice == expected && m.topicStart?.phase == .editing)
+        #expect(m.topicStart?.text == "메일 확인해 줘" && m.topicStart?.secret == true)
+        m.setTopicStartSecret(false)
+        #expect(m.topicStart?.notice == nil)
+        #expect(await m.perform(.sendTopicStart) == nil)
+        #expect(h.server.sent("POST", StartFixture.path).last?.json["secret"] == nil)
+    }
+
+    // 서버의 첨부 거절(`details.field: "attachments"`)도 같은 첨부 문구다. 다른 필드의 거절은 그대로다.
+    @Test func serverAttachmentRejectionUsesTheSameText() {
+        func text(_ field: String) -> String {
+            TerminalErrorText.text(HejoError.invalidRequest(ServerMessage(code: "invalid_request", message: "서버 글", details: ["field": .string(field)])))
+        }
+        #expect(text("attachments") == "시크릿 대화에는 파일과 사진을 붙일 수 없어요.")
+        #expect(text("text") != text("attachments") && text("text") != text("secret"))
+    }
+
+    // AC-7.5: 먼저 붙인 파일은 버리지 않고, 뺄 때까지 보내기를 막으며 이유를 보인다. 켠 동안에는 새로 붙일 수 없다.
+    @Test func filesAttachedBeforeStayAndBlockSendingUntilRemoved() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .created(StartFixture.result()))
+            StartFixture.install($0)
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        let url = try jsonFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        await openCard(m, text: "메일 확인해 줘")
+        await m.perform(.attachToTopicStart([note()]))
+        #expect(m.canSendTopicStart)
+        m.setTopicStartSecret(true)
+        #expect(m.topicStart?.attachments.map(\.name) == ["메모.txt"], "붙인 파일을 버리면 안 된다")
+        #expect(m.topicStartWarning == "시크릿 대화에는 파일과 사진을 붙일 수 없어요." && !m.canSendTopicStart)
+        #expect(await m.perform(.sendTopicStart) == TopicStartText.secretFiles)
+        #expect(h.server.sent("POST", StartFixture.path).isEmpty)
+
+        await m.perform(.removeTopicStartAttachment(id: m.topicStart?.attachments.first?.id ?? ""))
+        #expect(m.topicStartWarning == nil && m.canSendTopicStart)
+        await m.perform(.attachToTopicStart([PendingFile(name: "사진.png", mime: "image/png", data: png())]))
+        #expect(m.topicStart?.attachments.isEmpty == true && m.topicStart?.notice == TopicStartText.secretFiles)
+        m.setTopicStartSecret(true)
+        #expect(m.topicStart?.notice == nil)
+        await m.perform(.attachURLsToTopicStart([url]))
+        #expect(m.topicStart?.attachments.isEmpty == true && m.topicStart?.notice == TopicStartText.secretFiles)
+        #expect(await m.perform(.sendTopicStart) == nil)
+        let post = try #require(h.server.sent("POST", StartFixture.path).last)
+        #expect(post.json["secret"] == .bool(true) && post.json["attachments"] == nil)
+    }
+
+    // AC-7.5 [창]: 시크릿 카드에 파일을 끌어다 놓으면 붙지 않고 이유가 화면에 보인다.
+    @Test func droppingAFileOnASecretCardShowsTheReason() async throws {
+        let h = await TerminalHarness.make()
+        await openCard(h.model)
+        h.model.setTopicStartSecret(true)
+        let rig = await ChatDropRig(harness: h)
+        defer { rig.tearDown() }
+        let m = h.model
+        rig.window.title = "hejo-test-secret-" + UUID().uuidString
+        #expect(await waitUntil { rig.find(ComposerNSTextView.self, where: { $0.accessibilityIdentifier() == TopicStartText.inputIdentifier }) != nil })
+        let input = try #require(rig.find(ComposerNSTextView.self, where: { $0.accessibilityIdentifier() == TopicStartText.inputIdentifier }))
+        rig.load(files: [rig.file("보고서.txt")])
+        let dropped = await rig.drop(at: input.convert(NSPoint(x: input.bounds.midX, y: input.bounds.midY), to: nil))
+        #expect(dropped.performed)
+        #expect(await waitUntil { m.topicStart?.notice == TopicStartText.secretFiles })
+        #expect(m.topicStart?.attachments.isEmpty == true)
+        #expect(await waitUntil {
+            RowInteraction.find(rig.window, identifier: "topicstart.notice").contains { $0.value == TopicStartText.secretFiles }
+        }, "이유가 화면에 없다")
+    }
+
+    // AC-7.5: 관제실의 시크릿 카드에서는 외부 대화 가져오기보다 첨부 거절이 먼저다. 가져오기를 고르던 파일도 뺄 때까지 막고, 기억에도 첨부에도 넣지 않는다.
+    @Test func secretCardRefusesFilesBeforeOfferingRecallImport() async throws {
+        let h = await TerminalHarness.make { ControlRoomScene.install($0) }
+        defer { h.cleanup() }
+        let m = h.model
+        m.recallIntentInference = { _ in nil }
+        #expect(await m.enterHead())
+        #expect(await waitUntil { m.selectedTopic?.id == ControlRoomScene.topicID && m.composerRecipient.canSend })
+        let url = try jsonFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        await openCard(m, text: "기억해 줘")
+        m.setTopicStartSecret(true)
+        await m.perform(.attachURLsToTopicStart([url]))
+        #expect(m.recallChat == nil && m.topicStart?.notice == TopicStartText.secretFiles)
+
+        m.setTopicStartSecret(false)
+        await m.perform(.attachURLsToTopicStart([url]))
+        let session = try #require(m.recallChat, "일반 카드에서는 지금처럼 가져오기를 묻는다")
+        m.setTopicStartSecret(true)
+        #expect(m.topicStartWarning == TopicStartText.secretFiles && !m.canSendTopicStart)
+        #expect(await m.perform(.sendTopicStart) == TopicStartText.secretFiles)
+        await m.reviewRecallChat(session)
+        await m.useOrdinaryAttachment(session)
+        #expect(m.topicStart?.attachments.isEmpty == true)
+        #expect(h.server.sent("POST", "/head/recall").isEmpty)
+        m.cancelRecallChat()
+        #expect(m.topicStartWarning == nil && m.canSendTopicStart)
+    }
+
+    // AC-7.5: 이미 있는 시크릿 주제에는 고른 파일·붙여 넣은 사진·앱이 만든 파일·브라우저 사진 어느 것도 올라가지 않고 같은 이유가 보인다.
+    @Test(arguments: [false, true], ["고른 파일", "붙여 넣은 사진", "앱이 만든 파일"])
+    func existingSecretTopicRefusesEveryAttachmentPath(inControlRoom: Bool, path: String) async throws {
+        let project = inControlRoom ? ControlRoomScene.projectID : "proj_a"
+        let id = inControlRoom ? ControlRoomScene.topicID : "topic_a"
+        let topic = secret(Fixture.topic(id, project: project, title: "시크릿 대화", no: 1, recipient: inControlRoom ? "default" : "atlas"))
+        let h = await TerminalHarness.make {
+            if inControlRoom { ControlRoomScene.install($0) }
+            $0.plugin("GET", "/projects/\(project)/topics", .ok(Fixture.page([topic], counts: Fixture.counts)))
+            $0.plugin("GET", "/topics/\(id)", .ok(topic))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        if inControlRoom { #expect(await m.enterHead()) }
+        #expect(await waitUntil { m.selectedTopic?.id == id && m.selectedTopic?.secret == true })
+        let url = try jsonFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(m.notice == nil)
+        switch path {
+        case "고른 파일": await m.perform(.attachURLs([url]))
+        case "붙여 넣은 사진": await m.perform(.attach([PendingFile(name: "사진.png", mime: "image/png", data: png())]))
+        default: await m.attachGenerated(note())
+        }
+        #expect(m.notice == "시크릿 대화에는 파일과 사진을 붙일 수 없어요.")
+        #expect(m.draft.attachments.isEmpty && m.recallChat == nil)
+        #expect(await m.attachBrowserPhoto(note("화면.png"), topicID: id) == TopicStartText.secretFiles)
+        #expect(m.draft.attachments.isEmpty)
+        #expect(h.server.sent("POST", "/topics/\(id)/attachments").isEmpty)
+    }
+
+    // AC-7.1: 금융 공간의 카드에는 토글이 없고 켜지지도 않는다.
+    @Test func financeCardHasNoSecretToggle() async throws {
+        let h = await TerminalHarness.make { FinanceScene.install($0) }
+        defer { h.cleanup() }
+        let m = h.model
+        #expect(m.offersSecretTopic)
+        let client = try #require(m.pluginClient)
+        let desk = FinanceDesk(ledger: FinanceModel(client: client, profiles: ["nova"]), terminal: m)
+        await desk.ledger.run()
+        await desk.open()
+        #expect(await waitUntil { m.selectedTopicID == FinanceScene.topicID })
+        await openCard(m, text: "이번 달 지출 점검해 줘")
+        m.setTopicStartSecret(true)
+        #expect(!m.offersSecretTopic && m.topicStart?.secret == false)
+        let window = RowInteraction.show(TopicStartCardView(model: m).frame(width: 412), size: CGSize(width: 460, height: 320))
+        defer { RowInteraction.close(window) }
+        #expect(await waitUntil { !RowInteraction.find(window, identifier: "topicstart.send").isEmpty })
+        #expect(RowInteraction.find(window, identifier: Self.toggle).isEmpty)
+    }
+
+    // 삭제 확인이 시크릿 대화임을 알 수 있게 대상에 시크릿 여부를 싣는다.
+    @Test func deletionTargetCarriesSecret() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page(
+                [secret(Fixture.topic("topic_a", title: "시크릿 대화", no: 1)), Fixture.topic("topic_b", title: "견적 정리", no: 2)],
+                counts: Fixture.counts)))
+        }
+        defer { h.cleanup() }
+        let topics = h.model.displayedTopics
+        try #require(topics.count == 2)
+        #expect(h.model.deletionTarget(for: topics[0])?.secret == true)
+        #expect(h.model.deletionTarget(for: topics[1])?.secret == false)
+    }
+}

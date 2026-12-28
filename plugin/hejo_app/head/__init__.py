@@ -110,10 +110,11 @@ class Head:
 
     # -- engine 접점. 어느 것도 예외를 밖으로 내지 않는다(헤드 쪽 고장이 일반 전달을 막지 않는다) -----------------------------
     def delivery_block(self, topic_session_id: str, profile: str, text: str, brief: str | None, *,
-                       message: Any = None) -> tuple[str, RecallPlan | None]:
+                       message: Any = None, secret: bool = False) -> tuple[str, RecallPlan | None]:
         """이 전달의 `context_block` 앞에 둘 글(없으면 "")과, 턴이 받아들여진 뒤 `delivered`에 넘길 계획.
         `message`(그 전달의 사용자 글 행)를 주면 헤드의 전달에서 그 글의 첨부를 헤드 저장소에 넣고 저장소 줄을 붙인다
-        (계약 6절 **헤드 저장소**, 9.7절 7번). 보고 전달은 `message` 없이 부른다."""
+        (계약 6절 **헤드 저장소**, 9.7절 7번). 보고 전달은 `message` 없이 부른다. `secret`이면 목차와 관련 기억만 준다
+        (계약 6절 **시크릿 대화**). 이때도 `message` 없이 부른다."""
         parts: list[str] = []
         plan: RecallPlan | None = None
         is_head = False
@@ -123,7 +124,7 @@ class Head:
                 self.learning.before_delivery(topic_session_id)
                 flags = self.mem.session_flags(topic_session_id)
                 if flags is not None:
-                    plan = self.recall.plan(flags, text)
+                    plan = self.recall.plan(flags, text, secret=secret)
                     if plan.block:
                         parts.append(plan.block)
         except Exception:  # noqa: BLE001

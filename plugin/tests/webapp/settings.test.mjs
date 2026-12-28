@@ -218,6 +218,7 @@ function setup() {
       return { ...result, stale: state.epoch !== epoch };
     },
     onEvent: (fn) => { listeners.event.push(fn); }, onForget: (fn) => { listeners.forget.push(fn); },
+    topicOf: (id) => state.topics.items.find((item) => item.id === id),
   };
   const ui = {
     toast: (text, { tone = 'info' } = {}) => env.toasts.push([text, tone]),
@@ -445,6 +446,19 @@ test('서버의 agent_busy는 열린 사용량 창에만 보이고, 압축할 �
   env.settings.compress('t1', 'atlas');
   await env.call('compress').ok({ ...example('agent-compress-ok').response, compressed: false });
   assert.deepEqual([env.context.error, env.toasts], [null, [['압축할 대화가 아직 없어요.', 'info']]]);
+});
+
+test('시크릿 대화의 압축 거절은 다시 해 보라고 하지 않고 직원의 설정 때문일 수 있다고 알린다', async () => {
+  const env = setup();
+  const shown = async (topic, code = 'hermes_error') => {
+    env.set({ topics: { ...env.store.get().topics, items: [{ id: 't1', ...topic }] } });
+    env.settings.compress('t1', 'atlas');
+    await env.call('compress').fail('server', code);
+    return env.toasts.at(-1)[0];
+  };
+  assert.match(await shown({ secret: true }), /^압축하지 못했어요\. 이 직원의 설정으로는 시크릿 대화를/);
+  assert.match(await shown({}), /^Hermes에서 오류가 났어요/);
+  assert.doesNotMatch(await shown({ secret: true }, 'hermes_unavailable'), /시크릿/);
 });
 
 test('로그아웃한 뒤의 늦은 답은 다음 사용자의 상태에 들어가지 않는다', async () => {

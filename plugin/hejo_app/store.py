@@ -720,6 +720,7 @@ class Store:
         self._ensure_push()
         self._ensure_schedules()
         self._ensure_topic_reads()
+        self._ensure_secret()
 
     def _ensure_topic_reads(self) -> None:
         """계약 10절 **읽은 자리**: 번호를 올리지 않는 표 추가. 표를 처음 만들 때만 그때 있던 글을 모두 읽은 것으로 채운다."""
@@ -733,6 +734,19 @@ class Store:
                          "SELECT t.id, MAX(m.seq) FROM topics t JOIN messages m ON m.topic_id = t.id GROUP BY t.id")
         except sqlite3.Error as exc:
             raise StoreError(f"스키마 이행 실패(읽은 자리 표): {type(exc).__name__}") from exc
+
+    def _ensure_secret(self) -> None:
+        """계약 10절 **시크릿 대화**: 번호를 올리지 않는 열과 표 추가. 기존 주제는 0으로 읽힌다. 장부는 주제 행을 가리키지 않아 주제가
+        지워져도 남는다. 주인 주제가 없는 줄이 Hermes에서 지울 세션이다."""
+        try:
+            with self.txn():
+                if "secret" not in {r["name"] for r in self.all("PRAGMA table_info(topics)")}:
+                    self.run("ALTER TABLE topics ADD COLUMN secret INTEGER NOT NULL DEFAULT 0")
+                self.run("CREATE TABLE IF NOT EXISTS secret_sessions ("
+                         "profile TEXT NOT NULL, hermes_session_id TEXT NOT NULL, deleted_at TEXT, "
+                         "PRIMARY KEY (profile, hermes_session_id))")
+        except sqlite3.Error as exc:
+            raise StoreError(f"스키마 이행 실패(시크릿 대화): {type(exc).__name__}") from exc
 
     def _ensure_push(self) -> None:
         """계약 10절 **아이폰 알림 등록**: 번호를 올리지 않는 표 추가. 있는 표와 등록은 건드리지 않는다."""
