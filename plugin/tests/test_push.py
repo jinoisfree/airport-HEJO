@@ -356,9 +356,9 @@ def test_customer_cards_are_notified_as_in_the_shared_table(case):
         assert notice is None
         return
     assert [notice.kind, notice.title, notice.body] == case["want"]
-    asks = notice.kind in ("approval", "question")
-    assert (notice.id, notice.topic_id, notice.pending_id, notice.card_id) == ("card:m1", "t2", None, "m1" if asks else None)
-    assert (notice.ttl, notice.urgency) == (24 * 3600, "high" if asks else "normal")
+    waits = any(label in card["next"] for label in ("승인", "의견")) if isinstance(card.get("next"), list) else False
+    assert (notice.id, notice.topic_id, notice.pending_id, notice.card_id) == ("card:m1", "t2", None, "m1" if waits else None)
+    assert (notice.ttl, notice.urgency) == (24 * 3600, "high" if notice.kind in ("approval", "question") else "normal")
 
 
 def test_silent_marks_equal_the_mac_source():

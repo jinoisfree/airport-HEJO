@@ -14,6 +14,7 @@ import pytest
 from fake_customers import card_board
 from fake_hermes import Complete, Delta, Gate, Wait
 from harness import async_test, attached, make_env, new_topic, send, wait_for
+from hejo_app.head.connect import BRIEF_HEADER
 from stage6_util import delivery_state, ok_message, upload, wait_running
 from test_stage10_resume import _customer_topic
 from test_stage10_sync import sid
@@ -158,7 +159,7 @@ async def test_a_message_handed_over_by_the_head_keeps_its_context(tmp_path):
                 tid, pid, "승인", ["mira"], [], "queue", store.now_ts(), head_route=json.dumps(route))
         env.runtime.engine.schedule_after_send(message, deliveries)
         await env.idle()
-        assert turns(env) == [("승인", CONTEXT)]
+        assert turns(env) == [("승인", f"{BRIEF_HEADER}\n\n{CONTEXT}")]
 
 
 @async_test

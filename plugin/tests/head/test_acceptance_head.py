@@ -26,6 +26,7 @@ from hejo_app.constants import (
     HEAD_RECALL_MARKER,
     HEAD_SUMMARY_DEBOUNCE_SECONDS,
 )
+from hejo_app.head.connect import BRIEF_HEADER
 from hejo_app.runner import HermesError
 from hejo_app.runtime import build_runtime
 
@@ -163,6 +164,29 @@ async def test_claude_question_delta_and_selected_brief(tmp_path, hermes_home, m
         assert mid in stored and "시안 원칙 변경" not in stored and "세로 배치 우선" not in stored
         assert not any(item["id"].startswith("cm_") for item in await memory(env))
     assert snapshot == {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
+
+
+@async_test
+async def test_a_message_passed_on_word_for_word_still_carries_the_brief_line(tmp_path):
+    """덧붙일 기억도 메모도 없이 넘긴 글도 사용자가 그 대화에 직접 쓴 글과 구별된다."""
+    async with make_env(tmp_path) as env:
+        await assign(env)
+        project, topic = await new_topic(env, members=(HEAD, "atlas"), lead="atlas")
+        target = (await env.ok(await env.post(f"/projects/{project}/topics", {"title": "작업"}), 201))["id"]
+        gate = Gate()
+        env.fake.script(HEAD, Wait(gate), Complete(text="전달했습니다"))
+        await send(env, topic, "승인", [HEAD])
+        try:
+            await wait_for(lambda: turns(env, HEAD) and turns(env, HEAD)[-1]["text"] == "승인")
+            linked = tool(env, head_session(env), action="connect", profile="atlas", topic_id=target)
+            assert linked["ok"]
+        finally:
+            gate.open()
+        await env.idle()
+        passed = turns(env, "atlas")[-1]
+        assert passed["text"] == "승인" and BRIEF_HEADER in passed["context_block"].split("\n\n")
+        await talk(env, target, "승인", ["atlas"])
+        assert HEAD_BRIEF_MARKER not in (turns(env, "atlas")[-1]["context_block"] or "")
 
 
 # -- REQ-HEAD-01 헤드 지정 ---------------------------------------------------------------------------------------------

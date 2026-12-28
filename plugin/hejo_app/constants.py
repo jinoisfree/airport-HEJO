@@ -94,7 +94,8 @@ CUSTOMER_DELIVERY_KEY = "customer_delivery_id"      # 고객 채널이 턴 밖�
 CUSTOMER_CARD_ASK_LABELS = ("승인", "의견")         # 고객 카드 대기(계약 8절)를 가르는 `card.next`의 버튼 글자. 하나라도 있으면 대기다
 CUSTOMER_RESULT_GRACE_SECONDS = 60                 # 사장의 글을 처리한 뒤 결과 카드를 기다리는 시간. 지나도 새 카드가 없으면 대기로 돌아온다(계약 8절)
 CUSTOMER_WAIT_RETURN_DAYS = 7                      # 처리되지 않은 카드가 대기로 돌아오는 기간(카드의 시각부터, 계약 8절)
-CUSTOMER_CARD_ALERT_BADGES = {"소식": "completed", "장애": "failed"}  # 답을 묻지 않아도 아이폰으로 알리는 카드의 첫 표지 → 알림 종류(계약 6절)
+# `승인`·`의견` 버튼이 없어도 아이폰으로 알리는 카드의 첫 표지 → 알림 종류(계약 6절)
+CUSTOMER_CARD_ALERT_BADGES = {"확인 필요": "question", "못 보냄": "failed", "장애": "failed", "소식": "completed"}
 CUSTOMER_ALERT_MAX_CHARS = 140                     # 고객 채널 카드 알림에 넣는 앞부분의 글자 수(계약 6절)
 
 # 앱 자체 갱신(계약 3절·6절·10절)

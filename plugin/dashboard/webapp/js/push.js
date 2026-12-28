@@ -40,7 +40,7 @@ export const bannerOf = ({ banner, lost }) => banner ?? (lost ? LOST : null);
 
 // 고객 채널의 카드(계약 6절). 서버의 push/rules.py와 같은 규칙이고 같은 사례 표로 시험한다.
 const CARD_ASKS = Object.freeze([['승인', 'approval'], ['의견', 'question']]);
-const CARD_BADGES = new Map([['소식', 'completed'], ['장애', 'failed']]);
+const CARD_BADGES = new Map([['확인 필요', 'question'], ['못 보냄', 'failed'], ['장애', 'failed'], ['소식', 'completed']]);
 const CARD_MAX_CHARS = 140;
 const BLANKS = /[\t-\r \x85\xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000]+/g;
 

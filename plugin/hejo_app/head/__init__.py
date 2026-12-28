@@ -25,7 +25,7 @@ from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_p
 from .claude_memory import ClaudeMemoryReader
 from .browser_preview import BrowserPreview
 from .claude_api import ClaudeMemoryApi
-from .connect import Connector
+from .connect import BRIEF_HEADER, Connector
 from .consolidate import Consolidator
 from .files import HeadFiles
 from .learning import Learning
@@ -151,10 +151,8 @@ class Head:
                     f"{secure_input_tool.INPUT_GUIDANCE}"
                     f"{PHOTO_GUIDANCE}"
                 )
-        if brief:
-            rendered = self.connector.delivery_brief(brief)
-            if rendered:
-                parts.append(rendered)
+        if brief or (message is not None and message["head_route"]):
+            parts.append(self.connector.delivery_brief(brief or "") or BRIEF_HEADER)
         return "\n\n".join(parts), plan
 
     @staticmethod
