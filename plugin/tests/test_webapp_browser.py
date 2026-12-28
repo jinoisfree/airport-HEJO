@@ -976,7 +976,8 @@ async def test_a_press_while_new_rows_push_the_chat_up_still_counts(browser, her
 
         await page.until(moving, "대화가 밀려 올라가는 중")
         box = await page.box(CHIP)
-        await page._touch("touchStart", box["left"] + box["width"] / 2, box["bottom"] - 14)  # 위로 올라가므로 아래쪽 끝이 먼저 빠져나간다
+        # 자리를 잰 뒤에도 버튼은 올라간다. 아래쪽 끝을 누르면 바쁜 컴퓨터에서 손가락이 닿기 전에 빠져나가므로 가운데를 누른다.
+        await page._touch("touchStart", box["left"] + box["width"] / 2, box["top"] + box["height"] / 2)
         await asyncio.sleep(2.5)
         await page._touch("touchEnd")
         await page.shows(BODY, "첫째 내용")
