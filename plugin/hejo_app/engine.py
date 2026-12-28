@@ -69,6 +69,18 @@ def moved_replies(store: Store, message_id: str) -> list[dict[str, Any]]:
     return [{"message_id": r["id"], "seq": r["seq"]} for r in rows]
 
 
+def _is_card_button(store: Store, message: Any) -> bool:
+    """고객 주제에서 사장이 직접 보낸 글이 그 앞의 마지막으로 가져온 카드의 버튼 글자인가(계약 9.3절 **카드 버튼의 글자**).
+    헤드가 넘긴 글은 아니다: 헤드의 말이 고객 답장 승인이 되면 안 된다."""
+    if message["author_kind"] != "user" or message["head_route"] or not format_guide._customer_topic(store, message["topic_id"]):
+        return False
+    card = store.scalar("SELECT card FROM messages WHERE topic_id = ? AND seq < ? AND hermes_message_uid IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                        (message["topic_id"], message["seq"]))
+    board = json.loads(card) if card else None
+    buttons = board.get("next") if isinstance(board, dict) else None
+    return isinstance(buttons, list) and message["text"].strip() in buttons
+
+
 @dataclass
 class _ActivityState:
     """한 전달의 활동 대응: Hermes 키(tool_id, `gen:<name>`) → 활동 id, 열린 생각 구간의 활동 id."""
@@ -388,7 +400,11 @@ class Engine:
                 log.warning("세션 작업 폴더를 맞추지 못했습니다(프로필 %s): %s", profile, type(exc).__name__)
 
         # 2) 맥락 붙이기와 설정 전달(다음 턴이 시작되기 전)
-        plan = context_attach.plan_context(self.store, topic_id, profile, session["last_seen_seq"], user_msg["id"])
+        if not relay_id and not wake_id and _is_card_button(self.store, user_msg):
+            # 고객 채널의 도구는 버튼 글자와 정확히 같은 글만 선택으로 받는다. 본 것으로 적지 않으므로 앞선 발화는 다음 전달에 붙는다
+            plan = context_attach.ContextPlan(None)
+        else:
+            plan = context_attach.plan_context(self.store, topic_id, profile, session["last_seen_seq"], user_msg["id"])
         if self.head is not None and self.head.mem.protected("topic." + topic_id):
             plan.block = None
         wanted = settings_mod.runner_settings(self.store, topic_id, profile)
