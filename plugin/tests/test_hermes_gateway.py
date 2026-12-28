@@ -7,11 +7,12 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from unittest.mock import Mock
 
 import pytest
 
-from fake_gateway import Approve, Clarify, Complete, Delta, Drop, Sleep, Tool
+from fake_gateway import Approve, Clarify, Complete, Delta, Drop, Hold, Sleep, Tool
 from fake_hermes import model_provider
 from harness import async_test, wait_for
 from hejo_app.adapter import GatewayRunner
@@ -112,8 +113,152 @@ def test_open_session_creates_with_request_id_cwd_client_and_sets_verbose(fake_g
     assert create == {"source": "gui", "request_id": "tsess_7", "cwd": str(tmp_path), "client": {"name": "hejo"}}  # title은 보내지 않는다
     assert ref.hermes_session_id.startswith("local-")
     assert fake_gateway.calls_of("config.set") == [{"session_id": ref.hermes_session_id, "key": "verbose", "value": "all"}]
-    assert _open(runner, key="tsess_7").hermes_session_id == ref.hermes_session_id  # 같은 request_id → 같은 세션
+    assert _open(runner, key="tsess_7", cwd=str(tmp_path)).hermes_session_id == ref.hermes_session_id  # 같은 request_id → 같은 세션
+    assert fake_gateway.calls_of("session.prune") == []  # 일반 세션은 지우기를 확인하지 않는다
     assert fake_gateway.violations == []
+
+
+# -- 시크릿 세션(계약 6절 **시크릿 대화**) ---------------------------------------------------------------------------
+def _secret(runner: GatewayRunner, key: str = "tsess_s", toolsets: tuple[str, ...] = ("search", "clarify"), profile: str = "mira") -> SessionRef:
+    return SessionRef(profile, runner.open_session(profile, idempotency_key=key, toolsets=toolsets).hermes_session_id)
+
+
+@pytest.mark.parametrize("toolsets", [["search", "clarify"], []])
+def test_secret_session_checks_deletion_first_then_opens_with_only_those_tools(fake_gateway, gateway_pool, toolsets):
+    runner = GatewayRunner(gateway_pool)
+    opened = runner.open_session("mira", idempotency_key="tsess_s", toolsets=toolsets)
+    sent = [(method, params) for _, method, params in fake_gateway.calls if method in ("session.prune", "session.create")]
+    assert sent == [("session.prune", {"ids": []}), ("session.create", {
+        "source": "tool", "request_id": "tsess_s", "client": {"name": "hejo"}, "toolsets": toolsets})]  # 빈 목록도 그대로 보낸다
+    again = runner.open_session("mira", idempotency_key="tsess_s", toolsets=toolsets)
+    assert again == opened and len(fake_gateway.sessions) == 1
+    assert fake_gateway.violations == []
+
+
+@pytest.mark.parametrize("lacks", ["prune", "parameter", "source", "toolset"])
+def test_secret_session_is_not_opened_when_this_hermes_cannot_keep_the_promise(fake_gateway, gateway_pool, lacks):
+    if lacks == "prune":
+        fake_gateway.unknown.add("session.prune")
+    elif lacks == "parameter":
+        fake_gateway.create_parameters.remove("toolsets")
+    elif lacks == "source":
+        fake_gateway.sources.remove("tool")
+    else:
+        fake_gateway.known_toolsets.remove("search")
+    runner = GatewayRunner(gateway_pool)
+    with pytest.raises(HermesUnsupported) as caught:
+        _secret(runner)
+    assert "시크릿 대화를 시작하지 않았습니다" in str(caught.value)
+    assert fake_gateway.sessions == {}  # 일반 세션으로 대신 열지 않는다
+    assert gateway_pool.compat.report()["status"] == "ok"
+    _open(runner)  # 일반 대화는 그대로다
+    assert len(fake_gateway.sessions) == 1
+
+
+def test_a_session_opened_without_the_limit_is_never_returned_as_a_secret_one(fake_gateway, gateway_pool):
+    runner = GatewayRunner(gateway_pool)
+    _open(runner, key="tsess_same")
+    with pytest.raises(HermesError):
+        _secret(runner, key="tsess_same")
+    assert [s.request["source"] for s in fake_gateway.sessions.values()] == ["gui"]
+
+
+def test_delete_sessions_removes_only_the_named_ones_and_counts_missing_as_deleted(fake_gateway, gateway_pool):
+    runner = GatewayRunner(gateway_pool)
+    ordinary, gone, kept = _open(runner), _secret(runner), _secret(runner, key="tsess_t")
+    other = _secret(runner, profile="default")
+    for _ in range(2):  # 이미 지운 세션을 다시 지워도 같다. 구독 중이어도 지워진다
+        assert runner.delete_sessions("mira", [gone.hermes_session_id, "local-none"]) == []
+        assert set(fake_gateway.sessions) == {ref.hermes_session_id for ref in (ordinary, kept, other)}
+    assert [call["ids"] for call in fake_gateway.calls_of("session.prune")[-2:]] == [[gone.hermes_session_id, "local-none"]] * 2
+    assert fake_gateway.violations == []
+
+
+@async_test
+async def test_a_session_whose_answer_died_with_the_gateway_is_deleted_without_running_the_waiting_question(fake_gateway, gateway_pool):
+    runner = GatewayRunner(gateway_pool)
+    ref = await asyncio.to_thread(_secret, runner)
+    fake_gateway.script("mira", Hold(threading.Event()))
+    session = fake_gateway.sessions[ref.hermes_session_id]
+    for delivery in ("dlv_1", "dlv_2"):
+        await asyncio.to_thread(gateway_pool.call, "mira", "prompt.submit", {"session_id": session.id, "submission_id": delivery, "text": "글"})
+    await wait_for(lambda: session.running)
+    fake_gateway.crash()
+    assert [row["status"] for row in session.rows.values()] == ["unknown", "queued"]
+    assert await asyncio.to_thread(runner.delete_sessions, "mira", [session.id]) == []
+    assert fake_gateway.sessions == {}
+    assert [m for _, m, _ in fake_gateway.calls if m.startswith("prompt.")][-2:] == ["prompt.cancel", "prompt.resolve_unknown"]
+    assert [m["role"] for m in session.messages] == ["user"]  # 줄 선 글은 실행되지 않았다
+    assert fake_gateway.violations == []
+
+
+@async_test
+async def test_a_question_that_cannot_be_withdrawn_keeps_the_dead_answer_and_the_session_for_the_next_time(fake_gateway, gateway_pool):
+    runner = GatewayRunner(gateway_pool)
+    ref, free = await asyncio.to_thread(_secret, runner), await asyncio.to_thread(_secret, runner, "tsess_t")
+    fake_gateway.script("mira", Hold(threading.Event()))
+    session = fake_gateway.sessions[ref.hermes_session_id]
+    for delivery in ("dlv_1", "dlv_2"):
+        await asyncio.to_thread(gateway_pool.call, "mira", "prompt.submit", {"session_id": session.id, "submission_id": delivery, "text": "글"})
+    await wait_for(lambda: session.running)
+    fake_gateway.crash()
+    fake_gateway.trouble("prompt.cancel", "storage_unavailable")
+    ids = [session.id, free.hermes_session_id]
+    assert await asyncio.to_thread(runner.delete_sessions, "mira", ids) == [session.id]  # 다른 세션은 지운다
+    assert fake_gateway.calls_of("prompt.resolve_unknown") == [] and [m["role"] for m in session.messages] == ["user"]
+    assert await asyncio.to_thread(runner.delete_sessions, "mira", ids) == []
+
+
+@async_test
+async def test_a_running_answer_is_stopped_and_its_session_is_deleted_later(fake_gateway, gateway_pool):
+    runner = GatewayRunner(gateway_pool)
+    ref = await asyncio.to_thread(_secret, runner)
+    fake_gateway.script("mira", Clarify("무엇을?"))  # 답할 사람이 없어 스스로 끝나지 않는다
+    await asyncio.to_thread(gateway_pool.call, "mira", "prompt.submit", {"session_id": ref.hermes_session_id, "submission_id": "dlv_1", "text": "글"})
+    session = fake_gateway.sessions[ref.hermes_session_id]
+    await wait_for(lambda: session.running)
+    await asyncio.to_thread(runner.delete_sessions, "mira", [session.id])
+    await wait_for(lambda: not session.rows)
+    assert await asyncio.to_thread(runner.delete_sessions, "mira", [session.id]) == [] and fake_gateway.sessions == {}
+
+
+def test_a_session_waiting_on_another_screen_stays_undeleted(fake_gateway, gateway_pool):
+    runner = GatewayRunner(gateway_pool)
+    ref = _secret(runner)
+    fake_gateway.hold_queue(ref.hermes_session_id)
+    fake_gateway.typed_turn(ref.hermes_session_id)
+    assert runner.delete_sessions("mira", [ref.hermes_session_id]) == [ref.hermes_session_id]
+    assert fake_gateway.calls_of("prompt.cancel") == []  # HEJO의 접수가 아니다
+
+
+@pytest.mark.parametrize("result", [None, {}, {"deleted": 1}])
+def test_an_unreadable_prune_result_is_not_taken_as_deleted(result):
+    pool = GatewayPool(attach=Mock(side_effect=AssertionError("붙지 않는다")))
+
+    async def rpc(*_args):
+        return result
+
+    pool.rpc = rpc
+    try:
+        with pytest.raises(HermesError):
+            GatewayRunner(pool).delete_sessions("mira", ["s1"])
+    finally:
+        pool.close()
+
+
+def test_delete_sessions_reports_when_hermes_is_off(fake_gateway, gateway_pool):
+    fake_gateway.attach_fail = True
+    with pytest.raises(HermesUnavailable):
+        GatewayRunner(gateway_pool).delete_sessions("mira", ["s1"])
+
+
+def test_clear_deleted_matches_no_session(fake_gateway, gateway_pool):
+    runner = GatewayRunner(gateway_pool)
+    _open(runner), _secret(runner)
+    before = set(fake_gateway.sessions)
+    runner.clear_deleted("mira")
+    assert fake_gateway.calls_of("session.prune")[-1] == {"filters": {"source": "hejo-none", "older_than_days": 36500}}
+    assert set(fake_gateway.sessions) == before and fake_gateway.violations == []
 
 
 # -- 턴 ----------------------------------------------------------------------------------------------------------
@@ -291,6 +436,12 @@ def test_only_compress_waits_for_eleven_minutes(fake_gateway, gateway_pool, monk
 def test_list_models_reads_model_options_and_context_window(fake_gateway, gateway_pool):
     models = GatewayRunner(gateway_pool).list_models("mira")
     assert [(m.id, m.context_window, m.current) for m in models] == [("model-example-1", None, True), ("model-example-2", 900000, False)]
+
+
+def test_list_models_marks_only_external_process_providers(fake_gateway, gateway_pool):
+    fake_gateway.providers = [model_provider("example-provider", auth_type="api_key", models=["m1"]), model_provider("plain", models=["m2"]),
+                              model_provider("agent-cli", auth_type="external_process", models=["m3"])]
+    assert [(m.id, m.external) for m in GatewayRunner(gateway_pool).list_models("mira")] == [("m1", False), ("m2", False), ("m3", True)]
 
 
 def test_subscription_route_is_scoped_to_each_provider():

@@ -18,7 +18,7 @@ import threading
 import uuid
 from itertools import chain, repeat
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, Sequence
 
 from .auto_turns import AutoTurns, Feed, Submission, finished_turns, lost, pending_rows
 from .gateway_frames import REASONING_TO_HERMES, usage_from_payload, usage_total_from_frame, usage_total_from_info
@@ -95,6 +95,11 @@ def _subscription_route(provider: dict[str, Any]) -> bool:
     return any(a.get("state") != "unavailable" and _valid_windows(a.get("windows")) for a in accounts)
 
 
+def external_process(provider: dict[str, Any]) -> bool:
+    """`model.options`의 이 제공자가 외부 실행기로 도는가(도구 제한을 따르지 않는다)."""
+    return provider.get("auth_type") == "external_process"
+
+
 def process_hermes_home() -> Path:
     """프로세스 시작 프로필의 `$HERMES_HOME`(공개 `hermes_constants.get_process_hermes_home()`). 요청 범위의 홈이 아니다.
 
@@ -157,12 +162,49 @@ class GatewayRunner:
             for p in data.get("profiles", []) if isinstance(p, dict) and p.get("name")
         ]
 
-    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None) -> OpenedSession:
+    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None,
+                     toolsets: Sequence[str] | None = None) -> OpenedSession:
         """`session.create`. `title`은 보내지 않는다(같은 제목 세션을 되돌려줄 수 있다, 설계 2절)."""
-        stored, snapshot = self.pool.run(self.pool.create_session(profile, idempotency_key, cwd))
+        stored, snapshot = self.pool.run(self.pool.create_session(profile, idempotency_key, cwd, toolsets))
         self._start_from_create(stored, snapshot)
         self.pool.run(self._ensure_verbose(profile, stored))
         return OpenedSession(hermes_session_id=stored)
+
+    # -- 시크릿 세션 지우기 ------------------------------------------------------------------------------------------
+    def delete_sessions(self, profile: str, session_ids: Sequence[str]) -> list[str]:
+        """`session.prune {ids}`. 끝나지 않은 접수가 있으면 Hermes가 건너뛰므로(`skipped_ids`) HEJO의 접수를 거두고 한 번 더 지운다.
+        붙어 있는 연결과 구독은 지우기를 막지 않는다."""
+        async def prune(ids: list[str]) -> list[str]:
+            result = await self.pool.rpc(profile, "session.prune", {"ids": ids})
+            skipped = result.get("skipped_ids") if isinstance(result, dict) else None
+            if not isinstance(skipped, list):
+                raise HermesError("session.prune: 지우지 못한 세션을 알 수 없습니다.")
+            return skipped
+
+        async def go() -> list[str]:
+            left = await prune(list(session_ids))
+            if not left:
+                return []
+            for stored in left:
+                try:
+                    await self._release(profile, stored)
+                except HermesError as exc:  # 한 세션의 실패가 다른 세션을 막지 않는다
+                    log.warning("지울 세션의 접수를 정리하지 못했습니다(%s).", type(exc).__name__)
+            return await prune(left)
+
+        return self.pool.run(go())
+
+    async def _release(self, profile: str, stored: str) -> None:
+        """지울 세션에 남은 HEJO의 접수를 끝낸다. 결과 모름을 풀면 줄 선 글이 실행되므로 그 글부터 모두 거둔다."""
+        snapshot = await self.pool.rpc(profile, "session.resume", {"session_id": stored, "omit_messages": True}) or {}
+        state, rows = SessionState(str(snapshot.get("session_id") or stored)), pending_rows(snapshot)
+        waiting = [key for key, row in rows.items() if row.get("status") != "unknown" and hejo_delivery(row.get("input_id")) is not None]
+        if all([await self._withdraw(profile, stored, state.effective_id, admission) for admission in waiting]):
+            await self._clear_unknown(profile, stored, state, rows)
+
+    def clear_deleted(self, profile: str) -> None:
+        """`session.prune {filters}`. 없는 출처와 100년을 함께 걸어 세션은 하나도 맞지 않고, 이때 Hermes가 7일 지난 삭제 자취를 정리한다."""
+        self.pool.call(profile, "session.prune", {"filters": {"source": "hejo-none", "older_than_days": 36500}})
 
     async def _ensure_verbose(self, profile: str, stored: str, state: SessionState | None = None) -> None:
         """도구 진행 이벤트 보장(계약 2절): 세션 범위 `config.set verbose=all`. 거절돼도 전달은 계속하고 경고는 한 번만."""
@@ -736,7 +778,7 @@ class GatewayRunner:
                 options.append(ModelOption(
                     provider=provider["slug"], id=model_id, label=model_id, context_window=window,
                     provider_name=provider.get("name") or provider["slug"], current=is_current,
-                    subscription_route=subscription_route,
+                    subscription_route=subscription_route, external=external_process(provider),
                 ))
         return options
 

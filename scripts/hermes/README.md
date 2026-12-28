@@ -172,16 +172,23 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 
 ### 이전 판으로 되돌리는 순서
 
-서버의 HEJO를 0.8.18(`97b0c4f8`)로 되돌리는 순서다. DB 구조가 같으므로 **DB는 되돌리지 않는다.** 업데이트 직전 사본은 DB가 깨졌을 때만 쓴다. 서버와 맥 앱 가운데 문제가 난 쪽만 되돌리고, 각각 사용자 승인을 받는다.
+서버의 HEJO를 0.8.18(`97b0c4f8`)로 되돌리는 순서다. 옛 판도 지금 DB를 그대로 읽으므로 **DB는 되돌리지 않는다.** 업데이트 직전 사본은 DB가 깨졌을 때만 쓴다. 서버와 맥 앱 가운데 문제가 난 쪽만 되돌리고, 각각 사용자 승인을 받는다.
 
 1. 조용한 시간(밤 10시~아침 8시)을 피한다. 답하는 중이거나 줄 선 글이 0건이 될 때까지 기다리거나 중단한다. 옛 판은 켜질 때 남은 글을 모두 '중단'으로 닫고 다시 실행하지 않는다.
-2. DB 사본을 만들고 SSD에도 한 벌 둔다. 그날의 자동 사본(`data-<날짜>.bin`)은 하루 한 벌뿐이라 이것을 대신하지 않는다.
+2. 앱에서 시크릿 대화를 모두 지운다. 옛 판은 시크릿 표시를 몰라 일반 대화로 다룬다(헤드가 기억하고, 백업에 담기고, 지워도 Hermes 기록이 남는다). 새 판과 Hermes를 켠 채 2분쯤 기다린 뒤 아래 두 수가 모두 0인지 본다. 0이 아니면 다음으로 넘어가지 않는다.
+
+   ```bash
+   sqlite3 -readonly "$HERMES_HOME/hejo_app/hejo.db" \
+     "SELECT (SELECT count(*) FROM topics WHERE secret = 1), (SELECT count(*) FROM secret_sessions WHERE deleted_at IS NULL);"
+   ```
+
+3. DB 사본을 만들고 SSD에도 한 벌 둔다. 그날의 자동 사본(`data-<날짜>.bin`)은 하루 한 벌뿐이라 이것을 대신하지 않는다.
 
    ```bash
    sqlite3 "$HERMES_HOME/hejo_app/hejo.db" ".backup '<저장소 밖 사본 경로>'"
    ```
 
-3. 고용 원본 `hejo-hire`가 있으면 한 번 더 비운다. 옛 판은 이름만 보고 원본으로 쓰고 비우지 않는다. 마지막 명령의 목록에서 `hejo_head`·`hejo_finance`·`hejo_devroom`·`hejo_secure_input`이 꺼져 있어야 한다.
+4. 고용 원본 `hejo-hire`가 있으면 한 번 더 비운다. 옛 판은 이름만 보고 원본으로 쓰고 비우지 않는다. 마지막 명령의 목록에서 `hejo_head`·`hejo_finance`·`hejo_devroom`·`hejo_secure_input`이 꺼져 있어야 한다.
    실패하면 승인받아 그 프로필만 지운다. 되돌린 동안에는 고용하지 않는다.
 
    ```bash
@@ -190,14 +197,14 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
    hermes -p hejo-hire tools list
    ```
 
-4. **새 판** 저장소에서 옛 커밋을 설치한다. 본체와 직원 사본이 모두 그 커밋이 된다. 되돌린 동안에도 `scripts/hermes`의 명령은 새 판 저장소의 것만 쓴다. `rollback.sh`는 HEJO를 걷어 내는 도구이므로 쓰지 않는다.
+5. **새 판** 저장소에서 옛 커밋을 설치한다. 본체와 직원 사본이 모두 그 커밋이 된다. 되돌린 동안에도 `scripts/hermes`의 명령은 새 판 저장소의 것만 쓴다. `rollback.sh`는 HEJO를 걷어 내는 도구이므로 쓰지 않는다.
 
    ```bash
    bash scripts/hermes/install.sh 97b0c4f8
    bash scripts/hermes/service.sh restart
    ```
 
-5. 맥 앱은 저절로 내려가지 않는다. 맥마다 자동 업데이트를 끄고 GitHub Release v0.8.18의 ZIP으로 손으로 바꾼다.
+6. 맥 앱은 저절로 내려가지 않는다. 맥마다 자동 업데이트를 끄고 GitHub Release v0.8.18의 ZIP으로 손으로 바꾼다.
    서버까지 되돌렸으면 v0.8.18을 체크아웃한 폴더에서 `bash scripts/package/publish-app.sh --zip <그 ZIP> --force`로 게시도 되돌린 뒤 자동 업데이트를 다시 켠다.
 
 되돌린 뒤에 볼 것(남는 상태 전체는 [인계 문서](../../docs/changes/7d907de9-45b9-44c5-9be0-40c8ead8dc2b/handoff.md) 6절의 표):
@@ -233,6 +240,7 @@ SSD는 처음 쓸 때 한 번 준비한다. 아래 셋 가운데 하나라도 �
 | 헤드가 보관한 파일(새것부터 512 MiB까지) | 채팅 첨부(7일 뒤 지우는 파일), 프로젝트 작업 폴더 |
 | | 직원의 Hermes 세션과 설정, 외부 대화(따로 백업한다) |
 | | 앱 업데이트 파일, 스킬 목록, 아이폰 알림 등록, 화면 갱신용 이벤트 기록 |
+| | 시크릿 대화 |
 
 ### 새 맥에서 되살리는 순서
 
@@ -291,6 +299,8 @@ SSD는 처음 쓸 때 한 번 준비한다. 아래 셋 가운데 하나라도 �
 9. 맥과 아이폰에서 새 주소로 다시 로그인하고 마지막 대화가 보이는지 확인한다. 아이폰 알림은 아이폰에서 다시 켠다. 다 확인한 뒤에 `hejo_app.old`를 정리한다.
 
 백업할 때 끝나지 않았던 글은 서버가 켜질 때 Hermes 기록에서 답을 찾아 이어 듣는다. Hermes에 그 대화가 없으면 '이 주제의 Hermes 대화가 없어졌습니다. 새 주제를 열어 주세요.'로 끝난다. 그 주제에서는 다시 보내도 같으므로 새 주제에서 보낸다.
+
+시크릿 대화는 HEJO 백업에 없으므로 돌아오지 않는다. 되살린 HEJO를 켜면 백업할 때 있던 시크릿 대화는 Hermes에 남은 사본도 지워진다. 백업 뒤에 시작한 것은 HEJO가 알지 못해 Hermes에 남는다.
 
 쓰던 맥에서 자료만 되살릴 때는 `bash scripts/hermes/service.sh uninstall`로 서비스를 먼저 내리고 2~5번을 한 뒤 `bash scripts/hermes/service.sh install`로 다시 켠다.
 

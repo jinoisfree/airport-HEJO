@@ -36,7 +36,7 @@ import time
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from .constants import FOLLOW_UP_WATCH_HOURS
 from .joined_turns import JoinedTurns
@@ -49,6 +49,8 @@ RPC_TIMEOUT_SECONDS = 120.0        # 요청 하나의 응답 대기
 COMPRESS_TIMEOUT_SECONDS = 660.0   # 대화 압축 요청의 응답 대기(Hermes 데스크톱과 같은 값)
 WATCH_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 15.0, 30.0)  # 쉬는 세션 감시와 끊긴 턴이 다시 붙기 전 대기. 마지막 값이 상한이다
 UNKNOWN_METHOD = -32601
+SECRET_SOURCE = "tool"             # 시크릿 세션의 출처. Hermes의 과거 대화 검색에서 빠진다
+NO_SECRET = "이 Hermes에서는 도구를 제한하거나 기록을 지울 수 없어 시크릿 대화를 시작하지 않았습니다."
 # Hermes가 "이 연결의 주인이 재시작 중이니 새로 붙어라"로 답하는 거절 사유(`hermes_cli.gateway_owner_restart.OWNER_RESTART_REASONS`와 같다).
 OWNER_RESTART_REASONS = frozenset({"runtime_draining", "runtime_retired"})
 SURFACE_PATH = Path(__file__).with_name("hermes_surface.json")
@@ -742,15 +744,32 @@ class GatewayPool:
         return True
 
     # -- 세션 ------------------------------------------------------------------------------------------------
-    async def create_session(self, profile: str, request_id: str, cwd: str | None) -> tuple[str, dict[str, Any]]:
+    async def create_session(self, profile: str, request_id: str, cwd: str | None,
+                             toolsets: Sequence[str] | None = None) -> tuple[str, dict[str, Any]]:
+        """`toolsets`가 있으면 시크릿 세션이다. 같은 `request_id`로 이미 연 세션은 출처와 도구까지 같은 요청일 때만 돌아온다
+        (다르면 Hermes가 `invalid_params`로 거절한다)."""
         conn = await self.connection(profile)
-        parameters = set((conn.describe.get("session_create") or {}).get("parameters") or [])
+        create = conn.describe.get("session_create") or {}
+        parameters = set(create.get("parameters") or [])
         params: dict[str, Any] = {"source": self.compat.surface.get("gateway", {}).get("session_source", "gui"), "request_id": request_id}
         if cwd:
             params["cwd"] = cwd
         if "client" in parameters:
             params["client"] = {"name": "hejo"}
-        snapshot = await self.rpc(profile, "session.create", params)
+        if toolsets is not None:
+            if "toolsets" not in parameters or SECRET_SOURCE not in (create.get("sources") or []):
+                raise HermesUnsupported(NO_SECRET)
+            params.update(source=SECRET_SOURCE, toolsets=list(toolsets))
+            try:
+                await self.rpc(profile, "session.prune", {"ids": []})  # 나중에 지울 수 있는지 먼저 본다. 아무것도 지우지 않는다
+            except HermesUnsupported as exc:
+                raise HermesUnsupported(NO_SECRET) from exc
+        try:
+            snapshot = await self.rpc(profile, "session.create", params)
+        except RpcError as exc:
+            if exc.data.get("field") == "toolsets":  # 이 Hermes가 모르거나 쓸 수 없게 해 둔 도구다
+                raise HermesUnsupported(NO_SECRET) from exc
+            raise
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         stored = str(snapshot.get("session_id") or "")
         if not stored:
