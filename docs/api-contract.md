@@ -404,7 +404,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 ```python
 class CustomerSessionReader(Protocol):    # 읽기 전용
     def list_root_sessions(self, profile: str, sources: tuple[str, ...]) -> list[CustomerSession]: ...
-        # id가 sources 가운데 하나의 `<출처>_`로 시작하는 뿌리 세션만(압축으로 이어진 뒤쪽 세션 제외, Hermes 보관·숨김 표시 세션 포함).
+        # id가 sources 가운데 하나의 `<출처>_`로 시작하고 Hermes의 source가 sources나 desktop인 뿌리 세션만(압축으로 이어진 뒤쪽 세션 제외, Hermes 보관·숨김 표시 세션 포함).
         # 돌려주는 source는 id 앞부분의 출처다. state.db가 없으면 []
     def read_history(self, profile: str, root_session_id: str) -> list[CustomerRow]: ...
         # 뿌리부터 압축 계보 전체, 오래된 것부터, 요약 행 제외, message_uid로 중복 제거. 세션이 없으면 []
@@ -1520,7 +1520,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 **고객 채널(10단계)** — 연결된 프로필의 Hermes 세션을 HEJO 주제로 비춘다. Hermes 쪽 근거와 `session.resume` 확인 결과는 1.9절, 읽기 인터페이스는 2절, 읽는 방법의 실제 이름은 16절이다. 모든 일은 플러그인이 `CustomerSessionReader`(읽기 전용) 뒤에서 한다.
 
 1. **발견.** `customer_channel`이 있는 프로젝트마다 **플러그인 시작 때 한 번, 그 뒤 `CUSTOMER_POLL_SECONDS`(5)초마다** 연결 프로필의 `state.db`를 읽기 전용으로 열어 아래를 모두 만족하는 세션마다 **아직 주제가 없으면** 주제를 만든다.
-   - 세션 id가 `sources` 가운데 하나의 `<출처>_`로 시작한다. Hermes 행의 `source`는 보지 않는다: HEJO에서 답하면 `session.resume`이 그 값을 `desktop`으로 바꾸므로, 그 값으로 찾으면 답해 본 고객이 주제를 지운 뒤 다시 나타나지 않는다(2026-12-29).
+   - 세션 id가 `sources` 가운데 하나의 `<출처>_`로 시작하고, Hermes 행의 `source`가 `sources` 가운데 하나이거나 `desktop`이다. 출처는 id의 앞부분으로 정한다: HEJO에서 답하면 `session.resume`이 `source`를 `desktop`으로 바꾸므로, 그 값으로 정하면 답해 본 고객이 주제를 지운 뒤 다시 나타나지 않는다(2026-12-29).
    - **뿌리 세션**이다(압축 계보의 맨 앞. 압축으로 이어진 뒤쪽 세션은 따로 주제가 되지 않는다).
    - `cwd`의 실제 경로(realpath)가 프로젝트 `workspace_path`의 실제 경로와 같다(`cwd`가 없으면 아니다).
    - Hermes 쪽 보관·숨김 표시는 조건이 아니다 `[가정·에이전트 제안]`.
