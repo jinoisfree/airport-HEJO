@@ -404,7 +404,8 @@ class HermesAdmin(Protocol):                                       # 고용·템
 ```python
 class CustomerSessionReader(Protocol):    # 읽기 전용
     def list_root_sessions(self, profile: str, sources: tuple[str, ...]) -> list[CustomerSession]: ...
-        # source가 sources에 있는 뿌리 세션만(압축으로 이어진 뒤쪽 세션 제외, Hermes 보관·숨김 표시 세션 포함). state.db가 없으면 []
+        # id가 sources 가운데 하나의 `<출처>_`로 시작하는 뿌리 세션만(압축으로 이어진 뒤쪽 세션 제외, Hermes 보관·숨김 표시 세션 포함).
+        # 돌려주는 source는 id 앞부분의 출처다. state.db가 없으면 []
     def read_history(self, profile: str, root_session_id: str) -> list[CustomerRow]: ...
         # 뿌리부터 압축 계보 전체, 오래된 것부터, 요약 행 제외, message_uid로 중복 제거. 세션이 없으면 []
 ```
@@ -495,6 +496,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `CUSTOMER_TITLE_ID_CHARS` | 6 | 세션 제목이 없을 때 주제 제목에 쓰는 세션 id 접미 글자 수 |
   | `CUSTOMER_CARD_UNREADABLE_TEXT` | `카드를 읽지 못했어요` | 보드를 읽지 못한 가져온 메시지의 `text` |
   | `CUSTOMER_CARD_ASK_LABELS` | `승인`·`의견` | 고객 카드 대기(8절)를 가르는 `card.next`의 버튼 글자. 하나라도 정확히 같은 글자가 있으면 맞는다(2026-12-26) |
+  | `CUSTOMER_ALERT_MAX_CHARS` | 140 | 고객 채널 카드 알림에 넣는 앞부분의 글자 수(6절 **아이폰 알림**, 2026-12-29) |
+  | `CUSTOMER_CARD_ALERT_BADGES` | `소식` → `completed`, `장애` → `failed` | 답을 묻지 않아도 아이폰으로 알리는 고객 채널 카드의 첫 표지 글자와 알림 종류(6절 **아이폰 알림**, 2026-12-29) |
+  | `CUSTOMER_RESULT_GRACE_SECONDS` | 60 | 사장의 글을 처리한 뒤 결과 카드를 기다리는 시간(8절 **고객 카드 대기**, 2026-12-29) |
+  | `CUSTOMER_WAIT_RETURN_DAYS` | 7 | 사장이 글을 쓴 뒤에도 처리되지 않은 카드가 고객 카드 대기로 돌아오는 기간. 카드의 시각부터 센다(8절, 2026-12-29) |
   | `CUSTOMER_CHANNEL_SOURCES` | `instagram`, `naver_talk` | 고객 채널 `sources`에 쓸 수 있는 값 |
   | `FORMAT_GUIDE_MARKER` | `[HEJO 서식 안내]` | 첫 전달 서식 안내의 첫 줄(9.4절, 10단계 추가 7) |
   | `FORMAT_GUIDE_MAX_LINES` | 8 | 서식 안내 최대 줄 수(마커 줄 포함) |
@@ -1465,7 +1470,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `app.server_add`, `app.server_switch`, `app.server_remove` | 서버 주소 문자열. 맥 전용 실행 |
 | `app.logout`, `app.update` | `true`. 맥 전용 실행 |
 
-**아이폰 알림.** 홈 화면에 추가한 웹앱에 허락 대기·질문·답 완료·실패를 알린다(1.13절 10번). 플러그인이 이벤트를 보고 등록된 기기마다 RFC 8291(`aes128gcm`)로 암호화하고 RFC 8292(VAPID, ES256)로 서명해 Apple 알림 서버(`*.push.apple.com`)로 보낸다. 로그인이 필요하고, 모르는 키·틀린 형은 `400 invalid_request`다. 새 이벤트 종류와 새 오류 코드는 없다.
+**아이폰 알림.** 홈 화면에 추가한 웹앱에 허락 대기·질문·답 완료·실패와 고객 채널의 카드를 알린다(1.13절 10번). 플러그인이 이벤트를 보고 등록된 기기마다 RFC 8291(`aes128gcm`)로 암호화하고 RFC 8292(VAPID, ES256)로 서명해 Apple 알림 서버(`*.push.apple.com`)로 보낸다. 로그인이 필요하고, 모르는 키·틀린 형은 `400 invalid_request`다. 새 이벤트 종류와 새 오류 코드는 없다.
 - GET /push → `{public_key: str | null, gate: str | null}`. `public_key`는 압축하지 않은 P-256 공개 열쇠의 base64url이다. 서버에서 알림을 쓸 수 없으면(서명 열쇠 파일의 권한·모양이 틀림, 필요한 라이브러리 없음) 둘 다 `null`이다.
 - PUT /push/subscription → `{id, kinds, rev}`. 본문은 둘 중 하나다.
   - **켜기** `{gate: str, endpoint: str, p256dh: str, auth: str, kinds: [kind]}`. `kinds`는 1개 이상이다. `gate`가 지금 값과 같을 때만 저장한다. 같은 `endpoint`가 있으면 그 줄을 바꾼다. `id`는 언제나 새로 만들고 `rev`는 1이다. `gate`가 다르면 저장하지 않고 `{id: null, kinds: null, rev: null}`을 준다.
@@ -1476,7 +1481,16 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - `DELETE /push/subscription`과 `POST /push/presence`는 서버에서 알림을 쓸 수 없는 상태에서도 동작한다.
 - **거절된 등록.** Apple이 두 번 이어서 거절하면(`400`·`403` 등) 등록을 지운다. 다음에 앱을 열면 '알림이 꺼졌어요' 안내가 뜬다. 사이에 성공이 있으면 새로 세고, 닿지 못한 것은 세지 않는다.
 - **등록은 켜기 요청으로만 생긴다.** 보임 알리기, 종류 바꾸기, 서명 열쇠 교체, 재시작, 로그인은 등록을 만들거나 되살리지 않는다. `gate`는 전체 끄기와 서명 열쇠 교체 때 바뀌므로, 그 전에 떠난 켜기 요청은 늦게 도착해도 저장되지 않는다.
-- `kind`는 `approval`·`question`·`completed`·`failed`다. 문구는 맥 앱의 알림과 같다. 알림 본문은 직원 이름, 편명, 정해진 문구, 주제 id, 답할 대기의 수뿐이고 대화 내용과 주제 제목을 넣지 않는다. 말없는 답, 사용자가 멈춘 답, 고객 채널에서 가져온 글은 알리지 않는다.
+- `kind`는 `approval`·`question`·`completed`·`failed`다. 문구는 맥 앱의 알림과 같다. 알림 본문은 직원 이름, 편명, 정해진 문구, 주제 id, 답할 대기의 수뿐이고 대화 내용과 주제 제목을 넣지 않는다(아래 고객 채널의 카드만 예외). 말없는 답, 사용자가 멈춘 답은 알리지 않는다.
+- **고객 채널의 카드(2026-12-29 승인).** 고객 채널에서 가져온 메시지는 `message.created`를 보고 아래 표에서 처음 맞는 줄로 알린다. 맞는 줄이 없는 카드(보냄·자동 전송·거절함·종결함·직접 답장·문의·알림)와 카드가 없는 글은 알리지 않는다. 첫 표지는 `cards`에서 처음 나오는 `kind: "badge"`의 `text`다.
+
+  | 카드 | `kind` | 보내기 직전에 더 보는 것 |
+  | --- | --- | --- |
+  | `next`에 `승인`이 있다 | `approval` | 그 메시지가 아직 주제의 마지막 메시지이고 주제가 보관되지 않았다. 아니면 버린다 |
+  | `next`에 `의견`이 있다 | `question` | 위와 같다 |
+  | 첫 표지가 `CUSTOMER_CARD_ALERT_BADGES`에 있다 | 그 상수의 값 | 없음 |
+
+  알림 id는 `card:<메시지 id>`, 제목은 `<직원> · <첫 표지>`(표지가 없으면 `고객 카드`), 본문은 `<주제 제목>: <앞부분>`이다. 앞부분은 `role`이 `caption`이고 글자가 `고객`이거나 `고객 (`으로 시작하는 칸 뒤의 첫 `body` 글이고, 없으면 첫 표지 뒤의 첫 `caption` 글이다. 빈칸과 줄바꿈이 이어진 곳은 한 칸으로 줄이고 `CUSTOMER_ALERT_MAX_CHARS`(140)자까지 넣는다. 앞부분이 없으면 본문은 주제 제목이고, 주제 제목을 모르면 앞부분만, 둘 다 없으면 `대화를 열어 확인하세요`다. 카드의 모양이 어긋나도 알림을 버리지 않고 읽은 만큼만 넣는다. 웹앱이 보이는 동안의 앱 안 배너도 이 표를 따른다. 맥 앱은 고객 채널의 카드를 알리지 않는다.
 - **보내는 때.** 마지막 보임 소식이 `visible: true`인 등록(새 등록은 만든 때부터)은 최대 40초 붙잡는다. 그 사이 `visible: true`가 다시 오면 버리고, `visible: false`가 오거나 40초가 지나면 보낸다. 보내기 직전마다 그 등록이 남아 있고 그 종류가 켜져 있는지, 허락·질문이 아직 대기 중인지 확인하고 아니면 버린다. 시험 알림만 붙잡지 않고 종류도 보지 않는다.
 - `endpoint`는 HTTPS 표준 포트이고 호스트가 `.push.apple.com`으로 끝나는 것만 받는다(아니면 `400 invalid_request`, `details.field: "endpoint"`). 넘겨주기를 따르지 않는다. 주소·열쇠·본문을 로그·이벤트·다른 응답에 넣지 않는다.
 - **정리.** Apple이 404·410으로 답한 등록, 90일 동안 보임 소식이 없는 등록, 서명 열쇠가 바뀌기 전의 등록을 지운다. 등록은 10대까지이고 넘으면 가장 오래 열리지 않은 것을 지운다.
@@ -1506,13 +1520,13 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 **고객 채널(10단계)** — 연결된 프로필의 Hermes 세션을 HEJO 주제로 비춘다. Hermes 쪽 근거와 `session.resume` 확인 결과는 1.9절, 읽기 인터페이스는 2절, 읽는 방법의 실제 이름은 16절이다. 모든 일은 플러그인이 `CustomerSessionReader`(읽기 전용) 뒤에서 한다.
 
 1. **발견.** `customer_channel`이 있는 프로젝트마다 **플러그인 시작 때 한 번, 그 뒤 `CUSTOMER_POLL_SECONDS`(5)초마다** 연결 프로필의 `state.db`를 읽기 전용으로 열어 아래를 모두 만족하는 세션마다 **아직 주제가 없으면** 주제를 만든다.
-   - `source`가 `sources`에 있다.
+   - 세션 id가 `sources` 가운데 하나의 `<출처>_`로 시작한다. Hermes 행의 `source`는 보지 않는다: HEJO에서 답하면 `session.resume`이 그 값을 `desktop`으로 바꾸므로, 그 값으로 찾으면 답해 본 고객이 주제를 지운 뒤 다시 나타나지 않는다(2026-12-29).
    - **뿌리 세션**이다(압축 계보의 맨 앞. 압축으로 이어진 뒤쪽 세션은 따로 주제가 되지 않는다).
    - `cwd`의 실제 경로(realpath)가 프로젝트 `workspace_path`의 실제 경로와 같다(`cwd`가 없으면 아니다).
    - Hermes 쪽 보관·숨김 표시는 조건이 아니다 `[가정·에이전트 제안]`.
    - **연결 시점 이후의 고객 행이 있다**(10단계 보완 1): 그 세션의 기록(뿌리부터 압축 계보 전체)에 **`role`이 `assistant`이고 `display_metadata.customer_delivery_id`가 있고 `timestamp ≥ connected_at`인 행**이 하나 이상 있다. 이 행은 아래 **가져오기**가 가져올 행과 같은 규칙의 행이다. `timestamp`는 Hermes 행의 epoch 초이고 `connected_at`을 epoch 초로 바꿔 비교한다(`connected_at`은 초 단위로 내리므로 같은 초의 행은 `≥`로 들어온다 `[가정·에이전트 제안]`). 연결 전부터 있던 세션이라도 이 행이 없으면 주제를 만들지 않고 다음 주기에 다시 본다. 연결 전부터 있던 고객이 다시 문의해 새 고객 행이 생기면 그때 주제가 생긴다. 기록을 읽는 것은 `CustomerSessionReader.read_history`(2절)이고 인터페이스는 바뀌지 않는다.
    - **주제 제목** = Hermes 세션 제목의 앞뒤 공백을 정리한 값(120자를 넘으면 앞 120자). 제목이 없거나 비면 `고객 <source> <접미>`이고 `<접미>`는 세션 id에서 `<source>_` 접두를 뗀 나머지의 앞 `CUSTOMER_TITLE_ID_CHARS`(6)자다(접두가 없으면 id의 앞 6자) `[가정·에이전트 제안: 핸드오프의 'id 앞 6자'를 접두를 뗀 값으로 해석했다. 세션 id가 항상 <source>_로 시작해서 id 앞 6자는 같은 출처의 모든 세션에서 같아지기 때문이다]`. 제목은 만들 때만 정하고 이후 Hermes 제목이 바뀌어도 따라가지 않는다(사용자는 `PATCH /topics/{id}`로 바꿀 수 있다).
-   - **주제 만들기.** `origin` = `{kind: "customer", source: <세션 source>, hermes_session_id: <뿌리 id>}`. 편명(9.2절)·`topic_count`·상태(`DEPARTED`)는 일반 주제와 같고 `topic.updated`(`reason: "created"`)가 나간다. **(주제, 직원) 세션을 연결 프로필로, `hermes_session_id`를 뿌리 id로 미리 묶는다**(`topic_sessions` 행을 주제와 함께 만든다. 그래서 `Topic.agents`는 처음부터 `[연결 프로필]`이다). **HEJO는 고객 세션 때문에 `open_session`을 부르지 않는다(새 Hermes 세션을 만들지 않는다).**
+   - **주제 만들기.** `origin` = `{kind: "customer", source: <id 앞부분의 출처>, hermes_session_id: <뿌리 id>}`. 편명(9.2절)·`topic_count`·상태(`DEPARTED`)는 일반 주제와 같고 `topic.updated`(`reason: "created"`)가 나간다. **(주제, 직원) 세션을 연결 프로필로, `hermes_session_id`를 뿌리 id로 미리 묶는다**(`topic_sessions` 행을 주제와 함께 만든다. 그래서 `Topic.agents`는 처음부터 `[연결 프로필]`이다). **HEJO는 고객 세션 때문에 `open_session`을 부르지 않는다(새 Hermes 세션을 만들지 않는다).**
    - **유일성.** 같은 Hermes 세션에 주제는 하나뿐이다(`UNIQUE`). 이미 주제가 있는 세션은 어느 프로젝트의 주제든 건너뛴다. 사용자가 **보관한 주제는 다시 만들지 않는다**. 고객이 다시 문의하면(아래 가져오기에서 **`connected_at` 이후의, 아직 가져오지 않은** 새 대상 행이 생기면) 그 주제를 되살린다. 되살리기의 이벤트 순서(hejo-v1-4): 보관 해제 → `agent.status`(보관 해제로 직원 상태가 바뀌면. 보관 당시 고객 카드 대기였으면 연결 프로필이 이때 `HOLDING`으로 돌아온다, 8절) → `topic.updated`(`reason: "unarchived"`, `takeoff: false`) → 새 메시지마다 `message.created` → `agent.status`(바뀌면) → `topic.updated`(바뀌면, `takeoff: false`)(아래 가져오기). 새 메시지로 고객 카드 대기가 되지 않으면 직원·주제 상태는 그 뒤 다시 내려간다. 새 대상 행이 없으면 되살리지 않는다.
    - **개별 삭제 후 재발견.** 발견과 가져오기 모두 실제 반영 직전에 `customer_deleted_messages`(10절)에 있는 동일 프로필·뿌리 세션·메시지 UID를 제외한다. 보관과 달리 삭제된 편명은 되살리지 않는다. 연결 시각 조건에 맞고 삭제 표시가 없는 새 행이 있으면 다음 편명의 새 주제를 만들어 해당 행만 가져온다. 삭제 전 미수집 행과 같은 시각의 다른 UID도 같은 기준을 따른다. 일반 직원 턴의 답은 계속 제외한다.
    - **연결 직후의 첫 발견은 이미 있던 고객 세션으로 주제를 만들지 않는다**(위 연결 시점 조건. 연결 전 행만 있는 세션은 대상이 아니다. 사용자 결정 '기존 주제·대화는 가져오지 않음, 새 DM부터'). 기존 hejo의 대화·주제도 가져오지 않는다.
@@ -1521,9 +1535,9 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
    - **`conduit_show` 도구 호출이 있는 행**(`tool_calls`에 `function.name == "conduit_show"`): `function.arguments`(JSON 문자열)를 보드 `{cards, next, markdown}`로 읽어 `card` = 그 보드, `text` = `markdown`. `next`가 없으면 `[]`, `markdown`이 없으면 `""`로 본다.
    - **도구 호출이 없는 행**: `card: null`, `text` = 행의 본문(`content`). 본문이 문자열이 아니거나 비어 있으면 가져오지 않는다.
    - **보드를 읽지 못하면**(`arguments`가 JSON이 아님·객체가 아님·`cards`가 비지 않은 배열이 아님·`next`가 문자열 배열이 아님·`markdown`이 문자열이 아님): `card: null`, `text` = `CUSTOMER_CARD_UNREADABLE_TEXT`(`카드를 읽지 못했어요`)로 저장하고 로그에 **행 id와 사유 코드**(`invalid_json`·`not_an_object`·`invalid_cards`·`invalid_next`·`invalid_markdown`)만 남긴다. 원문은 저장하지 않는다.
-   - 가져온 메시지는 `message.created`를 낸다(11절). 주제의 `last_message_at`은 그 메시지의 `created_at`(더 늦은 쪽을 유지). 가져온 직원 메시지도 `completed_ord`를 받으므로 9.1절의 `last_responder`가 된다. 연결된 동안의 안 읽음·알림은 직원 답과 같이 클라이언트가 `message.created`(직원 메시지)로 판단한다. 서버는 읽은 자리만 저장한다(6절 `GET /unread-topics`). **상태(hejo-v1-4):** 가져온 뒤 그 주제와 연결 프로필의 상태를 8절대로 다시 판정한다(마지막 메시지가 답을 기다리는 카드면 고객 카드 대기라서 `HOLDING`, 그 뒤에 글만 있는 메시지나 `승인`·`의견`이 없는 카드가 들어오면 다시 그 아래 순위). 이벤트 순서는 그 주제의 새 메시지마다 `message.created`를 낸 뒤 `agent.status`(직원 상태가 바뀌면) → `topic.updated`(상태가 바뀌면 `reason: "status"`, 상태는 그대로이고 `default_recipient`만 바뀌면 `reason: "responder"`)다. **이 경로(위 되살리기 포함)의 `topic.updated`는 항상 `takeoff: false`이고 이륙 기록에 남지 않는다**(`HOLDING`에서 `DEPARTED`로 바뀌어도 이륙이 아니다. 8절·`GET /summary`).
+   - 가져온 메시지는 `message.created`를 낸다(11절). 주제의 `last_message_at`은 그 메시지의 `created_at`(더 늦은 쪽을 유지). 가져온 직원 메시지도 `completed_ord`를 받으므로 9.1절의 `last_responder`가 된다. 연결된 동안의 안 읽음은 직원 답과 같이 클라이언트가 `message.created`(직원 메시지)로 판단한다. 알림은 **아이폰 알림**의 고객 카드 표를 따른다. 서버는 읽은 자리만 저장한다(6절 `GET /unread-topics`). **상태(hejo-v1-4):** 가져온 뒤 그 주제와 연결 프로필의 상태를 8절대로 다시 판정한다(마지막으로 가져온 메시지가 답을 기다리는 카드면 고객 카드 대기라서 `HOLDING`, 그 뒤에 글만 있는 메시지나 `승인`·`의견`이 없는 카드가 들어오면 다시 그 아래 순위). 이벤트 순서는 그 주제의 새 메시지마다 `message.created`를 낸 뒤 `agent.status`(직원 상태가 바뀌면) → `topic.updated`(상태가 바뀌면 `reason: "status"`, 상태는 그대로이고 `default_recipient`만 바뀌면 `reason: "responder"`)다. **이 경로(위 되살리기 포함)의 `topic.updated`는 항상 `takeoff: false`이고 이륙 기록에 남지 않는다**(`HOLDING`에서 `DEPARTED`로 바뀌어도 이륙이 아니다. 8절·`GET /summary`).
 3. **사장의 답과 `next` 버튼.** 글 보내기·버튼은 기존 전달 흐름 그대로다. 받는 직원은 9.1절 규칙이다(가져온 카드가 `last_responder`를 만들므로 보통 연결 프로필이다. 클라이언트가 `to`를 붙여도 된다). 전달이 시작되면 `HermesRunner`가 묶인 세션을 `session.resume {session_id: <뿌리 id>, profile}`로 되살려 `prompt.submit`한다. **뿌리 id를 주면 Hermes가 압축 tip으로 이어 준다(1.9절, 소스 확인). `topic_sessions.hermes_session_id`는 뿌리 id 그대로 두고 tip으로 바꾸지 않는다.**
-   - 카드 `next`의 버튼 글자는 **그대로 사용자 메시지로 보낸다**: `POST /topics/{topic_id}/messages {text: <버튼 글자>}`(글자를 바꾸거나 덧붙이지 않는다. 서버는 버튼과 직접 쓴 글을 구별하지 않는다).
+   - 카드 `next`의 버튼 글자는 **그대로 사용자 메시지로 보낸다**: `POST /topics/{topic_id}/messages {text: <버튼 글자>}`(글자를 바꾸거나 덧붙이지 않는다. 서버는 버튼과 직접 쓴 글을 구별하지 않는다). 직원에게 넘길 때도 9.3절의 맥락을 앞에 붙이지 않는다(9.3절 **카드 버튼의 글자**).
    - **클라이언트 규칙(서버는 강제하지 않는다):** 카드 메시지의 `next` 버튼은 **그 메시지가 그 주제의 마지막 메시지(가장 큰 `seq`)일 때만 활성**이다. 그 뒤에 메시지가 하나라도 생기면(사용자 글·직원 답·새 카드) 이전 카드의 버튼은 꺼진다. `next`가 빈 카드에는 버튼이 없다.
    - **클라이언트 규칙(조용한 답 숨김, 서버는 강제하지 않는다):** 직원 메시지의 `text`가 앞뒤 공백을 뺀 뒤 Hermes의 '답하지 않음' 표시(`[SILENT]`·`SILENT`·`NO_REPLY`·`NO REPLY`, 대소문자 구분 없음)와 **정확히 같고 `state`가 `failed`가 아니면** 클라이언트는 그 메시지를 말풍선으로 그리지 않고 알림·안 읽음에도 세지 않는다. 서버는 그 메시지를 그대로 저장·전달한다(`seq`·`last_responder`·카드 버튼의 '마지막 메시지' 판정은 바뀌지 않는다). 표시 뒤에 다른 글이 이어지면 평소대로 그린다.
    - 고객 채널이 카드를 붙이는 일과 HEJO 턴이 겹치면 고객 채널 쪽이 `TurnBusy`로 기다리며 다시 시도한다(고객 채널의 기존 동작). HEJO는 따로 처리하지 않는다.
@@ -1704,7 +1718,11 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 > **[가정·에이전트 제안]** 아래 상태 단어의 의미 대응과 판정 규칙은 시안 v23(`design-drafts/hejo-mockup-v23.html`: 프로젝트 박스 `HOLDING`·`PAGING`·`DEPARTED`·`BOARDING`·`OPEN`, 출발 안내판 `HOLDING`·`BOARDING`·`DEPARTED`)의 의미에 맞춘 에이전트 제안이다. 사용자가 바꾸면 계약부터 고친다. 단어는 시안과 같다: HOLDING = 허락 대기(고객 카드 대기 포함, hejo-v1-4), PAGING = 직원 질문, BOARDING = 작업 중, DEPARTED = 끝남, DELAYED = 오류, STANDBY = 쉬는 직원, OPEN = 주제 없는 프로젝트.
 
-**고객 카드 대기**(hejo-v1-4, 2026-12-26 넓힘): 주제의 마지막 메시지(가장 큰 `seq`)가 `card`가 `null`이 아닌 메시지이고, 그 `card.next`에 `CUSTOMER_CARD_ASK_LABELS`(`승인`·`의견`) 중 하나와 정확히 같은 글자가 들어 있다. 초안의 승인을 기다리는 카드(`승인`·`거절`·`의견`·`종결`)와 답변 방향을 묻는 카드(`의견`·`종결`)가 여기에 든다. 주제의 보관 여부와 무관하게 판정한다. 마지막 메시지가 `next`에 둘 다 없는 카드(자동으로 나간 답처럼 빈 배열, `종결`만), 글만 있는 가져온 메시지, 읽지 못한 카드(`card: null`), 사용자 메시지, 직원 답이면 고객 카드 대기가 아니다. 고객 카드 대기는 대기 항목(허락·질문)이 아니다: `pending_count`에 세지 않고 `/pending`의 `items`에 나오지 않는다(`card_topics`에 나온다, 6절).
+**고객 카드 대기**(hejo-v1-4, 2026-12-26·2026-12-29 넓힘): 주제의 **마지막으로 가져온 메시지**(고객 채널에서 가져온 것 가운데 `seq`가 가장 큰 것)가 `card`가 `null`이 아닌 메시지이고, 그 `card.next`에 `CUSTOMER_CARD_ASK_LABELS`(`승인`·`의견`) 중 하나와 정확히 같은 글자가 들어 있으며, 아래 둘 중 하나다.
+1. 그 카드가 주제의 마지막 메시지(가장 큰 `seq`)다.
+2. 그 뒤에 사장의 글이나 직원 답이 있지만 처리되지 않았다: 그 주제에 `queued`·`running` 전달이 없고, 카드 뒤에 마지막으로 끝난 전달(전달이 없으면 마지막 메시지)의 시각에서 `CUSTOMER_RESULT_GRACE_SECONDS`가 지났고, 카드의 `created_at`에서 `CUSTOMER_WAIT_RETURN_DAYS`가 지나지 않았다.
+
+2번은 초안 등록이나 승인이 실패해 새 카드가 오지 않은 고객이 '내 답 필요'에서 빠지지 않게 한다. 처리되면 고객 채널이 `승인`·`의견`이 없는 결과 카드를 붙이므로 대기가 풀린다. 시간이 지나 바뀐 상태는 고객 채널의 다음 주기(`CUSTOMER_POLL_SECONDS`)가 `agent.status`(바뀌면) → `topic.updated`(`takeoff: false`)로 알린다. 버튼은 이때도 6절의 규칙대로 꺼져 있고 사장이 글로 답한다. 초안의 승인을 기다리는 카드(`승인`·`거절`·`의견`·`종결`)와 답변 방향을 묻는 카드(`의견`·`종결`)가 여기에 든다. 주제의 보관 여부와 무관하게 판정한다. 마지막으로 가져온 메시지가 `next`에 둘 다 없는 카드(자동으로 나간 답처럼 빈 배열, `종결`만), 글만 있는 메시지, 읽지 못한 카드(`card: null`)이면 고객 카드 대기가 아니다. 고객 카드 대기는 대기 항목(허락·질문)이 아니다: `pending_count`에 세지 않고 `/pending`의 `items`에 나오지 않는다(`card_topics`에 나온다, 6절).
 
 **개발 결정 대기**(사용자 결정 2026-12-22): 헤드 주제의 `dev_link`(5절)가 있고 그 `attention`이 `null`이 아니다(짝인 개발 작업이 시작 선택·질문·검토·푸시에서 사용자를 기다린다). 고객 카드 대기처럼 대기 항목이 아니다: `pending_count`에 세지 않고 `/pending`의 `items`에 나오지 않는다(`card_topics`에 나온다, 6절). 서버의 주제 상태·직원 상태·프로젝트 요약 상태는 아래 표 그대로이며 개발 결정 대기 때문에 바뀌지 않는다.
 
@@ -1722,7 +1740,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 | 순위 | 상태 | 판정 |
 | --- | --- | --- |
-| 1 | `HOLDING` | 그 프로젝트 주제들에서 이 직원의 대기 중인 허락이 있다. 또는 그 프로젝트의 **보관되지 않은** 주제 중 고객 카드 대기인 것이 있고 그 카드 메시지(마지막 메시지)의 `author_profile`이 이 직원이다(hejo-v1-4) |
+| 1 | `HOLDING` | 그 프로젝트 주제들에서 이 직원의 대기 중인 허락이 있다. 또는 그 프로젝트의 **보관되지 않은** 주제 중 고객 카드 대기인 것이 있고 그 카드 메시지의 `author_profile`이 이 직원이다(hejo-v1-4) |
 | 2 | `PAGING` | 이 직원의 대기 중인 질문이 있다 |
 | 3 | `BOARDING` | 이 직원의 `queued`·`running` 전달이 있다 |
 | 4 | `DELAYED` | (진행 중인 일이 없고) 이 직원의 가장 최근에 끝난 전달이 `failed`이며 `interrupted`가 아니다 |
@@ -1737,7 +1755,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **보관과 고객 카드 대기(hejo-v1-4).** 고객 카드 대기 주제는 보관할 수 있다(보관은 허용하지만 개별 영구 삭제는 `409 topic_busy`로 거절한다). 보관해도 주제 상태는 `HOLDING` 그대로이고(판정은 보관 여부와 무관하다) 직원 상태와 `card_topics`·'내 답 필요 N'에서만 빠진다. 그 때문에 직원 상태가 바뀌면 `agent.status`가 `topic.updated`(`reason: "archived"`)보다 먼저 나간다. 보관 해제하면 다시 센다(`agent.status`(바뀌면) → `topic.updated`(`reason: "unarchived"`)). 프로젝트 요약 상태는 원래대로 보관되지 않은 주제만 본다.
 - 이륙(`takeoff`)은 주제 상태가 `DEPARTED`가 아닌 값에서 `DEPARTED`로 바뀌는 순간 한 번이다(새 주제가 처음 `DEPARTED`로 만들어지는 것은 이륙이 아니다). **예외(hejo-v1-4):** 고객 채널 가져오기(6절 **고객 채널** 1·2항, 자동 보관 해제 포함) 때문에 바뀐 것은 `DEPARTED`가 되어도 이륙이 아니다(`takeoff: false`, 이륙 기록에 남지 않고 `GET /summary`의 `departed_today`에 세지 않는다). 예: 답을 기다리는 카드 뒤에 글만 있는 메시지나 `승인`·`의견`이 없는 카드가 들어와 `HOLDING`에서 `DEPARTED`가 된 경우. 전달이 도는 중에 그런 카드가 들어오면 그때부터 `HOLDING`이고(`HOLDING`이 `BOARDING`보다 앞 순위) 전달이 끝나도 `HOLDING` 그대로라서 이륙이 없다.
 - 프로젝트 요약 상태에는 이벤트가 없다. 앱은 같은 규칙으로 `topic.updated`·`agent.status`에서 다시 계산하거나 `GET /projects/{id}`를 다시 부른다.
-- **고객 주제(10단계, hejo-v1-4에서 바뀜).** 고객 채널에서 가져온 카드·글은 전달·허락·질문이 아니지만, 가져온 결과 마지막 메시지가 승인을 기다리거나 의견을 묻는 카드면 그 주제는 고객 카드 대기라서 `HOLDING`이고(`pending_count`는 그대로), 카드를 쓴 연결 프로필도 `HOLDING`이며, '내 답 필요 N'에 센다(`card_topics`). 마지막 메시지가 그 밖의 가져온 메시지면 상태는 위 표대로다(보통 `DEPARTED`). 사장이 버튼·글을 보내면 마지막 메시지가 사용자 메시지가 되므로 일반 전달과 같이 `BOARDING`이 되고, 전달이 끝났을 때 고객 카드 대기가 아니면 `DEPARTED`(이륙, `takeoff: true`)다. 그 뒤에 `승인`·`의견`이 없는 카드가 들어와도 상태는 바뀌지 않는다.
+- **고객 주제(10단계, hejo-v1-4에서 바뀜).** 고객 채널에서 가져온 카드·글은 전달·허락·질문이 아니지만, 가져온 결과 마지막 메시지가 승인을 기다리거나 의견을 묻는 카드면 그 주제는 고객 카드 대기라서 `HOLDING`이고(`pending_count`는 그대로), 카드를 쓴 연결 프로필도 `HOLDING`이며, '내 답 필요 N'에 센다(`card_topics`). 마지막 메시지가 그 밖의 가져온 메시지면 상태는 위 표대로다(보통 `DEPARTED`). 사장이 버튼·글을 보내면 마지막 메시지가 사용자 메시지가 되므로 일반 전달과 같이 `BOARDING`이 되고, 전달이 끝났을 때 고객 카드 대기가 아니면 `DEPARTED`(이륙, `takeoff: true`)다. 그 뒤에 `승인`·`의견`이 없는 결과 카드가 들어와도 상태는 바뀌지 않는다. 결과 카드도 새 카드도 오지 않으면 `CUSTOMER_RESULT_GRACE_SECONDS` 뒤에 `HOLDING`으로 돌아온다(위 **고객 카드 대기** 2번).
 
 ## 9. 받는 직원, 편명, 맥락
 
@@ -1769,6 +1787,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - 블록 전체가 `CONTEXT_ATTACH_MAX_CHARS`(4000, 유니코드 코드포인트)를 넘으면 **오래된 발화부터** 통째로 버리고, 가장 최근 발화 하나가 혼자 넘으면 그 발화를 앞에서 잘라 한도에 맞춘다.
 - 고객 주제에서 가져온 직원 메시지는 작성자가 수신자 본인(연결 프로필)이라 이 블록에 들어가지 않는다(그 세션은 이미 그 카드를 Hermes 기록으로 가지고 있다). 사용자 본문 `text`는 블록 뒤에 그대로 붙고 잘리지 않는다. 전달이 끝나면 `last_seen_seq`를 그 직원 답의 `seq`로 올린다. 다만 그 사이 동시에 진행 중인 다른 답이 더 작은 `seq`를 가진 채 아직 끝나지 않았다면 그 답을 놓치지 않도록 **그 앞까지만** 올린다.
 - **예약 결과는 예외다.** `Message.schedule`이 있는 글은 작성자가 수신자 본인이어도 이 블록에 넣는다(실행이 다른 Hermes 세션에서 끝나 이 세션이 그 내용을 모른다). 다른 직원의 예약 결과는 지금 규칙대로 들어간다.
+- **카드 버튼의 글자(2026-12-29 승인).** 고객 주제에서 사장이 직접 보낸 글(헤드가 넘긴 글, 보고·깨우기 전달은 아니다)이 앞뒤 공백을 뺀 뒤 그 글 앞의 마지막으로 가져온 카드의 `next` 가운데 하나와 정확히 같으면 이 블록을 붙이지 않는다. 고객 채널의 도구가 버튼 글자와 정확히 같은 글만 선택으로 받기 때문이다. 붙이지 않은 발화는 본 것으로 적지 않으므로 다음 전달에 붙는다.
 
 ### 9.4 첫 전달 서식 안내 (10단계 추가 7)
 
@@ -2075,7 +2094,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 한 번의 전송 `POST /topics/{id}/messages`가 일으키는 순서다. 모든 이벤트의 `id`는 방출 순서대로 엄격히 증가한다.
 
 1. `message.created` — 사용자 메시지(`deliveries`는 방금 만든 전달들). 응답보다 먼저 저장되고, 이벤트는 응답 직후 나간다. 받는 쪽에는 응답과 이벤트가 어느 순서로든 닿을 수 있다.
-2. `topic.updated` — 주제 상태가 `BOARDING`으로 바뀌면(`reason: "status"`). 이미 `BOARDING`이거나 허락·질문 대기 때문에 `HOLDING`·`PAGING`이면 나가지 않는다. 고객 카드 대기뿐인 `HOLDING`(8절)은 사용자 메시지가 마지막 메시지가 되어 풀리므로 `BOARDING`으로 바뀌고, 이때 연결 프로필의 직원 상태가 바뀌면 그 `agent.status`가 이 `topic.updated`보다 먼저 나간다(hejo-v1-4).
+2. `topic.updated` — 주제 상태가 `BOARDING`으로 바뀌면(`reason: "status"`). 이미 `BOARDING`이거나 허락·질문 대기 때문에 `HOLDING`·`PAGING`이면 나가지 않는다. 고객 카드 대기뿐인 `HOLDING`(8절)은 사용자 메시지의 전달이 생겨 풀리므로 `BOARDING`으로 바뀌고, 이때 연결 프로필의 직원 상태가 바뀌면 그 `agent.status`가 이 `topic.updated`보다 먼저 나간다(hejo-v1-4).
 3. 전달마다(여러 전달은 동시 진행이라 서로 엇갈릴 수 있으나 **한 전달 안의 순서는 고정**): 전달이 `running`이 되면 `message.created`(직원 답, `streaming`. 끼워 넣은 전달은 9번처럼 새로 내지 않는다) → `agent.status`(그 직원이 `BOARDING`으로 바뀔 때) → `message.delta`*·`message.activity`* (조각·활동이 일어난 순서대로 섞일 수 있음) → … → `message.completed`.
 4. 허락: `approval.requested` → `agent.status`(`HOLDING`) → `topic.updated`(`HOLDING`) … 응답되면 `approval.resolved`(Hermes로 전달하기 **전에** 나간다. 전달이 실패하면 대기 항목을 되돌리고 `*.requested`를 다시 낸다) → `agent.status`(다시 `BOARDING` 등) → `topic.updated`. 질문도 같은 모양(`question.requested`/`question.resolved`, 상태는 `PAGING`). 자동 허락(`resolved_by: "auto"`)은 `approval.requested` 바로 뒤에 `approval.resolved`가 오고 `HOLDING` 상태 변화는 나가지 않는다.
 5. 끝: `message.completed` → `agent.status`(`STANDBY`/`DELAYED`, 또는 다른 일이 남았으면 `BOARDING` 유지로 이벤트 없음) → `topic.updated`(`DEPARTED`면 `takeoff: true`, 실패 `DELAYED`, 또는 `responder`만 바뀜). 같은 원인으로 바뀐 `agent.status`가 `topic.updated`보다 먼저 나간다.
@@ -2083,7 +2102,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 7. 주제 생성은 `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`), 보관은 `topic.updated`(`reason: "archived"`), 보관 해제는 `topic.updated`(`reason: "unarchived"`, 실제로 풀릴 때만. 이미 보관되지 않은 주제에 불러도 이벤트는 없다)다. 보관·보관 해제로 직원 상태가 바뀌면(고객 카드 대기 주제, 8절) 그 `agent.status`가 `topic.updated`보다 먼저 나간다(hejo-v1-4). 프로젝트·멤버·담당 변경에는 이벤트가 없다.
 8. **활동(6단계).** `message.activity`는 한 전달 안에서 그 직원 답의 `message.created` 뒤, `message.completed` 앞에만 온다. 활동 하나는 시작(`running`)과 끝(`done`·`failed`)으로 최대 두 번 나가고 둘은 같은 `activity.id`를 쓴다. `thinking`은 같은 답에서 생각이 처음 오면 `thinking`(`running`) 활동 하나를 만들고 다른 활동이 시작하거나 답이 끝날 때 `done`으로 닫는다(생각이 반복돼도 연속 구간당 하나). **답이 끝날 때 아직 `running`인 활동은 먼저 닫아서**(`done`, 답이 `failed`·`cancelled`면 `failed`) `message.activity`를 낸 **뒤** `message.completed`를 낸다. 그래서 `message.completed`의 `message.activities`에는 `running`이 남지 않는다.
 9. **전송 옵션과 이벤트.** 같은 `client_message_id`의 재전송(멱등 응답)은 이벤트를 새로 내지 않는다. `mode: "steer"`로 진행 중인 답에 끼워 넣은 전달은 새 직원 답 `message.created`를 내지 않고 이미 진행 중인 그 답의 이벤트(`message.delta`·`message.activity`·`message.completed`)를 이어 쓴다. 그 답의 새 자리는 사용자 글의 `message.created`에 `moved`로 실리고 따로 이벤트를 내지 않는다. 중단(`POST /interrupt`)은 대상 전달마다 답을 `cancelled`로 닫는 `message.completed`(전달은 `failed`, `error.code: "interrupted"`)와 이어지는 `agent.status`·`topic.updated`로 알린다.
-10. **고객 채널(10단계).** 새 이벤트 종류는 없다(이벤트는 그대로 10종이다). 발견·가져오기가 일으키는 이벤트의 순서: (a) 새 고객 주제 → `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`, `topic.origin` 채워짐, 이 시점의 `last_message_at`은 `null`). (b) 보관된 주제가 되살아남 → `agent.status`(보관 해제로 직원 상태가 바뀌면, hejo-v1-4) → `topic.updated`(`reason: "unarchived"`, `takeoff: false`). (c) 가져온 행마다 Hermes 기록 순서대로 `message.created`(직원 메시지, `deliveries: []`). (d) 그 주제의 새 메시지를 모두 낸 뒤 `agent.status`(카드를 쓴 연결 프로필의 상태가 바뀌면, hejo-v1-4) → `topic.updated`(주제 상태가 바뀌면 `reason: "status"`, 상태는 그대로이고 `default_recipient`만 바뀌면(담당 → `last_responder` 등) `reason: "responder"`). 고객 카드 대기(8절)가 되면 `message.created` → `agent.status`(`HOLDING`) → `topic.updated`(`reason: "status"`, `HOLDING`)이다. (b)·(d)의 `topic.updated`는 상태가 `DEPARTED`로 바뀌어도 항상 `takeoff: false`다(8절 이륙 예외). (e) 고객 채널 연결·해제(`PUT·DELETE /projects/{id}/customer-channel`)와 `members` 해제로 연결이 끊기는 일에는 이벤트가 없다(담당 변경과 같다). 한 주기에 같은 주제의 가져오기는 위 순서를 지킨다. 같은 `message_uid`는 다시 가져오지 않으므로 이벤트도 다시 나가지 않는다.
+10. **고객 채널(10단계).** 새 이벤트 종류는 없다(이벤트는 그대로 10종이다). 발견·가져오기가 일으키는 이벤트의 순서: (a) 새 고객 주제 → `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`, `topic.origin` 채워짐, 이 시점의 `last_message_at`은 `null`). (b) 보관된 주제가 되살아남 → `agent.status`(보관 해제로 직원 상태가 바뀌면, hejo-v1-4) → `topic.updated`(`reason: "unarchived"`, `takeoff: false`). (c) 가져온 행마다 Hermes 기록 순서대로 `message.created`(직원 메시지, `deliveries: []`). (d) 그 주제의 새 메시지를 모두 낸 뒤 `agent.status`(카드를 쓴 연결 프로필의 상태가 바뀌면, hejo-v1-4) → `topic.updated`(주제 상태가 바뀌면 `reason: "status"`, 상태는 그대로이고 `default_recipient`만 바뀌면(담당 → `last_responder` 등) `reason: "responder"`). 고객 카드 대기(8절)가 되면 `message.created` → `agent.status`(`HOLDING`) → `topic.updated`(`reason: "status"`, `HOLDING`)이다. (b)·(d)의 `topic.updated`는 상태가 `DEPARTED`로 바뀌어도 항상 `takeoff: false`다(8절 이륙 예외). (e) 고객 채널 연결·해제(`PUT·DELETE /projects/{id}/customer-channel`)와 `members` 해제로 연결이 끊기는 일에는 이벤트가 없다(담당 변경과 같다). 한 주기에 같은 주제의 가져오기는 위 순서를 지킨다. 같은 `message_uid`는 다시 가져오지 않으므로 이벤트도 다시 나가지 않는다. (f) 가져온 행이 없어도 시간이 지나 고객 카드 대기가 되거나 풀린 주제(8절)는 그 주기에 `agent.status`(바뀌면) → `topic.updated`(`reason: "status"`, `takeoff: false`)를 낸다.
 11. **주제와 첫 글 한 번에 만들기(hejo-v1-2).** 새 이벤트 종류·새 `reason`은 없다. `POST /projects/{project_id}/topics/start`의 순서: `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`) → 사용자 메시지의 `message.created`(`deliveries`는 방금 만든 전달들) → 이후는 위 3번부터와 같다. 이벤트는 커밋 뒤에만 나가고, 거절되거나 쓰는 도중 실패한 요청은 이벤트를 내지 않는다. 같은 `(project_id, client_message_id)`의 멱등 재전송은 이벤트를 새로 내지 않는다. 직원의 제목 표식이 적용되면(9.5절) 표식 줄을 알아본 때(답이 끝나기를 기다리지 않는다) `topic.updated`(`reason: "renamed"`, `previous_status`는 그때의 상태, `takeoff: false`)가 나간다(제목이 그대로면 내지 않는다).
 12. **헤드의 개발 짝(사용자 결정 2026-12-22).** 새 이벤트 종류·새 `reason`은 없다. 헤드 주제의 짝이 생기거나 풀리거나 `dev_link`의 값이 바뀌면 커밋 뒤에 그 헤드 주제의 `topic.updated` 하나가 나간다: `reason: "status"`, `previous_status`는 지금 상태 그대로(`topic.status`와 같다), `takeoff: false`, `topic.dev_link`는 바뀐 뒤 값(풀렸으면 `null`). 주기 감시는 값이 바뀔 때만 낸다(작업 행의 상태를 바꾼 커밋에서는 `dev_link`의 값이 같아도 나갈 수 있다). 푸시 성공, 완료 처리, 다시 열기, 보관(Paseo에서 직접 보관한 것의 반영 포함), 취소, 작업 삭제, 팀장 대화 주제가 든 프로젝트의 삭제, 멈춤 사유의 기록·해제, 끝남이 되거나 풀림, 끝난 짝을 새 작업으로 바꿈, 주기 감시의 값 변화가 모두 여기에 든다. 지워진 헤드 주제에는 이벤트가 없다. 이 이벤트는 헤드의 전달·글·`agent.status`를 일으키지 않는다. 앱은 실린 주제로 바꿔 끼우고 다시 조회하지 않는다.
 13. **후속 답.** 새 이벤트 종류는 없다. 사용자 메시지의 `message.created` 없이 보일 내용이 처음 올 때 `message.created`(직원 답, `streaming`, `deliveries: []`) → `agent.status`·`topic.updated`(`BOARDING`으로 바뀌면)가 나가고, 이후는 3~6·8번과 같다. 그 전에 온 활동은 `message.created` 뒤에 이어서 나간다. 보일 내용 없이 끝난 차례는 메시지 이벤트를 내지 않는다(그 사이 바뀐 상태를 되돌리는 `agent.status`·`topic.updated`는 나갈 수 있다). 내 질문과 겹치면 두 답의 이벤트는 서로 엇갈릴 수 있다.
@@ -2817,6 +2836,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **실패를 줄이는 개선(2026-12-27 승인).** 재시작과 끊김 뒤에도 같은 전달을 이어 듣는다: 1.5절 다시 접수·결과 모름, 2절 `TurnRequest.resumed`·`NotSubmitted`·**재연결**의 한도 없음, 6절 중단·끼워 넣기·다시 시도, 10절 **재시작과 전달**. 1.1절에 `prompt.resolve_unknown`과 `hermes memory reset`·`memory off`를 더했다. 전용 프로필 둘은 기본 직원에서 복제한 뒤 비우고, 고용은 전용을 준비하지 못하면 502다(기본 직원을 대신 복제하지 않는다). 10절 **HEJO 자료 백업**과 기억 상태의 선택 키 `data_backup`, 5절 `ScheduleLink`의 선택 키 `unread_since`, 6절 **정해진 글**, 헤드 저장소 파일을 답에 붙이기(`hfile_`). 3절 상수 2개를 더하고 `HEAD_GUIDE_GEN`을 11로 올렸다. `Head.memory.pause_reason`에 `hermes_unavailable`이 더해지고, 깨우기 전달의 id에 `note_…`가 더해진다. 경로·이벤트 종류·오류 코드·DB 열·`contract_version`은 그대로다. 예시 1개를 더해 예시 파일은 모두 564개(`hermes/` 82, `plugin/` 482)다. 설계 근거는 `docs/changes/7d907de9-45b9-44c5-9be0-40c8ead8dc2b/`.
 - **시크릿 대화(2026-12-27 승인).** 6절 **시크릿 대화**, 시작 요청의 선택 필드 `secret`, 선택 필드 `Topic.secret`(거짓이면 키 생략), 2절의 `open_session(toolsets)`·`delete_sessions`·`clear_deleted`·`secret_toolsets`·`ModelOption.external`, 1.1절의 `session.prune`, 10절의 열 1개와 표 1개(스키마 번호 그대로)를 더했다. '주제나 프로젝트를 지워도 Hermes 쪽 세션은 지우지 않는다'는 시크릿 대화에서만 바뀐다. 되묻기를 직원의 설정과 상관없이 주는 것(2026-12-27)과 거절 까닭·한계의 보충(2026-12-28)은 구현 중에 따로 승인받았다. 경로·이벤트 종류·오류 코드·`contract_version`은 그대로다. 예시 2개를 더해 예시 파일은 모두 566개다. 설계 근거와 수락 기준은 `docs/changes/secret-topic/handoff.md`.
 - **웹앱의 사진 결과물(2026-12-27 승인).** 1.13절 6번에서 웹앱이 원문으로 보이는 그림을 SVG로 좁히고, PNG·JPG 파일 결과물은 canvas에만 그리게 했다. SVG와 웹페이지는 전과 같이 원문으로 보인다. 경로·필드·이벤트 종류·오류 코드·예시 파일은 그대로다. 설계 근거는 `docs/changes/webapp-screens/handoff.md`.
+- **고객 채널 고침과 고객 카드 알림(2026-12-27·2026-12-29 승인).** (1) 6절 고객 채널 1항: 고객 세션을 Hermes의 `source`가 아니라 세션 id의 앞부분으로 찾는다(2절 인터페이스 설명, 16절). (2) 8절 **고객 카드 대기**가 '마지막 메시지'에서 '마지막으로 가져온 메시지'로 넓어져, 처리되지 않은 카드가 `CUSTOMER_RESULT_GRACE_SECONDS` 뒤에 돌아온다(11.4절 10번 (f)). (3) 9.3절 **카드 버튼의 글자**: 버튼 글자 앞에 다른 직원의 발화를 붙이지 않는다. (4) 6절 **아이폰 알림**: 답이 필요한 고객 카드와 소식·장애 카드를 고객 이름, 글 앞부분과 함께 알린다. 3절에 상수 5개가 늘었고 경로·필드·이벤트 종류·오류 코드·예시 파일은 그대로다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 
@@ -2827,7 +2847,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | 프로필 홈 | `hermes_constants.get_default_hermes_root()`(`default`), 그 아래 `profiles/<이름>` | 이름은 `hermes_constants.PROFILE_ID_RE`로 검사한다. 시험에서는 임시 `HERMES_HOME` 아래로 바뀐다 |
 | 저장소 유무 | `persistence_assembly.store_exists(persistence_assembly.profile_scope(home=<프로필 홈>))` | 열지도 만들지도 않고 저장소가 있는지 본다. 없으면 빈 결과다(고객이 아직 없음) |
 | 읽기 전용 열기 | `persistence_assembly.open_persistence_reader(<프로필 홈 Path>)`(문맥 관리자) | 저장소를 만들거나 이행·복구하지 않는다. 저장소 유무는 위 행으로 먼저 본다. 잠김은 `persistence.StoreContention`, 그 밖의 `persistence.PersistenceError`는 `CustomerSessionsUnavailable`로 바꿔 그 주기를 건너뛴다 |
-| 세션 목록(뿌리만) | `store.sessions.list_sessions(SessionQuery(sources=…, include_children=False, project_compression_tips=False, include_archived=True, include_hidden=True), SessionWindow(limit=None))` | `SessionQuery`·`SessionWindow`는 `persistence.conversation.sessions`. 항목의 `entry.session`이 `session_id`·`source`·`cwd`·`title`·`started_at`을 가진다. `project_compression_tips=False`를 꼭 준다(기본 `True`면 뿌리 행이 tip 행으로 바뀐다) |
+| 세션 목록(뿌리만) | `store.sessions.list_sessions(SessionQuery(sources=(*sources, "desktop"), include_children=False, project_compression_tips=False, include_archived=True, include_hidden=True), SessionWindow(limit=None))` | `SessionQuery`·`SessionWindow`는 `persistence.conversation.sessions`. 항목의 `entry.session`이 `session_id`·`source`·`cwd`·`title`·`started_at`을 가진다. `project_compression_tips=False`를 꼭 준다(기본 `True`면 뿌리 행이 tip 행으로 바뀐다) |
 | 뿌리 판정 | `store.lineage.lineage(session_id)`(뿌리부터의 id 튜플) | `lineage[0] == session_id`이거나 빈 튜플이면 뿌리로 본다 |
 | 압축 계보 | `store.lineage.chain(root_id)`(뿌리→tip) | 뿌리 id를 주면 뿌리부터 tip까지 |
 | 기록 읽기 | `store.messages.read_transcript(segment, TranscriptRead(view=TranscriptView.DISPLAY))`의 각 행 `as_wire_row()` | `TranscriptRead`·`TranscriptView`는 `persistence.conversation.messages`. `DISPLAY`는 현재 행과 압축으로 보관된 행을 함께 준다. 행 키: `id`·`role`·`content`·`tool_calls`·`timestamp`(epoch 초)·`message_uid`·`display_metadata`·`_compressed_summary`(참일 때만 키가 있음) |
