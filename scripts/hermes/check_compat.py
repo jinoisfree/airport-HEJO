@@ -533,6 +533,39 @@ def run_head(api: Api, report: Report, workspace: Path, employee: str) -> None:
     report.add(bool(wait_until(lambda: len(replies(origin)) > 1, 120)), "헤드 전달: 결과가 헤드에게 돌아옴", "보고 답 없음")
 
 
+def check_answered_customer(api: Api, report: Report, pid: str, employee: str, seed_cmd: list[str]) -> None:
+    """HEJO에서 답한 고객의 주제를 지운 뒤 새 카드가 오면 다시 나타나는가. Hermes가 이어받은 세션의 `source`를 바꾸므로 id로 찾는다(계약 6절)."""
+
+    def seed(n: int) -> str:
+        done = subprocess.run([*seed_cmd, str(n)], capture_output=True, text=True, timeout=120)
+        return done.stdout.strip() if done.returncode == 0 else f"종료 {done.returncode}"
+
+    def found() -> dict[str, Any] | None:
+        status, page = api.call("GET", f"/projects/{pid}/topics", query={"filter": "all", "limit": "50"})
+        items = (page or {}).get("items", []) if status == 200 else []
+        return next((t for t in items if (t.get("origin") or {}).get("hermes_session_id", "").endswith("b1")), None)
+
+    def messages(topic_id: str) -> list[dict[str, Any]]:
+        status, page = api.call("GET", f"/topics/{topic_id}/messages", query={"limit": "50"})
+        return (page or {}).get("items", []) if status == 200 else []
+
+    before = seed(1)
+    topic = wait_until(found, 30)
+    if not report.add(bool(topic), "답할 고객 세션 발견", before):
+        return
+    api.call("POST", f"/topics/{topic['id']}/messages", {"text": "승인", "to": [employee]})
+    answered = wait_until(lambda: any(m.get("author_kind") != "user" and not m.get("card") and m.get("state") == "completed"
+                                      for m in messages(topic["id"])), 90)
+    status, _ = api.call("DELETE", f"/topics/{topic['id']}")
+    report.add(bool(answered) and status == 200, "답한 고객 주제 삭제", f"HTTP {status}")
+    after = seed(2)
+    report.add(after == "source=desktop", "HEJO에서 답한 고객 세션의 source가 desktop으로 바뀜", after)
+    again = wait_until(found, 30)
+    cards = [m for m in messages(again["id"]) if m.get("card")] if again else []
+    report.add(bool(again) and again["id"] != topic["id"] and again["origin"]["source"] == "instagram" and len(cards) == 1,
+               "답한 고객의 새 카드가 새 주제로 옴", f"카드 {len(cards)}개")
+
+
 def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace: Path, employee: str) -> None:
     status, health = api.call("GET", "/health")
     report.add(status == 200 and isinstance(health, dict), "마운트 /health", f"HTTP {status}")
@@ -684,6 +717,7 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
                 m.get("author_kind") != "user" and m.get("state") == "completed" and not m.get("card") and m.get("seq", 0) > 2
                 for m in (p or {}).get("items", [])))(*api.call("GET", f"/topics/{topic['id']}/messages", query={"limit": "50"})), 90)
             report.add(bool(ok), "고객 세션 이어 쓰기(뿌리 id session.resume)", f"HTTP {status}")
+        check_answered_customer(api, report, pid, employee, [*seed_cmd, str(moved)])
     check_voice(api, report, employee)
     status, health = api.call("GET", "/health")
     hermes = (health or {}).get("hermes") if isinstance(health, dict) else None
