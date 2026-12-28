@@ -30,11 +30,16 @@ log = logging.getLogger("hejo_app")
 
 _FILES_MAX_BYTES = 512 * 1024 * 1024  # 헤드 파일은 새것부터 여기까지만 담는다
 _TWO_DAYS = timedelta(days=2)
-# 이 서버에서만 쓰는 인증값과, 지운 대화의 글이 남아 있을 수 있는 이벤트 기록.
+# 이 서버에서만 쓰는 인증값, 지운 대화의 글이 남아 있을 수 있는 이벤트 기록, 시크릿 대화(글을 담은 시작 멱등 기록까지).
+# 시크릿 세션의 장부는 담는다. 되살리면 주인 주제가 없으므로 Hermes에 남은 기록도 지워진다.
 _LEFT_OUT = (
     "DELETE FROM push_subscriptions",
     "DELETE FROM meta WHERE key IN ('push_gate', 'finance:devices')",
     "DELETE FROM events",
+    "PRAGMA foreign_keys = ON",  # 주제의 글, 전달, 세션이 함께 지워진다
+    "DELETE FROM topic_departures WHERE topic_id IN (SELECT id FROM topics WHERE secret = 1)",  # 주제를 가리키는 외래 키가 없다
+    "DELETE FROM topics WHERE secret = 1",
+    "DELETE FROM meta WHERE key LIKE 'topic_start:%'",
 )
 
 

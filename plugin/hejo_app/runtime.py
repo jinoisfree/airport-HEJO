@@ -36,6 +36,7 @@ from .push import Push, create_push
 from .hermes_cron import HermesCron
 from .runner import CustomerSessionReader, HermesAdmin, HermesRunner, SessionRef
 from .schedules import Schedules
+from .secret_sessions import SecretSessions
 from .service import Service
 from .store import Store
 from .views import Views
@@ -109,6 +110,7 @@ class Runtime:
         if self.service.head_sms is not None:
             self.service.head_sms.recover()
             work.append(_sms_ticks(self.service.head_sms))  # 문자 카드의 만료와 새 문자 알림
+        work.append(_secret_ticks(SecretSessions(self.store, self.runner)))  # 지운 시크릿 대화의 Hermes 기록
         self.tasks = [asyncio.create_task(each) for each in work]
 
     def open_receiver(self) -> None:
@@ -232,6 +234,7 @@ def build_runtime(
     views = Views(store)
     announcer = Announcer(store, bus, views)
     engine = Engine(store, bus, views, runner, announcer)
+    engine.secret_toolsets = admin.secret_toolsets
     sync = CustomerChannelSync(store, bus, views, announcer, customers, clock, **({} if poll_seconds is None else {"poll_seconds": poll_seconds}))
     service = Service(
         store=store, bus=bus, views=views, runner=runner, admin=admin, engine=engine, announcer=announcer,
@@ -602,6 +605,12 @@ async def _sms_ticks(desk) -> None:
     while True:
         await desk.tick()  # 실패는 안에서 막는다
         await asyncio.sleep(HEAD_SMS_TICK_SECONDS)
+
+
+async def _secret_ticks(sessions: SecretSessions) -> None:
+    while True:
+        await sessions.tick()  # 실패는 안에서 막는다
+        await asyncio.sleep(60)
 
 
 async def _staff_ticks(sync):
