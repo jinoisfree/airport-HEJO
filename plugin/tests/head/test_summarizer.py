@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from fake_hermes import FakeHermes
 from harness import async_test
 from hejo_app.constants import HEAD_MEMORY_GEN
 from hejo_app.head.scope import Scope
-from hejo_app.head.summarizer import Summarizer
+from hejo_app.head.summarizer import _DEV_RULES, DevOp, Summarizer
 from hejo_app.head.types import (
+    KIND_TOPIC_SUMMARY,
     ConvMessage,
     FormatError,
     MemoryLink,
@@ -19,6 +21,8 @@ from hejo_app.head.types import (
     TopicInfo,
 )
 from hejo_app.head.worker import Worker
+
+from .test_worker import Office, office, op, removed_lines  # noqa: F401 - office는 고정 장치다
 
 NOW = "2026-01-01T00:00:00Z"
 LATER = "2026-01-01T00:01:40Z"
@@ -395,3 +399,191 @@ def test_duplicate_line_skipped(mem, topic):
     assert len(first) == 1 and len(ids) == 1
     assert mem.get(ids[0]).kind == "decision"
     assert len(mem.items(topic_id=topic.id, kinds=("open_item",))) == 1
+
+
+# -- 개발 기억 구역: 표시와 소속(계약 1.9.1절, 계획서 5-2) ---------------------------------------------------------------------------
+def write(o: Office, topic_id: str, source: MemorySource, *ops: dict, full: bool = False) -> list[str]:
+    """모델의 답 하나를 주제 정리가 저장하는 길 그대로 적는다."""
+    text = json.dumps({"ops": list(ops)}, ensure_ascii=False)
+    return o.summarizer.apply(o.mem.topic(topic_id), o.summarizer.parse(text), source, full=full)
+
+
+def test_parse_dev_mark(mem):
+    """표시가 없거나 모양이 틀리면 없는 것이고 형식 오류가 아니다(모델 차례가 늘지 않는다)."""
+    s = Summarizer(mem, keep)
+    for name in ("upsert_summary", "add_decision", "add_open_item", "add_record"):
+        fields = {"op": name, "line": "줄", "body": "본문", "keywords": ["말"]}
+        plain = MemoryOp(op=name, line="줄", body="본문", keywords=("말",))
+        assert s.parse(json.dumps({"ops": [{**fields, "dev": True}]})) == [DevOp(op=name, line="줄", body="본문", keywords=("말",))]
+        assert s.parse(json.dumps({"ops": [fields]})) == [plain]
+        for wrong in (False, None, "true", 1, [True], {"dev": True}):
+            assert s.parse(json.dumps({"ops": [{**fields, "dev": wrong}]})) == [plain], wrong
+    assert s.parse('{"ops": [{"op": "close_item", "target": "mem_1", "dev": true}, {"op": "noop", "dev": true}]}') == [
+        MemoryOp(op="close_item", target="mem_1"), MemoryOp(op="noop")]
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_only_the_lead_conversation_is_asked_for_the_mark(office, full):  # noqa: F811
+    """다른 주제의 물음은 표시를 묻기 전과 한 글자도 다르지 않다(관제실·도구 개발·다른 프로젝트·금융·개인 자료)."""
+    o = office
+    o.common()
+    before = Summarizer(o.mem, keep)  # 연결을 모르는 정리: 전과 같은 물음이다
+
+    def both(topic_id):
+        topic, messages = o.mem.topic(topic_id), o.mem.messages(topic_id)
+        return o.summarizer.prompt(topic, messages, full=full), before.prompt(topic, messages, full=full)
+
+    for topic_id in (o.t2, o.t3, o.t4, o.t5, o.t6):
+        now, old = both(topic_id)
+        assert now == old and "개발 표시" not in now
+    now, old = both(o.t1)
+    assert now.count(_DEV_RULES) == 1 and now.replace(f"\n\n{_DEV_RULES}", "") == old
+    o.links = None
+    now, old = both(o.t1)
+    assert now == old
+
+
+def test_new_items_enter_only_with_the_mark(office):  # noqa: F811
+    o = office
+    source = o.src(o.t1, 1, 2)
+    ids = write(o, o.t1, source, *(op(name, f"{name} 개발") for name in ("upsert_summary", "add_decision", "add_open_item", "add_record")),
+                op("add_decision", "섞인 결정", dev=False))
+    assert [o.why(i) for i in ids] == [None, None, None, None, "not_marked"]
+    assert all(o.zone(i).startswith("dev:auto:") for i in ids[:4]) and o.zone(ids[4]) == ""
+    assert len({o.tag(i) for i in ids[:4]}) == 4
+    assert all(o.mem.get(i).version == 1 for i in ids)  # 소속은 내용이 아니다
+
+    # 옛 결정을 바꾸면 새 결정은 제 표시로 정하고, 옛 결정의 소속은 그대로다
+    tag = o.tag(ids[1])
+    new, old = write(o, o.t1, o.src(o.t1, 3, 4), op("add_decision", "바뀐 결정", dev=False, replaces=ids[1]))
+    assert old == ids[1] and (o.why(new), o.why(old), o.tag(old)) == ("not_marked", None, tag)
+
+    # 연결을 읽지 못한 정리와 연결을 모르는 정리는 표시가 있어도 적지 않는다
+    o.links, links = None, o.links
+    unknown, = write(o, o.t1, source, op("add_decision", "연결 모름"))
+    o.links = links
+    text = json.dumps({"ops": [op("add_decision", "범위 없음")]})
+    plain = Summarizer(o.mem, keep)
+    blind, = plain.apply(o.mem.topic(o.t1), plain.parse(text), source)
+    assert o.zone(unknown) == o.zone(blind) == ""
+
+
+@pytest.mark.parametrize("where, span, reason", [
+    ("t3", (1, 4), "mixed"), ("t3", (1, 1), "head_only"), ("t3", (5, 5), "head_only"), ("t2", (1, 2), "other_target"),
+    ("t5", (1, 2), "not_linked"), ("t4", (1, 2), "finance"), ("t6", (1, 2), "private"),
+])
+def test_a_wrong_mark_does_not_put_items_of_other_topics_in(office, where, span, reason):  # noqa: F811
+    """M4·M5·M6·M8·M9·M10: 모델이 묻지도 않은 표시를 붙여도 들어가지 않는다."""
+    o = office
+    topic_id = getattr(o, where)
+    ids = write(o, topic_id, o.src(topic_id, *span), op("upsert_summary", "요약"), op("add_decision", "결정"), op("add_record", "기록"))
+    assert len(ids) == 3 and [(o.zone(i), o.why(i)) for i in ids] == [("", reason)] * 3
+    again = write(o, topic_id, o.src(topic_id, *span), op("upsert_summary", "다시 쓴 요약"))  # 고쳐 쓸 때도 같다
+    assert again == ids[:1] and o.zone(ids[0]) == ""
+
+
+@async_test
+async def test_k18_new_messages_widen_the_sources_of_the_summary(office):  # noqa: F811
+    """K-18 ⑤(과 ④): 새 글이 와서 요약의 출처 범위가 넓어져도 소속과 표는 그대로다."""
+    o = office
+    await o.summarize(o.t1, op("upsert_summary", "개발 가의 요약"))
+    s1, = (i.id for i in o.mem.items(topic_id=o.t1, kinds=(KIND_TOPIC_SUMMARY,)))
+    tag = o.tag(s1)
+    assert tag and o.why(s1) is None and o.mem.sources(s1) == (o.src(o.t1, 1, 6),)
+    for last in (8, 10):
+        o.say(o.t1, f"새 물음 {last}")
+        await o.summarize(o.t1, op("upsert_summary", f"{last}까지의 요약"))
+        assert o.mem.sources(s1) == (o.src(o.t1, 1, last),) and o.mem.get(s1).line == f"{last}까지의 요약"
+        assert o.why(s1) is None and o.tag(s1) == tag
+
+
+def test_rewriting_without_the_mark_takes_the_summary_out(office):  # noqa: F811
+    """글이 바뀌면 표시도 다시 있어야 한다. 빠진 뒤에는 표시가 맞아도 새 표다."""
+    o = office
+    s1, = write(o, o.t1, o.src(o.t1, 1, 2), op("upsert_summary", "요약"))
+    tag = o.tag(s1)
+    write(o, o.t1, o.src(o.t1, 3, 4), op("upsert_summary", "요약", dev=False))  # 글이 그대로이면 연결만 다시 본다
+    assert o.why(s1) is None and o.tag(s1) == tag and o.mem.sources(s1) == (o.src(o.t1, 1, 4),)
+    write(o, o.t1, o.src(o.t1, 5, 6), op("upsert_summary", "병원이 섞인 요약", dev=False))
+    assert o.why(s1) == "changed"
+    write(o, o.t1, o.src(o.t1, 5, 6), op("upsert_summary", "여전히 섞인 요약", dev=False))
+    assert o.why(s1) == "changed"
+    write(o, o.t1, o.src(o.t1, 5, 6), op("upsert_summary", "개발만 남은 요약"))
+    assert o.why(s1) is None and o.tag(s1) not in (None, tag)
+
+
+def test_a_withdrawn_zone_is_not_revived_by_rewriting(office):  # noqa: F811
+    """고치기 **전에** 구역 안이던 것만 표를 잇는다. 거둔 뒤의 표시는 새 표를 만들고, 표시 없이는 돌아오지 않는다."""
+    o = office
+
+    def fresh(line):
+        o.raw("DELETE FROM head_memory WHERE topic_id = ? AND kind = 'topic_summary'", o.t1)
+        s1, = write(o, o.t1, o.src(o.t1, 1, 2), op("upsert_summary", line))
+        assert o.why(s1) is None
+        return s1, o.tag(s1)
+
+    # 옛 코드가 글을 고친 것(지문이 틀림). 같은 글로 다시 쓰든 다른 글로 다시 쓰든 옛 표는 돌아오지 않는다
+    s1, tag = fresh("하나")
+    o.raw("UPDATE head_memory SET body = '병원 이야기' WHERE id = ?", s1)
+    write(o, o.t1, o.src(o.t1, 3, 4), {**op("upsert_summary", "하나", dev=False), "body": "병원 이야기"})
+    assert o.why(s1) == "changed"
+    write(o, o.t1, o.src(o.t1, 3, 4), op("upsert_summary", "개발 이야기"))
+    assert o.why(s1) is None and o.tag(s1) not in (None, tag)
+
+    # 관리를 껐다가 켠 것
+    s1, tag = fresh("둘")
+    o.scope.set_managed("lead", False)
+    o.scope.set_managed("lead", True)
+    write(o, o.t1, o.src(o.t1, 3, 4), op("upsert_summary", "둘", dev=False))
+    assert o.why(s1) == "not_marked"
+    write(o, o.t1, o.src(o.t1, 3, 4), op("upsert_summary", "둘"))
+    assert o.why(s1) is None and o.tag(s1) not in (None, tag)
+
+    # 연결을 읽지 못한 사이에 고쳐 쓴 것
+    s1, tag = fresh("셋")
+    o.links, links = None, o.links
+    write(o, o.t1, o.src(o.t1, 3, 4), op("upsert_summary", "셋을 고침"))
+    o.links = links
+    assert o.why(s1) == "changed"
+    write(o, o.t1, o.src(o.t1, 5, 6), op("upsert_summary", "셋을 또 고침"))
+    assert o.why(s1) is None and o.tag(s1) not in (None, tag)
+
+
+def test_a_summary_the_user_confirmed_only_follows_its_sources(office):  # noqa: F811
+    """사용자 확인 요약은 출처만 넓어진다. 헤드가 넣은 것이면 표가 이어지고, 옛 앱이 고친 것은 모델이 표시해도 돌아오지 않는다."""
+    o = office
+    s1 = o.add("사용자 요약", o.src(o.t1, 1, 2), kind=KIND_TOPIC_SUMMARY, route="put", user_confirmed=True)
+    zone = o.zone(s1)
+    assert write(o, o.t1, o.src(o.t1, 3, 4), op("upsert_summary", "모델 요약", dev=False)) == [s1]
+    assert o.mem.get(s1).line == "사용자 요약" and o.mem.sources(s1) == (o.src(o.t1, 1, 4),)
+    assert o.why(s1) is None and o.tag(s1) == zone.split(":")[2] and o.zone(s1) != zone
+
+    o.raw("UPDATE head_memory SET body = '병원 이야기' WHERE id = ?", s1)
+    for _ in range(2):
+        write(o, o.t1, o.src(o.t1, 5, 6), op("upsert_summary", "모델 요약"))
+        assert o.why(s1) == "changed"
+    o.mem.clear_zone(memory_id=s1)
+    write(o, o.t1, o.src(o.t1, 5, 6), op("upsert_summary", "모델 요약"))
+    assert o.why(s1) == "not_marked"
+
+
+def test_taken_out_items_are_not_the_users_deleted_items(office):  # noqa: F811
+    """K-17: 뺀 항목은 "사용자가 지운 항목"에 실리지 않고 헤드의 정리에는 평소의 행이다. 뺀 요약은 고쳐 써도 뺀 것이다."""
+    o = office
+    m = o.common()
+    s1 = o.add("개발 가의 요약", o.src(o.t1, 1, 4), kind=KIND_TOPIC_SUMMARY, route="auto")
+    topic = o.mem.topic(o.t1)
+    before = o.summarizer.prompt(topic, [])
+    for mid in (s1, m["M2"]):
+        o.mem.set_zone(mid, "out")
+    after = o.summarizer.prompt(topic, [])
+    assert after == before and removed_lines(after) == "- 지운 것"
+    assert f"[현재 요약]\n개발 가의 요약\n" in after and f"- {m['M2']}: 기본 30분, 총 60분" in after
+
+    assert write(o, o.t1, o.src(o.t1, 5, 6), op("upsert_summary", "새로 쓴 요약")) == [s1]
+    assert (o.mem.get(s1).line, o.zone(s1), o.why(s1)) == ("새로 쓴 요약", "out", "taken_out")
+    # 뺀 결정을 바꾼 새 결정은 겹치지 않는 새 글에서 나왔으면 평소처럼 판정하고, 옛 결정은 뺀 채로 지난 것이 된다
+    new, old = write(o, o.t1, o.src(o.t1, 5, 6), op("add_decision", "검수는 90분", replaces=m["M2"]))
+    assert (o.why(new), old, o.zone(old), o.mem.get(old).status) == (None, m["M2"], "out", "superseded")
+    twin, = write(o, o.t1, o.src(o.t1, 1, 6), op("add_decision", "겹치는 글의 결정"))
+    assert o.why(twin) == "near_out"

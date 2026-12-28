@@ -259,6 +259,7 @@ class HeadApi:
                 c_line, c_body, c_keywords = edit
                 self.mem.update(memory_id, line=c_line, body=c_body, keywords=tuple(c_keywords), user_confirmed=True,
                                 reason="user_edit")
+                self.mem.clear_zone(memory_id=memory_id)  # 무엇을 더했는지 모른다. 개발 기억 구역에는 새 판정으로만 다시 들어간다
             if "remind_at" in body:
                 if due is None:
                     self.mem.reminder_clear(memory_id)

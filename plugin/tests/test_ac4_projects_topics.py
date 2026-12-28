@@ -146,3 +146,30 @@ async def test_delete_project_removes_everything_but_is_blocked_while_busy(herme
             assert store.scalar(f"SELECT COUNT(*) FROM {table}") == 0, table
         assert (await env.get(f"/projects/{pid}")).status_code == 404
         assert fake.calls_of("interrupt") == []  # Hermes 쪽 세션은 지우지 않는다
+
+
+@async_test
+async def test_deleting_a_topic_or_project_forgets_its_session_rotations(hermes_home):
+    """세션을 바꾼 횟수(`meta`의 `session_rotated.<세션>`)는 그 주제나 프로젝트를 지우면 함께 사라지고 다른 주제의 것은 남는다."""
+    from fake_hermes import Complete
+
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        store, engine = env.runtime.store, env.runtime.engine
+        (_, gone), (kept_project, kept) = await new_topic(env, ("mira",)), await new_topic(env, ("mira",), name="남는 곳")
+        sessions = {}
+        for topic in (gone, kept):
+            fake.script("mira", Complete(text="네"))
+            await send(env, topic, "안녕", ["mira"])
+            await env.idle()
+            sessions[topic] = store.scalar("SELECT id FROM topic_sessions WHERE topic_id = ?", (topic,))
+            engine.rotate_session(sessions[topic])
+
+        def keys():
+            return {r["key"] for r in store.all("SELECT key FROM meta WHERE key LIKE 'session_rotated.%'")}
+
+        assert keys() == {f"session_rotated.{s}" for s in sessions.values()}
+        await env.ok(await env.delete(f"/topics/{gone}"))
+        assert keys() == {f"session_rotated.{sessions[kept]}"}
+        await env.ok(await env.delete(f"/projects/{kept_project}"))
+        assert keys() == set()

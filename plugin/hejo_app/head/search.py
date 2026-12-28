@@ -1,13 +1,15 @@
-"""헤드 기억 글자 검색. 낱말로 나눠 `mem.match`로 찾고, 상태·종류·범위로 거른 뒤 순위를 매긴다(SQL 없음)."""
+"""헤드 기억 글자 검색. 낱말로 나눠 `mem.match`로 찾고, 상태·종류·범위로 거른 뒤 순위를 매긴다(SQL 없음).
+찾기(`find`)와 순위(`rank`)는 팀장의 읽기(`dev_knowledge`)도 함께 쓴다."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import timedelta
 
 from ..clock import format_ts, parse_ts
 from ..constants import HEAD_SEARCH_LIMIT_DEFAULT, HEAD_SEARCH_LIMIT_MAX, HEAD_USAGE_DAYS
-from .types import CURRENT_STATUSES, OLD_STATUSES, STATUS_ARCHIVED, MemoryItem, MemoryStoreP, ScopeP
+from .types import CURRENT_STATUSES, OLD_STATUSES, STATUS_ARCHIVED, MemoryItem, MemoryStoreP, ScopeP, TopicInfo
 
 _MAX_TERMS = 12
 _USAGE_WINDOW = timedelta(days=HEAD_USAGE_DAYS)
@@ -54,6 +56,46 @@ def tokenize(query: str) -> list[str]:
     return [t for g in _groups(query) for t in g]
 
 
+@dataclass(frozen=True)
+class Hits:
+    """물음 하나에 맞은 기억(범위를 거르기 전)."""
+
+    words: dict[str, int]     # {기억 id: 맞은 낱말 수}. 원래 낱말 단위로 센다(조사 뗀 꼴과 원래 꼴이 둘 다 맞아도 1)
+    scores: dict[str, float]  # {기억 id: 낱말마다의 BM25 값의 합}
+    mixed: bool               # BM25 값이 없는 두 글자 낱말이 섞였는가
+
+
+def find(mem: MemoryStoreP, query: str) -> Hits:
+    """물음의 낱말이 맞는 기억. 쓸 낱말이 없으면 빈 결과."""
+    groups = _groups(query)
+    words: dict[str, int] = {}
+    scores: dict[str, float] = {}
+    for forms in groups:
+        group_scores: dict[str, float] = {}
+        for mid in mem.match(list(forms), scores=group_scores):
+            words[mid] = words.get(mid, 0) + 1
+            scores[mid] = scores.get(mid, 0.0) + group_scores.get(mid, 0.0)
+    return Hits(words, scores, any(len(term) < 3 for group in groups for term in group))
+
+
+def rank(items: list[MemoryItem], hits: Hits, *, near: TopicInfo | None = None, steady: bool = False) -> list[MemoryItem]:
+    """거른 항목을 순위대로. `near`를 주면 그 주제와 프로젝트의 기억이 앞선다.
+
+    `steady`면 항목 자신의 것(맞은 낱말 수와 고친 시각)만 본다. BM25 값은 표 전체의 글로 셈하므로 `items`에 없는 기억이 바뀌어도
+    순위가 달라지고, 사용 횟수는 헤드가 찾을 때마다 바뀐다."""
+
+    def order(i: MemoryItem) -> tuple:
+        count = hits.words[i.id]
+        if steady:
+            return count, i.updated_at
+        # 두 글자 LIKE 일치는 BM25 값이 없다. 섞인 질의에서는 조사를 포함한
+        # 세 글자만 과대평가하지 않도록 우선 서로 다른 낱말 수를 비교한다.
+        return (near is not None and i.topic_id == near.id, near is not None and i.project_id == near.project_id,
+                count if hits.mixed else 0, hits.scores[i.id], count, i.updated_at, i.use_count)
+
+    return sorted(sorted(items, key=lambda i: i.id), key=order, reverse=True)
+
+
 class Search:
     """`SearchP` 구현. 색인 지원 시 현재 대화의 범위와 BM25도 순위에 반영한다."""
 
@@ -76,28 +118,17 @@ class Search:
 
     def search(self, query: str, *, kind: str | None = None, include_old: bool = False, limit: int | None = None,
                touch: bool = True, topic_id: str | None = None, recall_topic_id: str | None = None) -> list[MemoryItem]:
-        groups = _groups(query)
-        if not groups:
+        hits = find(self._mem, query)
+        if not hits.words:
             return []
         n = HEAD_SEARCH_LIMIT_DEFAULT if limit is None else limit
         n = max(1, min(int(n), HEAD_SEARCH_LIMIT_MAX))
-
-        # 원래 낱말 단위로 센다(조사 뗀 꼴과 원래 꼴이 둘 다 맞아도 1)
-        hits: dict[str, int] = {}
-        scores: dict[str, float] = {}
-        for forms in groups:
-            group_scores: dict[str, float] = {}
-            for mid in self._mem.match(list(forms), scores=group_scores):
-                hits[mid] = hits.get(mid, 0) + 1
-                scores[mid] = scores.get(mid, 0.0) + group_scores.get(mid, 0.0)
-        if not hits:
-            return []
 
         statuses = set(CURRENT_STATUSES) | (set(OLD_STATUSES) if include_old else set())
         if recall_topic_id is not None:
             statuses.add(STATUS_ARCHIVED)
         items: list[MemoryItem] = []
-        for mid in hits:
+        for mid in hits.words:
             item = self._mem.get(mid)
             if item is None or item.status not in statuses:
                 continue
@@ -111,16 +142,7 @@ class Search:
             items = [i for i in items if i.status in CURRENT_STATUSES] or items
 
         topic = self._mem.topic(recall_topic_id) if self._mem.fts and recall_topic_id is not None else None
-        # 두 글자 LIKE 일치는 BM25 값이 없다. 섞인 질의에서는 조사를 포함한
-        # 세 글자만 과대평가하지 않도록 우선 서로 다른 낱말 수를 비교한다.
-        mixed = any(len(term) < 3 for group in groups for term in group)
-        items.sort(key=lambda i: i.id)
-        items.sort(key=lambda i: (
-            topic is not None and i.topic_id == recall_topic_id,
-            topic is not None and i.project_id == topic.project_id,
-            hits[i.id] if mixed else 0, scores[i.id], hits[i.id], i.updated_at, i.use_count,
-        ), reverse=True)
-        result = items[:n]
+        result = rank(items, hits, near=topic)[:n]
         if touch and result:
             self._mem.touch([i.id for i in result])
         return result

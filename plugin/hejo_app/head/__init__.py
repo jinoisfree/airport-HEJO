@@ -79,7 +79,7 @@ class Head:
         self.scope.external = self.external
         self.search = Search(self.mem, self.scope)
         self.learning = Learning(self)
-        self.summarizer = Summarizer(self.mem, screen.clean_item)
+        self.summarizer = Summarizer(self.mem, screen.clean_item, self.scope)
         self.worker = Worker(self.mem, self.scope, runner, self.summarizer, clock=clock)
         self.consolidator = Consolidator(self.mem, self.scope, self.worker.call_model, self.summarizer, clock=clock,
                                          clean=screen.clean_item)

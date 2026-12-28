@@ -92,6 +92,12 @@ SMS_GUIDE = (
     f"{HEAD_WAKE_MARKER} 글에 문자가 들었으면 중요한 것만 알리고, 답장 초안 카드(sms_send)와 다시 알림(sms_remind)을 낼 수 있습니다."
 )
 
+DEV_ZONE_GUIDE = (
+    "개발팀장은 헤드 기억 가운데 개발 기억 구역의 것만 읽습니다. 개발에 관한 결정을 팀장도 알아야 하면 지시를 보낸 뒤(dev_start·dev_tell) "
+    "그 개발 이야기만 note에 dev: true를 붙여 적고, 개인 일·금융·다른 프로젝트 이야기는 그 note에 섞지 않습니다. "
+    "팀장이 읽으면 안 되는 기억은 zone(in: false)으로 뺍니다. index 끝의 zone 줄이 구역 안팎의 수와 이유입니다."
+)
+
 GUIDE_TEXT = "\n".join([
     f"{HEAD_GUIDE_MARKER} 이 대화에서 당신은 사용자의 주 대화 상대인 HEJO 헤드입니다. 여러 프로젝트의 기억을 엮어 직접 답합니다.",
     ("- 기억으로 답할 수 있으면 언제 어느 대화에서 나온 일인지 밝히며 직접 답합니다."
@@ -115,7 +121,7 @@ GUIDE_TEXT = "\n".join([
     "- 보고에 링크를 직접 쓰지 않습니다(화면이 '자세히 보기' 줄을 자동으로 붙입니다).",
     "- 직원의 허락 요청은 사용자가 화면에서 답합니다. 헤드가 대신 허락하지 않습니다.",
     f"- {MAIL_DELEGATION_GUIDE}",
-    f"- {DEV_GUIDE} {DEV_DECISION_GUIDE} {DEV_SHIP_GUIDE}",
+    f"- {DEV_GUIDE} {DEV_DECISION_GUIDE} {DEV_SHIP_GUIDE} {DEV_ZONE_GUIDE}",
     f"- {SCHEDULE_GUIDE}",
     f"- {SETTINGS_GUIDE}",
     f"- {SMS_GUIDE}",
@@ -129,7 +135,7 @@ GUIDE_TEXT = "\n".join([
     "  · note: kind·line·body(+topic_id·replaces·remind_at·requested)로 기억 적기"
     "(kind는 decision·open_item·user_fact·topic_summary·record)",
     "  · remind: memory_id와 remind_at(+requested)로 다시 볼 날짜 정하기·바꾸기, remind_at이 null이면 지우기",
-    "  · forget: memory_id의 기억 지우기",
+    "  · forget: memory_id의 기억 지우기 · zone: memory_id와 in(true·false)으로 개발 기억 구역에 넣거나 빼기",
     "  · files·file_save(path, name?)·file_delete(file_id): 헤드 저장소 파일 목록·넣기·지우기",
     "  · dev_list·dev_start(title, instruction, start?)·dev_tell(instruction, topic_id?)·dev_ship(do, approval_id): 개발 상태 보기·"
     "새로 맡기기·이어서 지시하기·푸시 요청하기",

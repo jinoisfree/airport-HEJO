@@ -3,8 +3,9 @@
 팀장(Hermes 직원)이 HEJO 개발실 대화에서 사용자와 이야기하며 개발을 Paseo 세션에 맡길 때 쓰는 도구 하나다.
 - 신원: 등록 프로필 = 호출 프로필 = 홈 프로필이고 핸들러의 session_id가 있어야 한다. 그 뒤 작업 서비스가
   (프로필, Hermes 세션)이 살아 있는 lead 작업의 팀장 대화인지 확인한다(`lead_job_for`). 인자로 작업·프로필·세션을 받지 않는다.
-- op는 발주·조회·전달·제안뿐이다. 시작 선택·개발 기본값·질문 답·검토 선택·푸시·부여·동의는 사용자만 한다(op 없음).
+- op는 발주·조회·전달·제안과 읽기(knowledge·material)뿐이다. 시작 선택·개발 기본값·질문 답·검토 선택·푸시·부여·동의는 사용자만 한다(op 없음).
 - 결과는 경로·저장소 주소·인증 정보·내부 id 없는 짧은 JSON 문자열이다. 실패는 `{"ok": false, "error": "..."}`.
+- 읽기 op 둘의 글은 읽기 서비스가 가려서 준다(계약 1.9.1절 **읽기의 가림**). 여기서 `scrub`을 거치면 API 경로와 서버가 준 번호까지 지워진다.
 """
 
 from __future__ import annotations
@@ -16,13 +17,16 @@ from typing import Any
 
 from ...constants import PROFILE_NAME_PATTERN
 from ...errors import ApiError, RelayError
+from ...head.dev_knowledge import Refused
 from ..development.headlink import HOLD_TEXT
 from ..development.jobs import SYNCING
+from ..development.material import KINDS, Denied
 
 # 로컬 개발실 호출자의 서버 id(api.py의 Caller(server_id="local")와 같다).
 LOCAL_SERVER_ID = "local"
 
-OPS = ("order", "status", "read", "tell", "library", "history", "propose")
+OPS = ("order", "status", "read", "tell", "library", "history", "propose", "knowledge", "material")
+READ_OPS = ("knowledge", "material")   # 결과를 scrub에 넣지 않는 op. 글은 이미 가려져 있다
 TARGETS = ("tool", "skill", "public")
 PROVIDERS = ("claude", "codex")
 PROPOSAL_KINDS = ("grant", "trial")
@@ -39,6 +43,14 @@ READ_DEFAULT, READ_MIN, READ_MAX = 20, 1, 50
 _PROFILE = re.compile(PROFILE_NAME_PATTERN)
 _TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}$")  # 모델 이름(예: provider/model)
 _LEVEL = re.compile(r"^[A-Za-z0-9_-]{1,32}$")  # 추론 수준(예: low, high)
+
+# knowledge의 do마다 필수·선택 필드
+_DO: dict[str, tuple[set[str], set[str]]] = {
+    "index": (set(), {"next"}),
+    "search": ({"query"}, {"old", "next"}),
+    "read": ({"ref"}, {"from"}),
+    "source": ({"source"}, {"from"}),
+}
 
 _MODEL_SCHEMA = {
     "type": ["object", "null"], "additionalProperties": False, "required": ["provider", "model"],
@@ -60,7 +72,11 @@ TOOL_SCHEMA = {
         "변경 파일·푸시 준비 여부 요약; read=최근 Paseo 기록(limit 1~50); tell=Paseo 세션에 메시지 보내기(text); "
         "library=라이브러리·부여 현황과 진행 중 작업(중복 확인용); history=지난 작업 이력(선택 query); "
         "propose=사용자에게 제안 카드 띄우기(kind grant=등록·부여 제안 data{beneficiary,target,summary}, "
-        "kind trial=수혜 직원 시험 과제 제안 data{beneficiary,task}). "
+        "kind trial=수혜 직원 시험 과제 제안 data{beneficiary,task}); "
+        "knowledge=함께 정한 개발 기억 읽기(do index=목차, search=query로 찾기(old=true면 지난 결정도), read=ref의 본문, "
+        "source=출처 참조의 원문); material=이 개발의 문서·코드·바뀐 부분·계획·대화·보고 읽기(인자 없이=목록, document=번호로 읽기, "
+        "find=낱말로 찾기(kind나 document로 좁힘)). 이 둘의 답에 next가 있으면 아직 끝이 아니니 이어서 읽으세요(읽기는 그 값을 from에, "
+        "목록과 찾기는 next에). "
         "규칙: 헤드가 맡긴 개발은 발주하면 사용자의 개발 기본값으로 저절로 시작됩니다. 그 밖의 개발 시작 선택, 질문 답, 계획·후속 검토 선택, "
         "푸시, 부여·동의는 모두 사용자가 카드로 직접 하고 개발 기본값도 사용자만 바꿉니다. "
         "이 도구로 대신하거나 tell로 Paseo에 대신 답하지 말고, 사용자에게 카드를 눌러 달라고 안내하세요. "
@@ -79,9 +95,18 @@ TOOL_SCHEMA = {
             "reasoning": {"type": ["string", "null"], "maxLength": 32, "description": "order: 추론 수준"},
             "limit": {"type": "integer", "minimum": READ_MIN, "maximum": READ_MAX, "description": "read: 가져올 기록 수(기본 20)"},
             "text": {"type": "string", "maxLength": TEXT_MAX, "description": "tell: Paseo 세션에 보낼 메시지"},
-            "query": {"type": ["string", "null"], "maxLength": QUERY_MAX, "description": "history: 찾을 말"},
-            "kind": {"type": "string", "enum": list(PROPOSAL_KINDS), "description": "propose: 제안 종류"},
+            "query": {"type": ["string", "null"], "maxLength": QUERY_MAX, "description": "history, knowledge search: 찾을 말"},
+            "kind": {"type": "string", "enum": [*PROPOSAL_KINDS, *KINDS],
+                     "description": f"propose: 제안 종류({'·'.join(PROPOSAL_KINDS)}). material: find로 찾을 종류({'·'.join(KINDS)})"},
             "data": {"type": "object", "description": "propose: grant면 {beneficiary, target, summary}, trial이면 {beneficiary, task}"},
+            "do": {"type": "string", "enum": list(_DO), "description": "knowledge: 할 읽기"},
+            "ref": {"type": "string", "description": "knowledge read: 목차나 찾기가 준 기억의 ref"},
+            "source": {"type": "string", "description": "knowledge source: 항목의 sources가 준 출처 참조"},
+            "old": {"type": "boolean", "description": "knowledge search: 대체·보관된 항목도 찾기(기본 false)"},
+            "document": {"type": "string", "description": "material: 목록이나 찾기가 준 자료 번호"},
+            "find": {"type": "string", "maxLength": QUERY_MAX, "description": "material: 찾을 낱말(대소문자 구분)"},
+            "from": {"type": "string", "description": "knowledge read·source, material document: 이어 읽을 자리(앞 답의 next나 찾기가 준 from 값)"},
+            "next": {"type": "string", "description": "knowledge index·search, material 목록·find: 이어 받을 자리(앞 답의 next)"},
         },
     },
 }
@@ -95,6 +120,8 @@ _FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "library": (set(), set()),
     "history": (set(), {"query"}),
     "propose": ({"kind", "title", "data"}, set()),
+    "knowledge": ({"do"}, {"query", "old", "ref", "source", "from", "next"}),
+    "material": (set(), {"document", "find", "kind", "from", "next"}),
 }
 
 
@@ -154,6 +181,26 @@ def _proposal_data(kind: str, data: Any) -> dict[str, str]:
     return out
 
 
+def _fields(name: str, fields: set[str], required: set[str], optional: set[str]) -> None:
+    if not required <= fields:
+        raise Refusal(f"{name}에는 {', '.join(sorted(required - fields))} 필드가 필요합니다.")
+    if not fields <= required | optional:
+        raise Refusal(f"{name}에 쓸 수 없는 필드입니다: {', '.join(sorted(fields - required - optional))}")
+
+
+def _knowledge(args: dict[str, Any]) -> dict[str, Any]:
+    """knowledge의 인자. 번호와 이어 읽을 자리의 모양은 보지 않는다: 형식이 틀린 값도 없는 번호와 글자까지 같은 거절이어야 한다."""
+    a = {k: v for k, v in args.items() if k != "op" and v is not None}
+    do = _enum(a.pop("do", None), "do", tuple(_DO))
+    _fields(f"knowledge {do}", set(a), *_DO[do])
+    if "query" in a:
+        a["query"] = _text(a["query"], "query", QUERY_MAX)
+    if not isinstance(a.get("old", False), bool):
+        raise Refusal("old는 true나 false여야 합니다.")
+    return {"do": do, "query": a.get("query"), "old": a.get("old", False), "ref": a.get("ref"), "source": a.get("source"),
+            "from": a.get("from"), "next": a.get("next")}
+
+
 def validate(args: Any) -> tuple[str, dict[str, Any]]:
     """op와 정규화한 인자. 틀리면 Refusal."""
     if not isinstance(args, dict):
@@ -161,13 +208,12 @@ def validate(args: Any) -> tuple[str, dict[str, Any]]:
     op = args.get("op")
     if not isinstance(op, str) or op not in _FIELDS:
         raise Refusal(f"op는 {'·'.join(OPS)} 중 하나여야 합니다.")
-    required, optional = _FIELDS[op]
-    fields = set(args) - {"op"}
-    if not required <= fields:
-        raise Refusal(f"{op}에는 {', '.join(sorted(required - fields))} 필드가 필요합니다.")
-    if not fields <= required | optional:
-        raise Refusal(f"{op}에 쓸 수 없는 필드입니다: {', '.join(sorted(fields - required - optional))}")
+    _fields(op, set(args) - {"op"}, *_FIELDS[op])
     a = args
+    if op == "knowledge":
+        return op, _knowledge(a)
+    if op == "material":
+        return op, {k: a.get(k) for k in ("document", "find", "kind", "from", "next")}
     if op == "order":
         beneficiary = a.get("beneficiary")
         reasoning = a.get("reasoning")
@@ -252,11 +298,11 @@ def _dumps(body: dict[str, Any]) -> str:
 
 
 def ok(op: str, result: Any) -> str:
-    return _dumps({"ok": True, "op": op, "result": scrub(result)})
+    return _dumps({"ok": True, "op": op, "result": result if op in READ_OPS else scrub(result)})
 
 
-def refuse(message: str) -> str:
-    return _dumps({"ok": False, "error": message})
+def refuse(message: str, code: str | None = None) -> str:
+    return _dumps({"ok": False, "error": message, **({} if code is None else {"code": code})})
 
 
 _STATUS_MESSAGES = {
@@ -315,6 +361,10 @@ class DevroomOps:
                 raise
         except Refusal as exc:
             return refuse(str(exc))
+        except Refused as exc:                         # knowledge의 거절. 까닭을 가리지 않는다
+            return refuse(str(exc), exc.code)
+        except Denied as exc:                          # material의 거절
+            return refuse(exc.message, exc.code)
         except ApiError as exc:
             return refuse_api(exc)
         except Exception:  # noqa: BLE001 - 내부 오류 내용(경로 등)은 모델에게 보이지 않는다
@@ -337,6 +387,12 @@ class DevroomOps:
             return jobs.lead_history(self.server_id, query=a["query"])
         if op == "propose":
             return jobs.lead_propose(job, kind=a["kind"], title=a["title"], data=a["data"])
+        if op == "knowledge":
+            return jobs.lead_knowledge(job, a["do"], query=a["query"], old=a["old"], ref=a["ref"], source=a["source"],
+                                       start=a["from"], cursor=a["next"])
+        if op == "material":
+            return jobs.lead_material(job, document=a["document"], start=a["from"], find=a["find"], kind=a["kind"],
+                                      cursor=a["next"])
         raise Refusal("지원하지 않는 op입니다.")  # validate가 막으므로 오지 않는다
 
 

@@ -655,6 +655,7 @@ class Service:
             # 주제들과 짝인 개발 작업을 푼다(주제 행이 지워지기 전에). 팀장 대화만 이 프로젝트에 있던 짝의 헤드 주제를 돌려받는다
             unlinked = JobService.unlink_head_project(self.store.conn, project_id)
             topic_title.clear_project(self.store, project_id)  # 주제들의 제목 대기 표시(주제 행이 지워지기 전에)
+            self.engine.forget_rotated(project_id=project_id)  # 세션을 바꾼 횟수(세션 행이 지워지기 전에)
             prefix = _start_key(project_id, "")
             self.store.run("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))  # 시작 멱등 기록
             self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))  # 외래 키 연쇄 삭제(Hermes 세션은 지우지 않는다)
@@ -1028,6 +1029,7 @@ class Service:
         if row["origin_session_id"] is not None:
             mark_deleted_messages(self.store, topic_id, row["origin_session_id"])
         topic_title.clear_pending(self.store, topic_id)
+        self.engine.forget_rotated(topic_id=topic_id)
         self._forget_topic_start(row["project_id"], topic_id)
         self.bus.forget_topic(topic_id)
         self.store.run("DELETE FROM topic_departures WHERE topic_id = ?", (topic_id,))

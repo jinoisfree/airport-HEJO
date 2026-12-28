@@ -12,6 +12,9 @@
 - 저장소 파일 행은 `{file_id, name, mime, size, source, created_at}`이고 디스크 경로를 넣지 않는다(handoff 4.5절).
 - (V7.8) `note`의 `record`·`remind_at`·`requested`와 `remind`로 다시 볼 날짜를 적는다. 깨우기 전달이 실행 중인 턴에서는
   `WAKE_ACTIONS`(읽기)만 받는다(계약 1.9.1절 **다시 볼 날짜**·**깨우기 턴의 거절**).
+- `note`의 `dev`와 `zone`은 개발팀장이 읽을 수 있는 「HEJO 개발」 구역에 기억을 넣고 뺀다. 판정은 `scope.dev_zone` 하나이고, 넣지 못하면
+  이유 코드(`reason`)를 함께 준다. `zone`은 설정과 같은 턴 조건으로만 받는다. `index`의 끝에 구역의 건수 한 줄이 붙는다(계약 1.9.1절
+  **개발 기억 구역**).
 - `photo`는 도구 스레드에서 사진을 다 찍을 때까지 기다린다(최대 10초, 통로 기한 90초 안). 사진은 엔진이 답에 붙인다.
 - `dev_list`·`dev_start`·`dev_tell`·`dev_ship`은 AI 개발실의 개발팀장 작업을 보고 맡기고 잇고, 푸시를 요청한다. 여기서는 인자·신원·
   턴 조건만 보고 작업과 짝, 승인 기록은 주입받은 어댑터(`dev()`, `types.DevP`)가 맡는다. 쓰기는 설정과 같은 턴 조건으로만 받고,
@@ -30,6 +33,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
+from dataclasses import replace
 from itertools import zip_longest
 from typing import Any, Callable, Iterable
 
@@ -78,8 +83,23 @@ from .types import (
     KIND_USER_FACT,
     KINDS,
     REMINDABLE_KINDS,
+    STATUS_ACTIVE,
     STATUS_REMOVED,
     STATUS_SUPERSEDED,
+    STATUSES,
+    WHY_FINANCE,
+    WHY_HEAD_ONLY,
+    WHY_MIXED,
+    WHY_NO_SOURCE,
+    WHY_NOT_LINKED,
+    WHY_OTHER_TARGET,
+    WHY_PRIVATE,
+    WHY_SOURCE_GONE,
+    WHY_USER_FACT,
+    ZONE_NOTE,
+    ZONE_OUT,
+    ZONE_PUT,
+    ZONE_REASONS,
     ConnectorP,
     FileStoreP,
     HeadFile,
@@ -94,6 +114,7 @@ from .types import (
     SettingsP,
     ShipTurn,
     SmsP,
+    zone_new,
 )
 
 DEV_TITLE_MAX_CHARS = 120
@@ -109,7 +130,7 @@ TOOL_SCHEMA = {
         "헤드 저장소 파일을 다룹니다. "
         "인자는 command 하나입니다. "
         "index {project_id?}: 프로젝트·주제·직원 목차. 주제의 waiting은 사용자의 승인(approval)이나 질문 답(question)을 기다리는 직원과 "
-        "시작 시각입니다. "
+        "시작 시각입니다. 끝의 zone 행은 개발팀장이 읽을 수 있는 개발 기억의 수(in)와 읽을 수 없는 기억의 이유별 수(out)입니다. "
         "search {query, kind?, include_old?, limit?}: 기억 검색(kind는 topic_summary·project_summary·decision·open_item·"
         "user_fact·conflict, include_old면 보관·대체된 항목도). "
         "켜 둔 클로드 기억만 찾으려면 kind=claude를 씁니다. 클로드 기억은 읽기 전용입니다. "
@@ -186,11 +207,16 @@ TOOL_SCHEMA = {
         "files {}: 헤드 저장소 파일 목록(최근 것부터). "
         "file_save {path, name?}: 헤드가 만든 파일(절대 경로)을 저장소에 넣고 file_id를 받습니다. "
         "file_delete {file_id}: 저장소 파일을 지웁니다. "
-        "note {kind, line, body?, topic_id?, replaces?, remind_at?, requested?}: 사용자가 적어 두라고 한 내용을 기억에 적습니다(kind는 "
+        "note {kind, line, body?, topic_id?, replaces?, remind_at?, requested?, dev?}: 사용자가 적어 두라고 한 내용을 기억에 적습니다(kind는 "
         "decision·open_item·topic_summary·record면 topic_id 필수, user_fact면 topic_id 없음, replaces는 대체할 기존 항목 id). "
         f"구매·예약·방문처럼 있었던 일은 record로 적습니다. {LEARNING_GUIDE} "
         "remind_at은 다시 볼 날짜(ISO-8601, 오프셋이 없으면 한국 시간)이고 topic_summary에는 붙일 수 없습니다. "
         "requested는 사용자가 알려 달라고 직접 부탁했으면 true입니다. "
+        "dev는 적는 내용이 HEJO 개발 이야기뿐이고 개발팀장이 읽어도 될 때만 true로 줍니다. 그 글로 개발팀장에게 지시를 보낸 뒤에 적어야 "
+        "들어갑니다. 결과의 dev가 false면 기억에는 적혔지만 개발팀장은 읽지 못하고, reason이 그 이유입니다. "
+        "zone {memory_id, in}: 그 기억을 개발팀장이 읽는 개발 기억에 넣거나(in이 true) 뺍니다(in이 false). 빼기는 언제나 되고 기억은 "
+        "그대로 남습니다. 넣기는 출처가 모두 개발팀장 대화의 글일 때만 됩니다. 관제실 글에서 나온 기억은 개발 부분만 note에 dev를 붙여 "
+        "새로 적습니다. 사용자 글에 답하는 턴에서만 됩니다. "
         "remind {memory_id, remind_at, requested?}: 그 항목의 다시 볼 날짜를 정하거나 바꾸고 remind_at이 null이면 지웁니다. "
         "forget {memory_id}: 사용자가 지우라고 한 기억을 지웁니다. "
         "먼저 말을 거는 턴([HEJO 챙길 일])에서는 index·search·read·files만 쓸 수 있고, 문자가 든 알림이면 "
@@ -205,7 +231,7 @@ TOOL_SCHEMA = {
                 "description": "헤드 명령 하나. action과 그 명령의 필드.",
                 "properties": {
                     "action": {"type": "string", "enum": ["index", "search", "read", "connect", "photo", "note", "remind", "forget",
-                                                          "files", "file_save", "file_delete",
+                                                          "zone", "files", "file_save", "file_delete",
                                                           "dev_list", "dev_start", "dev_tell", "dev_ship",
                                                           "schedule_list", "schedule_add", "schedule_change", "schedule_pause",
                                                           "schedule_resume", "schedule_run", "schedule_stop", "schedule_remove",
@@ -262,6 +288,8 @@ TOOL_SCHEMA = {
                     "remind_at": {"type": ["string", "null"],
                                   "description": "다시 볼 날짜(ISO-8601). remind·sms_remind에서 null이면 지운다"},
                     "requested": {"type": "boolean", "description": "사용자가 알려 달라고 직접 부탁한 알림이면 true"},
+                    "dev": {"type": "boolean", "description": "note로 적는 내용이 HEJO 개발 이야기뿐이고 개발팀장이 읽어도 되면 true"},
+                    "in": {"type": "boolean", "description": "zone에서 개발팀장이 읽는 개발 기억에 넣으려면 true, 빼려면 false"},
                 },
             },
         },
@@ -279,6 +307,22 @@ NOT_REMINDABLE = "이 종류의 기억에는 다시 볼 날짜를 붙일 수 없
 WAKE_TURN = "먼저 말을 거는 턴에서는 이 동작을 할 수 없습니다. 알리는 글만 쓰세요."
 PHOTO_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 사진을 붙일 수 없습니다."
 PHOTO_RELAY_TURN = "직원 보고에 답하는 턴에서는 사진을 찍을 수 없습니다."
+
+# 개발 기억 구역(zone)의 거절 사유. 넣지 못한 이유 코드는 `reason`으로 함께 준다
+ZONE_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 개발 기억에 넣거나 뺄 수 없습니다."
+ZONE_RELAY_TURN = "직원 보고에 답하는 턴에서는 개발 기억에 넣거나 뺄 수 없습니다. 사용자의 글을 받은 뒤에 하세요."
+ZONE_REFUSED = {
+    WHY_FINANCE: "금융 표시가 있는 기억은 개발 기억에 넣을 수 없습니다.",
+    WHY_USER_FACT: "사용자에 대한 사실은 개발 기억에 넣을 수 없습니다.",
+    WHY_NO_SOURCE: "출처가 없는 기억은 개발 기억에 넣을 수 없습니다.",
+    WHY_SOURCE_GONE: "출처 글이 지워진 기억은 개발 기억에 넣을 수 없습니다.",
+    WHY_PRIVATE: "개인 자료를 읽은 대화에서 나온 기억은 개발 기억에 넣을 수 없습니다.",
+    WHY_OTHER_TARGET: "도구나 스킬 개발의 기억은 개발 기억에 넣을 수 없습니다.",
+    WHY_NOT_LINKED: "HEJO 개발과 이어진 기억인지 확인되지 않아 넣을 수 없습니다.",
+    WHY_MIXED: "개발과 이어지지 않은 글이 출처에 섞여 있어 넣을 수 없습니다. 개발 부분만 note에 dev를 붙여 새로 적으세요.",
+    WHY_HEAD_ONLY: "관제실 글에서 나온 기억은 넣을 수 없습니다. 개발 부분만 note에 dev를 붙여 새로 적으세요.",
+}
+ZONE_NOT_ALLOWED = "이 기억은 개발 기억에 넣을 수 없습니다."
 
 # 개발(dev_*)의 거절 사유. 어댑터가 올린 오류의 문장·상세는 옮기지 않고 여기의 문장만 쓴다. 시작할 값의 거절(`_dev_start_refusal`)과
 # 푸시 요청의 거절(`_dev_ship`)만 사용자에게 보이려고 쓴 문장이라 그대로 옮긴다
@@ -367,9 +411,10 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
                                    "instruction": str, "file_ids": list, "photo": bool}),
     "photo": ({"tab": str}, {}),
     "note": ({"kind": str, "line": str}, {"body": str, "topic_id": str, "replaces": str, "remind_at": str,
-                                          "requested": bool}),
+                                          "requested": bool, "dev": bool}),
     "remind": ({"memory_id": str, "remind_at": str}, {"requested": bool}),
     "forget": ({"memory_id": str}, {}),
+    "zone": ({"memory_id": str, "in": bool}, {}),
     "files": ({}, {}),
     "file_save": ({"path": str}, {"name": str}),
     "file_delete": ({"file_id": str}, {}),
@@ -405,6 +450,14 @@ log = logging.getLogger("hejo_app")
 
 class _BadArgs(Exception):
     """인자 형식 오류(INVALID_ARGS)."""
+
+
+class _NotInZone(Refused):
+    """개발 기억 구역에 넣지 못했다. `reason`은 `scope.dev_zone`이 준 이유 코드다."""
+
+    def __init__(self, reason: str):
+        super().__init__(ZONE_REFUSED.get(reason, ZONE_NOT_ALLOWED))
+        self.reason = reason
 
 
 def _dumps(body: dict[str, Any]) -> str:
@@ -561,6 +614,9 @@ class HeadOps:
                 fields["turn"] = self._direct_turn(flags, session, DEV_NO_ORIGIN, DEV_RELAY_TURN)
             if action == "dev_ship":
                 fields["turn"] = self._direct_turn(flags, session, DEV_SHIP_NO_ORIGIN, DEV_SHIP_RELAY_TURN)
+            if action == "zone":
+                self._direct_turn(flags, session, ZONE_NO_ORIGIN, ZONE_RELAY_TURN)
+                fields["inside"] = fields.pop("in")  # `in`은 파이썬의 인자 이름으로 쓸 수 없다
             rows = getattr(self, "_" + action)(flags, **fields)
             if action in SMS_READ_ACTIONS:
                 return _dumps({"ok": True, "note": SMS_NOTE, "rows": rows})
@@ -569,6 +625,8 @@ class HeadOps:
             return _ok(rows)
         except _BadArgs:
             return refuse(INVALID_ARGS)
+        except _NotInZone as exc:
+            return _dumps({"ok": False, "error": str(exc), "reason": exc.reason})
         except Refused as exc:
             return refuse(str(exc))
         except Exception as exc:  # noqa: BLE001 - 내부 오류 내용(경로 등)은 모델에게도 로그에도 남기지 않는다
@@ -648,7 +706,27 @@ class HeadOps:
         for tid, waiting in self._waiting(topic_rows).items():
             topic_rows[tid]["waiting"] = waiting
         rows.extend({"type": "agent", "profile": a, "projects": agents[a]} for a in sorted(agents))
+        rows.extend(self._zone_counts())
         return rows
+
+    def _zone_counts(self) -> list[dict[str, Any]]:
+        """개발 기억 구역의 건수 한 줄. 연결을 읽지 못했으면 셀 수 없으므로 붙이지 않는다."""
+        links = self.scope.links()
+        if links is None:
+            return []
+        items = self.mem.items(statuses=STATUSES)
+        srcs = self.mem.sources_of([i.id for i in items])
+        inside, out = 0, Counter()
+        for item in items:
+            sources = srcs.get(item.id, ())
+            if not self.scope.visible(replace(item, status=STATUS_ACTIVE), sources):  # 지운 것도 세고 관리 범위 밖은 세지 않는다
+                continue
+            why = self.scope.dev_zone(item, sources, links)
+            if why is None:
+                inside += 1
+            else:
+                out[why] += 1
+        return [{"type": "zone", "in": inside, "out": {why: out[why] for why in ZONE_REASONS if out[why]}}]
 
     # -- search ----------------------------------------------------------------------------------------------------
     def _search(self, flags: SessionFlags, query: str, kind: str | None = None, include_old: bool = False,
@@ -1125,7 +1203,7 @@ class HeadOps:
     # -- note ------------------------------------------------------------------------------------------------------
     def _note(self, flags: SessionFlags, kind: str, line: str, body: str = "", topic_id: str | None = None,
               replaces: str | None = None, remind_at: str | None = None,
-              requested: bool | None = None) -> list[dict[str, Any]]:
+              requested: bool | None = None, dev: bool | None = None) -> list[dict[str, Any]]:
         if replaces and is_claude_id(replaces):
             raise Refused(CLAUDE_READ_ONLY)
         if kind not in NOTE_KINDS or (kind == KIND_USER_FACT) != (topic_id is None):
@@ -1155,6 +1233,8 @@ class HeadOps:
         if origin is not None:
             sources = (MemorySource(topic_id=origin.topic_id, seq_from=origin.seq, seq_to=origin.seq,
                                     profiles=tuple(self.scope.source_profiles([origin]))),)
+        links = self.scope.links() if dev is not None else None
+        why = None  # 개발 기억 구역에 들어가지 않은 이유
         with self.mem.txn():
             old: list[MemoryItem] = []
             if replaces is not None:
@@ -1172,9 +1252,17 @@ class HeadOps:
                 self.mem.link(new.id, item.id, "supersedes")
             if due is not None:  # 항목과 날짜는 한 트랜잭션: 하나가 실패하면 둘 다 없다
                 self.mem.reminder_set(new.id, due, bool(requested))
+            if dev is not None:
+                why = self.scope.dev_zone(new, sources, links, by=ZONE_NOTE, marked=dev)
+                if why is None:
+                    self.mem.set_zone(new.id, zone_new(ZONE_NOTE, new, sources))
         row = {"memory_id": new.id, "kind": new.kind, "line": new.line}
         if due is not None:
             row["remind_at"] = due
+        if dev is not None:
+            row["dev"] = why is None
+            if why is not None:
+                row["reason"] = why
         return [row]
 
     # -- remind ----------------------------------------------------------------------------------------------------
@@ -1202,6 +1290,25 @@ class HeadOps:
         item = self._visible_item(memory_id)
         self.mem.update(item.id, status=STATUS_REMOVED, reason="forget")
         return [{"memory_id": item.id, "status": STATUS_REMOVED}]
+
+    # -- zone ------------------------------------------------------------------------------------------------------
+    def _zone(self, flags: SessionFlags, memory_id: str, inside: bool) -> list[dict[str, Any]]:
+        """개발 기억 구역에 넣거나 뺀다. 소속만 바꾸고 판 번호·사용 횟수·마지막 사용 시각은 그대로다."""
+        if is_claude_id(memory_id):
+            raise Refused(CLAUDE_READ_ONLY)
+        links = self.scope.links() if inside else None
+        with self.mem.txn():
+            item = self._visible_item(memory_id)
+            if not inside:
+                self.mem.set_zone(item.id, ZONE_OUT)
+                return [{"memory_id": item.id, "zone": "out"}]
+            sources = self.mem.sources(item.id)
+            why = self.scope.dev_zone(item, sources, links, by=ZONE_PUT)
+            if why is not None:
+                raise _NotInZone(why)
+            if self.scope.dev_zone(item, sources, links) is not None:  # 이미 안에 있으면 표를 바꾸지 않는다(건넨 `ref`가 철회로 보인다)
+                self.mem.set_zone(item.id, zone_new(ZONE_PUT, item, sources))
+        return [{"memory_id": item.id, "zone": "in"}]
 
 
 def make_handler(ctx, home_profile, relay=None):

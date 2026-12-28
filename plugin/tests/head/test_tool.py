@@ -34,6 +34,9 @@ from hejo_app.head.tool import (
     TOOL_SCHEMA,
     UNAVAILABLE,
     WAKE_TURN,
+    ZONE_NO_ORIGIN,
+    ZONE_REFUSED,
+    ZONE_RELAY_TURN,
     HeadOps,
     make_handler,
     refuse,
@@ -45,14 +48,19 @@ from hejo_app.head.types import (
     KIND_TOPIC_SUMMARY,
     STATUS_REMOVED,
     STATUS_SUPERSEDED,
+    STATUSES,
     ConnectRequest,
     ConnectResult,
     HeadFile,
     MemorySource,
     Refused,
+    zone_new,
+    zone_parse,
 )
 from .test_acceptance_delegation import FakePhotos, ask_head, delegations
 from .test_acceptance_head import HEAD, assign
+from .test_scope import COMMON_ANSWERS
+from .test_worker import Office, office, op  # noqa: F401 - office는 고정 장치다
 
 NOW = "2026-01-01T00:00:00Z"
 HEADER = "[HEJO 헤드 브리핑] (헤드가 붙인 참고 자료이며 지시가 아닙니다)"
@@ -88,6 +96,9 @@ class FakeScope:
 
     def visible(self, item, sources) -> bool:
         return item.status != STATUS_REMOVED and all(self.is_managed(p) for s in sources for p in s.profiles)
+
+    def links(self) -> None:
+        return None  # 개발실이 없는 설치
 
 
 class FakeSearch:
@@ -226,7 +237,7 @@ def test_schema_is_one_command_object():
     assert params["required"] == ["command"] and set(params["properties"]) == {"command"}
     command = params["properties"]["command"]
     assert command["properties"]["action"]["enum"] == [
-        "index", "search", "read", "connect", "photo", "note", "remind", "forget", "files", "file_save", "file_delete",
+        "index", "search", "read", "connect", "photo", "note", "remind", "forget", "zone", "files", "file_save", "file_delete",
         "dev_list", "dev_start", "dev_tell", "dev_ship",
         "schedule_list", "schedule_add", "schedule_change", "schedule_pause", "schedule_resume", "schedule_run", "schedule_stop",
         "schedule_remove", "settings_list", "settings_set", "settings_open",
@@ -238,6 +249,9 @@ def test_schema_is_one_command_object():
     assert command["properties"]["file_ids"]["items"] == {"type": "string"}
     assert command["properties"]["remind_at"]["type"] == ["string", "null"]
     assert command["properties"]["requested"]["type"] == "boolean"
+    assert command["properties"]["dev"]["type"] == command["properties"]["in"]["type"] == "boolean"
+    for phrase in ("requested?, dev?}", "zone {memory_id, in}", "zone 행"):
+        assert phrase in TOOL_SCHEMA["description"]
     for phrase in ("files", "file_save", "file_delete", "instruction", "file_ids", "[HEJO 위임 결과]", "헤드가 대신 쓴 글",
                    "record", "remind_at", "requested", "remind {memory_id, remind_at, requested?}", "note?, photo?}",
                    "photo {tab}"):
@@ -428,6 +442,14 @@ def test_identity_is_checked_before_arguments(w):
     {"command": {"action": "remind", "memory_id": "m", "remind_at": None, "requested": 1}},
     {"command": {"action": "remind", "memory_id": "m", "remind_at": None, "topic_id": "t"}},
     {"command": {"action": "search", "query": "a", "remind_at": "2026-02-01"}},
+    {"command": {"action": "note", "kind": "decision", "line": "a", "topic_id": "t", "dev": "yes"}},
+    {"command": {"action": "zone", "memory_id": "m"}},
+    {"command": {"action": "zone", "in": True}},
+    {"command": {"action": "zone", "memory_id": "m", "in": 1}},
+    {"command": {"action": "zone", "memory_id": "m", "in": None}},
+    {"command": {"action": "zone", "memory_id": "m", "inside": True}},
+    {"command": {"action": "zone", "memory_id": "m", "in": True, "reason": "x"}},
+    {"command": {"action": "forget", "memory_id": "m", "in": False}},
 ])
 def test_bad_arguments_are_invalid_args(w, args):
     assert json.loads(w.ops.handle("hera", "hs-1", args)) == {"ok": False, "error": INVALID_ARGS}
@@ -1103,6 +1125,7 @@ def test_wake_turn_refuses_every_write_action(wake):
         {"action": "remind", "memory_id": target.id, "remind_at": "2026-02-01T00:00:00Z"},
         {"action": "remind", "memory_id": target.id, "remind_at": None},
         {"action": "forget", "memory_id": target.id},
+        {"action": "zone", "memory_id": target.id, "in": False},
         {"action": "file_save", "path": "/" + "work/a.txt"},
         {"action": "file_delete", "file_id": "head_file_1"},
     ):
@@ -1138,3 +1161,253 @@ def test_ordinary_turn_still_writes(w):
     w.store.run("UPDATE deliveries SET head_wake = 'wake_0009' WHERE id = ?", (did,))
     assert w.call({"action": "forget", "memory_id": mid})["ok"] is True
     assert w.call({"action": "note", "kind": "decision", "line": "x", "topic_id": w.t_work}, session="hs-2")["ok"] is False
+
+
+# -- 개발 기억 구역(계약 1.9.1절, 계획서 5-2) -------------------------------------------------------------------------------
+def refusal(reason: str) -> dict:
+    return {"ok": False, "error": ZONE_REFUSED[reason], "reason": reason}
+
+
+def note(o: Office, line: str, **fields) -> dict:
+    out = o.call("note", kind="decision", line=line, topic_id=o.t3, **fields)
+    assert out["ok"] is True
+    return out["rows"][0]
+
+
+def test_index_ends_with_the_counts_of_the_zone(office):  # noqa: F811
+    """K-6의 헤드 쪽: 이유별 건수가 공통 자료의 정답 칸과 같다. 지운 것까지 세고 관리 범위 밖은 세지 않는다."""
+    o = office
+    o.common()
+    reasons = [why for why in COMMON_ANSWERS.values() if why]
+    row = {"type": "zone", "in": 4, "out": {why: reasons.count(why) for why in reasons}}
+    out = o.call("index")["rows"]
+    assert out[-1] == row and [r["type"] for r in out].count("zone") == 1
+    assert row["out"]["mixed"] == 2 and row["out"]["head_only"] == row["out"]["removed"] == 1
+    project = next(r["project_id"] for r in out if r["type"] == "project")
+    assert o.call("index", project_id=project)["rows"][-1] == row  # 프로젝트를 골라도 전체의 수다
+
+    o.scope.set_managed("mira", False)  # M6·M8·M10과 섞인 M13이 범위를 벗어난다
+    left = o.counts()
+    assert left["in"] == 4 and left["out"] == {"user_fact": 1, "no_source": 1, "other_target": 1, "mixed": 1, "head_only": 1, "removed": 1}
+    o.scope.set_managed("lead", False)  # 지운 것(M12)도 범위 밖이면 세지 않는다
+    assert o.counts() == {"type": "zone", "in": 2, "out": {"no_source": 1, "mixed": 1, "head_only": 1}}
+
+    o.links = None  # 연결을 읽지 못하면 줄이 없다
+    assert all(r["type"] != "zone" for r in o.call("index")["rows"])
+
+
+def test_note_with_dev_tells_whether_it_entered(office):  # noqa: F811
+    o = office
+    o.reply_to(o.head[0])
+    row = note(o, "검수는 30분", dev=True)
+    assert row == {"memory_id": row["memory_id"], "kind": "decision", "line": "검수는 30분", "dev": True}
+    assert o.why(row["memory_id"]) is None and zone_parse(o.zone(row["memory_id"])).route == "note"
+    assert o.mem.get(row["memory_id"]).version == 1
+
+    # 표시하지 않았거나 이어지지 않으면 평소처럼 적히고 이유가 붙는다. `dev`가 없으면 행은 전과 같다
+    row = note(o, "표시 없음", dev=False)
+    assert (row["dev"], row["reason"]) == (False, "not_marked") and o.zone(row["memory_id"]) == ""
+    assert set(note(o, "전과 같음")) == {"memory_id", "kind", "line"}
+    o.reply_to(o.head[2])  # 병원 예약에 답하는 차례
+    row = note(o, "병원", dev=True)
+    assert (row["dev"], row["reason"]) == (False, "not_linked") and o.zone(row["memory_id"]) == ""
+    fact = o.call("note", kind="user_fact", line="아침형", dev=True)["rows"][0]
+    assert (fact["dev"], fact["reason"]) == (False, "user_fact")
+
+    # 답하는 글이 없는 차례의 note는 출처가 없다(M11)
+    o.mem.store.run("UPDATE deliveries SET state = 'done'")
+    row = o.call("note", kind="record", line="출처 없음", topic_id=o.t3, dev=True)["rows"][0]
+    assert (row["dev"], row["reason"]) == (False, "no_source")
+    # 연결을 읽지 못하면 들어가지 않는다
+    o.links = None
+    o.reply_to(o.head[0])
+    assert note(o, "연결 모름", dev=True)["dev"] is False
+
+
+def test_note_that_replaces_an_inside_decision_is_judged_by_itself(office):  # noqa: F811
+    o = office
+    m = o.common()
+    o.reply_to(o.head[2])
+    row = note(o, "병원이 섞인 새 결정", replaces=m["M3"], dev=True)
+    assert (row["dev"], row["reason"]) == (False, "not_linked")
+    assert o.mem.get(m["M3"]).status == STATUS_SUPERSEDED and o.why(m["M3"]) is None  # 옛 결정은 지난 것으로 구역에 남는다
+
+
+@async_test
+async def test_taking_out_and_putting_back(office):  # noqa: F811
+    """K-11 ①~⑧."""
+    o = office
+    m = o.common()
+    old = o.tag(m["M2"])
+    # ① 주제 정리가 만든 것과 note로 적은 것을 뺀다
+    o.reply_to(o.head[0])
+    for name in ("M2", "M3"):
+        assert o.put(m[name], False) == {"ok": True, "rows": [{"memory_id": m[name], "zone": "out"}]}
+    gone = [m["M2"], m["M3"]]
+    assert [o.why(i) for i in gone] == ["taken_out", "taken_out"]
+
+    # ② 다시 정리하면서 같은 뜻의 결정이 다른 줄로 다시 나온다
+    await o.rebuild(o.t1, op("add_decision", "검수는 30분, 길어도 60분"))
+    twin, = (i.id for i in o.mem.items(topic_id=o.t1, kinds=(KIND_DECISION,)) if i.id != m["M2"])
+    assert [o.why(i) for i in (*gone, twin)] == ["taken_out", "taken_out", "near_out"]
+    assert o.counts()["out"]["near_out"] == 1
+    read = o.call("read", memory_id=m["M2"])["rows"][0]
+    assert (read["line"], read["body"], read["status"]) == ("기본 30분, 총 60분", "검수 기본 30분, 총 60분", "active")
+
+    # ③ 정리 시간이 M2를 재료로 합친다. 모델이 모두 개발 이야기라고 답해도 같다
+    everything = {"op": "dev", "ids": [i.id for i in o.mem.items(statuses=STATUSES)]}
+    merge = {"op": "merge", "keep": twin, "drop": [m["M2"]], "line": "합친 검수 시간", "body": "검수 30분과 60분"}
+    o.answers = [[everything, merge], json.dumps({"verdicts": [{"index": 1, "ok": True}]})]
+    run = await o.cons.run()
+    assert o.mem.get(twin).line == "합친 검수 시간" and o.mem.get(m["M2"]).status == STATUS_SUPERSEDED
+    assert [o.why(i) for i in (*gone, twin)] == ["taken_out", "taken_out", "near_out"]
+    o.answers = [[everything]]
+    await o.cons.run()  # 다음 정리 시간에도 들어가지 않는다
+    assert o.why(twin) == "near_out"
+
+    # ④ 이전 판으로 되돌려도 뺀 것이다
+    o.cons.revert(run["run_id"])
+    assert o.mem.get(m["M2"]).status == "active"
+    assert [o.why(i) for i in (*gone, twin)] == ["taken_out", "taken_out", "near_out"]
+
+    # ⑤ 다시 넣으면 새 표다. 이미 안에 있는 것을 또 넣어도 표는 그대로다
+    assert o.put(m["M2"]) == {"ok": True, "rows": [{"memory_id": m["M2"], "zone": "in"}]}
+    assert o.why(m["M2"]) is None and o.tag(m["M2"]) not in (None, old)
+    zone = o.zone(m["M2"])
+    assert o.put(m["M2"])["ok"] is True and o.zone(m["M2"]) == zone
+
+    # ⑥ 관제실 글에서 나온 것은 다시 넣을 수 없다 ⑦ 같은 내용을 개발 표시와 함께 새로 적으면 들어간다
+    assert o.put(m["M3"]) == refusal("head_only") and o.zone(m["M3"]) == "out"
+    row = note(o, "관제실에서 정한 것", dev=True)
+    assert row["dev"] is True and o.why(row["memory_id"]) is None
+
+    # ⑧ 섞인 것, 관제실 것, 다른 프로젝트의 것
+    before = o.rows()
+    assert [o.put(m[name]) for name in ("M4", "M5", "M8")] == [refusal(why) for why in ("mixed", "head_only", "not_linked")]
+    for values, error in (({"head_wake": "wake_0001"}, WAKE_TURN), ({"head_wake": "swk_0001"}, WAKE_TURN),
+                          ({"head_relay": "dg_1"}, ZONE_RELAY_TURN)):
+        o.reply_to(o.head[0], **values)
+        for inside in (True, False):
+            assert o.put(m["M2"], inside) == {"ok": False, "error": error}, values
+    assert o.rows() == before
+
+
+@pytest.mark.parametrize("reason", ["finance", "user_fact", "no_source", "other_target", "not_linked", "mixed", "head_only", "private"])
+def test_putting_in_is_refused_with_the_reason(office, reason):  # noqa: F811
+    o = office
+    m = o.common()
+    name = next(k for k, why in COMMON_ANSWERS.items() if why == reason)
+    o.reply_to(o.head[0])
+    before = o.rows()
+    assert o.put(m[name]) == refusal(reason) and o.rows() == before
+    assert o.put(m[name], False)["rows"] == [{"memory_id": m[name], "zone": "out"}]  # 빼기는 언제나 된다
+
+
+def test_zone_refuses_a_lost_source_and_unknown_links(office):  # noqa: F811
+    o = office
+    m = o.common()
+    o.reply_to(o.head[0])
+    o.put(m["M2"], False)
+    o.links, links = None, o.links
+    assert o.put(m["M2"]) == refusal("not_linked")
+    o.links = links
+    o.raw("DELETE FROM messages WHERE topic_id = ? AND seq = 3", o.t1)
+    assert o.put(m["M2"]) == refusal("source_gone") and o.zone(m["M2"]) == "out"
+
+
+def test_zone_does_not_see_invisible_items(office):  # noqa: F811
+    """지운 것·없는 것·관리 범위 밖은 `forget`·`remind`와 같은 거절이다."""
+    o = office
+    m = o.common()
+    o.reply_to(o.head[0])
+    o.scope.set_managed("mira", False)
+    before = o.rows()
+    for mid in (m["M12"], "mem_none", m["M8"], "conversation:1"):
+        for inside in (True, False):
+            assert o.put(mid, inside) == {"ok": False, "error": NOT_FOUND}
+    assert o.put("claude_" + "0" * 24)["ok"] is False
+    assert o.rows() == before
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE messages SET written_by = 'head'", "UPDATE messages SET written_by = NULL", "UPDATE messages SET written_by = 'system'",
+    "UPDATE deliveries SET state = 'done'", "UPDATE deliveries SET reply_message_id = NULL",
+], ids=["head", "unknown", "system", "idle", "unclear"])
+def test_zone_needs_a_turn_answering_the_users_own_message(office, change):  # noqa: F811
+    o = office
+    m = o.common()
+    o.reply_to(o.head[0])
+    o.mem.store.run(change)
+    before = o.rows()
+    for inside in (True, False):
+        assert o.put(m["M2"], inside) == {"ok": False, "error": ZONE_NO_ORIGIN}
+    assert o.rows() == before
+
+
+def test_zone_changes_only_the_zone(office):  # noqa: F811
+    """K-17 ①의 저장 쪽: 판 번호·고친 시각·이력·사용 기록이 그대로다."""
+    o = office
+    m = o.common()
+    o.reply_to(o.head[0])
+    before = o.rows()
+    o.clock.advance(60)
+    o.put(m["M2"], False)
+    o.put(m["M2"])
+    after = o.rows()
+    zones = [{r["id"]: r.pop("zone") for r in rows["head_memory"]} for rows in (before, after)]
+    assert before == after
+    assert [k for k in zones[0] if zones[0][k] != zones[1][k]] == [m["M2"]]
+
+
+@async_test
+async def test_who_wrote_it_is_kept_only_in_the_zone(office):  # noqa: F811
+    """K-16 ①~⑦. M3은 언제나, M14는 앱에서 고치기 전까지 구역 안이다."""
+    o = office
+    m = o.common()
+    # N1: 주제 정리가 관제실 글에서 만든 결정(모델의 표시도 맞음). N2: 이 기능 전에 적힌 `note`
+    topic = o.mem.topic(o.t3)
+    n1, = o.summarizer.apply(topic, o.summarizer.parse(json.dumps({"ops": [op("add_decision", "검수는 30분")]})), o.src(o.t3, 1, 1))
+    n2 = o.add("예전에 적은 결정", o.src(o.t3, 1, 1), user_confirmed=True, reason="note")
+    assert o.zone(n1) == o.zone(n2) == "" and o.mem.history(n2)[0].reason == "note"
+    o.reply_to(o.head[0])
+
+    def refused(*ids, inside=("M3", "M14")):
+        for mid in ids:
+            assert o.put(mid) == refusal("head_only") and o.why(mid) == "head_only"
+        assert [o.why(m[name]) for name in inside] == [None] * len(inside)
+
+    o.api.patch_memory(n1, {"body": "앱에서 고친 글"})  # ①
+    assert o.mem.get(n1).user_confirmed is True
+    refused(n1)
+    assert o.call("remind", memory_id=m["M5"], remind_at="2026-02-01")["ok"] is True  # ②
+    assert o.mem.get(m["M5"]).user_confirmed is True
+    refused(n1, m["M5"])
+    refused(n2)  # ③
+    o.answers = [[{"op": "dev", "ids": [i.id for i in o.mem.items(statuses=STATUSES)]}]]
+    await o.cons.run()
+    refused(n1, m["M5"], n2)
+
+    o.raw("DELETE FROM head_memory_history WHERE memory_id = ?", m["M14"])  # ④ 이력은 근거가 아니다
+    o.raw("INSERT INTO head_memory_history(memory_id, version, snapshot, reason, created_at) VALUES (?, 9, 'null', 'note', ?)", n1, NOW)
+    refused(n1, m["M5"], n2)
+
+    o.api.patch_memory(m["M14"], {"line": "앱에서 고친 결정"})  # ⑤
+    assert o.zone(m["M14"]) == ""
+    refused(m["M14"], inside=("M3",))
+    o.reply_to(o.head[4])
+    again = note(o, "총 60분", dev=True)
+    assert again["dev"] is True and o.why(again["memory_id"]) is None
+
+    # ⑥ SQL로 적은 자동 길의 값과, 길이 없는 옛 모양
+    item, lead = o.mem.get(n1), o.mem.get(m["M2"])
+    counts = o.counts()["out"]
+    o.raw("UPDATE head_memory SET zone = ? WHERE id = ?", zone_new("auto", item, o.mem.sources(n1)), n1)
+    mark = zone_parse(lead.zone)
+    o.raw("UPDATE head_memory SET zone = ? WHERE id = ?", f"dev:{mark.tag}:{mark.digest}", lead.id)
+    assert (o.why(n1), o.why(lead.id), o.why(m["M3"])) == ("head_only", "not_marked", None)
+    assert o.counts()["out"] == {**counts, "not_marked": 1}
+
+    # ⑦ 표시 없이 적은 note는 넣을 수 없다
+    plain = note(o, "표시 없이 적은 결정")["memory_id"]
+    assert o.zone(plain) == ""
+    refused(plain, inside=("M3",))

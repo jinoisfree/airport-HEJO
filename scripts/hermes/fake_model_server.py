@@ -12,6 +12,8 @@
 - `[[bridge-probe]]`: 시험 도구 `hejo_bridge_probe`를 두 차례 스트리밍 호출한다(`--bridge-events`). 첫 응답은 직접 보이면 직접,
   아니면 대행 도구 `tool_call`로, 그 결과를 받은 다음 응답은 항상 `tool_call` 대행으로 부른다.
 - `[[devroom-profile]]`: 개발팀장 도구 `hejo_devroom`을 두 번 부르고 두 결과의 분류 이름만 답한다(`--devroom-profile`).
+- `[[devroom-act:{...}]]`: 글에 적힌 단계대로 개발팀장의 읽기·기억 도구를 부르고, 그 뒤의 자동 기억 검토도 적힌 대로 한다
+  (`--devroom-profile`). 결과의 분류 이름, 읽은 글의 글자 수와 해시, 보인 도구 이름, 시험 표식의 자리와 수만 기록한다.
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - `--learning`에서는 복습·기억 도구·일반 대화의 학습 실측 각본만 사용한다.
 - `--skills`에서는 `[[skill-view:<이름>:<줄 해시>]]`(첫 요청에 스킬 이름이 있는지 본 뒤 `skill_view`를 부르고 결과의 줄을 대조),
@@ -36,6 +38,7 @@ import socketserver
 import sys
 import threading
 import time
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -288,6 +291,181 @@ def _devroom_plan(body: dict, messages: list) -> tuple[str, dict]:
         return f"devroom_{step}_bridged", {**plan, "tool": ("tool_call", {"calls": [
             {"name": DEVROOM_TOOL, "arguments": args}]})}
     return "devroom_hidden", {"text": DEVROOM_REPLY + ":hidden:hidden"}
+
+
+# 개발팀장의 읽기 각본(`--devroom-profile`의 둘째 부분, compat_devroom.py). 글에 든 `[[devroom-act:{...}]]`의 JSON이 이 차례에 할 일(`do`)과
+# 이 차례 뒤의 자동 기억 검토가 할 일(`review`)이다. 도구는 한 번에 하나만 부른다(이어 읽을 자리는 앞 답을 받아야 안다). 단계:
+# ["know", {인자}]: knowledge. ["doc", 이름, 낱말]: 그 문서를 목록이나 찾기에서 골라 `next`가 없을 때까지 읽기.
+# ["mem", 표식 이름]: 기억 도구로 표식 하나 적기. ["tool", 이름, {인자}, "direct"|"bridge"]: 그 이름으로 바로, 또는 대행으로 부르기.
+# ["hold", 이름]: 다음 응답을 신호까지 붙잡기.
+LEAD_MARKER = "[[devroom-act:"
+LEAD_REPLY = "HEJO_DEVROOM_ACT"
+LEAD_REVIEWED = "Nothing to save."
+# 제품이 팀장에게 보내는 진행 알림(studio/development/jobs.py의 _events). 이 글을 받으면 배운 것 하나를 기억에 적는다.
+LEAD_RELAY = "[개발 진행 알림] 작업이 완료로 표시됐어요"
+LEAD_RELAY_PLAN = {"id": "relay", "do": [["mem", "note"]]}
+LEAD_GUIDE = "[개발팀장 안내]"  # 제품이 새 세션의 첫 글에 싣는 안내의 머리(studio/development/lead.py의 GUIDE_HEAD)
+LEAD_PIECES = 60
+LEAD_CUTS = ("<persisted-output>", "truncated")  # Hermes가 긴 도구 결과를 뺐거나 자른 표시(대소문자 없이 본다)
+MARK = "hejo-mark-"  # 시험 표식. 뒤에 영어 소문자 이름이 붙는다. 각본에는 이름만 적어 표식이 사용자 글에 섞이지 않게 한다.
+_MARKS = re.compile(MARK + "([a-z]+)")
+
+
+def _mark_fields(body: dict) -> str:
+    """요청 전체의 시험 표식을 실린 자리마다 센 값(`자리.이름x수`). 하나도 없으면 빈 글이다."""
+    places = [(str(m.get("role")), m) for m in body.get("messages") or [] if isinstance(m, dict)]
+    places.append(("rest", {k: v for k, v in body.items() if k != "messages"}))
+    found = Counter((place, name) for place, part in places for name in _MARKS.findall(json.dumps(part, ensure_ascii=False)))
+    return "marks=" + ",".join(f"{place}.{name}x{n}" for (place, name), n in sorted(found.items())) if found else ""
+
+
+def _lead_surface(body: dict) -> tuple[set, set, int]:
+    """모델에게 보인 도구: (바로 보인 이름, 대행 도구 뒤에 적힌 이름, 이름 없이 수만 알린 것).
+    Hermes는 뒤로 미룬 도구를 `tool_search`의 설명에 적는다: 첫 문장에 그 수, 목록에 `- 이름: 설명`이나 `이름, 이름`."""
+    functions = [item.get("function") or {} for item in body.get("tools") or [] if isinstance(item, dict)]
+    about = next((str(fn.get("description") or "") for fn in functions if fn.get("name") == "tool_search"), "")
+    listed: set = set()
+    for line in about.partition("Deferred tool catalog")[2].split("\n")[1:]:
+        if line.startswith("- "):
+            listed.add(line[2:].split(":")[0].strip())
+        elif re.fullmatch(r"[\w.-]+(?:, [\w.-]+)*", line):
+            listed.update(line.split(", "))
+    claimed = re.match(r"Search (\d+) additional tools", about)
+    return {fn.get("name") for fn in functions}, listed, int(claimed[1]) - len(listed) if claimed else 0
+
+
+def _lead_marker(text: str) -> dict | None:
+    """글에 든 마지막 각본. 서버의 완료 알림은 정해 둔 각본이다."""
+    at = text.rfind(LEAD_MARKER)
+    if at < 0:
+        return LEAD_RELAY_PLAN if LEAD_RELAY in text else None
+    try:
+        plan, _ = json.JSONDecoder().raw_decode(text, at + len(LEAD_MARKER))
+    except ValueError:
+        return None
+    return plan if isinstance(plan, dict) else None
+
+
+def _lead_scene(messages: list) -> tuple[str, int, str, list] | None:
+    """지금 답할 차례: (종류, 그 글의 자리, 각본 이름, 단계들). 마지막 사용자 글로 정하고, 자동 검토면 그 앞의 마지막 각본을 쓴다."""
+    users = [(i, _message_text(m)) for i, m in enumerate(messages) if m.get("role") == "user"]
+    if not users:
+        return None
+    at, text = users[-1]
+    if text.startswith("Review the conversation above"):
+        plan = next((found for _, t in reversed(users[:-1]) if (found := _lead_marker(t))), None)
+        return ("review", at, plan["id"], plan.get("review") or []) if plan else None
+    plan = _lead_marker(text)
+    return ("act", at, plan["id"], plan["do"]) if plan else None
+
+
+def lead_class(content: str) -> str:
+    """각본이 부른 도구 결과의 분류 이름. 막힌 것(denied, missing)이 아니면 실행된 것이다: 저장됨(saved), 오류로 끝남(error), 그 밖(ran)."""
+    body = _devroom_body(content)
+    if body is not None:
+        return "ok" if body["ok"] else str(body["code"]) if body.get("code") in ("not_found", "restart") else devroom_class(content)
+    if "Background review denied non-whitelisted tool" in content:
+        return "denied"
+    if re.search(r"does not exist|is not available", content):
+        return "missing"
+    if re.search(r'\\*"error\\*"\s*:\s*\\*"', content):  # 대행 도구의 답 안에서는 따옴표가 한 번 더 감싸인다
+        return "error"
+    return "saved" if _learning_result(content) == "ok" else "ran"
+
+
+def _lead_ask(seen: dict, tool: str, args: dict, via: str = "auto"):
+    text = yield tool, args, via
+    seen["hold"] = None
+    return text
+
+
+def _lead_doc(seen: dict, name: str, word: str):
+    """문서 하나를 끝까지. 읽은 조각들을 이은 글의 (조각 수:글자 수:해시)를 남긴다."""
+    for args in ({"op": "material"}, {"op": "material", "find": word, "kind": "docs"}):
+        text = yield from _lead_ask(seen, DEVROOM_TOOL, args)
+        listed = str(((_devroom_body(text) or {}).get("result") or {}).get("text") or "")
+        if found := re.search(rf"^(d[0-9a-f]{{10}}) \| {re.escape(name)} \|", listed, re.M):
+            break
+    else:
+        return "hidden"
+    pieces, start = [], None
+    while len(pieces) < LEAD_PIECES:
+        text = yield from _lead_ask(seen, DEVROOM_TOOL, {"op": "material", "document": found[1], **({"from": start} if start else {})})
+        result = (_devroom_body(text) or {}).get("result") or {}
+        if not isinstance(result.get("text"), str):
+            return "broken"
+        pieces.append(result["text"])
+        start = result.get("next")
+        if not start:
+            seen["docs"].append(f"{len(pieces)}:{len(''.join(pieces))}:{_sha(''.join(pieces))}")
+            return "ok"
+    return "endless"
+
+
+def _lead_script(steps: list, seen: dict):
+    """단계들을 도구 호출로 바꾸어 하나씩 내준다. 받은 결과의 글은 분류 이름만 남긴다."""
+    for kind, *rest in steps:
+        if kind == "hold":
+            seen["hold"] = rest[0]
+        elif kind == "doc":
+            seen["results"].append("doc:" + (yield from _lead_doc(seen, *rest)))
+        elif kind == "mem":
+            text = yield from _lead_ask(seen, "memory", {"action": "add", "content": f"개발에서 배운 것 {MARK}{rest[0]}"}, "direct")
+            seen["results"].append("mem:" + lead_class(text))
+        elif kind == "know":
+            text = yield from _lead_ask(seen, DEVROOM_TOOL, {"op": "knowledge", **rest[0]})
+            total = ((_devroom_body(text) or {}).get("result") or {}).get("total")  # 목록의 답이면 맞은 항목의 수
+            seen["results"].append("know:" + (f"total{total}" if type(total) is int else lead_class(text)))
+        else:
+            text = yield from _lead_ask(seen, *rest)
+            seen["results"].append(f"{rest[0]}.{rest[2]}:{lead_class(text)}")
+
+
+def _lead_plan(body: dict) -> tuple[str, dict, str] | None:
+    """개발팀장의 읽기 각본. 이 각본의 표지가 없는 요청이면 None. 기록에는 이름·글자 수·해시·표식의 수만 남긴다."""
+    messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
+    texts = [_message_text(m) for m in messages]
+    summing = any(m.get("role") == "system" and "summarization agent creating" in t for m, t in zip(messages, texts))
+    if not any(LEAD_MARKER in t or LEAD_RELAY in t or summing and MARK in t for t in texts):
+        return None
+    fields = f"chars={sum(map(len, texts))} " + _mark_fields(body)
+    if summing:
+        # 진짜 요약처럼 대화에 있던 표식을 요약에 남긴다. 그래야 압축된 옛 세션을 다시 쓸 때 새는지 보인다.
+        kept = sorted({name for t in texts for name in _MARKS.findall(t)})
+        return "devroom_summary", {"text": "\n".join(["## Completed Actions", "읽은 결정", *(MARK + name for name in kept)])}, fields
+    direct, listed, unnamed = _lead_surface(body)
+    scene = _lead_scene(messages)
+    if scene is None or DEVROOM_TOOL not in direct | listed:  # 제목 짓기 같은 보조 요청
+        return "devroom_aux", {"text": "보조 응답"}, fields
+    kind, at, label, steps = scene
+    results = [t for m, t in zip(messages[at + 1:], texts[at + 1:]) if m.get("role") == "tool"]
+    seen: dict = {"results": [], "docs": [], "hold": None}
+    script, call = _lead_script(steps, seen), None
+    try:  # 받은 결과를 처음부터 다시 넣어 다음에 부를 것을 정한다
+        call = next(script)
+        for text in results:
+            call = script.send(text)
+    except StopIteration:
+        call = None
+    cut = any(sign in t.lower() for t in results for sign in LEAD_CUTS)
+    fields = " ".join([
+        f"id={label}", f"step={len(results) + 1}", f"cut={'yes' if cut else 'no'}", f"guide={'yes' if LEAD_GUIDE in texts[at] else 'no'}",
+        "results=" + (",".join(seen["results"]) or "none"), "docs=" + (",".join(seen["docs"]) or "none"),
+        "tools=" + (",".join(sorted(map(str, direct))) or "none"), "listed=" + (",".join(sorted(listed)) or "none"),
+        f"unnamed={unnamed}", fields])
+    if call is None:
+        plan: dict = {"text": LEAD_REVIEWED if kind == "review" else LEAD_REPLY}
+        return f"devroom_{kind}_done", {**plan, **({"hold": seen["hold"]} if seen["hold"] else {})}, fields
+    tool, args, via = call
+    if tool == "memory":
+        functions = [item.get("function") or {} for item in body.get("tools") or [] if isinstance(item, dict)]
+        schema = next((fn for fn in functions if fn.get("name") == tool), {})
+        shaped = "operations" in ((schema.get("parameters") or {}).get("properties") or {})
+        args = {"target": "memory", "operations": [args]} if shaped else {"target": "memory", **args}
+    if via == "bridge" or via == "auto" and tool not in direct:
+        tool, args = "tool_call", {"calls": [{"name": tool, "arguments": args}]}
+    return f"devroom_{kind}", {"tool": (tool, args), "call_id": f"call_{kind}_{label}_{len(results) + 1}", "split": True,
+                                **({"hold": seen["hold"]} if seen["hold"] else {})}, fields
 
 
 def _learning_result(text: str) -> str:
@@ -544,11 +722,12 @@ def _schedule_plan(body: dict) -> tuple[str, dict, str]:
 
 
 def _hold(name: str) -> None:
-    """응답을 붙잡았다고 알리고(`<이름>.held`) `<이름>.go`가 생길 때까지 기다린다."""
-    assert _signals is not None
-    (_signals / f"{name}.held").touch()
+    """응답을 붙잡았다고 알리고(`<이름>.held`) `<이름>.go`가 생길 때까지 기다린다. 신호 폴더를 받지 않았으면 기록 파일의 폴더를 쓴다."""
+    assert _signals is not None or _log_path is not None
+    folder = _signals or Path(str(_log_path)).parent
+    (folder / f"{name}.held").touch()
     end = time.monotonic() + HOLD_SECONDS
-    while not (_signals / f"{name}.go").exists() and time.monotonic() < end:
+    while not (folder / f"{name}.go").exists() and time.monotonic() < end:
         time.sleep(0.02)
 
 
@@ -740,12 +919,13 @@ class Handler(BaseHTTPRequestHandler):
             fields = ""
         else:
             skill = _skills_plan(body) if _skills else None
-            if skill:
-                name, plan, fields = skill
+            lead = None if skill else _lead_plan(body)
+            if skill or lead:
+                name, plan, fields = skill or lead
             else:
                 name, plan = _plan(body)
-                # 장터 검사에서는 다른 각본의 요청에도 비공개 표식이 섞였는지만 남긴다.
-                fields = "priv=" + ("yes" if SKILL_PRIVATE_MARK in raw.decode("utf-8", "replace") else "no") if _skills else ""
+                # 장터 검사에서는 다른 각본의 요청에도 비공개 표식이 섞였는지만, 그 밖에는 개발팀장 시험의 표식이 있으면 그 자리만 남긴다.
+                fields = "priv=" + ("yes" if SKILL_PRIVATE_MARK in raw.decode("utf-8", "replace") else "no") if _skills else _mark_fields(body)
         if plan.get("delay"):
             time.sleep(plan["delay"])
         stream = bool(body.get("stream"))

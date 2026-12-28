@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 from ...errors import ApiError
+from ...head.types import DevLinks
 from ...routing import flight_code
 from ..consent import OBJECT
 from ..guard import require
@@ -38,6 +39,7 @@ from . import git, gitwrite, headlink, push_reasons, remote
 from . import lead as leads
 from . import scope as scopes
 from .chat import notice as chat_notice
+from .lead_reads import LeadReads
 from .policy import (COMMANDS, FLOW_ACTIONS, TAB_LIMIT, TAB_STATES, TARGETS, TEXT_LIMIT, TITLE_LIMIT, Caller,
                      authorize, capabilities, check_shape, images_of)
 from .ship import Ship, offered
@@ -141,6 +143,10 @@ _HEAD_WATCHED = ("head_topic_id", "state", "push_state", "archived", "head_hold"
 # "autostart": 헤드가 맡긴 개발을 저절로 시작할 허락(_autostart). head_start로 만든 작업에만 있다. {"change": 헤드가 받은 start,
 # "values": 허락한 값}에서 시작해, 보내기 전에 "request": {"request_id", "input"}을, 끝나면 "end": started(시작함)·user(사용자가 먼저
 # 고름)·stopped(시작하지 못함)를 더한다. "notice"는 헤드 주제에 아직 넣지 않은 안내 글이고 넣으면 지운다.
+# 팀장의 읽기가 쓰는 셋(lead_reads.LeadReads, 계약 10절). "links": 관제실에서 이 개발의 지시로 나간 글의 번호들. 지시가 팀장에게 전달된
+# 때 쌓고 덮어쓰지 않는다(_told). "read": 읽은 곳 {"turn": 팀장의 전달 id, "target", "commit": 그 차례에 읽을 커밋, "docs": {자료 번호:
+# material.note의 값}, "knowledge": {ref·출처 참조: 같은 모양}, "reached": {자료 번호: {"mark", "end"}} 비우기 전에 닿았던 끝}. "given":
+# 팀장의 Hermes 세션에 건넨 기억 {"refs": [ref], "ranges": [[주제, 처음 글, 끝 글]]}. 그 세션을 바꿀 때만 비운다.
 # 서버마다 개발팀장 한 명(지정)과 지정 요청 기록(같은 request_id 다른 본문은 409).
 _LEAD_SCHEMA = ("""CREATE TABLE IF NOT EXISTS studio_leads (
     server_id TEXT PRIMARY KEY, profile TEXT NOT NULL, display_name TEXT, updated_at TEXT NOT NULL)""",
@@ -394,6 +400,7 @@ class JobService:
         self._watched: dict[tuple[str, str], dict] = {}
         self._resting: dict[str, float] = {}
         self.ship = Ship(self)                        # 말로 한 푸시(계약 6절): 헤드 대화에 보여 주기, 요청, 서명
+        self.reads = LeadReads(self)                  # 팀장의 읽기(계약 1.9.1절): knowledge, material, 건넨 것의 기록
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._txn() as db:
             db.execute(_SCHEMA)
@@ -508,6 +515,14 @@ class JobService:
         finally:
             db.close()
         self._announce(db.heads)
+
+    @contextmanager
+    def _reader(self):
+        """읽기 연결. 같은 DB의 쓰기 트랜잭션 안에서 불려도 두 번째 쓰기 잠금을 기다리지 않는다."""
+        uri = self.db_path.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db:
+            db.row_factory = sqlite3.Row
+            yield db
 
     def _announce(self, heads=()) -> None:
         """커밋된 변화를 그 헤드 주제로 알린다. 이 스레드가 작업 잠금을 쥐고 있으면 모아 두었다가 모두 놓은 뒤 주제마다 한 번
@@ -1491,9 +1506,7 @@ class JobService:
                 job = self._row(db, job["server_id"], job_id=job["job_id"])
         self._chat("send", job["topic_id"], job["lead"], leads.first_delivery(body["prompt"]),
                    client_message_id=self._create_message(job), written_by=caller.written_by)
-        with self._txn() as db:
-            self._update(db, job, started=1)
-            return self._row(db, job["server_id"], job_id=job["job_id"])
+        return self._mark_started(job)
 
     # ---- 헤드 주제와의 짝(계약 6절 **헤드 주제와의 짝**) ----
     # 헤드 도구의 dev_list·dev_start·dev_tell이 조립부를 거쳐 부른다. 생성·전달·다시 열기는 개발실 명령과 같은 경로이고,
@@ -1561,12 +1574,23 @@ class JobService:
             raise _ChatUnavailable()
         return found
 
-    def _mark_started(self, job) -> dict:
+    def _mark_started(self, job, *, sent: bool = True) -> dict:
+        """첫 전달이 끝났다. sent는 그 글이 팀장에게 전달된 것을 확인했는지다."""
         with self._txn() as db:
-            self._update(db, job, started=1)
-            job = self._row(db, job["server_id"], job_id=job["job_id"])
-        require(job is not None, 409)
-        return job
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            require(current is not None, 409)
+            told = dict(decisions=self._told(current, self._create_message(job))) if sent else {}
+            self._update(db, current, started=1, **told)
+            return self._row(db, job["server_id"], job_id=job["job_id"])
+
+    @staticmethod
+    def _told(job, message_id) -> dict:
+        """decisions. message_id가 방금 팀장에게 전달된 헤드의 지시면 그 바탕이 된 관제실 글을 links에 쌓는다(같은 글은 한 번)."""
+        decisions = job["decisions"]
+        told, links = decisions.get("told") or {}, decisions.get("links") or []
+        if told.get("id") != message_id or told["origin"] in links:
+            return decisions
+        return dict(decisions, links=[*links, told["origin"]])
 
     def _unpair_unstarted(self, job) -> dict | None:
         """첫 전달이 실패한 작업의 짝을 푼다. 읽은 뒤 바뀌었으면(다시 보내는 중 등) 풀지 않고 지금 행을 돌려준다."""
@@ -1592,7 +1616,7 @@ class JobService:
         if waited < HEAD_START_WAIT:
             return job
         if job["topic_id"] is not None and waited >= HEAD_START_KEPT:
-            return self._mark_started(job)             # 기록이 지워졌을 수 있다: 전달된 짝을 푸는 것보다 두는 쪽이 안전하다
+            return self._mark_started(job, sent=False)  # 기록이 지워졌을 수 있다: 전달된 짝을 푸는 것보다 두는 쪽이 안전하다
         return self._unpair_unstarted(job)
 
     @staticmethod
@@ -2231,6 +2255,9 @@ class JobService:
         values = {} if to_lead else {k: body[k] for k in ("model", "reasoning") if body.get(k) is not None}
 
         def changes(current):
+            if to_lead:                                # 헤드의 지시였으면 전달이 끝난 이때 그 바탕 글을 쌓는다
+                sent = self._message_id(current["server_id"], "message", current["job_id"], body["request_id"])
+                return dict(decisions=self._told(current, sent))
             # 대화 모드와 Paseo 세션 작업은 권한 모드가 없다. 같은 입력창에서 오므로 거절하지 않고 무시한다.
             if current["mode"] == "chat" or current["runtime"] == "paseo" or body.get("access") is None:
                 return values
@@ -3133,11 +3160,7 @@ class JobService:
         return _call(fn, *args)
 
     def _lead_row(self, server_id) -> dict | None:
-        # 금고 직원 동기화가 같은 DB의 쓰기 트랜잭션 안에서 호출한다.
-        # 단일 조회는 읽기 연결로 처리해 두 번째 쓰기 잠금을 기다리지 않는다.
-        uri = self.db_path.absolute().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db:
-            db.row_factory = sqlite3.Row
+        with self._reader() as db:                     # 금고 직원 동기화가 같은 DB의 쓰기 트랜잭션 안에서 호출한다
             row = db.execute("SELECT profile, display_name FROM studio_leads WHERE server_id=?",
                              (server_id,)).fetchone()
         return dict(row) if row is not None else None
@@ -3578,6 +3601,19 @@ class JobService:
                     raise
                 raise _unavailable() from None
         return {"sent": True}
+
+    def lead_knowledge(self, job_id: str, do: str, **args) -> dict:
+        """헤드 기억 가운데 「HEJO 개발」 구역 안의 것(계약 1.9.1절 knowledge). 읽기만 한다."""
+        return self.reads.ask_knowledge(self._lead_job(job_id), do, **args)
+
+    @_reading
+    def lead_material(self, job_id: str, **args) -> dict:
+        """이 개발에서 읽을 문서·코드·계획·대화·보고(계약 1.9.1절 material). 읽기만 한다."""
+        return self.reads.ask_material(self._lead_job(job_id), **args)
+
+    def zone_links(self) -> DevLinks:
+        """서버가 확인한 개발과 대화의 연결. 헤드의 구역 판정이 쓴다(조립부가 Scope.dev_links에 넣는다)."""
+        return self.reads.zone_links()
 
     def _job_summary(self, row) -> dict:
         if row["push_state"] == "pushed":

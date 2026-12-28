@@ -38,6 +38,9 @@ class ChatPort(Protocol):
     def messages(self, topic_id: str) -> list[dict]:
         """[{"seq": int, "author": "user" | "agent", "text": str}]. 생성 시각이 있으면 at도 전한다."""
 
+    def talk(self, topic_id: str) -> list[dict]:
+        """그 주제의 글 전부 [{topic, id, seq, author, text, at}]. 한도가 없다(팀장이 자기 대화를 읽을 때 쓴다)."""
+
 
 def notice(readiness: dict) -> str:
     """첫 요청 앞에 붙이는 한 줄 안내. 준비 상태 이유와 공식 안내 주소만 싣는다."""

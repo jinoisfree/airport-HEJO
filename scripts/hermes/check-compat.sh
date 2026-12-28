@@ -9,7 +9,8 @@
 #   --vault-rpc-only 는 제품 지원 추가 전에 같은 격리 조건으로 Gateway만 검증한다.
 #   --agent-tools 는 기본 시험에 더해 직원 위임·코드 실행·훅을 검사한다.
 #   --bridge-events 는 격리 직원에서 대행 도구 tool_call 호출의 게이트웨이 이벤트 순서만 관측한다.
-#   --devroom-profile 은 공유 게이트웨이에서 개발팀장의 hejo_devroom 호출이 프로필 대조로 거절되는지만 관측한다.
+#   --devroom-profile 은 공유 게이트웨이에서 개발팀장의 hejo_devroom 호출이 프로필 대조로 거절되는지 관측하고,
+#     이어 같은 팀장으로 읽기(knowledge·material)와 기억·자동 기억 검토·세션 교체를 확인한다.
 #   --learning 은 학습 동작을 관측한다.
 #   --skills 는 격리 직원으로 스킬 장터 종단 시험(T7)을 돈다.
 #   --follow-up [--plugin-src <HEJO 저장소>] 는 백그라운드 완료 뒤의 후속 답(F1~F10)만 검사한다. --plugin-src는 여기서만 쓴다.
@@ -405,7 +406,8 @@ if [ "$LEARNING" = 1 ]; then
     --home "$HH" --work "$H/work" --model-log "$T/model.log" --plugin-root "$PLUGIN" || CHECK_RC=1
   grep -E '^(PASS|OBSERVED) learning ' "$T/items" || true
 elif [ "$DEVROOM" = 1 ]; then
-  # 판정(PASS/FAIL)은 프로필 대조만 본다. 대조를 지난 뒤의 결과와 주의(OBSERVED)도 보고서에 남긴다.
+  # 판정(PASS/FAIL)은 프로필 대조와, 그 뒤 팀장의 읽기와 기억 확인 9줄이다(닿지 못한 확인은 미실행으로 FAIL).
+  # 대조를 지난 뒤의 결과와 주의·잔존(OBSERVED)도 보고서에 남긴다.
   run_check "Devroom" "${ENVV[@]}" "$VPY" -I "$ROOT/scripts/hermes/compat_devroom.py" \
     --base "http://127.0.0.1:$GP" --password-file "$T/pw" --home "$HH" --work "$H/work" \
     --hermes-bin "$HERMES_BIN" --model-log "$T/model.log" || CHECK_RC=1

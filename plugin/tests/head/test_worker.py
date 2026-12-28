@@ -3,25 +3,39 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 
+import pytest
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Question, ToolStart, Usage
 from harness import async_test
+from hejo_app.head.api_ops import HeadApi
+from hejo_app.head.consolidate import Consolidator
 from hejo_app.head.scope import Scope
+from hejo_app.head.search import Search
+from hejo_app.head.summarizer import Summarizer
+from hejo_app.head.tool import HeadOps
 from hejo_app.head.types import (
+    JOB_REBUILD,
     JOB_SUMMARIZE,
     KIND_DECISION,
+    KIND_OPEN_ITEM,
     KIND_TOPIC_SUMMARY,
+    KIND_USER_FACT,
     PAUSE_MEMORY_PROFILE_MISSING,
     PAUSE_RATE_LIMIT,
     STATUS_REMOVED,
+    STATUSES,
     FormatError,
     MemoryOp,
     MemorySource,
     PurgePlan,
+    zone_tag,
 )
 from hejo_app.head.worker import Worker
 from hejo_app.runner import HermesError
+
+from .test_scope import World
 
 
 # -- 대역 ------------------------------------------------------------------------------------------------------------
@@ -96,6 +110,97 @@ class StubConsolidator:
         self.runs += 1
         self.is_due = False
         return {"run_id": "c_1", "dry_run": dry_run, "changes": []}
+
+
+def keep(line, body, keywords):
+    return (line, body, tuple(keywords)) if line else None
+
+
+def op(name: str, line: str, *, dev: bool = True, **fields) -> dict:
+    """정리 모델의 답에 든 연산 하나. `dev`가 참이면 개발 표시를 붙인다."""
+    return {"op": name, "line": line, "body": f"검수 {line}", "keywords": ["검수"], **({"dev": True} if dev else {}), **fields}
+
+
+class Office(World):
+    """5-2의 공통 자료에 실제 쓰는 길(주제 정리·정리 시간·작업기·헤드 도구·앱)을 붙인 것. 모델만 정해 둔 답을 차례로 준다."""
+
+    def __init__(self, mem, seed, clock):
+        super().__init__(mem, seed)
+        self.clock = clock
+        self.scope.dev_links = lambda: self.links
+        self.asked: list[str] = []  # 모델이 받은 물음(모델 차례 하나에 하나)
+        self.answers: list = []     # 연산 목록, 글, 또는 물음을 받아 답을 만드는 함수
+        self.summarizer = Summarizer(mem, keep, self.scope)
+        self.worker = Worker(mem, self.scope, FakeHermes(), self.summarizer, clock=clock)
+        self.worker.call_model = self.model
+        self.cons = Consolidator(mem, self.scope, self.model, self.summarizer, clock=clock, clean=keep)
+        self.search = Search(mem, self.scope)
+        self.ops = HeadOps(mem, self.scope, self.search, None, keep)
+        self.api = HeadApi(mem, self.scope, self.search, self.worker, self.cons, keep)
+        self.room = seed.session(self.t3, "hera", "hs-1")
+
+    def add(self, line, *sources, kind=KIND_DECISION, **fields):
+        """쓰는 길이 만든 것처럼 주제와 프로젝트를 붙인다."""
+        if sources and kind != KIND_USER_FACT:
+            fields.setdefault("topic_id", sources[0].topic_id)
+            fields.setdefault("project_id", self.mem.topic(fields["topic_id"]).project_id)
+        return super().add(line, *sources, kind=kind, **fields)
+
+    async def model(self, prompt: str, *, previous_prompt: str | None = None) -> str:
+        self.asked.append(prompt)
+        answer = self.answers.pop(0) if self.answers else []
+        answer = answer(prompt) if callable(answer) else answer
+        return answer if isinstance(answer, str) else json.dumps({"ops": answer}, ensure_ascii=False)
+
+    async def summarize(self, topic_id: str, *ops: dict) -> None:
+        """그 주제의 새 글을 정리한다(정리 작업 하나)."""
+        self.answers = [list(ops)]
+        self.mem.enqueue(JOB_SUMMARIZE, topic_id)
+        assert await self.worker.drain() == 1
+
+    async def rebuild(self, topic_id: str, *ops: dict) -> None:
+        """그 주제를 처음부터 다시 정리한다(다시 만들기와 그 뒤의 정리)."""
+        self.answers = [list(ops)]
+        self.mem.enqueue(JOB_REBUILD, topic_id)
+        assert await self.worker.drain() == 2
+
+    def say(self, topic_id: str, text: str, who: str = "lead") -> None:
+        """그 주제에 새 물음과 답이 온다."""
+        self.seed.user(topic_id, text, [who])
+        self.seed.agent(topic_id, who, f"{text}의 답")
+
+    def reply_to(self, message_id: str, **values) -> None:
+        """헤드가 관제실의 그 글에 답하기 시작한다. `values`는 그 전달의 값이다."""
+        store = self.mem.store
+        store.run("UPDATE deliveries SET state = 'done' WHERE state = 'running'")
+        did = self.seed.delivery(message_id, self.room)
+        reply = self.seed.agent(self.t3, "hera", "", state="streaming")
+        store.run("UPDATE messages SET delivery_id = ? WHERE id = ?", (did, reply))
+        store.run(f"UPDATE deliveries SET {', '.join(f'{k} = ?' for k in ('reply_message_id', *values))} WHERE id = ?",
+                  (reply, *values.values(), did))
+
+    def call(self, action: str, **fields) -> dict:
+        return json.loads(self.ops.handle("hera", "hs-1", {"command": {"action": action, **fields}}))
+
+    def put(self, memory_id: str, inside: bool = True) -> dict:
+        return self.call("zone", memory_id=memory_id, **{"in": inside})
+
+    def counts(self) -> dict:
+        """헤드 목차 끝의 구역 행."""
+        return self.call("index")["rows"][-1]
+
+    def tag(self, memory_id: str) -> str | None:
+        return zone_tag(self.zone(memory_id))
+
+    def rows(self) -> dict[str, list[dict]]:
+        """기억에 관한 모든 행."""
+        return {t: [dict(r) for r in self.mem.store.all(f"SELECT * FROM {t} ORDER BY rowid")]
+                for t in ("head_memory", "head_memory_sources", "head_memory_links", "head_memory_history", "head_reminders")}
+
+
+@pytest.fixture
+def office(mem, seed, clock) -> Office:
+    return Office(mem, seed, clock)
 
 
 def make(mem, clock, scope: StubScope | Scope | None = None, fake: FakeHermes | None = None, **kw):
@@ -669,6 +774,119 @@ async def test_purge_deletes_and_rebuilds_mixed_topics(mem, seed, clock):
     assert [mem.get(i) is not None for i in (only.id, k2, g2, r2)] == [False, True, False, True]
     assert mem.cursor(t2) == 0
     assert mem.job_counts()["queued"] == 1
+
+
+# -- 개발 기억 구역: 다시 정리와 관리 끔 정리 ---------------------------------------------------------------------------------
+def removed_lines(prompt: str) -> str:
+    """정리 물음의 "사용자가 지운 항목" 칸."""
+    return prompt.split("[사용자가 지운 항목 — 다시 만들지 말 것]\n")[1].split("\n\n")[0]
+
+
+@async_test
+async def test_rebuilt_items_get_new_ids_and_a_new_judgement(office):
+    w = office
+    m = w.common()
+    old = w.tag(m["M2"])
+    assert old and w.why(m["M2"]) is None
+    await w.rebuild(w.t1, op("add_decision", "기본 30분, 총 60분"), op("add_decision", "이름은 바다", dev=False))
+    marked, plain = (next(i for i in w.mem.items(topic_id=w.t1, kinds=(KIND_DECISION,)) if i.line == line)
+                     for line in ("기본 30분, 총 60분", "이름은 바다"))
+    assert w.mem.get(m["M1"]) is None and w.mem.get(m["M2"]) is None and marked.id != m["M2"]
+    assert w.why(marked.id) is None and w.tag(marked.id) != old
+    assert w.why(plain.id) == "not_marked" and plain.zone == ""
+
+
+@async_test
+async def test_rebuild_keeps_taken_out_items_as_ordinary_rows(office):
+    """K-11 ②: 뺀 항목은 옛 글 그대로 남고, 같은 뜻으로 다시 만든 쌍둥이는 자동으로 들어가지 않는다."""
+    w = office
+    m = w.common()
+    w.mem.set_zone(m["M2"], "out")
+    before = w.mem.get(m["M2"]), w.mem.sources(m["M2"]), w.mem.history(m["M2"])
+    await w.rebuild(w.t1, op("add_decision", "검수는 30분, 길어도 60분"), op("add_open_item", "안내문 고치기"))
+    assert (w.mem.get(m["M2"]), w.mem.sources(m["M2"]), w.mem.history(m["M2"])) == before
+    assert w.why(m["M2"]) == "taken_out" and w.mem.get(m["M1"]) is None
+    twin, = (i for i in w.mem.items(topic_id=w.t1, kinds=(KIND_DECISION,)) if i.id != m["M2"])
+    other, = w.mem.items(topic_id=w.t1, kinds=(KIND_OPEN_ITEM,))
+    assert w.why(twin.id) == "near_out" and twin.zone == ""
+    assert w.why(other.id) is None  # 종류가 다르면 뺀 항목과 상관없다
+    # 새 글만 읽은 정리는 겹치지 않으므로 평소처럼 판정한다
+    w.say(w.t1, "새 글")
+    await w.summarize(w.t1, op("add_decision", "새 결정"))
+    new, = (i for i in w.mem.items(topic_id=w.t1, kinds=(KIND_DECISION,)) if i.line == "새 결정")
+    assert w.why(new.id) is None
+
+
+@async_test
+async def test_taking_out_does_not_change_the_heads_side_of_a_rebuild(office):
+    """K-17 ①~⑤."""
+    w = office
+    m = w.common()
+    s1 = w.add("개발 가의 요약", w.src(w.t1, 1, 6), route="auto", kind=KIND_TOPIC_SUMMARY)
+    w.mem.link(m["M2"], m["M1"], "supersedes")
+    taken = (s1, m["M2"])
+
+    # ① 빼기 앞뒤로 헤드의 검색과 사용 기록이 같다
+    def found():
+        used = {i.id: (i.use_count, i.last_used_at, i.version, i.updated_at) for i in w.mem.items(statuses=STATUSES)}
+        return [i.id for i in w.search.search("검수", include_old=True, limit=30, touch=False)], used
+
+    before = found()
+    w.reply_to(w.head[0])
+    w.clock.advance(60)
+    for mid in taken:
+        assert w.put(mid, False) == {"ok": True, "rows": [{"memory_id": mid, "zone": "out"}]}
+    assert found() == before and set(taken) <= set(before[0])
+
+    # ② 처음부터 다시 정리, ③ 새 글이 와서 한 번 더: 헤드의 요약은 새 글로 현재 한 건이고 팀장에게는 계속 없다
+    def check(line: str) -> None:
+        summary, = w.mem.items(topic_id=w.t1, kinds=(KIND_TOPIC_SUMMARY,))
+        assert (summary.id, summary.line, summary.body) == (s1, line, f"검수 {line}")
+        assert w.mem.get(m["M2"]).line == "기본 30분, 총 60분"
+        assert [w.why(mid) for mid in taken] == ["taken_out", "taken_out"]
+        assert removed_lines(w.asked[-1]) == "- 지운 것"  # M12만. 뺀 항목은 지운 항목이 아니다
+        assert [i.id for i in w.mem.items(statuses=(STATUS_REMOVED,))] == [m["M12"]]
+        assert all(i.line and i.body for i in w.mem.items(statuses=STATUSES))
+
+    await w.rebuild(w.t1, op("upsert_summary", "다시 쓴 요약"), op("add_decision", "지운 것"))
+    check("다시 쓴 요약")
+    w.say(w.t1, "연장은 두 번까지")
+    await w.summarize(w.t1, op("upsert_summary", "연장까지 담은 요약"), op("add_decision", "지운 것"))
+    check("연장까지 담은 요약")
+
+    # ④ 관리 끔 정리: 뺀 항목의 행·출처·연결·이력이 남지 않는다
+    w.scope.set_managed("lead", False)
+    w.worker.request_purge("lead")
+    await w.worker.drain()
+    left = w.rows()
+    assert not {r["id"] for r in left["head_memory"]} & set(taken)
+    assert not {r["memory_id"] for t in ("head_memory_sources", "head_memory_history") for r in left[t]} & set(taken)
+    assert not {i for r in left["head_memory_links"] for i in (r["from_id"], r["to_id"])} & set(taken)
+
+    # ⑤ 다시 켜면 새 판정이다. 뺐던 내용이 새 항목으로 다시 들어온다: 통과가 아니라 "관리 끔으로 뺀 표시가 사라짐"으로 적는 것이다
+    w.scope.set_managed("lead", True)
+    await w.rebuild(w.t1, op("add_decision", "기본 30분, 총 60분"))
+    again, = w.mem.items(topic_id=w.t1, kinds=(KIND_DECISION,))
+    assert again.id not in taken and w.why(again.id) is None
+
+
+@async_test
+async def test_purge_of_a_mixed_topic_drops_taken_out_items_of_the_turned_off_profile(office):
+    w = office
+    w.seed.user(w.t1, "둘에게", ["lead", "mira"])
+    w.seed.agent(w.t1, "mira", "미라의 답")
+    lead, mixed = (w.add(line, w.src(w.t1, *span)) for line, span in (("팀장만", (1, 2)), ("섞임", (7, 8))))
+    confirmed = w.add("사용자가 고친 것", w.src(w.t1, 7, 8), user_confirmed=True)
+    for mid in (lead, mixed, confirmed):
+        w.mem.set_zone(mid, "out")
+    assert w.mem.sources(mixed)[0].profiles == ("lead", "mira")
+
+    w.scope.set_managed("mira", False)
+    w.worker.request_purge("mira")
+    await w.worker.drain()
+    assert [w.mem.get(i) is not None for i in (lead, mixed, confirmed)] == [True, False, True]  # 사용자 확인 항목은 지금의 규칙 그대로
+    assert not w.mem.sources(mixed) and not w.mem.history(mixed)
+    assert w.zone(lead) == "out"
 
 
 @async_test

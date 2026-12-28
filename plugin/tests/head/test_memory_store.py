@@ -3,13 +3,28 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
+from hejo_app.head.api_ops import memory_json
 from hejo_app.head.memory_store import MemoryStore
 from hejo_app.head.scope import Scope
 from hejo_app.head.search import Search
-from hejo_app.head.types import HeadState, MemorySource, MemoryLink, ReplyInfo
+from hejo_app.head.types import (
+    HeadState,
+    MemoryItem,
+    MemoryLink,
+    MemorySource,
+    ReplyInfo,
+    ZoneMark,
+    zone_digest,
+    zone_new,
+    zone_parse,
+    zone_renew,
+    zone_tag,
+)
+from hejo_app.store import Store
 
 
 @pytest.fixture
@@ -143,7 +158,206 @@ def test_touch_keeps_version_and_updated_at(ms, clock):
     assert len(ms.history(a.id)) == 1
 
 
+# -- 구역 소속(`zone`) ----------------------------------------------------------------------------------------------
+def test_zone_value_round_trip(ms):
+    src = (MemorySource("t1", 1, 4, ("mira",)), MemorySource("t2", 2, 2))
+    item = MemoryItem(id="mem_a", kind="decision", line="줄", body="본문", keywords=("가", "나"))
+    values = [zone_new(route, item, src) for route in ("note", "auto", "put", "auto")]
+    assert [zone_parse(v).route for v in values] == ["note", "auto", "put", "auto"]
+    assert len({zone_tag(v) for v in values}) == 4  # 표는 넣을 때마다 새것
+    assert {zone_parse(v).digest for v in values} == {zone_digest(item, src)}
+    assert zone_parse(values[1]) == ZoneMark("auto", zone_tag(values[1]), zone_digest(item, src))
+    for value in ("", "out", "dev:", "dev:0123456789ab:" + "0" * 32, "dev:edit:0123456789ab:" + "0" * 32, values[0] + "0"):
+        assert zone_parse(value) is None and zone_tag(value) is None
+        assert zone_renew(replace(item, zone=value), src) == value  # 없는 소속은 생기지 않는다
+    with pytest.raises(ValueError):
+        zone_new("edit", item, src)
+
+
+def test_zone_digest_follows_the_content_only():
+    src = (MemorySource("t1", 1, 4, ("mira",)), MemorySource("t2", 2, 2))
+    item = MemoryItem(id="mem_a", kind="decision", line="줄", body="본문", keywords=("가", "나"))
+    same = zone_digest(item, src)
+    assert zone_digest(item, src[::-1]) == same  # 출처를 저장한 순서에 기대지 않는다
+    assert zone_digest(item, (replace(src[0], profiles=()), src[1])) == same
+    assert zone_digest(replace(item, status="archived", version=9, user_confirmed=True, use_count=3, zone="out"), src) == same
+    changed = [zone_digest(replace(item, **f), src) for f in ({"line": "줄."}, {"body": ""}, {"keywords": ("가",)}, {"line": "", "body": "줄본문"})]
+    changed += [zone_digest(item, s) for s in ((), src[:1], (replace(src[0], seq_from=2), src[1]), (replace(src[0], seq_to=5), src[1]),
+                                               (replace(src[0], topic_id="t3"), src[1]))]
+    assert same not in changed and len(set(changed)) == len(changed)
+
+
+def test_zone_renew_keeps_the_route_and_the_tag():
+    src = (MemorySource("t1", 1, 4),)
+    item = MemoryItem(id="mem_a", kind="decision", line="줄")
+    for route in ("auto", "put"):
+        old = zone_new(route, item, src)
+        new = zone_parse(zone_renew(replace(item, line="새 줄", zone=old), src))
+        assert (new.route, new.tag) == (route, zone_tag(old)) and new.digest == zone_digest(replace(item, line="새 줄"), src)
+    note = zone_new("note", item, src)
+    assert zone_renew(replace(item, line="새 줄", zone=note), src) == note  # 적은 그대로일 때만 유효하다
+
+
+def test_zone_writes_touch_nothing_else(ms, topic, clock):
+    pid, tid = topic
+    src = (MemorySource(tid, 1, 2, ("mira",)),)
+    a = ms.add(kind="decision", line="A", topic_id=tid, project_id=pid, sources=src)
+    ms.touch([a.id])
+    a = ms.get(a.id)
+    assert a.zone == ""
+    clock.advance(60)
+    for value in (zone_new("auto", a, src), "out", "", zone_new("note", a, src)):
+        ms.set_zone(a.id, value)
+        assert ms.get(a.id) == replace(a, zone=value)
+    assert ms.clear_zone(memory_id=a.id) == 1 and ms.clear_zone(memory_id=a.id) == 0
+    assert ms.get(a.id) == a and len(ms.history(a.id)) == 1 and ms.sources(a.id) == src
+    assert _match_both(ms, ["a"]) == {a.id: 1}
+    for bad in ("in", "dev:", "dev:auto:x:y", "OUT"):
+        with pytest.raises(ValueError):
+            ms.set_zone(a.id, bad)
+    with pytest.raises(KeyError):
+        ms.set_zone("mem_missing", "out")
+    with pytest.raises(ValueError):  # `zone`을 쓰는 길은 둘뿐이다
+        ms.update(a.id, zone="out")
+    with pytest.raises(ValueError):
+        ms.clear_zone()
+    assert ms.get(a.id) == a
+
+
+def test_clear_zone_by_profile(ms, topic):
+    _, tid = topic
+    only, shared, second, other, taken, blank = (ms.add(kind="decision", line=str(n), sources=s) for n, s in enumerate((
+        (MemorySource(tid, 1, 1, ("atlas",)),),
+        (MemorySource(tid, 1, 2, ("atlas", "mira")),),
+        (MemorySource(tid, 1, 1, ("mira",)), MemorySource(tid, 3, 3, ("atlas",))),
+        (MemorySource(tid, 1, 1, ("mira",)),),
+        (MemorySource(tid, 1, 1, ("atlas",)),),
+        (MemorySource(tid, 1, 1, ("atlas",)),))))
+    for item in (only, shared, second, other):
+        ms.set_zone(item.id, zone_new("auto", item, ms.sources(item.id)))
+    ms.update(only.id, status="superseded")  # 지난 항목도 거둔다
+    ms.set_zone(taken.id, "out")
+    ms.store.run("UPDATE head_memory SET zone = 'dev:old:shape' WHERE id = ?", (shared.id,))
+    kept = ms.get(other.id).zone
+
+    with pytest.raises(RuntimeError):  # 부르는 쪽 트랜잭션에 합쳐진다
+        with ms.txn():
+            assert ms.clear_zone(profile="atlas") == 3
+            raise RuntimeError
+    assert ms.get(only.id).zone and ms.get(second.id).zone
+    assert ms.clear_zone(profile="atlas", memory_id=other.id) == 0
+    assert ms.clear_zone(profile="atlas") == 3 and ms.clear_zone(profile="atlas") == 0 and ms.clear_zone(profile="") == 0
+    assert [ms.get(i.id).zone for i in (only, shared, second, other, taken, blank)] == ["", "", "", kept, "out", ""]
+
+
+def test_removed_item_loses_the_zone_for_good(ms, topic):
+    _, tid = topic
+    src = (MemorySource(tid, 1, 1, ("mira",)),)
+    item, taken = (ms.add(kind="decision", line=n, sources=src) for n in ("A", "B"))
+    ms.set_zone(item.id, zone_new("auto", item, src))
+    ms.set_zone(taken.id, "out")
+    for i in (item, taken):
+        ms.update(i.id, status="removed", user_confirmed=True)
+    assert (ms.get(item.id).zone, ms.get(taken.id).zone) == ("", "out")
+    ms.update(item.id, status="active")
+    assert ms.get(item.id).zone == ""
+    ms.restore(ms.history(taken.id)[-1])
+    assert (ms.get(taken.id).status, ms.get(taken.id).zone) == ("active", "out")
+
+
+def test_history_and_restore_leave_the_zone_alone(ms, topic):
+    pid, tid = topic
+    src = (MemorySource(tid, 1, 2, ("mira",)),)
+    item = ms.add(kind="decision", line="처음", topic_id=tid, project_id=pid, sources=src)
+    first = zone_new("auto", item, src)
+    ms.set_zone(item.id, first)
+    after = ms.update(item.id, line="고침", run_id="c_1")
+    renewed = zone_renew(after, src)
+    ms.set_zone(item.id, renewed)
+    entry = ms.history(item.id)[-1]
+    assert "zone" not in entry.snapshot
+    ms.restore(entry)
+    back = ms.get(item.id)
+    assert (back.line, back.zone) == ("처음", renewed)  # 소속은 그대로이고, 지문이 맞는지는 읽을 때 본다
+    ms.set_zone(item.id, first)
+    assert zone_parse(first).digest == zone_digest(ms.get(item.id), ms.sources(item.id))
+    ms.set_zone(item.id, "out")
+    ms.restore(replace(entry, snapshot={**entry.snapshot, "zone": first}))  # 사진에 섞여 있어도 쓰지 않는다
+    assert ms.get(item.id).zone == "out"
+    ms.delete(item.id)
+    ms.restore(entry)
+    assert ms.get(item.id).zone == ""  # 지워졌다 살아난 항목은 미분류다
+
+
+def test_zone_is_not_in_the_app_response(ms):
+    item = ms.add(kind="decision", line="A")
+    ms.set_zone(item.id, "out")
+    assert "zone" not in memory_json(ms.get(item.id))
+
+
+def test_database_without_the_zone_column(tmp_path, clock):
+    """K-13 ①: 이 열이 없던 판의 DB를 열면 모두 미분류이고 스키마 번호는 그대로다. 값은 다시 열어도 남는다."""
+    path = tmp_path / "old" / "hejo.db"
+    old = Store(path, clock)
+    items = [MemoryStore(old).add(kind="decision", line=n, sources=()) for n in ("A", "B")]
+    before = [tuple(r)[:-1] for r in old.all("SELECT * FROM head_memory ORDER BY seq")]
+    tables = {r["name"] for r in old.all("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    old.run("DROP INDEX head_memory_zone_out")  # 그 판에는 이 색인도 없었다
+    old.run("ALTER TABLE head_memory DROP COLUMN zone")
+    old.close()
+
+    new = Store(path, clock)
+    column = next(r for r in new.all("PRAGMA table_info(head_memory)") if r["name"] == "zone")
+    assert (column["type"], column["notnull"], column["dflt_value"]) == ("TEXT", 1, "''")
+    assert new.schema_version == 4
+    assert {r["name"] for r in new.all("SELECT name FROM sqlite_master WHERE type = 'table'")} == tables
+    assert [tuple(r) for r in new.all("SELECT * FROM head_memory ORDER BY seq")] == [(*r, "") for r in before]
+    value = zone_new("auto", items[0], ())
+    MemoryStore(new).set_zone(items[0].id, value)
+    # 옛 코드의 추가는 열을 모른다
+    new.run("INSERT INTO head_memory(id, kind, line, created_at, updated_at) VALUES ('mem_old', 'decision', 'C', 't', 't')")
+    new.close()
+
+    again = Store(path, clock)
+    try:
+        assert {i.id: i.zone for i in MemoryStore(again).items()} == {items[0].id: value, items[1].id: "", "mem_old": ""}
+        assert again.schema_version == 4
+    finally:
+        again.close()
+
+
 # -- 출처·연결 ----------------------------------------------------------------------------------------------------
+def test_source_messages(ms, seed, store):
+    tid = seed.topic(seed.project("앱"))
+    ids = [seed.user(tid, "물음", ["mira"]), seed.agent(tid, "mira", "답"), seed.agent(tid, "mira", "끊긴 답", state="failed"),
+           seed.user(tid, "", ["mira"]), seed.agent(tid, "mira", "허락받은 답"), seed.user(tid, "끝", ["mira"])]
+    store.run("UPDATE messages SET cleared = 1 WHERE id = ?", (ids[4],))  # 직원 답의 `cleared`는 허락한 일의 도장이다
+    got = ms.source_messages(MemorySource(tid, 1, 6))
+    assert [m.id for m in got] == [ids[0], ids[1], ids[3], ids[4], ids[5]]
+    assert [m.text for m in got] == ["물음", "답", "", "허락받은 답", "끝"]
+    bare = ms.source_messages(MemorySource(tid, 1, 6), text=False)
+    assert [m.id for m in bare] == [m.id for m in got] and {m.text for m in bare} == {""}
+    assert [m.seq for m in ms.source_messages(MemorySource(tid, 4, 4))] == [4]
+
+    for first, last in ((1, 3), (3, 6), (1, 7), (7, 9), (6, 1)):  # 양 끝은 기억을 적을 때 읽은 글이다
+        assert ms.source_messages(MemorySource(tid, first, last)) is None
+    assert ms.source_messages(MemorySource("t_none", 1, 1)) is None
+    store.run("UPDATE messages SET cleared = 1 WHERE id = ?", (ids[3],))  # 지워진 사용자 글
+    assert ms.source_messages(MemorySource(tid, 1, 6)) is None and ms.source_messages(MemorySource(tid, 1, 2)) is not None
+    store.run("DELETE FROM messages WHERE id = ?", (ids[1],))
+    assert ms.source_messages(MemorySource(tid, 1, 2)) is None
+
+
+@pytest.mark.parametrize("writer", ["user", "head", "system", None])
+def test_every_read_tells_who_wrote_the_text(ms, seed, store, writer):
+    tid = seed.topic(seed.project("앱"))
+    mid, reply = seed.user(tid, "검수 기준", ["mira"]), seed.agent(tid, "mira", "답")
+    store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, mid))
+    reads = [ms.messages(tid)[0], ms.message(mid), ms.hejo_candidates("검수")[0], ms.source_messages(MemorySource(tid, 1, 2))[0]]
+    assert [(m.id, m.written_by) for m in reads] == [(mid, writer)] * 4
+    assert ms.message(reply).written_by is None
+
+
 def test_sources_of_and_links(ms, topic):
     _, tid = topic
     a = ms.add(kind="decision", line="A", sources=(MemorySource(tid, 1, 2, ("mira",)),))

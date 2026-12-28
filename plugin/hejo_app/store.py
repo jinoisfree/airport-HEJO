@@ -244,7 +244,8 @@ CREATE TABLE IF NOT EXISTS head_memory (
   gen INTEGER NOT NULL DEFAULT 1,
   rewrites INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  zone TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS head_memory_topic ON head_memory(topic_id);
 CREATE INDEX IF NOT EXISTS head_memory_status ON head_memory(status, kind);
@@ -446,7 +447,11 @@ _HEAD_COLUMNS = (
     ("deliveries", "head_relay", "TEXT"),  # 보고 전달에만: 위임 기록 id(V7.7). 그 턴의 글은 `Relay.text`로 만든다
     ("deliveries", "head_wake", "TEXT"),   # 깨우기 전달에만: 깨우기 id(V7.8). 그 턴의 글은 `Head.wake_text`로 만든다
     ("deliveries", "follow_up_of", "TEXT"),  # 후속 전달에만: 그 세션에서 바로 앞에 실행된 일반 전달 id(6절 **후속 답**)
+    ("head_memory", "zone", "TEXT NOT NULL DEFAULT ''"),  # 「HEJO 개발」 구역의 소속(`head/types.py`의 `ZONE_*`). 기존 행은 빈 글(미분류)
 )
+
+# 헤드가 개발 기억 구역에서 뺀 항목만 담는 작은 색인. 구역 판정이 항목마다 "같은 종류의 뺀 항목과 출처가 겹치는가"를 묻는다
+_HEAD_ZONE_OUT_INDEX = "CREATE INDEX IF NOT EXISTS head_memory_zone_out ON head_memory(kind) WHERE zone = 'out'"
 
 # 글자 조각 색인. FTS5 가상 표는 CASCADE로 지워지지 않으므로 `head_memory` 행의 추가·수정·삭제에 맞춰 트리거가 고친다.
 _HEAD_FTS = "CREATE VIRTUAL TABLE IF NOT EXISTS head_memory_fts USING fts5(line, body, keywords, tokenize='trigram')"
@@ -964,6 +969,7 @@ class Store:
                 columns = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
                 if column not in columns:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.execute(_HEAD_ZONE_OUT_INDEX)  # 열을 더한 뒤에만 만들 수 있다
             self.conn.execute("COMMIT")
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")

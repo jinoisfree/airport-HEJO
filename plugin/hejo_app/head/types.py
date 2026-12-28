@@ -11,8 +11,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
+import secrets
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Iterable, Protocol
+from typing import Any, Awaitable, Callable, Collection, Iterable, Mapping, Protocol
 
 # -- 값 집합 -----------------------------------------------------------------------------------------------------------
 KIND_TOPIC_SUMMARY = "topic_summary"      # 주제마다 한 건. 고쳐 쓴다(덧붙이지 않는다)
@@ -59,6 +63,36 @@ RELATIONS = ("related", "supersedes", "conflicts", "merged_into", "derived_from"
 # 일시 정지 사유 코드(`GET /head`의 `memory.pause_reason`)
 PAUSE_RATE_LIMIT = "rate_limit"                      # 요율 제한으로 보이는 실패
 PAUSE_MEMORY_PROFILE_MISSING = "memory_profile_missing"  # 지정된 정리 담당 프로필이 Hermes에서 사라짐
+
+# 「HEJO 개발」 구역의 소속(`head_memory.zone`). 빈 글은 미분류, `dev:<길>:<표>:<지문>`은 구역 안, `out`은 헤드가 뺀 것이다.
+# 모양을 모르는 값은 미분류로 본다. 팀장 쪽 판정(`ScopeP.dev_zone`)만 읽고 앱의 응답에는 싣지 않는다.
+ZONE_OUT = "out"
+ZONE_DEV_PREFIX = "dev:"
+ZONE_NOTE = "note"                # 헤드가 `note`로 적는 그 순간. 관제실 글이 출처인 기억은 이 길로만 들어간다
+ZONE_AUTO = "auto"                # 주제 정리와 정리 시간
+ZONE_PUT = "put"                  # 헤드의 `zone`
+ZONE_ROUTES = (ZONE_NOTE, ZONE_AUTO, ZONE_PUT)
+
+# 구역 밖인 이유(`ScopeP.dev_zone`의 답)
+WHY_REMOVED = "removed"           # 지움
+WHY_TAKEN_OUT = "taken_out"       # 헤드가 뺌(`out`)
+WHY_FINANCE = "finance"           # 금융 표시
+WHY_USER_FACT = "user_fact"       # 사용자에 대한 사실
+WHY_NO_SOURCE = "no_source"       # 출처 없음
+WHY_SOURCE_GONE = "source_gone"   # 출처 글이 지워짐
+WHY_UNMANAGED = "unmanaged"       # 관리 끔
+WHY_PRIVATE = "private"           # 개인 자료를 읽은 세션의 답
+WHY_OTHER_TARGET = "other_target"  # 도구·스킬 개발
+WHY_NOT_LINKED = "not_linked"     # 개발과 이어지지 않음
+WHY_MIXED = "mixed"               # 이어진 글과 아닌 글이 섞임
+WHY_HEAD_ONLY = "head_only"       # 출처에 관제실 글이 있는데 `note` 길의 소속이 아님
+WHY_NEAR_OUT = "near_out"         # 소속이 비었고 같은 종류의 뺀 항목과 출처가 겹침
+WHY_NOT_MARKED = "not_marked"     # 소속이 비었거나 모양을 모름
+WHY_CHANGED = "changed"           # 넣은 뒤 내용이 바뀜
+# 여럿이 맞으면 앞의 것 하나다. 적을 때와 읽을 때가 같은 순서를 쓴다
+ZONE_REASONS = (WHY_REMOVED, WHY_TAKEN_OUT, WHY_FINANCE, WHY_USER_FACT, WHY_NO_SOURCE, WHY_SOURCE_GONE, WHY_UNMANAGED,
+                WHY_PRIVATE, WHY_OTHER_TARGET, WHY_NOT_LINKED, WHY_MIXED, WHY_HEAD_ONLY, WHY_NEAR_OUT, WHY_NOT_MARKED,
+                WHY_CHANGED)
 
 
 # -- 자료 모양 ---------------------------------------------------------------------------------------------------------
@@ -133,6 +167,7 @@ class MemoryItem:
     rewrites: int = 0               # 마지막 전체 재요약 뒤 고쳐 쓴 횟수(topic_summary)
     created_at: str = ""
     updated_at: str = ""
+    zone: str = ""                  # 「HEJO 개발」 구역의 소속(위 `ZONE_*`). 내용이 아니므로 이력·되돌리기·앱의 응답에 없다
 
 
 @dataclass(frozen=True)
@@ -147,6 +182,65 @@ class MemorySource:
 
 
 @dataclass(frozen=True)
+class DevLinks:
+    """서버가 확인한 개발과 대화의 연결. 개발실이 만들고 조립이 넣어 준다(헤드 모듈은 개발실을 import하지 않는다).
+    읽지 못했으면 빈 값이 아니라 `None`을 넘긴다. 그때는 모두 구역 밖이다."""
+
+    lead_topics: Collection[str]       # 대상이 HEJO 저장소인 개발의 팀장 대화 주제(보관된 개발 포함)
+    other_topics: Collection[str]      # 도구·스킬 개발의 팀장 대화 주제
+    head_messages: Mapping[str, str]   # {관제실 글 id: 그 지시가 나간 개발의 팀장 대화 주제}. 지시로 나간 사용자 글과 그 글에 대한 헤드의 답
+
+
+@dataclass(frozen=True)
+class ZoneMark:
+    """구역 안 소속 값 하나를 푼 것."""
+
+    route: str                       # ZONE_ROUTES 가운데 하나
+    tag: str                         # 넣을 때마다 새로 만드는 표. 팀장의 `ref`는 기억 id와 이 표로 만든다
+    digest: str                      # 넣을 때 내용의 지문
+
+
+_ZONE_DEV = re.compile(rf"{ZONE_DEV_PREFIX}({'|'.join(ZONE_ROUTES)}):([0-9a-f]{{12}}):([0-9a-f]{{32}})")
+
+
+def zone_parse(value: str) -> ZoneMark | None:
+    """소속 값을 (길, 표, 지문)으로 푼다. 구역 안의 값이 아니거나 모양을 모르면(길이 없는 옛 모양 포함) None."""
+    found = _ZONE_DEV.fullmatch(value or "")
+    return ZoneMark(*found.groups()) if found else None
+
+
+def zone_tag(value: str) -> str | None:
+    """소속 값의 표. 구역 안의 값이 아니면 None."""
+    mark = zone_parse(value)
+    return mark.tag if mark else None
+
+
+def zone_digest(item: MemoryItem, sources: Iterable[MemorySource]) -> str:
+    """지금 내용(한 줄·본문·키워드·출처 범위)의 지문. 출처를 저장한 순서와 관련 직원은 보지 않는다."""
+    ranges = sorted({(s.topic_id, int(s.seq_from), int(s.seq_to)) for s in sources})
+    content = json.dumps([item.line, item.body, list(item.keywords), ranges], ensure_ascii=False)
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:32]
+
+
+def zone_new(route: str, item: MemoryItem, sources: Iterable[MemorySource]) -> str:
+    """구역에 넣는 값(새 표). 넣어도 되는지는 부르는 쪽이 먼저 `ScopeP.dev_zone(…, by=route)`로 본다."""
+    if route not in ZONE_ROUTES:
+        raise ValueError(f"알 수 없는 길: {route}")
+    return f"{ZONE_DEV_PREFIX}{route}:{secrets.token_hex(6)}:{zone_digest(item, sources)}"
+
+
+def zone_renew(item: MemoryItem, sources: Iterable[MemorySource]) -> str:
+    """구역 안이던 항목을 고쳐 쓴 뒤의 값: 길과 표는 두고 지문만 지금 내용으로. `item`은 고쳐 쓴 항목이다(`zone`은 그대로 남아 있다).
+
+    고치기 **전에** `dev_zone(…)`이 None이던 항목에만 쓴다. 아니면 거둔 소속이 되살아난다. `note` 길은 적은 그대로일 때만
+    유효하므로 값을 바꾸지 않는다(내용이 달라졌으면 `changed`가 된다). 구역 안의 값이 아니어도 그대로 돌려준다."""
+    mark = zone_parse(item.zone)
+    if mark is None or mark.route == ZONE_NOTE:
+        return item.zone
+    return f"{ZONE_DEV_PREFIX}{mark.route}:{mark.tag}:{zone_digest(item, sources)}"
+
+
+@dataclass(frozen=True)
 class MemoryLink:
     from_id: str
     to_id: str
@@ -156,7 +250,7 @@ class MemoryLink:
 
 @dataclass(frozen=True)
 class HistoryEntry:
-    """바뀌기 **전** 판의 사진. `snapshot`은 `MemoryItem`의 모든 필드(dict, keywords는 list)에 `sources`(list[dict])를 더한 것.
+    """바뀌기 **전** 판의 사진. `snapshot`은 `zone`을 뺀 `MemoryItem`의 모든 필드(dict, keywords는 list)에 `sources`(list[dict])를 더한 것.
     새로 만든 항목의 첫 이력은 `snapshot`이 `None`이다(되돌리면 그 항목이 없어진다)."""
 
     memory_id: str
@@ -179,6 +273,7 @@ class ConvMessage:
     recipients: tuple[str, ...]      # 사용자 글이면 받는 직원들
     text: str
     created_at: str
+    written_by: str | None = None    # 실제로 쓴 이(`user`·`head`·`system`, 계약 10절). 옛 글과 직원 답은 None이고 사용자로 단정하지 않는다
 
 
 @dataclass(frozen=True)
@@ -534,6 +629,9 @@ class MemoryStoreP(Protocol):
         """`after_seq < seq <= upto_seq`의 끝난 글, seq 오름차순. 고객 채널에서 온 글(author_kind가 user·agent가 아닌 것)은 뺀다."""
         ...
     def message(self, message_id: str) -> ConvMessage | None: ...
+    def source_messages(self, source: MemorySource, *, text: bool = True) -> tuple[ConvMessage, ...] | None:
+        """그 출처 범위의 사용자 글과 완료된 직원 답(seq 오름차순). 지워진 글이 있으면 None. `text`가 거짓이면 본문을 읽지 않고 비워 둔다."""
+        ...
     def max_seq(self, topic_id: str) -> int:
         """그 주제의 끝난 글 가운데 가장 큰 seq(없으면 0)."""
         ...
@@ -554,8 +652,19 @@ class MemoryStoreP(Protocol):
             gen: int = 1, sources: tuple[MemorySource, ...] = (), run_id: str | None = None, reason: str = "") -> MemoryItem: ...
     def update(self, memory_id: str, *, run_id: str | None = None, reason: str = "",
                sources: tuple[MemorySource, ...] | None = None, **fields: Any) -> MemoryItem:
-        """`fields`의 키는 `MemoryItem` 필드 이름(id·version·created_at·updated_at 제외). `sources`를 주면 출처를 통째로 바꾼다.
-        없는 id면 `KeyError`."""
+        """`fields`의 키는 `MemoryItem` 필드 이름(id·version·created_at·updated_at·zone 제외). `sources`를 주면 출처를 통째로 바꾼다.
+        상태를 `removed`로 바꾸면 구역 소속(`dev:`)도 함께 지운다. 없는 id면 `KeyError`."""
+        ...
+    def set_zone(self, memory_id: str, value: str) -> None:
+        """구역 소속을 적는다(빈 글, `out`, `zone_new`·`zone_renew`의 값). 이력·version·updated_at·사용 기록은 바꾸지 않는다.
+        모르는 모양이면 `ValueError`, 없는 id면 `KeyError`. `zone`을 쓰는 곳은 이것과 `clear_zone`뿐이다."""
+        ...
+    def clear_zone(self, *, profile: str | None = None, memory_id: str | None = None) -> int:
+        """구역 소속(`dev:`)을 미분류로 되돌리고 지운 건수를 돌려준다(`out`은 둔다). `profile`은 그 직원이 출처의 관련 직원에 든 모든
+        항목, `memory_id`는 그 항목. 둘 다 없으면 `ValueError`. 부르는 쪽 트랜잭션 안에서도 쓸 수 있다."""
+        ...
+    def near_out(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
+        """같은 종류의 다른 `out` 항목 가운데 출처 범위가 겹치는 것이 있는가(상태는 거르지 않는다)."""
         ...
     def get(self, memory_id: str) -> MemoryItem | None: ...
     def items(self, *, kinds: tuple[str, ...] | None = None, statuses: tuple[str, ...] = CURRENT_STATUSES,
@@ -750,12 +859,15 @@ class ScopeP(Protocol):
         """정리 턴이 돌 프로필: `state.memory_profile`이 있으면 그것, 없으면 헤드. 헤드가 없으면 ""."""
         ...
     def assign(self, profile: str, memory_profile: str) -> HeadState:
-        """지정을 저장하고 revision을 1 올린다(검증은 부르는 쪽). 정리 담당이 바뀌면 정리 세션 표시와 정리 담당 관련 일시 정지를 지운다."""
+        """지정을 저장하고 revision을 1 올린다(검증은 부르는 쪽). 정리 담당이 바뀌면 정리 세션 표시와 정리 담당 관련 일시 정지를 지운다.
+        헤드에서 내려온 직원이 관리 끔이면 그 직원이 출처에 낀 구역 소속도 지운다."""
         ...
     def is_managed(self, profile: str) -> bool:
         """그 직원의 헤드 관리가 켬인가(행이 없으면 켬). 헤드 자신은 늘 켬이다."""
         ...
-    def set_managed(self, profile: str, managed: bool) -> None: ...
+    def set_managed(self, profile: str, managed: bool) -> None:
+        """끄면 같은 트랜잭션에서 그 직원이 출처에 낀 구역 소속을 지운다. 정리 작업보다 먼저 다시 켜도 되살아나지 않는다."""
+        ...
     def in_scope(self, message: ConvMessage) -> bool:
         """직원 답은 답한 직원이 관리 켬일 때만, 사용자 글은 받는 직원 가운데 관리 켬이 하나라도 있을 때만 참."""
         ...
@@ -766,6 +878,18 @@ class ScopeP(Protocol):
     def visible(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
         """그 기억을 헤드에게 보여도 되는가: 출처의 관련 직원이 모두 관리 켬이고 상태가 `removed`가 아니다.
         (관리를 끈 직후 purge가 끝나기 전에도 바로 빠지게 하는 판정)"""
+        ...
+    def dev_zone(self, item: MemoryItem, sources: tuple[MemorySource, ...], links: DevLinks | None, *, by: str | None = None,
+                 marked: bool | None = None) -> str | None:
+        """그 기억이 「HEJO 개발」 구역 안이면 None, 아니면 이유 하나(`ZONE_REASONS`에서 먼저 나오는 것). 팀장 쪽 판정은 이것 하나다.
+        `by` 없이 부르면 저장된 소속을 검사하고, `by`(`ZONE_ROUTES`)를 주면 그 길로 지금 넣어도 되는지 본다. `marked`는 쓴 쪽의
+        "개발 이야기만 담았다"는 표시이고 `note`·`auto`에 필요하다. `links`가 None이면 언제나 구역 밖이다."""
+        ...
+    def links(self) -> DevLinks | None:
+        """조립이 넣어 준 함수(`dev_links`)로 읽은 지금의 연결. 함수가 없거나 읽지 못했으면 None(모두 구역 밖)."""
+        ...
+    def source_text_ok(self, source: MemorySource, links: DevLinks | None) -> bool:
+        """그 출처 범위의 원문을 팀장에게 줄 수 있는가: 남아 있는 글이 모두 HEJO 개발의 팀장 대화 글일 때만. 관제실 글은 언제나 거짓."""
         ...
     def purge_plan(self, profile: str) -> PurgePlan:
         """그 직원이 출처에 든 기억을 나눈다: 출처의 관련 직원이 그 직원뿐이면 삭제, 다른 직원도 있으면 그 주제를 다시 정리."""

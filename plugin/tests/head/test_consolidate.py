@@ -12,7 +12,9 @@ from hejo_app.clock import format_ts
 from hejo_app.constants import HEAD_ARCHIVE_AFTER_DAYS, HEAD_RESUMMARIZE_AFTER_REWRITES, HEAD_STALE_AFTER_DAYS
 from hejo_app.head.consolidate import _MODEL_KINDS, Consolidator
 from hejo_app.head.types import (
+    KIND_OPEN_ITEM,
     KIND_RECORD,
+    KIND_TOPIC_SUMMARY,
     STATUSES,
     FormatError,
     HeadState,
@@ -21,6 +23,8 @@ from hejo_app.head.types import (
     MemorySource,
     ModelError,
 )
+
+from .test_worker import Office, office, op  # noqa: F401 - office는 고정 장치다
 
 DAY = 86400
 
@@ -52,6 +56,9 @@ class FakeScope:
 
     def visible(self, item, sources) -> bool:
         return item.status != "removed" and all(self._managed(p) for s in sources for p in s.profiles)
+
+    def links(self) -> None:
+        return None  # 개발실이 없는 설치
 
 
 class FakeModel:
@@ -624,3 +631,298 @@ async def test_fenced_answer_and_retry_success(mem, clock, conv):
     r = await cons.run()
     assert r["changes"] == [{"action": "link", "memory_id": d1.id, "kind": "decision", "line": "하나"}]
     assert MemoryLink(d1.id, d2.id, "related", "n") in mem.links(d1.id)
+
+
+# -- 개발 기억 구역: 기존 기억의 표시와 합친 항목(계약 1.9.1절, 계획서 5-2) -----------------------------------------------------------
+ASKED = "[개발 표시를 정할 항목]"
+
+
+def asked_ids(prompt: str) -> set[str]:
+    """개발 표시를 물은 항목의 id."""
+    part = prompt.split(f"\n{ASKED}\n")[1].split("\n\n[프로젝트]\n")[0]
+    return {line.split()[1] for line in part.splitlines() if line.startswith("- ")}
+
+
+def everything(o: Office) -> dict:
+    """모든 항목이 개발 이야기라고 답하는 연산(틀린 표시까지 담았다)."""
+    return {"op": "dev", "ids": [i.id for i in o.mem.items(statuses=STATUSES)]}
+
+
+def merge(keep: str, *drop: str, line: str = "합친 결정", body: str = "합친 본문") -> dict:
+    return {"op": "merge", "keep": keep, "drop": list(drop), "line": line, "body": body, "keywords": ["검수"]}
+
+
+async def tidy(o: Office, *items, ok: int = 0) -> dict:
+    """정리 시간 한 번. `ok`는 원문 대조를 통과할 변경의 수다."""
+    o.answers = [list(items), *([verdicts(*((n + 1, True) for n in range(ok)))] if ok else [])]
+    return await o.cons.run()
+
+
+def without_zone(rows: dict) -> dict:
+    return {t: [{k: v for k, v in r.items() if k != "zone"} for r in found] for t, found in rows.items()}
+
+
+@async_test
+async def test_existing_memories_get_their_mark_in_the_same_question(office):  # noqa: F811
+    """K-13 ②: 기존 DB의 첫 정리 시간. 표시가 맞은 팀장 대화의 기억만 들어가고 내용도 모델 차례의 수도 그대로다."""
+    o = office
+    m = o.common()
+    o.raw("UPDATE head_memory SET zone = ''")  # 이 기능 전의 기억: 모두 미분류다
+    confirmed = o.add("사용자가 확인한 결정", o.src(o.t1, 1, 2), user_confirmed=True)
+    record = o.add("있었던 일", o.src(o.t1, 1, 2), kind=KIND_RECORD)
+    unsure = o.add("개인 이야기가 섞인 결정", o.src(o.t1, 5, 6))
+    before = o.rows()
+
+    result = await tidy(o, {"op": "dev", "ids": [i.id for i in o.mem.items(statuses=STATUSES) if i.id != unsure]})
+    assert len(o.asked) == 1 and asked_ids(o.asked[0]) == {m["M2"], unsure}
+    assert result["changes"] == []  # 내용이 바뀐 것이 아니다
+    after = o.rows()
+    assert without_zone(after) == without_zone(before)
+    assert [r["id"] for r in after["head_memory"] if r["zone"]] == [m["M2"]]
+    assert o.why(m["M2"]) is None and o.zone(m["M2"]).startswith("dev:auto:")
+    assert [o.why(i) for i in (confirmed, record, unsure)] == ["not_marked"] * 3
+    assert o.mem.runs(5) == []
+
+    # 다음 정리 시간은 남은 것만 다시 묻고, 구역 안의 표는 그대로다
+    zone = o.zone(m["M2"])
+    await tidy(o)
+    assert asked_ids(o.asked[1]) == {unsure} and o.zone(m["M2"]) == zone
+
+
+@async_test
+async def test_items_changed_by_the_old_code_are_judged_again(office):  # noqa: F811
+    """K-13 ③~⑤: X·X2·Y·Z. X는 사용자 확인 항목이라 묻지 않고, X2는 새 표로 들어오며, Y는 섞인 그대로다."""
+    o = office
+    x, x2, y, z = (o.add(line, o.src(o.t1, *span), route="auto")
+                   for line, span in (("엑스", (1, 2)), ("엑스둘", (3, 4)), ("와이", (5, 6)), ("제트", (1, 4))))
+    old = {i: o.tag(i) for i in (x, x2, y, z)}
+    o.raw("UPDATE head_memory SET body = '병원 예약이 든 글', user_confirmed = 1, version = version + 1 WHERE id = ?", x)
+    o.raw("UPDATE head_memory SET body = '검수 시간을 다시 정함', version = version + 1 WHERE id = ?", x2)
+    o.raw("INSERT INTO head_memory_sources(memory_id, topic_id, seq_from, seq_to, profiles) VALUES (?, ?, 1, 2, ?)",
+          y, o.t5, json.dumps(["mira"]))
+    o.raw("UPDATE head_memory SET status = 'stale' WHERE id = ?", z)
+    assert [o.why(i) for i in (x, x2, y, z)] == ["changed", "changed", "mixed", None]
+
+    await tidy(o, everything(o))
+    assert len(o.asked) == 1 and asked_ids(o.asked[0]) == {x2}
+    assert [o.why(i) for i in (x, x2, y, z)] == ["changed", None, "mixed", None]
+    assert o.tag(x2) not in (None, old[x2]) and o.tag(z) == old[z]
+
+
+@async_test
+async def test_question_is_as_before_when_there_is_nothing_to_ask(office):  # noqa: F811
+    """물을 후보가 없으면(연결이 없거나 모두 정해졌으면) 물음은 표시를 묻기 전의 글자 그대로다."""
+    o = office
+    m = o.common()
+    await tidy(o)  # M2는 이미 구역 안이고 나머지는 들어갈 수 없다
+    o.links = None
+    await tidy(o)
+    assert o.asked[0] == o.asked[1] and m["M2"] in o.asked[0]
+    assert ASKED not in o.asked[0] and '"dev"' not in o.asked[0] and "개발 표시" not in o.asked[0]
+    assert '답 형식:\n{"ops": [' in o.asked[0] and "\n]}\n\n[기억 항목]\n- " in o.asked[0]
+
+    o.raw("UPDATE head_memory SET zone = ''")  # 후보가 있어도 연결을 읽지 못하면 묻지도 적지도 않는다
+    await tidy(o, everything(o))
+    assert o.asked[2] == o.asked[0] and all(not r["zone"] for r in o.rows()["head_memory"])
+
+
+@async_test
+async def test_mark_question_shows_all_that_the_mark_is_about(office):  # noqa: F811
+    """기억 목록에는 본문의 앞 300자만 실린다. 표시를 묻는 칸에는 키워드와 본문 전체를 싣고, 한도를 넘는 항목은 묻지 않는다."""
+    o = office
+    tail = "맨 끝의 병원 이야기"
+    long = o.add("긴 결정", o.src(o.t1, 1, 2))
+    o.mem.update(long, body="검수 " * 100 + tail, keywords=("검수", "예약"))
+    short = o.add("짧은 결정", o.src(o.t1, 3, 4))
+    huge = o.add("아주 긴 결정", o.src(o.t1, 5, 6))
+    o.mem.update(huge, body="가" * 20000)
+    await tidy(o, everything(o))
+    question, = o.asked
+    listed, asked = question.split(f"\n{ASKED}\n")
+    assert tail not in listed and tail in asked and f"- {long} 키워드: 검수, 예약\n  본문 전체: 검수" in asked
+    assert asked_ids(question) == {long, short}
+    assert [o.why(i) for i in (long, short, huge)] == [None, None, "not_marked"]
+
+
+@async_test
+async def test_a_wrong_mark_in_the_answer_puts_nothing_in(office):  # noqa: F811
+    """M4~M14 어느 것도 모델의 틀린 표시로 들어가지 않는다. 묻지 않은 번호는 모두 무시한다."""
+    o = office
+    m = o.common()
+    unasked = o.add("팀장 대화의 결정", o.src(o.t1, 5, 6))
+    before = {name: o.zone(mid) for name, mid in m.items()}
+    answer = {"op": "dev", "ids": [*m.values(), "mem_none", unasked]}
+    await tidy(o, answer)
+    assert asked_ids(o.asked[0]) == {unasked}
+    assert {name: o.zone(mid) for name, mid in m.items()} == before and o.why(unasked) is None
+
+
+@pytest.mark.parametrize("ids", [None, "mem_1", {"a": 1}, [1, None], []])
+@async_test
+async def test_a_mark_of_a_wrong_shape_is_no_mark(office, ids):  # noqa: F811
+    """표시의 모양이 틀렸다고 다시 묻지 않는다(모델 차례 하나 그대로). 함께 온 다른 연산은 그대로 적용한다."""
+    o = office
+    a, b = (o.add(line, o.src(o.t1, 1, 2)) for line in ("하나", "둘"))
+    result = await tidy(o, {"op": "dev", "ids": ids}, {"op": "link", "from": a, "to": b, "note": "n"})
+    assert len(o.asked) == 1 and [c["action"] for c in result["changes"]] == ["link"]
+    assert o.why(a) == o.why(b) == "not_marked"
+
+
+@async_test
+async def test_an_item_changed_while_the_model_answers_is_not_put_in(office):  # noqa: F811
+    o = office
+    edited, moved, same = (o.add(line, o.src(o.t1, 1, 2)) for line in ("고침", "옮김", "그대로"))
+    taken = o.add("뺌", o.src(o.t1, 1, 2), kind=KIND_OPEN_ITEM)  # 종류가 달라 나머지가 `near_out`이 되지 않는다
+
+    def answer(prompt):
+        assert asked_ids(prompt) == {edited, moved, taken, same}
+        o.mem.update(edited, body="그 사이에 적은 병원 이야기")
+        o.mem.update(moved, sources=(o.src(o.t1, 1, 6),))
+        o.mem.set_zone(taken, "out")
+        return [everything(o)]
+
+    o.answers = [answer]
+    await o.cons.run()
+    assert [o.why(i) for i in (edited, moved, taken, same)] == ["not_marked", "not_marked", "taken_out", None]
+
+
+@async_test
+async def test_a_dry_run_asks_but_writes_no_mark(office):  # noqa: F811
+    o = office
+    o.add("결정", o.src(o.t1, 1, 2))
+    before = o.rows()
+    o.answers = [[everything(o)]]
+    result = await o.cons.run(dry_run=True)
+    assert ASKED in o.asked[0] and result["changes"] == [] and o.rows() == before
+
+
+@pytest.mark.parametrize("keep, drop, kept", [
+    ("in", "in", True), ("in", "", False), ("in", "out", False), ("in", "changed", False), ("", "in", False), ("out", "in", False),
+])
+@async_test
+async def test_merged_item_is_inside_only_when_all_materials_were(office, keep, drop, kept):  # noqa: F811
+    """합친 항목은 재료가 모두 구역 안일 때만 구역 안이고 표가 이어진다(K-11 ③의 나머지 조합)."""
+    o = office
+
+    def make_one(line, span, state):
+        mid = o.add(line, o.src(o.t1, *span), route="auto" if state in ("in", "changed") else None)
+        if state == "changed":
+            o.mem.update(mid, body="구역이 모르는 글")
+        if state == "out":
+            o.mem.set_zone(mid, "out")
+        return mid
+
+    a, b = make_one("앞 결정", (1, 2), keep), make_one("뒤 결정", (3, 4), drop)
+    tag, zone = o.tag(a), o.zone(b)
+    run = await tidy(o, merge(a, b), ok=1)
+    assert [c["action"] for c in run["changes"]] == ["merge"] and o.mem.get(a).body == "합친 본문"
+    assert o.mem.sources(a) == (o.src(o.t1, 1, 2), o.src(o.t1, 3, 4)) and o.zone(b) == zone
+    if kept:
+        assert o.why(a) is None and o.tag(a) == tag
+    elif keep == "out":
+        assert o.zone(a) == "out"
+    else:
+        assert o.zone(a) == "" and o.why(a) == ("near_out" if drop == "out" else "not_marked")
+
+    # 다음 정리 시간: 뺀 것이 재료였으면 모델이 표시해도 들어가지 않고, 아니면 합친 글을 보고 새로 정한다
+    await tidy(o, everything(o))
+    if "out" in (keep, drop):
+        assert o.why(a) == ("taken_out" if keep == "out" else "near_out")
+    else:
+        assert o.why(a) is None and (o.tag(a) == tag) is kept
+
+
+@async_test
+async def test_reverting_a_merge_does_not_bring_a_zone_back(office):  # noqa: F811
+    """되돌리기는 소속을 사진에서 가져오지 않는다. 글이 달라진 keep은 다시 물어 새 표로만 들어온다."""
+    o = office
+    a, b = o.add("앞 결정", o.src(o.t1, 1, 2), route="auto"), o.add("뒤 결정", o.src(o.t1, 3, 4), route="auto")
+    tags = o.tag(a), o.tag(b)
+    run = await tidy(o, merge(a, b), ok=1)
+    assert o.why(a) is None
+    o.cons.revert(run["run_id"])
+    assert o.mem.get(a).line == "앞 결정" and [o.why(i) for i in (a, b)] == ["changed", None]
+    await tidy(o, everything(o))
+    assert o.why(a) is None and o.tag(a) not in (None, tags[0]) and o.tag(b) == tags[1]
+
+
+@async_test
+async def test_conflicts_and_new_facts_do_not_enter(office):  # noqa: F811
+    """정리 시간이 새로 만드는 항목(모순·프로젝트 요약)은 재료가 모두 구역 안이어도 미분류다. 재료의 소속도 그대로다."""
+    o = office
+    m = o.common()
+    late = o.add("검수는 90분", o.src(o.t1, 5, 6), route="auto")
+    tags = o.tag(m["M2"]), o.tag(late)
+    pid = o.mem.topic(o.t1).project_id
+    run = await tidy(o, {"op": "conflict", "ids": [m["M2"], late], "line": "검수 시간이 다름", "body": "60분과 90분"},
+                     {"op": "project_summary", "project_id": pid, "line": "앱 요약", "body": "요약", "keywords": []}, ok=1)
+    made = [c["memory_id"] for c in run["changes"]]
+    assert [c["action"] for c in run["changes"]] == ["conflict", "project_summary"] and [o.zone(i) for i in made] == ["", ""]
+    assert (o.tag(m["M2"]), o.tag(late)) == tags and o.why(m["M2"]) is None and o.why(late) is None
+    await tidy(o, everything(o))
+    assert ASKED not in o.asked[-1] and [o.zone(i) for i in made] == ["", ""]
+
+
+# -- K-18의 쓰는 길: 출처가 바뀌어도 소속과 표는 그대로다 -------------------------------------------------------------------------
+@async_test
+async def test_k18_a_source_is_added_by_merging(office):  # noqa: F811
+    """K-18 ①: 옛 범위는 그대로이고 다른 범위가 더해진다. ③ 출처가 같은 둘을 합치면 글만 바뀐다."""
+    o = office
+    g1 = o.add("결정 하나", o.src(o.t1, 1, 2), route="auto")
+    other, again = (o.add(line, o.src(o.t1, *span), route="auto") for line, span in (("결정 둘", (3, 4)), ("결정 셋", (1, 2))))
+    tag, first = o.tag(g1), o.mem.sources(g1)
+    await tidy(o, merge(g1, other), ok=1)
+    assert o.mem.sources(g1) == (*first, o.src(o.t1, 3, 4))
+    assert o.why(g1) is None and o.tag(g1) == tag
+
+    sources = o.mem.sources(g1)
+    await tidy(o, merge(g1, again, line="다시 합친 결정", body="글만 바뀜"), ok=1)
+    assert o.mem.sources(g1) == sources and o.mem.get(g1).body == "글만 바뀜"
+    assert o.why(g1) is None and o.tag(g1) == tag
+
+
+@pytest.mark.parametrize("marks, why, same_tag", [
+    ((True, True), None, True),
+    ((False, True), None, False),       # 첫 묶음에서 빠졌다가 표시가 맞은 새 글로 새 표를 받는다(거둔 표는 되살아나지 않는다)
+    ((True, False), "changed", True),   # 표는 값에 남아 있지만 지문이 틀려 구역 밖이다
+])
+@async_test
+async def test_k18_resummarizing_replaces_the_sources_of_the_same_row(office, marks, why, same_tag):  # noqa: F811
+    """K-18 ⑥(과 ④): 정리 시간의 재요약(`Consolidator._resummarize_topic`이 `summarizer.apply`를 `full`로 부르는 것)이다.
+    있던 행을 두고 글과 출처를 통째로 갈아 끼우므로 표가 이어진다. 행을 지우고 새 번호로 다시 만드는
+    `Worker._rebuild_topic`(새 표, test_worker.py)과 다른 길이다. 묶음마다 표시가 있어야 구역에 남는다."""
+    o = office
+    s1 = o.add("개발 가의 요약", o.src(o.t1, 3, 4), kind=KIND_TOPIC_SUMMARY, route="auto")
+    o.mem.update(s1, rewrites=HEAD_RESUMMARIZE_AFTER_REWRITES + 1)
+    o.say(o.t1, "긴 글 " * 5000)  # 물음 하나의 한도를 넘어 두 묶음이 된다
+    tag = o.tag(s1)
+    assert o.why(s1) is None
+    seen = []
+
+    def answer(prompt):
+        seen.append((o.mem.sources(s1), o.why(s1)))
+        return [op("upsert_summary", f"다시 쓴 요약 {len(seen)}", dev=marks[len(seen) - 1])]
+
+    o.answers = [answer, answer]
+    run = await o.cons.run()
+    assert [(c["action"], c["memory_id"]) for c in run["changes"]] == [("resummarize", s1)]
+    assert "대화 전체다" in o.asked[0] and "대화 전체다" not in o.asked[1] and len(o.asked) == 3
+    assert seen[0] == ((o.src(o.t1, 3, 4),), None) and seen[1][1] == (None if marks[0] else "changed")
+    middle, = seen[1][0]
+    last, = o.mem.sources(s1)
+    assert (middle.seq_from, last.seq_from, last.seq_to) == (1, 1, 8) and middle.seq_to < 8
+    assert o.mem.get(s1).line == "다시 쓴 요약 2" and o.mem.count(kinds=(KIND_TOPIC_SUMMARY,)) == 1
+    assert (o.why(s1), o.tag(s1) == tag) == (why, same_tag)
+
+
+@async_test
+async def test_resummarizing_a_taken_out_summary_leaves_it_out(office):  # noqa: F811
+    """K-17과 같은 뜻: 뺀 요약도 헤드에게는 새 글로 다시 써지고 팀장에게는 계속 없다."""
+    o = office
+    s1 = o.add("개발 가의 요약", o.src(o.t1, 1, 4), kind=KIND_TOPIC_SUMMARY)
+    opened = o.add("남은 일", o.src(o.t1, 1, 2), kind=KIND_OPEN_ITEM, route="auto")
+    o.mem.update(s1, rewrites=HEAD_RESUMMARIZE_AFTER_REWRITES + 1)
+    o.mem.set_zone(s1, "out")
+    o.answers = [[op("upsert_summary", "다시 쓴 요약")], [everything(o)]]
+    await o.cons.run()
+    assert o.mem.get(s1).line == "다시 쓴 요약" and o.why(s1) == "taken_out" and o.why(opened) is None

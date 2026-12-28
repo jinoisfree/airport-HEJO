@@ -1,10 +1,15 @@
-"""정리 물음 만들기, 모델 답 형식 검증, 답을 기억 저장 연산으로 바꾸기(handoff 4.6절, REQ-HEAD-03·04·09·10)."""
+"""정리 물음 만들기, 모델 답 형식 검증, 답을 기억 저장 연산으로 바꾸기(handoff 4.6절, REQ-HEAD-03·04·09·10).
+
+HEJO 개발의 팀장 대화이면 "개발 이야기만 담았다"는 표시를 같은 물음에서 함께 받는다. 표시는 「HEJO 개발」 구역에 들어갈 조건의
+하나일 뿐이고 판정은 `scope.dev_zone` 하나다(계약 1.9.1절 **개발 기억 구역**).
+"""
 
 from __future__ import annotations
 
 import json
 import re
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ..constants import HEAD_MEMORY_GEN
@@ -19,13 +24,18 @@ from .types import (
     STATUS_ACTIVE,
     STATUS_REMOVED,
     STATUS_SUPERSEDED,
+    ZONE_AUTO,
     ConvMessage,
+    DevLinks,
     FormatError,
     MemoryItem,
     MemoryOp,
     MemorySource,
     MemoryStoreP,
+    ScopeP,
     TopicInfo,
+    zone_new,
+    zone_renew,
 )
 
 Cleaner = Callable[[str, str, Iterable[str]], "tuple[str, str, tuple[str, ...]] | None"]
@@ -70,16 +80,33 @@ _RULES = """\
   {"op": "noop"}
 ]}"""
 
+# HEJO 개발의 팀장 대화일 때만 규칙 뒤에 붙인다(다른 주제의 물음은 그대로다)
+_DEV_RULES = """\
+개발 표시:
+- 이 주제는 HEJO 개발의 대화다. upsert_summary·add_decision·add_open_item·add_record를 적을 때, 그 항목의 line·body·keywords가 모두 HEJO 개발 이야기이면 그 연산에 "dev": true를 더한다.
+- 개인 일이나 개발과 상관없는 이야기가 조금이라도 들어 있거나 확실하지 않으면 "dev"를 적지 않는다. 표시를 붙이려고 내용을 빼거나 항목을 나누지 않는다.
+- 요약을 고쳐 쓸 때도 고쳐 쓴 글을 보고 다시 정한다."""
+
+
+@dataclass(frozen=True)
+class DevOp(MemoryOp):
+    """개발 표시(답의 `"dev": true`, 이 항목은 개발 이야기만 담았다)가 붙은 연산."""
+
 
 class Summarizer:
-    """정리 물음·답 검증·저장. 저장은 `MemoryStoreP`로만 하고, 항목은 저장 전에 `clean`을 거친다."""
+    """정리 물음·답 검증·저장. 저장은 `MemoryStoreP`로만 하고, 항목은 저장 전에 `clean`을 거친다.
+    `scope`가 없으면 개발 표시를 묻지 않고 구역 소속도 적지 않는다."""
 
     RETRY_PROMPT = ("앞의 답은 형식이 맞지 않습니다. JSON 하나만 다시 답하세요. "
                     "설명이나 다른 글 없이 {\"ops\": [...]} 모양의 객체 하나만 적습니다.")
 
-    def __init__(self, mem: MemoryStoreP, clean: Cleaner):
+    def __init__(self, mem: MemoryStoreP, clean: Cleaner, scope: ScopeP | None = None):
         self.mem = mem
         self.clean = clean
+        self.scope = scope
+
+    def _links(self) -> DevLinks | None:
+        return self.scope.links() if self.scope is not None else None
 
     # -- 물음 --------------------------------------------------------------------------------------------------------
     def prompt(self, topic: TopicInfo, messages: list[ConvMessage], *, full: bool = False) -> str:
@@ -90,7 +117,11 @@ class Summarizer:
         records = mem.items(topic_id=topic.id, kinds=(KIND_RECORD,))
         removed = mem.items(topic_id=topic.id, statuses=(STATUS_REMOVED,))
 
-        parts = [_RULES, "", f"[주제] {flight_code(topic.flight_no)} {topic.title}"]
+        links = self._links()
+        parts = [_RULES]
+        if links is not None and topic.id in links.lead_topics:
+            parts += ["", _DEV_RULES]
+        parts += ["", f"[주제] {flight_code(topic.flight_no)} {topic.title}"]
         if full:
             parts.append("아래는 이 주제의 대화 전체다. 요약을 처음부터 다시 쓴다.")
 
@@ -142,12 +173,13 @@ class Summarizer:
               run_id: str | None = None) -> list[str]:
         reason = "resummarize" if full else "summarize"
         changed: list[str] = []
+        links = self._links()
         with self.mem.txn():
             for op in ops:
                 if op.op == OP_UPSERT_SUMMARY:
-                    ids = self._upsert_summary(topic, op, source, full, run_id, reason)
+                    ids = self._upsert_summary(topic, op, source, links, full, run_id, reason)
                 elif op.op in _ADD_KINDS:
-                    ids = self._add(topic, op, source, run_id, reason)
+                    ids = self._add(topic, op, source, links, run_id, reason)
                 elif op.op == OP_CLOSE_ITEM:
                     ids = self._close(topic, op, run_id, reason)
                 else:
@@ -169,7 +201,29 @@ class Summarizer:
     def _removed_lines(self, topic: TopicInfo, kinds: tuple[str, ...] | None = None) -> set[str]:
         return {i.line for i in self.mem.items(topic_id=topic.id, kinds=kinds, statuses=(STATUS_REMOVED,))}
 
-    def _upsert_summary(self, topic: TopicInfo, op: MemoryOp, source: MemorySource, full: bool,
+    # 개발 기억 구역의 소속 ---------------------------------------------------------------------------------------------
+    def _enter(self, item: MemoryItem, sources: tuple[MemorySource, ...], links: DevLinks | None, marked: bool) -> None:
+        """구역 밖인 항목을 두 조건(연결과 표시)으로 보고, 맞으면 새 표로 넣는다."""
+        if marked and links is not None and self.scope.dev_zone(item, sources, links, by=ZONE_AUTO, marked=True) is None:
+            self.mem.set_zone(item.id, zone_new(ZONE_AUTO, item, sources))
+
+    def _rewrite(self, cur: MemoryItem, sources: tuple[MemorySource, ...], links: DevLinks | None, marked: bool, *,
+                 run_id: str | None, reason: str, **fields: Any) -> None:
+        """있던 항목을 고쳐 쓴다. 고치기 **전에** 구역 안이던 것만 표를 잇는다(거둔 소속을 되살리지 않는다).
+        글이 바뀌면 표시도 다시 있어야 하고, 출처만 넓어지면 연결만 다시 본다."""
+        mem = self.mem
+        inside = links is not None and self.scope.dev_zone(cur, mem.sources(cur.id), links) is None
+        after = mem.update(cur.id, run_id=run_id, reason=reason, sources=sources, **fields)
+        if not inside:
+            self._enter(after, sources, links, marked)
+            return
+        if not marked and (after.line, after.body, after.keywords) != (cur.line, cur.body, cur.keywords):
+            return  # 지문이 맞지 않아 구역 밖이다(`changed`)
+        zone = zone_renew(after, sources)
+        if self.scope.dev_zone(replace(after, zone=zone), sources, links) is None:
+            mem.set_zone(cur.id, zone)
+
+    def _upsert_summary(self, topic: TopicInfo, op: MemoryOp, source: MemorySource, links: DevLinks | None, full: bool,
                         run_id: str | None, reason: str) -> list[str]:
         mem = self.mem
         if mem.items(topic_id=topic.id, kinds=(KIND_TOPIC_SUMMARY,), statuses=(STATUS_REMOVED,)):
@@ -182,17 +236,19 @@ class Summarizer:
         if not found:
             item = mem.add(kind=KIND_TOPIC_SUMMARY, line=line, body=body, keywords=keywords, **self._new_fields(topic),
                            sources=(source,), run_id=run_id, reason=reason)
+            self._enter(item, (source,), links, isinstance(op, DevOp))
             return [item.id]
         cur = found[0]
         sources = (source,) if full else _merge_sources(mem.sources(cur.id), source)
         if cur.user_confirmed:
-            mem.update(cur.id, run_id=run_id, reason=reason, sources=sources)  # 본문은 그대로, 출처만 넓힌다
+            self._rewrite(cur, sources, links, False, run_id=run_id, reason=reason)  # 본문은 그대로, 출처만 넓힌다
             return [cur.id]
-        mem.update(cur.id, run_id=run_id, reason=reason, sources=sources, line=line, body=body, keywords=keywords,
-                   rewrites=0 if full else cur.rewrites + 1, status=STATUS_ACTIVE, gen=HEAD_MEMORY_GEN)
+        self._rewrite(cur, sources, links, isinstance(op, DevOp), run_id=run_id, reason=reason, line=line, body=body,
+                      keywords=keywords, rewrites=0 if full else cur.rewrites + 1, status=STATUS_ACTIVE, gen=HEAD_MEMORY_GEN)
         return [cur.id]
 
-    def _add(self, topic: TopicInfo, op: MemoryOp, source: MemorySource, run_id: str | None, reason: str) -> list[str]:
+    def _add(self, topic: TopicInfo, op: MemoryOp, source: MemorySource, links: DevLinks | None, run_id: str | None,
+             reason: str) -> list[str]:
         mem = self.mem
         kind = _ADD_KINDS[op.op]
         cleaned = self._cleaned(op)
@@ -211,6 +267,7 @@ class Summarizer:
         now = mem.now()
         item = mem.add(kind=kind, line=line, body=body, keywords=keywords, **self._new_fields(topic), valid_from=now,
                        sources=(source,), run_id=run_id, reason=reason)
+        self._enter(item, (source,), links, isinstance(op, DevOp))
         if old is None:
             return [item.id]
         mem.update(old.id, run_id=run_id, reason=reason, status=STATUS_SUPERSEDED, valid_to=now, superseded_by=item.id)
@@ -285,4 +342,5 @@ def _parse_op(o: Any) -> MemoryOp:
     else:
         raise FormatError("bad_keywords")
     replaces = _str(o, "replaces", required=False) if name == OP_ADD_DECISION else None
-    return MemoryOp(op=name, line=line.strip(), body=body, keywords=keywords, replaces=(replaces or None))
+    make = DevOp if o.get("dev") is True else MemoryOp  # 없거나 모양이 다르면 표시가 없는 것이다(다시 묻지 않는다)
+    return make(op=name, line=line.strip(), body=body, keywords=keywords, replaces=(replaces or None))
