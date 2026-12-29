@@ -314,8 +314,11 @@ final class TerminalModel {
             browserHistory.select(topicID: selectedTopicID)
             syncSecureInputs()
             syncTickets()
-            returnsToStart = false
-            if oldValue != nil, overlay == nil { parkTopicStart() }
+            if let oldValue, writingNewTopic {
+                startTopicIDs.insert(oldValue)
+                parkTopicStart()
+            }
+            startTopicIDs.formIntersection(returnTopicIDs)
         }
     }
     private(set) var topicFilter: TopicFilter = .all
@@ -349,8 +352,11 @@ final class TerminalModel {
             cancelRecallChat()
             // 기존 질문창의 명시적 취소는 폐기다. 다른 창을 열 때는 입력면의 초안만 접는다.
             if oldValue == .newTopic { topicStart = nil }
-            else if topicStart != nil { returnsToStart = true; parkTopicStart() }
-            if overlay == .newTopic { returnsToStart = false; openTopicStart() }
+            else if topicStart != nil {
+                if let selectedTopicID { startTopicIDs.insert(selectedTopicID) }
+                parkTopicStart()
+            }
+            if overlay == .newTopic { openTopicStart() }
             else { uncoverComposer() }
         }
     }
@@ -369,8 +375,15 @@ final class TerminalModel {
     /// 전송을 예약한 뒤 원래 면으로 돌아와도 그 전의 키 입력은 무효다.
     private(set) var composerGeneration = 0
     private var parkedStarts: [String: TopicStartCard] = [:]
-    /// 다른 창이나 화면이 입력창을 가려 New topic을 접었다. 가린 것이 사라지면 그 면으로 돌아간다.
-    @ObservationIgnored private var returnsToStart = false
+    /// New topic을 고른 채 가려졌거나 앱이 잠깐 떠난 주제. 그 주제가 다시 보이면 New topic으로 돌아간다.
+    @ObservationIgnored private var startTopicIDs: Set<String> = []
+    /// 앱이 잠깐 다른 대화를 보이는 동안 돌아오려고 적어 둔 주제(아티팩트·예약, 라이트 모드, 금융이나 끊긴 연결).
+    private var returnTopicIDs: Set<String> {
+        let general = selectedProjectID == nil || isFinanceSelected ? generalReturn : nil
+        // 관제실에서 라이트 모드로 갔으면 돌아와도 주제를 되돌리지 않는다.
+        let full = presentation.returnSelection.flatMap { $0.projectID == headProject?.id ? nil : $0 }
+        return Set([deskReturn?.topicID, full?.topicID, general?.topicID].compactMap { $0 })
+    }
     var hasParkedStart: Bool { parkedStarts.values.contains { $0.hasContent } }
     /// 앱의 시계(질문창 `다시 보내기` 기한 판정. 시험에서 바꾼다).
     @ObservationIgnored var now: @Sendable () -> Date = { Date() }
@@ -962,7 +975,7 @@ final class TerminalModel {
         drafts.removeAll()
         draftHeads.removeAll()
         topicStart = nil
-        returnsToStart = false
+        startTopicIDs.removeAll()
         parkedStarts.removeAll()
         dropSends()
         overlay = nil
@@ -1245,6 +1258,7 @@ final class TerminalModel {
         guard let clients else { return }
         if selectedProjectID == id, topicID == nil || topicID == selectedTopicID { return }
         let projectChanged = selectedProjectID != id
+        let starts = startTopicIDs.intersection(returnTopicIDs)
         if projectChanged { cancelRecallChat() }
         if projectChanged { crossFinanceBoundary(to: id) }
         selectedProjectID = id
@@ -1268,7 +1282,11 @@ final class TerminalModel {
                 lookupUnlistedProject(id)
             }
         }
-        if let topicID { selectTopic(topicID, known: known) }
+        if let topicID {
+            selectTopic(topicID, known: known)
+            if starts.contains(topicID) { startTopicIDs.insert(topicID) }
+            uncoverComposer()
+        }
     }
 
     // MARK: 금융 창(내장 금융 공간, V7.4)
@@ -2172,6 +2190,7 @@ final class TerminalModel {
     }
 
     private func openTopicStart() {
+        if let selectedTopicID { startTopicIDs.remove(selectedTopicID) }
         topicStart = selectedProjectID.flatMap { parkedStarts.removeValue(forKey: $0) }
             ?? TopicStartCard(clientMessageID: makeClientMessageID(), projectID: selectedProjectID,
                               head: isHeadSelected ? head?.profile : nil)
@@ -2195,15 +2214,14 @@ final class TerminalModel {
 
     /// 다른 화면이 입력창을 가렸다. 고른 면은 기억하고 접어 두어, 늦은 응답이 그 화면을 가로채지 않게 한다.
     func coverComposer() {
-        guard writingNewTopic, recallChat == nil else { return }
-        returnsToStart = true
+        guard writingNewTopic, recallChat == nil, let selectedTopicID else { return }
+        startTopicIDs.insert(selectedTopicID)
         parkTopicStart()
     }
 
     /// 가린 창이나 화면이 사라졌다. 가려지기 전에 New topic이었으면 그 면으로 돌아간다.
     func uncoverComposer() {
-        guard returnsToStart, overlay == nil, offersComposerSwitch else { return }
-        returnsToStart = false
+        guard let selectedTopicID, startTopicIDs.contains(selectedTopicID) else { return }
         switchComposer(toNew: true)
     }
 
