@@ -1211,11 +1211,9 @@ class JobService:
             return dict(relays=dict(job["relays"], **{finish["key"]: self.clock()}))
         return dict(endings=job["endings"] + [self._ending(job, "finished", finish["key"], finish["detail"])])
 
-    def _landed(self, db, job: dict, commit: str, at: dict | None = None) -> dict:
+    def _landed(self, db, job: dict, commit: str, at: dict) -> dict:
         """푸시 완료와 원격에서 확인한 기록을 적고 같은 트랜잭션에서 알릴 것도 적는다. 완료의 판정은 _arrived 하나다. at은 그 판정에 쓴
-        _outlook이다. 방금 보낸 푸시(_send)는 at 없이 부르며, 보낸 브랜치와 지금의 작업 사본으로 적는다. 새 행을 돌려준다."""
-        if at is None:
-            at = dict(checkout=self._target(self._targets(), job["target"])[0], branch=job["last_push"]["branch"])
+        _outlook이고, 확인한 그 작업 사본과 브랜치를 기록에 적는다. 새 행을 돌려준다."""
         own = (job["last_push"] or {}).get("commit") == commit
         key, values = f"pushed:{commit}", {}
         if job["mode"] == "lead" and not self._known(job, key):
@@ -3091,7 +3089,7 @@ class JobService:
             at = self._outlook(job, targets)
             if self._arrived(job, at, remote.contains(checkout, at["branch"], at["commit"])):
                 with self._txn() as db:
-                    job = self._landed(db, self._row(db, job["server_id"], job_id=job["job_id"]), at["commit"])
+                    job = self._landed(db, self._row(db, job["server_id"], job_id=job["job_id"]), at["commit"], at)
         except Exception:
             pass
         return job
