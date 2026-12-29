@@ -118,10 +118,11 @@ class Head:
         plan: RecallPlan | None = None
         is_head = False
         try:
-            if profile and self.scope.head() == profile:
+            flags = self.mem.session_flags(topic_session_id)
+            if flags is not None and self.scope.is_head(profile, flags.topic_id):
                 is_head = True
                 self.learning.before_delivery(topic_session_id)
-                flags = self.mem.session_flags(topic_session_id)
+                flags = self.mem.session_flags(topic_session_id)  # 압축된 세션이면 위에서 표시가 지워졌다
                 if flags is not None:
                     plan = self.recall.plan(flags, text)
                     if plan.block:
@@ -398,6 +399,8 @@ class HeadDesk:
         if profile:
             if profile != previous and profile in svc._internal_profiles(known):
                 raise errors.role_conflict(profile, svc._role(profile) or "memory_profile")
+            if profile != previous:
+                svc.refuse_head_and_lead(profile, "head")
             if profile == memory_profile:
                 raise errors.role_conflict(profile, "memory_profile")
             if profile == hire_template.get(svc.store):

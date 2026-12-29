@@ -859,6 +859,9 @@ class ScopeP(Protocol):
     def head(self) -> str:
         """지금의 헤드 프로필("" = 미지정)."""
         ...
+    def is_head(self, profile: str, topic_id: str) -> bool:
+        """이 주제에서 이 직원이 헤드로 답하는가. 헤드 기억 블록과 도구 `hejo_head`는 이 판정이 참인 대화에만 들어간다."""
+        ...
     def resolve_maintenance(self, admin, known: set[str], conflicts: set[str]) -> tuple[str, str | None]: ...
     def memory_profile(self) -> str:
         """정리 턴이 돌 프로필: `state.memory_profile`이 있으면 그것, 없으면 헤드. 헤드가 없으면 ""."""

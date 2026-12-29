@@ -237,6 +237,9 @@ class Admin:
     def display_name(self, profile):
         return {LEAD: "개발팀장", "dev": "개발자", "helper": "도우미"}.get(profile)
 
+    def check_lead(self, profile):
+        pass
+
     def set_toolset(self, profile, name, enabled):
         pass
 

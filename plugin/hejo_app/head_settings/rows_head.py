@@ -35,10 +35,11 @@ async def _parse_profile(_ctx: Ctx, _at: At, value: Any) -> str | None:
 
 
 async def _parse_head(ctx: Ctx, at: At, value: Any) -> str | None:
-    """카드를 만들기 전에 없는 직원을 거른다(누른 뒤에야 실패하지 않게)."""
+    """카드를 만들기 전에 없는 직원과 개발팀장을 거른다(누른 뒤에야 실패하지 않게)."""
     profile = await _parse_profile(ctx, at, value)
     if profile and profile not in await ctx.service._profiles():
         raise errors.profile_not_found([profile])
+    ctx.service.refuse_head_and_lead(profile, "head")
     return profile
 
 

@@ -404,6 +404,9 @@ class StudioAdmin:
             return None if info is None else self.service._identity(info)["display_name"]
         return self.chat._run(find)
 
+    def check_lead(self, profile: str) -> None:
+        self.service.refuse_head_and_lead(profile, "dev_lead")
+
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
         self.service.admin.set_toolset(profile, name, enabled)
 
