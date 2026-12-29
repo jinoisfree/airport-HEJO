@@ -6,6 +6,8 @@
 
 import asyncio
 import json
+import random
+import re
 import sqlite3
 import subprocess
 from contextlib import asynccontextmanager, closing
@@ -22,9 +24,9 @@ from hejo_app.errors import ApiError
 from hejo_app.head.tool import DEV_SHIP_STEERING
 from hejo_app.head.types import ShipTurn
 from hejo_app.head_dev import HeadDev
-from hejo_app.studio import conflicts, device_check
+from hejo_app.studio import conflicts, device_check, evidence
 from hejo_app.studio.consent import fingerprint
-from hejo_app.studio.development import Caller, JobService, approval, push_reasons
+from hejo_app.studio.development import Caller, JobService, approval, push_reasons, ship
 from hejo_app.studio.device_consent import DeviceConsent
 from hejo_app.studio.service import ServiceChat, StudioAdmin
 from test_development_flow import Forbidden, commit
@@ -42,6 +44,7 @@ APPROVALS, CONSENT = "/studio/approvals", "/studio/consent"
 RECORD_KEYS = {"approval_id", "kind", "job_id", "developer", "flight", "topic_id", "title", "target", "remote", "branch", "commit",
                "base", "checks_sha256", "shown_at"}
 SAYINGS = json.loads((Path(__file__).resolve().parents[1] / "head/fixtures/ship_sayings.json").read_text())
+NOTICES = json.loads((Path(__file__).parent / "fixtures/push_notices.json").read_text())
 UNSET = object()
 
 
@@ -323,6 +326,31 @@ async def test_the_notice_names_the_commit_and_the_branch_on_one_line_each(herme
         named = [line for line in lines if line.startswith(("- 커밋: ", "- 대상 브랜치: "))]
         assert named == [f"- 커밋: {head[:7]}", "- 대상 브랜치: main"]
         assert lines.index(named[1]) == lines.index(named[0]) + 1 and "0000000" in text
+
+
+def test_the_shared_notices_are_what_the_server_writes():
+    """맥과 웹앱의 시험이 이 표본을 실제로 그려, 브랜치 이름이 글자 그대로 보이는지 확인한다."""
+    for branch, written in NOTICES["branches"].items():
+        assert evidence._branch(branch)
+        record = dict(flight="HJ004", title=TITLE, commit="b" * 40, branch=branch)
+        blocked = push_reasons.reasons(["wrong_branch", "remote_moved"], branch)
+        assert dict(offer=ship._offer_text(record, dict(summary=SUMMARY, checks=[CHECK]), []),
+                    started=f"{ship._commit(record)} 푸시합니다.", blocked=push_reasons.relay(blocked)) \
+            == {kind: text.replace("{branch}", written) for kind, text in NOTICES["texts"].items()}
+
+
+def test_no_branch_name_in_the_notice_can_be_read_as_formatting():
+    """맥과 웹앱은 `\\`가 붙은 기호를 글자로 그린다. 허용 글자로 만든 어떤 이름에도 붙지 않은 기호가 남지 않고, 떼면 원문이다."""
+    draw, marks = random.Random(20261229), r"[\\`*_~\[\]()<>@#|!]"
+    names = ["main", "feature/_draft_", "feature/__draft__", "feature/_a_b_c_"]
+    names += ["".join(draw.choices("ahzAHJ019_._/--", k=draw.randint(1, 24))) for _ in range(4000)]
+    names = [name for name in names if evidence._branch(name)]
+    assert len(names) > 1000
+    for name in names:
+        text = ship._offer_text(dict(flight=FLIGHT, title=TITLE, commit="b" * 40, branch=name), None, [])
+        [written] = [line.removeprefix("- 대상 브랜치: ") for line in text.split("\n") if line.startswith("- 대상 브랜치: ")]
+        assert not re.search(marks, re.sub(rf"\\{marks}", "", written)), written
+        assert re.sub(rf"\\({marks})", r"\1", written) == name
 
 
 @async_test

@@ -98,7 +98,6 @@ enum MarkdownStyler {
         case .callout: break
         }
         var background: UInt32?
-        var text = run.text
         if run.code {
             size = Double(metrics.inlineCodeSize) * size / Double(bodySize)
             foreground = theme.inlineCodeInk
@@ -112,10 +111,9 @@ enum MarkdownStyler {
         }
         if let chip = run.chip {
             foreground = theme.chipInk; background = theme.chipBackground; link = MarkdownLinkRouter.url(for: chip)
-            text = chip.label
         }
         let spec = MarkdownSpanSpec(size: size, bold: bold, italic: run.italic, mono: run.code, foreground: foreground, background: background)
-        var piece = AttributedString(text)
+        var piece = AttributedString(run.drawn)
         piece.font = font(spec)
         // 밑줄·취소선은 색을 따로 주지 않아 글자색(투명도 포함)을 따른다.
         piece.foregroundColor = Color(hex: foreground, opacity: run.alpha)

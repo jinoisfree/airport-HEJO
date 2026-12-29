@@ -1,5 +1,6 @@
 // renderMarkdown의 공개 결과(DOM 구조와 글자)를 확인한다. 전역 document·Node만 작은 대역으로 채운다.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 class FakeNode {
@@ -372,6 +373,23 @@ for (const scale of [1, 5]) test(`악성 글도 짧은 시간 안에 끝난다($
     renderMarkdown(source, false);
     const took = performance.now() - started;
     assert.ok(took < 500, `${name}: ${took.toFixed(0)}ms`);
+  }
+});
+
+test('푸시 안내의 브랜치 이름은 서버가 쓴 글에서 글자 그대로 보인다(계약 6절 말로 한 푸시)', () => {
+  // 서버 시험이 실제 출력과 글자까지 같은지 지키는 표본이다.
+  const { texts, branches } = JSON.parse(readFileSync(new URL('../studio/fixtures/push_notices.json', import.meta.url), 'utf8'));
+  assert.ok(Object.keys(texts).length === 3 && Object.keys(branches).length > 20);
+  const shown = (kind, name) => renderMarkdown(texts[kind].replaceAll('{branch}', name)).textContent;
+  for (const kind of Object.keys(texts)) {
+    for (const [branch, written] of Object.entries(branches)) {
+      assert.equal(shown(kind, written), shown(kind, 'BRANCH').replaceAll('BRANCH', branch), `${kind}: ${branch}`);
+    }
+  }
+  // 같은 줄 앞에 있는 개발 제목의 닫히지 않은 서식이 이름까지 번지지 않는다.
+  for (const [branch, written] of Object.entries(branches)) {
+    const text = texts.started.replace('설정 창', '_가 *나 `다 ~~라 [마 <u>바').replaceAll('{branch}', written);
+    assert.ok(renderMarkdown(text).textContent.endsWith(`의 커밋 bbbbbbb를 ${branch}에 푸시합니다.`), branch);
   }
 });
 

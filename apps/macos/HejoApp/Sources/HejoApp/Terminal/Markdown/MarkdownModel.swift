@@ -39,6 +39,9 @@ struct MarkdownInline: Hashable, Sendable {
     var chip: MarkdownChip?
     /// 나타나는 중인 글자의 투명도(1 = 선명). 파서는 늘 1로 둔다.
     var alpha: Double = 1
+
+    /// 화면에 그려지는 글자. 그리는 쪽(`MarkdownStyler`)과 그려진 글자를 견주는 쪽(`PushNoticeTarget`)이 함께 쓴다.
+    var drawn: String { chip?.label ?? text }
 }
 
 enum MarkdownListMarker: Hashable, Sendable {
