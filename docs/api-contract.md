@@ -528,6 +528,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `PROJECTS_LIMIT_MAX` | 50 | `/projects` 최대 `limit` |
   | `TOPICS_LIMIT_DEFAULT` | 30 | 주제 목록 기본 `limit` |
   | `TOPICS_LIMIT_MAX` | 100 | 주제 목록 최대 `limit` |
+  | `TOPIC_PIN_LIMIT` | 3 | 프로젝트마다 고정할 수 있는 주제 수 |
   | `MESSAGES_LIMIT_DEFAULT` | 30 | 메시지 목록 기본 `limit` |
   | `MESSAGES_LIMIT_MAX` | 100 | 메시지 목록 최대 `limit` |
   | `PAGE_MAX_BYTES` | 262144 | 한 페이지 응답의 `items` JSON(UTF-8) 바이트 상한(256 KiB) |
@@ -710,6 +711,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}` | GET | 주제 한 건(편명·상태·기본 받는 직원·고객 출처·헤드의 개발 짝·기다리는 직원) | `plugin/topics-get-ok.json`, `plugin/topics-get-customer.json`, `plugin/topics-get-dev.json`, `plugin/topics-get-waiting.json` | `plugin/topics-get-not-found.json` |
 | `/topics/{topic_id}` | PATCH | 주제 제목 수정 `{title}` → Topic(`topic.updated` `reason: "renamed"`) | `plugin/topics-rename-ok.json` | `plugin/topics-rename-invalid.json`, `plugin/topics-rename-archived.json` |
 | `/topics/{topic_id}` | DELETE | 주제 한 건과 대화·첨부 영구 삭제 | `plugin/topics-delete-ok.json` | `plugin/topics-delete-busy.json`, `plugin/topics-delete-not-found.json` |
+| `/topics/{topic_id}/pin` | PUT | 주제 고정·해제 `{pinned}`(멱등) → Topic | `plugin/topics-pin-ok.json` | `plugin/topics-pin-limit.json` |
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
 | `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json`, `plugin/messages-list-search.json`, `plugin/messages-list-artifacts.json` | `plugin/messages-list-cursor-expired.json` |
@@ -842,7 +844,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `profile str`(그 프로젝트의 멤버인 직원 프로필. 그 직원의 Hermes `state.db`에서 고객 세션을 찾는다), `sources str[]`(`instagram`·`naver_talk`의 비지 않은 부분집합, 중복 없음, 보낸 순서 유지), `connected_at ts`(**연결 시점**, 서버가 연결할 때 정한 UTC 시각. 다른 `ts`와 같은 형식 `YYYY-MM-DDTHH:MM:SSZ`, 초 단위. 값이 바뀌는 때는 `PUT /projects/{project_id}/customer-channel` 설명, 이 값을 쓰는 규칙은 6절 **고객 채널**이다). 한 프로필은 한 프로젝트에만 연결된다. 프로젝트의 `customer_channel`이 `null`이면 고객 채널을 쓰지 않는 프로젝트다.
 
 **Topic**
-`id`, `project_id`, `title str`, `flight_no int`, `flight_code str`(9.2절), `status`(주제 상태, 8절), `archived bool`, `agents str[]`(이 주제에 (주제,직원) 세션이 있는 프로필, 처음 받은 순서), `default_recipient {profile, reason} | null`(다음 멘션 없는 메시지를 받을 직원. `reason`은 `last_responder` 또는 `lead`), `pending_count int`(이 주제의 대기 중인 허락·질문 수. 고객 카드 대기(8절)는 세지 않는다), `created_at`, `updated_at`, `last_message_at ts | null`, `origin TopicOrigin | null`(고객 채널에서 만든 주제의 출처, 10단계. 그 밖의 주제는 `null`), `dev_link DevLink | null`(이 헤드 주제와 짝인 개발 작업, 6절 **헤드 주제와의 짝**. 짝이 없으면 `null`), `waiting_on? WaitingOn[]`(이 주제에서 헤드가 맡기고 결과를 기다리는 직원. 없으면 키를 생략한다. `null`·빈 배열로 보내지 않는다), `setting_waiting? true`(이 주제에 사용자를 기다리는 헤드의 확인 카드(설정 또는 문자)가 있다. 없으면 키 생략), `app_request? true`(맥 앱이 `GET /app-settings`를 읽을 일이 있다. 없으면 키 생략. 다른 클라이언트는 무시한다), `offers? 승인 기록[]`(이 헤드 대화에 보여 준, 지금 유효한 푸시 승인 기록. 6절 **푸시 검토**의 열네 키 그대로다. 없으면 키 생략), `offer_messages? {승인 번호: 글 id}`(`offers`의 기록마다 그것을 이 대화에 보여 준 안내 글. `offers`와 함께 있고 함께 없다, 6절 **말로 한 푸시**), `sign_request? {message_id str, approval_id str}`(이 글로 지시한 푸시가 서명을 기다린다. 그 글을 보낸 기기만 다룬다, 6절 **말로 한 푸시**. 없으면 키 생략), `secret? true`(6절 **시크릿 대화**. 일반 주제는 키 생략. 만든 뒤 바뀌지 않는다).
+`id`, `project_id`, `title str`, `flight_no int`, `flight_code str`(9.2절), `status`(주제 상태, 8절), `archived bool`, `pin_order? int`(고정한 순서, 양의 정수. 고정하지 않은 주제는 키 생략), `agents str[]`(이 주제에 (주제,직원) 세션이 있는 프로필, 처음 받은 순서), `default_recipient {profile, reason} | null`(다음 멘션 없는 메시지를 받을 직원. `reason`은 `last_responder` 또는 `lead`), `pending_count int`(이 주제의 대기 중인 허락·질문 수. 고객 카드 대기(8절)는 세지 않는다), `created_at`, `updated_at`, `last_message_at ts | null`, `origin TopicOrigin | null`(고객 채널에서 만든 주제의 출처, 10단계. 그 밖의 주제는 `null`), `dev_link DevLink | null`(이 헤드 주제와 짝인 개발 작업, 6절 **헤드 주제와의 짝**. 짝이 없으면 `null`), `waiting_on? WaitingOn[]`(이 주제에서 헤드가 맡기고 결과를 기다리는 직원. 없으면 키를 생략한다. `null`·빈 배열로 보내지 않는다), `setting_waiting? true`(이 주제에 사용자를 기다리는 헤드의 확인 카드(설정 또는 문자)가 있다. 없으면 키 생략), `app_request? true`(맥 앱이 `GET /app-settings`를 읽을 일이 있다. 없으면 키 생략. 다른 클라이언트는 무시한다), `offers? 승인 기록[]`(이 헤드 대화에 보여 준, 지금 유효한 푸시 승인 기록. 6절 **푸시 검토**의 열네 키 그대로다. 없으면 키 생략), `offer_messages? {승인 번호: 글 id}`(`offers`의 기록마다 그것을 이 대화에 보여 준 안내 글. `offers`와 함께 있고 함께 없다, 6절 **말로 한 푸시**), `sign_request? {message_id str, approval_id str}`(이 글로 지시한 푸시가 서명을 기다린다. 그 글을 보낸 기기만 다룬다, 6절 **말로 한 푸시**. 없으면 키 생략), `secret? true`(6절 **시크릿 대화**. 일반 주제는 키 생략. 만든 뒤 바뀌지 않는다).
 
 **WaitingOn** (헤드가 기다리는 직원, 사용자 승인 2026-12-24)
 `delegation_id str`(위임 id, `dlg_…`), `profile str`(맡은 직원), `topic_id str`(그 직원이 일하는 대상 주제. 이 값을 실은 원래 주제가 아니다), `state str`(`working`·`reporting`·`failed`), `delivery_id? str`, `stopped? true`. 만든 순서다. `Topic`이 실리는 모든 응답과 `topic.updated`에서 모양이 같다.
@@ -1312,15 +1314,20 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
   - **`live`(개발 중인 짝, 사용자 결정 2026-12-23).** 그 헤드 주제의 `dev_link`(5절)가 `null`이 아니고 `dev_link.status`가 `departed`가 아니다. `Topic.status` 값은 바뀌지 않는다. 반영되거나 짝이 풀리면 주제 자신의 `status`만 따른다. `live`와 `waiting_on`의 판정은 보관 여부를 보지 않는다(`counts`는 그대로 보관되지 않은 주제만 센다).
 - `POST /projects/{project_id}/topics` `{title}` → `201 Topic`(편명 자동 부여, 9.2절). 새 주제의 상태는 `DEPARTED`(할 일이 남지 않음)이고 `topic.updated`(`reason: "created"`, `takeoff: false`)가 나간다.
 - `PATCH /topics/{topic_id}` `{title: str}` → `200 Topic`(6단계). 제목은 앞뒤 공백을 정리한 뒤 1~`TOPIC_TITLE_MAX_CHARS`(120)자(주제 만들기와 같은 규칙, 위반·모르는 필드는 `400 invalid_request`). 없는 주제는 `404 topic_not_found`, 보관된 주제는 `409 topic_archived`. 성공하면 `topic.updated`(`reason: "renamed"`, `previous_status`는 현재 상태 그대로, `takeoff: false`)가 나간다. 그 주제에 제목 대기 표시(10절 `topic_title_pending:<topic_id>`)가 있으면 제목을 쓰는 것과 같은 트랜잭션에서 지운다(hejo-v1-2. 그 뒤 직원의 제목 표식은 적용되지 않는다, 9.5절).
+- `PUT /topics/{topic_id}/pin` `{pinned: bool}` → `200 Topic`. `true`로 고정하고 `false`로 푼다. 프로젝트마다 `TOPIC_PIN_LIMIT`개까지 고정하며 모든 기기가 같은 고정과 순서를 본다. 보관하지 않은 주제가 이미 요청한 상태라면 현재 주제를 그대로 돌려준다(순서·시각 그대로, 이벤트 없음). 풀었다가 다시 고정하면 고정한 주제 중 맨 뒤로 간다.
+  - 본문에 `pinned`만 있어야 한다. 빠지거나 불리언이 아니거나 모르는 필드가 있으면 `400 invalid_request`다. 없는 주제는 `404 topic_not_found`, 보관한 주제는 `409 topic_archived`, 한도를 넘어 새로 고정하려 하면 `409 topic_pin_limit`이다. 거절하면 아무것도 바꾸지 않는다.
+  - 고정이 바뀌면 `updated_at`을 갱신하고 `topic.updated`를 낸다(11.4절 16번). `last_message_at`은 그대로다. 보관할 때는 고정을 함께 풀며 보관을 해제해도 고정을 복원하지 않는다.
 - `GET /topics/{topic_id}` → `Topic`. `POST /topics/{topic_id}/archive` → `archived: true`인 `Topic`(멱등). 진행 중인 일이 있으면 `409 topic_busy`. 고객 카드 대기(8절)는 진행 중인 일이 아니므로 그런 주제도 보관할 수 있다(hejo-v1-4. 주제 상태는 `HOLDING` 그대로이고 직원 상태에서만 빠진다. 8절 파생 규칙).
 - `DELETE /topics/{topic_id}`(본문 없음) → `200 {"id": 주제 ID, "deleted": true}`. 없는 주제와 재삭제는 `404 topic_not_found`. 보관 여부와 무관하게 대기·실행 중인 전달, 미해결 허락·질문, 고객 카드 대기(8절), 진행 중인 위임이 있으면 `409 topic_busy`. 개발실에 직접 연결된 일반 주제는 작업 잠금 아래 현재 revision으로 위 개발실 삭제 검사를 함께 수행한다. 연결과 revision은 커밋 직전에 다시 대조한다. 주제·메시지·전달·세션 연결·설정·대기·예약·제목 대기·이륙 기록·읽은 자리·종속 헤드 기억·해당 이벤트 및 연결된 작업을 한 트랜잭션에서 지운다. 해당 주제의 첨부 메타데이터를 함께 지우고 커밋 후 파일을 제거한다. 파일 정리 실패 시 고아 파일 정리에서 재시도한다. 고정하지 않은 아티팩트와 지운 아티팩트는 판·파일까지 함께 지우고, 고정한 것은 남긴다(아래 **아티팩트**의 수명. 프로젝트 삭제도 같다). 삭제된 세션의 대기 중인 금고 요청은 무효다. Recall 보호 표시, 독립된 헤드 저장소 사본, 금융 장부, 프로젝트와 다른 주제, 외부 원본을 유지하고 편명을 재사용하지 않는다(시크릿 대화는 Hermes의 원본까지 지운다, 아래 **시크릿 대화**). 개발 작업과 짝인 헤드 주제(6절 **헤드 주제와의 짝**)를 지우면 같은 트랜잭션에서 짝만 풀고 작업과 팀장 대화는 남긴다. 반대로 짝인 작업을 지우면 헤드 주제는 남고, 커밋 뒤 그 헤드 주제의 `topic.updated`(`dev_link: null`)가 나간다.
 - `POST /topics/{topic_id}/unarchive`(본문 없음 또는 `{}`, 7단계) → `200 Topic`(`archived: false`). **멱등**: 이미 보관되지 않은 주제에 불러도 `200`으로 그 주제를 돌려주고 이벤트는 내지 않는다. 실제로 보관이 풀리면 `topic.updated`(`reason: "unarchived"`, `previous_status`는 현재 상태 그대로, `takeoff: false`)가 나간다. 풀린 주제는 다시 주제 목록(보관 제외 기본 조회)·`counts`·`Project.topic_count`에 들어간다. 없는 주제는 `404 topic_not_found`.
-- GET /recent-topics → `{items: Topic[], truncated: bool}`. 쿼리는 `limit?`·`project_id?`·`q?`이고 모두 선택이다. 웹앱의 서랍이 쓰는 확장 경로다(4절 경로 표와 예시 파일 밖). 읽기만 하며 아무것도 저장하지 않는다. 새 오류 코드와 이벤트는 없다.
-  - 보관하지 않은 주제를 마지막 글의 최근순(`last_message_at`, 없으면 `created_at`의 내림차순, 같으면 나중에 만든 것부터)으로 준다. 쪽 나눔은 없다. `limit`은 기본 `TOPICS_LIMIT_DEFAULT`, 최대 `TOPICS_LIMIT_MAX`이고(넘으면 최대로 본다) 남은 것이 있으면 `truncated`가 `true`다. 1 미만이거나 정수가 아니면 `400 invalid_request`(`details.field: "limit"`)다.
-  - `project_id`가 없으면 모든 프로젝트(관제실 포함)에서 고르고 내장 금융 공간은 뺀다. 있으면 그 프로젝트의 주제만 준다. 없는 프로젝트는 `404 project_not_found`, 내장 금융 공간은 `400 invalid_request`(`details.field: "project_id"`)다.
+- GET /recent-topics → `{items: Topic[], truncated: bool}`. 쿼리는 `limit?`·`project_id?`·`q?`·`priority?`이고 모두 선택이다. 웹앱과 맥 앱이 쓰는 확장 경로다(4절 경로 표와 예시 파일 밖). 읽기만 하며 아무것도 저장하지 않는다. 새 오류 코드와 이벤트는 없다.
+  - 보관하지 않은 주제만 준다. 최근순은 `last_message_at`(없으면 `created_at`)의 내림차순이고 같으면 나중에 만든 것부터다. 쪽 나눔은 없다. `limit`은 기본 `TOPICS_LIMIT_DEFAULT`, 최대 `TOPICS_LIMIT_MAX`이고(넘으면 최대로 본다) 남은 것이 있으면 `truncated`가 `true`다. 1 미만이거나 정수가 아니면 `400 invalid_request`(`details.field: "limit"`)다.
+  - `project_id`가 없으면 모든 프로젝트(관제실 포함)에서 고르고 내장 금융 공간은 뺀다. 있으면 그 프로젝트의 주제만 준다. 없는 프로젝트는 `404 project_not_found`, 내장 금융 공간은 `project_id`로 지정하고 `priority=true`일 때만 허용한다(맥 앱의 금융 목록). 그 밖에는 `400 invalid_request`(`details.field: "project_id"`)다.
   - `q`는 앞뒤 공백을 뗀 뒤 제목과 편명에서 부분 일치로 찾는다. 대소문자와 한글 자모의 모으기·풀기를 구분하지 않고 `%`와 `_`는 글자다. 비면 없는 것과 같고 80자를 넘으면 `400 invalid_request`(`details.field: "q"`)다.
-  - 고객 주제(`origin.kind`가 `customer`)는 `project_id`와 `q`가 모두 없을 때 상태가 `HOLDING`·`PAGING`인 것만 넣는다. 거른 뒤에 `limit`을 센다.
-- GET /unread-topics → `{items: [{topic_id str, project_id str, seq int}]}`. 새 글이 있는 주제마다 하나이고 `seq`는 마지막 새 글의 순번이다. 순서는 정하지 않으며 쿼리는 없다. 웹앱의 새 글 표시가 쓰는 확장 경로다(4절 경로 표와 예시 파일 밖).
+  - 고객 주제(`origin.kind`가 `customer`)는 `project_id`와 `q`가 모두 없을 때 상태가 `HOLDING`·`PAGING`인 것만 넣는다. 단, `priority=true`일 때는 고정한 고객 주제도 넣는다.
+  - `priority`는 `true`·`false`(기본)만 받는다. 그 밖의 값은 `400 invalid_request`(`details.field: "priority"`)다. `false`이면 거른 뒤 위의 최근순으로 `limit`개까지 준다.
+  - `priority=true`이면 거른 뒤 ① 고정한 주제(`pin_order` 오름차순) ② 나머지 중 진행 중(위 `active`)이거나 새 글이 있는 주제(아래 `GET /unread-topics`) ③ 그 밖의 주제 순으로 준다. ②와 ③은 각각 위의 최근순이다. ①은 `limit`을 넘더라도 모두 주고, ②와 ③은 ①을 더해 `limit`개까지만 준다. 거른 결과 중 빠진 주제가 있을 때만 `truncated`가 `true`다.
+- GET /unread-topics → `{items: [{topic_id str, project_id str, seq int}]}`. 새 글이 있는 주제마다 하나이고 `seq`는 마지막 새 글의 순번이다. 순서는 정하지 않으며 쿼리는 없다. 웹앱과 맥 앱이 쓰는 확장 경로다(4절 경로 표와 예시 파일 밖).
   - **새 글**은 그 주제에서 `state`가 `completed`인 직원 메시지 가운데 읽은 자리보다 `seq`가 큰 것이다. 그 뒤에 사용자 메시지가 있어도 읽은 것으로 치지 않는다(답을 쓰는 중에 보낸 글이나 헤드가 대신 넣은 글일 수 있다). 고객 채널에서 가져온 글과 예약 결과처럼 `delivery_id`가 없는 글도 센다. '답하지 않음' 표시뿐인 글(6절 **고객 채널** 3항의 조용한 답)은 세지 않는다. 카드가 붙은 글은 표시로 보지 않는다.
   - 보관한 주제와 내장 금융 공간의 주제는 뺀다. 고객 주제는 상태와 무관하게 넣는다.
 - POST /topics/{topic_id}/read `{seq: int}` → `200 {topic_id str, seq int}`. 그 순번까지 화면에서 읽었다고 적는다. 응답의 `seq`는 저장된 읽은 자리다. 읽은 자리는 앞으로만 간다: 저장된 값보다 작으면 그대로 두고, 그 주제의 마지막 메시지보다 크면 마지막 메시지로 자른다. 되풀이해도 결과가 같고 보관한 주제도 받는다. 맥 앱과 웹앱이 함께 쓰는 확장 경로다(4절 경로 표와 예시 파일 밖).
@@ -2070,7 +2077,9 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 **`deliveries`\*** — 사용자 메시지의 수신자마다 한 줄:
 `id`(`dlv_…`, PK), `message_id`(사용자 메시지), `recipient_profile`, `topic_session`(→ `topic_sessions.id`, API에서는 `topic_session_id`), `state`(`queued`·`running`·`done`·`failed`), `reply_message_id`, `error_code`, `error_message`, `created_at`, `started_at`, `finished_at`. Hermes 세션과의 연결은 **전달 → `topic_sessions`**로만 한다. 끼워 넣은 전달(`mode: "steer"`)의 `started_at`은 Hermes에 보내기 직전의 시각이고, `NULL`이면 아직 보내지 않은 글이다(`state`는 만들어질 때부터 `running`이다). Hermes가 받았는지는 이 값으로 알 수 없다. 거절됐거나 재시작 전에 보내지 못해 줄 선 전달은 자기 차례가 시작될 때까지 앞 답과의 연결(`steer_of`)을 남긴다. 받았는지 모르는 전달은 자기 답으로 실패하되 연결을 남긴다.
 
-그 밖의 테이블(권장): `projects(id, seq, name, description, workspace_path, lead_profile, next_flight_no, created_at, updated_at)`, `project_members(project_id, profile, role, joined_at)`, `topics(id, project_id, seq, flight_no, title, archived, created_at, updated_at, last_message_at)` + `UNIQUE(project_id, flight_no)`, `pending(id, kind, topic_id, delivery_id, profile, hermes_request_id, payload, state, resolution, created_at, resolved_at)`, `topic_grants(topic_id, pattern_key, created_at)`, `agent_settings(topic_id, profile, model_provider, model_id, reasoning, permission, updated_at)`, `events(seq INTEGER PRIMARY KEY AUTOINCREMENT, type, data, created_at)`, `topic_departures(id, topic_id, project_id, departed_at)`(요약용).
+그 밖의 테이블(권장): `projects(id, seq, name, description, workspace_path, lead_profile, next_flight_no, created_at, updated_at)`, `project_members(project_id, profile, role, joined_at)`, `topics(id, project_id, seq, flight_no, title, archived, pin_order, created_at, updated_at, last_message_at)` + `UNIQUE(project_id, flight_no)`, `pending(id, kind, topic_id, delivery_id, profile, hermes_request_id, payload, state, resolution, created_at, resolved_at)`, `topic_grants(topic_id, pattern_key, created_at)`, `agent_settings(topic_id, profile, model_provider, model_id, reasoning, permission, updated_at)`, `events(seq INTEGER PRIMARY KEY AUTOINCREMENT, type, data, created_at)`, `topic_departures(id, topic_id, project_id, departed_at)`(요약용).
+
+**주제 고정.** `topics.pin_order`는 `INTEGER`이고 고정하지 않았으면 `NULL`이다. 시작할 때 이 열이 없는 DB(0.8.19 포함)에 열을 더한다. 기존 행은 모두 `NULL`이고 스키마 번호는 그대로다. 보관된 주제에 남은 값(이 열을 모르는 옛 판에서 보관한 것)은 시작할 때 `NULL`로 비운다. 새로 고정할 때 프로젝트별 한도 검사와 순서 부여는 한 트랜잭션에서 한다. 현재 모든 프로젝트의 고정 순번 중 최댓값에 1을 더한다(고정이 없으면 1). 풀어도 다른 주제의 순번은 바뀌지 않는다.
 
 **6단계에서 더해진 표**(표 이름은 계약, 컬럼은 권장):
 - `attachments(id, topic_id, name, mime, size, kind, path, created_at)` — 첨부 메타. `path`는 `$HERMES_HOME/hejo_app/attachments/<attachment_id>`(파일 권한 600, 개인 칸). 7일이 지난 행과 파일은 플러그인 시작 때와 업로드 때 함께 지운다. 한 첨부는 여러 전송에서 다시 쓸 수 있다.
@@ -2259,7 +2268,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - `approval.resolved`: `pending_id`, `topic_id`, `profile`, `delivery_id`, `choice`(`allow_once`·`allow_always_topic`·`deny`), `resolved_by`(`user`·`auto`·`timeout`), `resolved_at`. 시간 초과·취소로 닫히면 `choice`는 `deny`, `resolved_by`는 `timeout`.
 - `question.requested`: `pending Pending(질문)`.
 - `question.resolved`: `pending_id`, `topic_id`, `profile`, `delivery_id`, `answers {qid: str | null}`(시간 초과면 모든 값이 `null`), `resolved_by`(`user`·`timeout`), `resolved_at`.
-- `topic.updated`: `topic Topic`(바뀐 뒤 전체. 고객 주제는 `origin`이 채워져 있다), `previous_status str | null`(만들 때는 `null`), `reason`(`created`·`archived`·`unarchived`·`status`·`responder`·`renamed`, 해당하는 것 중 앞에 있는 것. `renamed`는 사용자의 `PATCH /topics/{topic_id}`와 직원 제목 표식의 적용(9.5절) 모두에 쓴다), `takeoff bool`(이륙일 때만 `true`: `previous_status`가 `DEPARTED`가 아니고 새 상태가 `DEPARTED`이며, 고객 채널 가져오기(자동 보관 해제 포함)가 일으킨 `topic.updated`가 아닐 때. 가져오기 경로의 `topic.updated`는 항상 `false`다, 8절 파생 규칙, hejo-v1-4. `GET /summary`의 `departed_today`는 `true`인 것만 센다). 주제의 상태·보관·`default_recipient`·`pending_count`·`agents`·`dev_link`·`waiting_on`이 바뀔 때 나간다. `dev_link`나 `waiting_on`만 바뀐 것은 `reason: "status"`, `previous_status`는 지금 상태 그대로, `takeoff: false`다(새 `reason` 값은 없다, 11.4절 12·14번).
+- `topic.updated`: `topic Topic`(바뀐 뒤 전체. 고객 주제는 `origin`이 채워져 있다), `previous_status str | null`(만들 때는 `null`), `reason`(`created`·`archived`·`unarchived`·`status`·`responder`·`renamed`, 해당하는 것 중 앞에 있는 것. `renamed`는 사용자의 `PATCH /topics/{topic_id}`와 직원 제목 표식의 적용(9.5절) 모두에 쓴다), `takeoff bool`(이륙일 때만 `true`: `previous_status`가 `DEPARTED`가 아니고 새 상태가 `DEPARTED`이며, 고객 채널 가져오기(자동 보관 해제 포함)가 일으킨 `topic.updated`가 아닐 때. 가져오기 경로의 `topic.updated`는 항상 `false`다, 8절 파생 규칙, hejo-v1-4. `GET /summary`의 `departed_today`는 `true`인 것만 센다). 주제의 상태·보관·`default_recipient`·`pending_count`·`agents`·`dev_link`·`waiting_on`·`pin_order`가 바뀔 때 나간다. `dev_link`·`waiting_on`·`pin_order`만 바뀐 것은 `reason: "status"`, `previous_status`는 지금 상태 그대로, `takeoff: false`다(새 `reason` 값은 없다, 11.4절 12·14·16번).
 
 ### 11.4 발생 순서 규칙
 
@@ -2280,6 +2289,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 13. **후속 답.** 새 이벤트 종류는 없다. 사용자 메시지의 `message.created` 없이 보일 내용이 처음 올 때 `message.created`(직원 답, `streaming`, `deliveries: []`) → `agent.status`·`topic.updated`(`BOARDING`으로 바뀌면)가 나가고, 이후는 3~6·8번과 같다. 그 전에 온 활동은 `message.created` 뒤에 이어서 나간다. 보일 내용 없이 끝난 차례는 메시지 이벤트를 내지 않는다(그 사이 바뀐 상태를 되돌리는 `agent.status`·`topic.updated`는 나갈 수 있다). 내 질문과 겹치면 두 답의 이벤트는 서로 엇갈릴 수 있다.
 14. **헤드가 맡긴 일(사용자 승인 2026-12-24).** 새 이벤트 종류·새 `reason`은 없다. `waiting_on`(5절)만 바뀐 원래 주제의 `topic.updated`는 `reason: "status"`, `previous_status`는 지금 상태 그대로, `takeoff: false`다. (a) 맡김: 대상 주제의 `topic.updated`(`reason: "created"`, 새 주제일 때만) → 원래 주제의 `topic.updated`(`waiting_on`에 `working`) → 대상 주제의 사용자 `message.created`와 그 뒤의 이벤트(위 1번부터). (b) 대상 끝: 대상의 `message.completed` → 대상의 `agent.status` → 대상의 `topic.updated` → 원래 주제의 `topic.updated`(`reporting`·`failed`이거나, 건너뛰면 `waiting_on` 없음). 보고 전달로 직원 상태와 주제 상태가 함께 바뀌면 그 `agent.status`가 원래 주제의 `topic.updated`보다 먼저 나간다. (c) 보고 끝: 원래 주제의 `message.completed` → `agent.status` → `topic.updated`(`waiting_on` 없음). 상태가 `DEPARTED`로 바뀌면 지금처럼 이륙이다. (d) 대상 주제가 든 프로젝트의 삭제: 커밋 뒤 남아 있는 원래 주제의 `topic.updated`.
 15. **헤드가 바꾸는 설정(사용자 결정 2026-12-25).** 새 이벤트 종류·새 `reason`은 없다. 헤드의 답 중에 만든 줄은 그 답의 `message.completed`에 실린다. 카드가 생기거나 맥에 보낼 것이 생기면 커밋 뒤에 그 주제의 `topic.updated`(`reason: "status"`, `takeoff: false`)가 나가고, 그 뒤 상태가 바뀔 때마다 하나씩 나간다. 설정을 바꾸는 서비스가 내는 기존 이벤트(보관의 `topic.updated` 등)는 그대로다.
+16. **주제 고정·해제.** `PUT /topics/{topic_id}/pin`으로 고정이 바뀐 경우에만 커밋 뒤에 `topic.updated` 하나를 낸다. `reason: "status"`, `previous_status`는 현재 상태, `takeoff: false`다. 보관으로 고정이 풀리면 `pin_order`가 없는 보관 이벤트(`reason: "archived"`) 하나만 낸다.
 
 ## 12. 오류 코드 표
 
@@ -2307,7 +2317,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `artifact_unavailable` | 409 | 지웠거나 대화가 사라져 그 일을 할 수 없음(`details.reason`: `trashed`·`topic_deleted`) | 충돌(상태 새로 읽기) |
 | `attachment_too_large` | 413 | 첨부 디코드 크기가 16 MiB 초과. 아무것도 저장 안 함 | 요청 오류(더 작은 파일) |
 | `too_many_attachments` | 400 | 이미지 10개 초과 또는 첨부 총 20개 초과 | 요청 오류(개수 줄이기) |
-| `topic_archived` | 409 | 보관된 주제에 전송 | 충돌 |
+| `topic_archived` | 409 | 보관된 주제에 전송 또는 고정·해제 요청 | 충돌 |
+| `topic_pin_limit` | 409 | 프로젝트에서 고정할 수 있는 주제 수 초과 | 충돌 |
 | `confirmation_required` | 409 | Hermes가 확인을 요구함(비싼 모델 등. `error.message`에 확인 문구, 아무것도 바꾸지 않음). 같은 본문에 `confirm: true`를 붙여 다시 보내면 적용 | 확인 필요(사용자에게 묻고 `confirm: true`로 다시 보냄) |
 | `already_resolved` | 409 | 이미 응답된 허락·질문에 다시 응답(중복 응답) | 충돌(상태 새로 읽기) |
 | `member_busy` / `project_busy` / `topic_busy` | 409 | 진행 중인 일(개별 주제 삭제 시 고객 카드 대기도 포함) 때문에 해제·삭제·보관·작업 폴더 변경 불가 | 충돌 |
@@ -2928,6 +2939,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/topics-list-customer.json` | http | false | 고객 주제 2개(naver_talk·instagram)의 주제 페이지 |
 | `plugin/topics-list-invalid-cursor.json` | http | false | 형식이 잘못된 커서(400) |
 | `plugin/topics-list-ok.json` | http | false | 주제 첫 페이지(편명 HJ1001·HJ1000·HJ999, 다음 커서 있음) |
+| `plugin/topics-pin-limit.json` | http | false | 프로젝트 고정 한도 초과(409) |
+| `plugin/topics-pin-ok.json` | http | false | 주제 고정과 고정 순번 |
 | `plugin/topics-rename-archived.json` | http | false | 보관된 주제(409) |
 | `plugin/topics-rename-invalid.json` | http | false | 공백뿐인 제목(400) |
 | `plugin/topics-rename-ok.json` | http | false | 주제 제목 바꾸기 |
@@ -3056,6 +3069,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **웹앱의 사진 결과물(2026-12-27 승인).** 1.13절 6번에서 웹앱이 원문으로 보이는 그림을 SVG로 좁히고, PNG·JPG 파일 결과물은 canvas에만 그리게 했다. SVG와 웹페이지는 전과 같이 원문으로 보인다. 경로·필드·이벤트 종류·오류 코드·예시 파일은 그대로다. 설계 근거는 `docs/changes/webapp-screens/handoff.md`.
 - **고객 채널 고침과 고객 카드 알림(2026-12-27·2026-12-29 승인).** (1) 6절 고객 채널 1항: 고객 세션을 Hermes의 `source`가 아니라 세션 id의 앞부분으로 찾는다(2절 인터페이스 설명, 16절). (2) 8절 **고객 카드 대기**가 '마지막 메시지'에서 '마지막으로 가져온 메시지'로 넓어져, 처리되지 않은 카드가 `CUSTOMER_RESULT_GRACE_SECONDS` 뒤에 돌아온다(11.4절 10번 (f)). (3) 9.3절 **카드 버튼의 글자**: 버튼 글자 앞에 다른 직원의 발화를 붙이지 않는다. (4) 6절 **아이폰 알림**: 답이 필요한 고객 카드, 보내지 못한 답, 소식·장애 카드를 고객 이름, 글 앞부분과 함께 알린다. (5) 9.7절 **헤드 브리핑**: 덧붙일 내용이 없어도 첫 줄은 붙는다. 3절에 상수 4개가 늘었고 경로·필드·이벤트 종류·오류 코드·예시 파일은 그대로다.
 - **0.8.19로 합치며 맞춘 문장(2026-12-29).** 개발팀장·푸시 쪽 변경과 0.8.19 준비본을 합치며 서로 닿는 문장을 맞췄다. 새 경로·리소스·이벤트·오류 코드는 없고 예시 파일은 양쪽 것을 모두 둔다. (1) 3절 `HEAD_GUIDE_GEN`은 양쪽의 13과 11보다 큰 14다. (2) 6절 **끼워 넣은 글과 합쳐진 답**과 10절 **재시작과 전달**·`deliveries.started_at`·`steer_of`: 거절됐거나 재시작 전에 보내지 못해 줄 선 끼워 넣기는 자기 차례가 시작될 때까지 앞 답과의 연결을 남기고 합쳐지지 않은 것으로 본다. 받았는지 모르는 끼워 넣기는 연결을 남긴 채 자기 답으로 실패한다. (3) 0.8.19 준비본의 푸시 재확인 명령은 들이지 않았다. 원격 확인은 6절 **푸시 완료**의 확인한 기록이 맡는다. 주기 처리는 보관된 작업 때문에 Paseo에 접속하지 않고, **옛 완료**의 확인만 보관된 작업을 git 원격으로 본다. (4) 6절 **시크릿 대화**의 **헤드**에 개발 기억 구역, 팀장이 읽는 자료, 시험 과제 답의 중계, 보고를 더했다.
+- **주제 순서와 고정(2026-12-30 승인).** 4절에 `PUT /topics/{topic_id}/pin`, 5절에 선택 필드 `Topic.pin_order`, 6절에 `GET /recent-topics`의 선택 쿼리 `priority`를 더했다. `limit`을 넘겨 주는 것은 고정한 주제뿐이다. 저장 열 1개와 오류 코드 1개, HTTP 예시 2개를 더했다. 스키마 번호와 이벤트 종류·`reason`은 그대로다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 
