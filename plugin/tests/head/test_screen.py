@@ -60,6 +60,8 @@ def test_mask_value_is_literal():
         (f"Authorization: Bearer {FAKE_BEARER}", "Authorization: Bearer [가림]"),
         (f"해시 {FAKE_HEX}", "해시 [가림]"),
         (f"값 {FAKE_B64}", "값 [가림]"),
+        (f"값 {FAKE_B64}/{FAKE_B64}+z==", "값 [가림]"),
+        (f"받는 곳 {FAKE_B64}==/note.md", "받는 곳 [가림]/note.md"),  # 끝의 = 뒤에 경로가 이어진 값
         ("값 " + "a" * 40, "값 [가림]"),  # 16진 덩어리(32자 이상)
         ("키: abcd", "키: [가림]"),
         ("토큰: zz-99", "토큰: [가림]"),

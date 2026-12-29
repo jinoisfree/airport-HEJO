@@ -1897,6 +1897,28 @@ def test_a_plan_committed_on_another_branch_is_not_read_in_the_same_turn(hejo):
     assert material(hejo, document=number)["text"] == "# 딴 계획\n딴곳표식\n"
 
 
+def test_a_plan_is_not_read_when_the_commit_cannot_be_confirmed(hejo):
+    """작업 사본의 git을 읽지 못하면 읽을 커밋도 HEAD도 모른다. 디스크에 있는 계획을 읽지 않고 읽지 못했다고 답하며, 나으면 다시 읽는다."""
+    job, name = develop(hejo), "docs/changes/now/handoff.md"
+    develop(hejo, "b")                                                        # 다른 진행 개발의 계획도 같다
+    for n in (1, 2):
+        hejo.connector.works[f"ses_example_{n}"].items = [said_plan(name)]
+    turn(hejo, job, "dlv_1")
+    (hejo.repo / name).parent.mkdir(parents=True)
+    (hejo.repo / name).write_text("# 계획\n커밋전표식\n")
+    (hejo.repo / ".git").rename(hejo.repo / "git-away")
+    body = material(hejo, find="커밋전표식", kind="plan")
+    assert body["total"] == 0 and "읽지 못한 종류: plan" in body["text"]
+    listing = material(hejo)["text"]
+    assert "일부는 지금 읽지 못함" in listing and name not in listing
+    (hejo.repo / "git-away").rename(hejo.repo / ".git")
+    number = next(r.split(" | ")[0] for r in material(hejo)["text"].split("\n") if f"이 개발의 계획 {name}" in r)
+    assert material(hejo, document=number)["text"] == "# 계획\n커밋전표식\n"
+    (hejo.repo / ".git").rename(hejo.repo / "git-away")
+    turn(hejo, job, "dlv_2")
+    assert material(hejo, document=number)["code"] == "unavailable"
+
+
 def test_before_a_push_the_commit_to_push_is_read(hejo):
     """푸시 승인을 기다리는 동안은 올릴 커밋이다. 작업 사본의 브랜치가 달라도 같고, 새 올릴 커밋이 오면 다음 차례에 그것을 읽는다."""
     job = develop(hejo)

@@ -685,6 +685,28 @@ def test_ac2_a_plan_of_another_branch_is_not_an_uncommitted_plan(repo):
     assert "일부는" not in material.list().body["text"]
 
 
+@pytest.mark.parametrize("target,head", [(None, False), (None, True), ("HEAD", False), ("", False)],
+                         ids=["둘 다 모름", "읽을 커밋을 모름", "HEAD를 모름", "빈 값"])
+def test_ac2_a_plan_is_not_read_from_disk_unless_the_commit_is_confirmed(repo, tmp_path, monkeypatch, target, head):
+    """읽을 커밋이나 작업 사본의 HEAD를 확인하지 못했으면 디스크의 계획을 열지 않는다. 확인하지 못한 둘을 같다고 보지 않는다(나4)."""
+    folder = repo if head or target else tmp_path / "plain"               # 둘 다 모르는 때는 git 저장소가 없는 폴더다
+    target = git(repo, "rev-parse", "HEAD") if target else target
+    write(folder, {PLAN: "# 커밋 전 계획 숨은표식\n"})
+    if not head:
+        monkeypatch.setattr(reader, "head", lambda checkout, branch=None: None)
+    other = OtherPlan("job_b", "다른 개발", str(folder), target, (PLAN,), True, True)
+    for given, document in ((dict(plans=(PLAN,)), mod._number("plan", PLAN)), (dict(others=(other,)), mod._number("plan", "job_b", PLAN))):
+        material = Material(Sources(public=True, checkout=str(folder), commit=target, **given))
+        body = material.find("숨은표식", kind="plan").body
+        assert body["total"] == 0 and "읽지 못한 종류: plan" in body["text"]
+        assert denied(material.read, document) == ("unavailable", "지금은 읽지 못했습니다. 잠시 뒤 다시 하세요.")
+        assert "일부는 지금 읽지 못함" in material.list().body["text"]
+    monkeypatch.undo()
+    material = Material(sources(repo, plans=(PLAN,)))                      # 둘을 확인했고 같으면 커밋 전 계획을 전처럼 읽는다
+    write(repo, {PLAN: "# 커밋 전 계획 숨은표식\n"})
+    assert material.read(mod._number("plan", PLAN)).body["text"] == "# 커밋 전 계획 숨은표식\n"
+
+
 def test_ac2_other_jobs_material_does_not_open(repo):
     """다른 작업·다른 팀장 대화의 번호는 이 작업에서 통하지 않는다."""
     write(repo, {PLAN: "# 계획\n"})

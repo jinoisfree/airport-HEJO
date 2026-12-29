@@ -177,22 +177,25 @@ _PLACES = (
     rf"(?<![A-Za-z0-9_.~-])(?:/private)?/(?:tmp|var/tmp|var/folders)/{_TAIL}",
 )
 # 가리지 않을 것: 커밋 해시(확인하지 못한 것은 먼저 가려져 남지 않는다)와 API 경로. 앞에서 가린 자리(표시 글자)는 경로를 끊지 않고,
-# `이름=값`으로 이어지는 칸은 경로로 보지 않는다.
+# `이름=값`으로 이어지는 칸은 경로로 보지 않는다. base64 값이 도중에 끊기지 않게, 빈 칸(`//`)과 `.` 앞의 `=`도 경로에 넣는다.
 _KEEP = re.compile(
     r"(?P<commit>(?<![0-9A-Za-z])[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9A-Za-z]))"
     r"|(?<![A-Za-z0-9_.~/@%+-])/(?:api|studio)(?![\w-])"
-    r"(?:/(?:[A-Za-z0-9_.+\U000F0000-\U0010FFFD-]+={0,2}(?![A-Za-z0-9_.+=-])|\{[^{}\s/:=]{1,40}\}|<[^<>\s/:=]{1,40}>|…|\*{1,2}))*/?")
+    r"(?:/+(?:[A-Za-z0-9_.+\U000F0000-\U0010FFFD-]+={0,2}(?![A-Za-z0-9_+=-])|\{[^{}\s/:=]{1,40}\}|<[^<>\s/:=]{1,40}>|…|\*{1,2}))*"
+    r"/*")
+# 값의 일부가 아니라 경로로 보는 칸: 낱말과 판 번호. 더 짧은 소문자 칸은 무작위 값을 `/`로 나눠도 흔히 나온다.
+_STEP = re.compile(r"[a-z]{3,}|v\d{1,2}")
 _HASH = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9A-Za-z])")
 _UUID = re.compile(r"(?<![0-9A-Za-z-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9A-Za-z-])")
 _WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 
 
 def _wordy(value: str) -> bool:
-    """경로·칸 이름처럼 낱말로 이어진 글자인지. 무작위 값은 대소문자와 숫자가 섞여 낱말이 짧게 끊긴다."""
+    """경로·칸 이름처럼 낱말로 이어진 글자인지. 무작위 값은 대소문자와 숫자가 섞여 낱말이 짧게 끊긴다. `+`와 `=`은 base64의 글자다."""
     def even(part: str) -> bool:
         words = _WORDS.findall(part)
         return bool(words) and sum(map(len, words)) >= 3 * len(words)
-    return "+" not in value and even(value) and all(even(p) for p in re.split(r"[/_-]", value) if len(p) >= 8)
+    return not {"+", "="} & set(value) and even(value) and all(even(p) for p in re.split(r"[/_-]", value) if len(p) >= 8)
 
 
 def _is_card(m: re.Match) -> bool:
@@ -248,22 +251,40 @@ def _shield(text: str, rule: str, known: Iterable[str] = (), places: re.Pattern 
             found = m.group(0)
             return found if _wordy(found) and (len(found) < 32 or "_" in found) else random(m)
 
+        def joined(m: re.Match) -> str:
+            """`/`가 든 base64 값. 칸으로 나누면 조각이 짧아 알아볼 수 없으므로 먼저 이어진 채로 본다. 판정은 칸 하나의 것과 같고 길이만
+            경로인 칸을 빼고 센다. 값의 앞뒤에 있는 경로인 칸은 남긴다."""
+            steps = m.group(0).split("/")
+            odd = [i for i, step in enumerate(steps) if step and not _STEP.fullmatch(step)]
+            if len(odd) < 2:                                       # 한 칸에 든 값은 segment가 본다
+                return m.group(0)
+            first, last, value = odd[0], odd[-1] + 1, "".join(steps[i] for i in odd)
+            if len(value) < 16 or _wordy("/".join(steps[first:last])) or re.sub(".+", random, value) != hole:
+                return m.group(0)
+            return "/".join((*steps[:first], hole, *steps[last:]))
+
         def path(name: str) -> str:
-            """남길 경로나 긴 이름. 칸마다 무작위 값을 가리고, 계좌·주민·카드번호는 그 번호만 가린다. 실제 커밋은 숫자가 이어져도 남긴다."""
-            name = re.sub(r"[^/]{16,}", segment, _HASH.sub(lambda m: keep(m.group(0)), name))
+            """남길 경로나 긴 이름. 무작위 값을 이어진 채로 먼저, 그다음 칸마다 가리고, 계좌·주민·카드번호는 그 번호만 가린다. 실제 커밋은
+            숫자가 이어져도 남긴다."""
+            name = runs.sub(joined, _HASH.sub(lambda m: keep(m.group(0)), name))
+            name = re.sub(r"[^/]{16,}", segment, name)
             name = screen._ACCOUNT_WORD.sub(lambda m: m.group(1) + hole, name)
             name = screen._CARD.sub(hole, screen._RRN.sub(hole, name))
             return screen._ACCOUNT.sub(screen._account_sub, name).replace(screen.MASK, hole)
 
-        def long(m: re.Match) -> str:
-            found = m.group(0)
-            return keep(path(found)) if ("/" in found or "_" in found) and _wordy(found) else random(m)
+        def named(found: str) -> bool:
+            return ("/" in found or "_" in found) and _wordy(found)
 
         def masked(piece: str) -> str:
             # 무작위 값은 먼저 통째로 가린다. `mask`는 그 안의 숫자 묶음을 먼저 지워 앞뒤 조각을 남길 수 있다.
-            return screen.mask(screen._B64.sub(long, piece))
+            piece = screen._B64.sub(lambda m: m.group(0) if named(m.group(0)) else random(m), piece)
+            # "비밀번호: 값"은 긴 이름을 대역으로 바꾸기 전에 본다. 이름이 대역이 되면 뒤의 값을 알아볼 수 없다.
+            for labeled in (screen._PASSWORD_SEP, screen._KEY_VALUE):
+                piece = labeled.sub(lambda m: m.group(1) + hole, piece)
+            return screen.mask(screen._B64.sub(lambda m: keep(path(m.group(0))) if named(m.group(0)) else m.group(0), piece))
 
         known, kept = frozenset(known), re.compile(rf"{stand}(\d{{6,}})x{{12}}")
+        runs = re.compile(rf"{kept.pattern}|(?:(?!{kept.pattern})[A-Za-z0-9+/=])+")    # 커밋과 UUID의 대역에서 끊는다
         text = _UUID.sub(lambda m: keep(m.group(0)), screen._PREFIXED_TOKEN.sub(hole, text))
         text = screen._HEX.sub(lambda m: m.group(0) if m.group(0) in known else hole, text)
         out, at = [], 0
@@ -710,7 +731,8 @@ class Material:
 
     def _plan(self, checkout: str, commit: str | None, name: str, title: str, *ref: str) -> _Doc | None:
         """계획 문서 하나. 읽을 커밋에 있으면 그 커밋의 글이고, 그 커밋 위에서 고치는 중이거나 아직 커밋하지 않았으면 작업 사본의 글이다.
-        작업 사본의 파일은 HEAD가 읽을 커밋일 때만 연다. 아니면 다른 브랜치의 글일 수 있으므로, 커밋에 없는 계획은 읽지 못한 것이다."""
+        작업 사본의 파일은 HEAD가 읽을 커밋일 때만 연다. 아니면(어느 한쪽이라도 확인하지 못했을 때도) 다른 브랜치의 글일 수 있으므로,
+        커밋에 없는 계획은 읽지 못한 것이다."""
         matched = _PLAN.fullmatch(name) if isinstance(name, str) else None
         if matched is None or matched["folder"] in (".", "..") or not isinstance(checkout, str):
             return None
@@ -719,7 +741,7 @@ class Material:
             raise _Broken
         entry = found.get(name)
         obj = entry[2] if entry is not None and entry[0] in _FILE_MODES else None
-        if git.head(checkout) == commit:
+        if commit and git.head(checkout) == commit:
             data = _working_file(checkout, name)
             if data is not None and (obj is None or _blob_id(data, obj) != obj):
                 return _Doc("plan", _number("plan", *ref, name), title, hashlib.sha256(data).hexdigest()[:16], _OPEN,
