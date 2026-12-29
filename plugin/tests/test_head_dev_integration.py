@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -18,9 +20,10 @@ from harness import async_test, make_env, messages, new_topic, send, settle, wai
 from head.test_acceptance_delegation import crash, delegations, reopen, reports, tool, turns
 from head.test_tool_dev import DEFAULTS, WAITING
 from hejo_app import runtime
-from hejo_app.adapter import HermesError
+from hejo_app.adapter import HermesError, HermesUnavailable
 from hejo_app.constants import HEAD_RELAY_MARKER
 from hejo_app.errors import ApiError
+from hejo_app.head.tool import DEV_SHIP_STEERING
 from hejo_app.head_dev import HeadDev
 from hejo_app.studio.development import JobService
 from hejo_app.studio.development.lead import HEAD_MARK
@@ -376,10 +379,10 @@ async def test_head_notice_during_an_answer_leaves_the_answer_alone(hermes_home)
         assert len(turns(env, HEAD_PROFILE)) == 3
 
 
-@async_test
-async def test_a_push_request_is_bound_to_the_text_steered_into_the_running_answer(hermes_home):
-    """AC-P9: 실제 끼워 넣기 경로에서, 헤드가 받은 마지막 사용자 글에 요청이 묶인다. 헤드가 받지 못한 글과 뒤에 줄 선 글은 아니다."""
-    async with make_env(hermes_home) as env:
+@asynccontextmanager
+async def answering(home):
+    """헤드가 "지금 뭐가 남았어?"에 답하는 중인 헤드 주제. `ship`은 그 답에서 푸시를 요청하고 (도구 결과, 묶인 글의 (id, 순번))을 준다."""
+    async with make_env(home) as env:
         head, _origin = await asked(env)
         requests = []
         ship = SimpleNamespace(ask=lambda turn, do, approval_id: requests.append((turn.message_id, turn.seq)) or WAITING)
@@ -393,25 +396,79 @@ async def test_a_push_request_is_bound_to_the_text_steered_into_the_running_answ
             return (await env.ok(await env.post(f"/topics/{head}/messages", body), 201))["message"]
 
         async def ship_from_the_answer():
-            session = turns(env, HEAD_PROFILE)[-1]["session"]
+            session, before = turns(env, HEAD_PROFILE)[-1]["session"], len(requests)
             command = dict(action="dev_ship", do="push", approval_id="apr_example_1")
-            assert (await asyncio.to_thread(tool, session, HEAD_PROFILE, **command))["ok"] is True
-            return requests[-1]
+            out = await asyncio.to_thread(tool, session, HEAD_PROFILE, **command)
+            return out, requests[-1] if len(requests) > before else None
+
+        def taken(message):
+            return env.runtime.store.scalar("SELECT started_at FROM deliveries WHERE message_id = ?", (message["id"],)) is not None
 
         first = await write("지금 뭐가 남았어?")
         await wait_for(lambda: len(turns(env, HEAD_PROFILE)) == 2)
-        env.fake.steer_error = HermesError("거부됨")
-        await write("받지 못한 글", mode="steer")
-        await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM deliveries WHERE state = 'failed'") == 1)
-        await write("줄 선 글")
-        assert await ship_from_the_answer() == (first["id"], first["seq"])
-
-        env.fake.steer_error = None
-        steered = await write("그거 푸시해 줘", mode="steer")
-        await wait_for(lambda: env.fake.calls_of("steer") != [])
-        assert await ship_from_the_answer() == (steered["id"], steered["seq"])
-        gate.open()
+        try:
+            yield SimpleNamespace(env=env, first=first, write=write, ship=ship_from_the_answer, taken=taken)
+        finally:
+            gate.open()
         await env.idle()
+
+
+@async_test
+async def test_a_push_request_is_bound_to_the_text_steered_into_the_running_answer(hermes_home):
+    """AC-P9: 실제 끼워 넣기 경로에서, 헤드가 받은 마지막 사용자 글에 요청이 묶인다. 헤드가 받지 못한 글과 뒤에 줄 선 글은 아니다."""
+    async with answering(hermes_home) as a:
+        a.env.fake.steer_error = HermesError("거부됨")
+        await a.write("받지 못한 글", mode="steer")
+        await wait_for(lambda: a.env.runtime.store.scalar("SELECT COUNT(*) FROM deliveries WHERE state = 'failed'") == 1)
+        await a.write("줄 선 글")
+        out, bound = await a.ship()
+        assert out["ok"] is True and bound == (a.first["id"], a.first["seq"])
+
+        a.env.fake.steer_error = None
+        steered = await a.write("그거 푸시해 줘", mode="steer")
+        await wait_for(lambda: a.taken(steered))
+        out, bound = await a.ship()
+        assert out["ok"] is True and bound == (steered["id"], steered["seq"])
+
+
+@async_test
+async def test_a_push_request_waits_until_hermes_takes_the_steered_text(hermes_home):
+    """저장만 되고 아직 Hermes에 넘기지 못한 글은 헤드가 읽지 못했다: 그 글에도, 앞 글에도 묶지 않고 거절한다."""
+    async with answering(hermes_home) as a:
+        steer, sending, answer = a.env.fake.steer, threading.Event(), threading.Event()
+
+        def slow(*args):  # Hermes의 답이 늦는다
+            sending.set()
+            assert answer.wait(5)
+            steer(*args)
+
+        a.env.fake.steer = slow
+        cancel = await a.write("아니, 푸시하지 마", mode="steer")
+        try:
+            await wait_for(sending.is_set)
+            assert await a.ship() == ({"ok": False, "error": DEV_SHIP_STEERING}, None)
+        finally:
+            answer.set()
+        await wait_for(lambda: a.taken(cancel))
+        out, bound = await a.ship()
+        assert out["ok"] is True and bound == (cancel["id"], cancel["seq"])
+
+
+@pytest.mark.parametrize("error", [HermesUnavailable("응답 시간 초과"), RuntimeError("뜻밖의 오류")], ids=["no_answer", "unexpected"])
+@async_test
+async def test_a_push_request_is_refused_when_it_is_unknown_whether_hermes_took_the_text(hermes_home, error):
+    """보낸 뒤 답을 듣지 못했으면 받았는지 모른다. 그 턴에서는 앞 글로 대신 묶지 않는다."""
+    async with answering(hermes_home) as a:
+        tried, steer = threading.Event(), a.env.fake.steer
+
+        def lost(*args):
+            tried.set()
+            steer(*args)
+
+        a.env.fake.steer, a.env.fake.steer_error = lost, error
+        await a.write("아니, 푸시하지 마", mode="steer")
+        await wait_for(lambda: tried.is_set() and not a.env.runtime.engine._steer_pending)
+        assert await a.ship() == ({"ok": False, "error": DEV_SHIP_STEERING}, None)
 
 
 @pytest.mark.parametrize("case", ["no_topic", "topic_deleted", "topic_archived", "head_cleared", "head_changed"])
