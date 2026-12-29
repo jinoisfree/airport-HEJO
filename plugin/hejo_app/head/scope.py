@@ -1,5 +1,5 @@
 """헤드 지정 값과 헤드 관리 범위 판정(`ScopeP` 구현). 범위 판정은 이 모듈 한 곳에서만 한다.
-팀장에게 보이는 「HEJO 개발」 구역의 판정(`dev_zone`)과 원문을 줄 수 있는지(`source_text_ok`)도 여기서 한다.
+팀장에게 보이는 「HEJO 개발」 구역의 판정(`dev_zone`)과 원문을 줄 수 있는지(`source_text_ok`·`lead_texts`)도 여기서 한다.
 
 명시 지정 검증은 부르는 쪽에서 한다. 자동 정리 담당 확보는 hire_template과 공유한다.
 저장은 생성자로 받은 `MemoryStoreP`로만 한다.
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import cache
 from itertools import groupby
 
 from .. import hire_template
@@ -231,11 +232,10 @@ class Scope:
                 return WHY_SOURCE_GONE
             messages.extend(found)
         # 관련 직원 목록에는 정리 담당이 읽은 글의 직원만 있다. 범위 사이에 낀 관리 밖의 글은 글마다 봐야 안다
-        managed = self._managed_fn()
-        if not self._all_managed(sources) or not all(_from_managed(m, managed) for m in messages):
+        withheld = set(map(self._withheld_fn(links), messages))
+        if not self._all_managed(sources) or WHY_UNMANAGED in withheld:
             return WHY_UNMANAGED
-        answered = {(m.topic_id, m.author_profile) for m in messages if m.author_kind == "agent"}
-        if any(self._private_session(topic_id, profile) for topic_id, profile in answered):
+        if WHY_PRIVATE in withheld:
             return WHY_PRIVATE
         places = {_place(m, links) for m in messages}
         if _AT_OTHER in places:
@@ -272,6 +272,40 @@ class Scope:
     def source_text_ok(self, source: MemorySource, links: DevLinks | None) -> bool:
         messages = self._mem.source_messages(source, text=False)
         return messages is not None and all(_place(m, links) == _AT_LEAD for m in messages)
+
+    def lead_texts(self, messages: list[ConvMessage], links: DevLinks | None) -> list[ConvMessage]:
+        return lead_texts(messages, links, self._withheld_fn(links))
+
+    def _withheld_fn(self, links: DevLinks | None) -> Callable[[ConvMessage], str | None]:
+        """글 하나를 팀장에게 줄 수 없는 이유(없으면 None)를 답하는 함수. 기억의 출처(`dev_zone`)와 팀장 대화의 글(`lead_texts`)이 이것
+        하나를 쓴다. 관리 여부는 한 번만, 보호 표시는 세션과 주제마다 한 번만 읽는다."""
+        managed, private_session = self._managed_fn(), cache(self._private_session)
+        private_topic = cache(lambda topic_id: self._mem.protected("topic." + topic_id))
+
+        def withheld(message: ConvMessage) -> str | None:
+            if not _from_managed(message, managed):
+                return WHY_UNMANAGED
+            if message.author_kind == "agent":
+                return WHY_PRIVATE if private_session(message.topic_id, message.author_profile) else None
+            # 개인 자료를 읽은 직원이 있는 팀장 대화에서는 그 직원에게 물은 글에도 개인 자료가 있을 수 있다. 관제실 글은 원문을 주지
+            # 않고 헤드가 적은 것만 나가므로 여기서 보지 않는다
+            others = _place(message, links) == _AT_LEAD and not _with_lead(message, links)
+            return WHY_PRIVATE if others and private_topic(message.topic_id) else None
+
+        return withheld
+
+
+def lead_texts(messages: list[ConvMessage], links: DevLinks | None,
+               withheld: Callable[[ConvMessage], str | None] = lambda message: WHY_UNMANAGED) -> list[ConvMessage]:
+    """팀장 대화의 글 가운데 그 팀장이 읽어도 되는 것(`ScopeP.lead_texts`). 팀장이 쓴 글과 직접 받은 글은 이미 그 팀장의 것이라
+    `withheld`를 묻지 않는다. 판정을 주지 않으면 다른 직원의 글은 모르는 것이므로 모두 뺀다."""
+    return [m for m in messages if _place(m, links) == _AT_LEAD and (_with_lead(m, links) or withheld(m) is None)]
+
+
+def _with_lead(message: ConvMessage, links: DevLinks) -> bool:
+    """그 대화의 팀장이 쓴 글이거나 직접 받은 사용자 글인가. 누가 팀장인지 모르면 거짓이다."""
+    lead = links.leads.get(message.topic_id)
+    return lead is not None and lead in ((message.author_profile,) if message.author_kind == "agent" else message.recipients)
 
 
 def _from_managed(message: ConvMessage, managed) -> bool:

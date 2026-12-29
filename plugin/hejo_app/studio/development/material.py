@@ -90,7 +90,8 @@ class Sources:
     plans: tuple[str, ...] = ()                        # 자기 세션의 마지막 계획 블록이 적은 문서(plan_names)
     others: tuple[OtherPlan, ...] = ()
     topic: str | None = None                           # 팀장 대화의 주제
-    talk: Callable[[], list] | None = None             # 팀장 대화의 글 [{topic, seq, author, text, id?, at?}]
+    talk: Callable[[], list] | None = None             # 팀장 대화의 글 [{topic, seq, author, text, id?, at?, staff?(팀장이 아닌 직원의 이름)}]
+    talk_whole: bool = False                           # talk이 대화 전체에서 고른 것인지. 그러면 앞 번호가 비어도 잘린 것이 아니다
     record: Callable[[], list] | None = None           # 세션 기록: 연결부의 timeline(session, ITEMS, full=True) 그대로
     checks: Callable[[], Any] | None = None            # 시험 기록: workflow.status의 verification 원본
     read: Mapping[str, dict] = field(default_factory=dict)   # 지금까지 읽은 곳(note가 만든 값)
@@ -755,7 +756,7 @@ class Material:
         rows = [r for r in self._ask(src.talk, list) if isinstance(r, dict) and r.get("topic") == src.topic
                 and type(r.get("seq")) is int and isinstance(r.get("text"), str)]
         rows.sort(key=lambda r: r["seq"])
-        if rows and rows[0]["seq"] > 1:
+        if rows and rows[0]["seq"] > 1 and not src.talk_whole:
             self._cuts["talk"] = rows[0]["seq"]
         found = []
         for row in rows:
@@ -764,6 +765,8 @@ class Material:
                 continue
             who = "팀장" if row.get("author") != "user" else "진행 알림" if text.startswith(RELAY_PREFIX) else \
                 "헤드의 지시" if text.startswith(HEAD_MARK) else "사용자"
+            if row.get("staff"):                       # 표시 이름의 줄바꿈이 목록의 줄을 나누지 않게 한 줄로 적는다
+                who = " ".join(("직원", *str(row["staff"]).split()))
             found.append(_Doc("talk", _number("talk", src.topic, str(row.get("id") or row["seq"])),
                               " ".join(("팀장 대화", f"#{row['seq']}", who, str(row.get("at") or ""))).rstrip(), f"#{row['seq']}",
                               _OPEN, parts=(("", text),), checkout=src.checkout, seq=row["seq"]))

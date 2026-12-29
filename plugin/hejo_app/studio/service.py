@@ -381,13 +381,25 @@ class ServiceChat:
         return self._run(self._history, topic_id)
 
     def _talk(self, topic_id):
-        rows = self.service.store.all("SELECT id, seq, author_kind, text, created_at FROM messages WHERE topic_id = ? ORDER BY seq",
-                                      (topic_id,))
+        rows = self.service.store.all(
+            "SELECT m.id, m.seq, m.author_kind, m.author_profile, m.recipients, m.text, m.created_at, p.display_name FROM messages m "
+            "JOIN topics t ON t.id = m.topic_id LEFT JOIN project_members p ON p.project_id = t.project_id "
+            "AND p.profile = m.author_profile WHERE m.topic_id = ? ORDER BY m.seq", (topic_id,))
         return [dict(topic=topic_id, id=r["id"], seq=int(r["seq"]), author="user" if r["author_kind"] == "user" else "agent",
-                     text=r["text"] or "", at=r["created_at"]) for r in rows]
+                     profile=r["author_profile"], name=r["display_name"] or r["author_profile"],
+                     to=self._recipients(r["recipients"]), text=r["text"] or "", at=r["created_at"]) for r in rows]
+
+    @staticmethod
+    def _recipients(saved):
+        try:
+            found = json.loads(saved or "[]")
+        except ValueError:
+            return []                                  # 읽지 못한 받는 이는 없는 것이다. 그 글은 팀장에게 주지 않는다
+        return [p for p in found if isinstance(p, str)] if isinstance(found, list) else []
 
     def talk(self, topic_id: str) -> list[dict]:
-        """그 주제의 글 전부(한도 없음): topic, id, seq, author, text, at. 팀장이 자기 대화를 읽을 때(material)만 쓴다."""
+        """그 주제의 글 전부(한도 없음): topic, id, seq, author, profile·name(답한 직원과 표시 이름), to(받은 직원들), text, at. 팀장이 자기
+        대화를 읽을 때(material)만 쓴다. 여기서는 거르지 않는다. 줄 수 있는 글은 LeadReads._talk이 고른다."""
         return self._run(self._talk, topic_id)
 
     def _topic_of_session(self, profile, hermes_session_id):

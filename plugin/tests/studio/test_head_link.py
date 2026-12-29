@@ -1593,6 +1593,7 @@ def test_zone_links_follow_the_target_of_each_development(dev):
     place(dev, status(dev, free)["job"])
     found = dev.service.zone_links()
     assert (found.lead_topics, found.other_topics) == ({"topic_1", "topic_2"}, {"topic_3"})
+    assert found.leads == {"topic_1": LEAD, "topic_2": LEAD}
     run(dev, job_of(dev), "archive", "req_arch")                              # 보관: 짝은 풀려도 연결은 남는다
     assert rows(dev)[0]["head_topic_id"] is None and dev.service.zone_links() == found
     dev.service = dev.make(**dev.options)                                     # 서버를 다시 켬

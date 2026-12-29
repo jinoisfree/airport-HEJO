@@ -181,8 +181,10 @@ class Chat:
         return [dict(m) for m in self.logs.get(topic_id, [])]
 
     def talk(self, topic_id):
-        return [dict(topic=topic_id, id=f"{topic_id}#{m['seq']}", seq=m["seq"], author=m["author"], text=m["text"], at=m["at"])
-                for m in self.logs.get(topic_id, [])]
+        # 누구의 글인지 적지 않은 글은 사용자가 팀장에게 보낸 글과 팀장의 답이다
+        return [dict(topic=topic_id, id=f"{topic_id}#{m['seq']}", seq=m["seq"], author=m["author"], text=m["text"], at=m["at"],
+                     profile=None if m["author"] == "user" else m["profile"] or LEAD, name=m["profile"] or LEAD,
+                     to=[LEAD] if m["author"] == "user" else []) for m in self.logs.get(topic_id, [])]
 
     def topic_of_session(self, profile, hermes_session_id):
         return self.sessions.get((profile, hermes_session_id))

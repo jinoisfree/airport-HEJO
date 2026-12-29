@@ -987,6 +987,22 @@ def test_ac4c_old_talk_beyond_the_callers_limit_is_marked(repo):
     assert reached(read_state(material, document, {})[document])[1] is True
 
 
+def test_talk_picked_from_the_whole_is_not_cut(repo):
+    """부른 쪽이 대화 전체에서 줄 수 있는 글만 골라 준 것이면 앞 번호가 비어도 잘렸다고 적지 않는다."""
+    material = Material(sources(repo, talk=lambda: [talk_row(8, "여덟째")], talk_whole=True))
+    body = material.find("없는말", kind="talk").body
+    assert "cut" not in body and "찾은 곳이 없습니다." in body["text"]
+    assert "보지 못함" not in material.list().body["text"]
+
+
+def test_an_answer_of_other_staff_carries_their_name(repo):
+    """팀장이 아닌 직원의 답은 받은 이름으로 적는다. 이름의 줄바꿈은 목록의 줄을 나누지 않는다."""
+    material = Material(sources(repo, talk=lambda: [
+        talk_row(1, "팀장의 답", author="agent"), dict(talk_row(2, "직원의 답", author="agent"), staff="둘째\n줄")]))
+    text = material.list().body["text"]
+    assert "팀장 대화 #1 팀장" in text and "팀장 대화 #2 직원 둘째 줄" in text and "팀장 대화 #2 팀장" not in text
+
+
 def test_ac4c_unreadable_source_is_not_an_empty_answer(repo):
     def boom():
         raise OSError("down")
