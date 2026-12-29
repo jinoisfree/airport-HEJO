@@ -1238,8 +1238,8 @@ class JobService:
         return dict(endings=job["endings"] + [self._ending(job, "finished", finish["key"], finish["detail"])])
 
     def _landed(self, db, job: dict, commit: str, at: dict) -> dict:
-        """푸시 완료와 원격에서 확인한 기록을 적고 같은 트랜잭션에서 알릴 것도 적는다. 완료의 판정은 _arrived 하나다. at은 그 판정에 쓴
-        _outlook이고, 확인한 그 작업 사본과 주소와 브랜치를 기록에 적는다. 새 행을 돌려준다."""
+        """_arrived와 _still_calm을 통과하면 푸시 완료와 알림을 한 트랜잭션에 적는다. 원격을 읽을 때 쓴 at(_outlook)의
+        작업 사본과 주소와 브랜치를 기록에 적고 새 행을 돌려준다."""
         own = (job["last_push"] or {}).get("commit") == commit
         key, values = f"pushed:{commit}", {}
         if job["mode"] == "lead" and not self._known(job, key):
@@ -3138,7 +3138,7 @@ class JobService:
             pass                                       # 보냈는지는 답이 아니라 원격으로 정한다
         try:
             at = self._outlook(job, targets)
-            if self._arrived(job, at, self._there(at)):
+            if self._arrived(job, at, self._there(at)) and self._still_calm(job, at, self._targets()) is not None:
                 with self._txn() as db:
                     job = self._landed(db, self._row(db, job["server_id"], job_id=job["job_id"]), at["commit"], at)
         except Exception:
@@ -3181,20 +3181,20 @@ class JobService:
         address = None if commit is None else self._address(job, checkout)
         return dict(commit=commit, branch=branch, checkout=checkout, address=address, raw=raw, asks=asks, calm=calm)
 
-    def _arrived(self, job: dict, at: dict, there: bool | None) -> bool | None:
-        """푸시 완료의 판정(계약 6절 **푸시 완료**). 누가 올렸든, 보낸 뒤든 감시든 이것 하나다. at은 _outlook, there는 그 커밋이 원격
-        대상 브랜치에 있는지(_there. 못 읽었거나 보낸 주소가 아니면 None)다. 다시 움직였으면 None으로 안내도 미룬다."""
+    def _arrived(self, job: dict, at: dict, there: bool | None) -> bool:
+        """원격에서 확인한 커밋으로 이 작업을 끝낼 수 있는지. 세션과 탭이 계속 쉬고 있는지는 _still_calm에서 따로 본다."""
         if there is not True or not at["calm"]:
             return False
         sent = job["push_state"] == "unknown"
-        if (not sent and self._ended_with(job, at)) or not self._made(job, at["checkout"], at["commit"], sent):
-            return False
-        # 원격을 읽는 동안 Paseo에서 일이 이어졌을 수 있다. 승인해 보낸 것은 읽기로 정한 주소에서 판정한다.
-        now = self._outlook(job, self._targets())
+        return (sent or not self._ended_with(job, at)) and self._made(job, at["checkout"], at["commit"], sent)
+
+    def _still_calm(self, job: dict, at: dict, targets) -> dict | None:
+        """원격을 읽은 뒤에도 같은 대상에서 쉬고 있으면 새 상태를 돌려준다. 승인해 보낸 것은 읽기로 정한 주소에서 판정한다."""
+        now = self._outlook(job, targets)
         if (not now["calm"] or any(now[k] != at[k] for k in ("checkout", "branch", "commit"))
-                or not sent and now["address"] != at["address"]):
+                or job["push_state"] != "unknown" and now["address"] != at["address"]):
             return None
-        return True
+        return now
 
     def _ended_with(self, job: dict, at: dict) -> bool:
         """이미 이 푸시로 끝낸 작업을 다시 열었는지. 다시 연 작업을 같은 커밋으로 도로 끝내지 않는다. 끝냈던 커밋이어도 다시 보내려 한 그
@@ -3350,6 +3350,7 @@ class JobService:
         """작업 하나를 본다: 올라갔으면 완료, 올라가지 않은 채 끝났으면 결과 불명을 풀고, 푸시를 기다리면 알릴 것을 정한다. 다시 연 작업이
         끝낸 커밋 그대로인데 그 대상을 확인한 기록이 없으면(옛 판이 끝냈거나 대상이 바뀜) 일하는 중이어도 확인해 기록만 더한다. 읽는 동안
         트랜잭션과 잠금을 쥐지 않는다."""
+        seen["note"] = None                            # 이번 확인을 통과한 안내만 다음 주기에 보낸다
         with self._txn() as db:
             job = self._row(db, key[0], job_id=key[1])
         job = self._sync_archive([job])[0]             # 손대기 전에 보관 확인
@@ -3360,29 +3361,33 @@ class JobService:
         owed = proof is not None and not sent and proof != job["landed"] and self._ended_with(job, at)
         if not (sent or at["calm"] or owed):
             return
+        notify = not sent and at["calm"] and job["mode"] == "lead" and at["asks"] == "push"
+        current = at
         if at["commit"] is not None:
             seen["read_at"] = now
             there = self._watch_there(at, now)
             arrived = self._arrived(job, at, there)
-            if arrived is None:
-                seen["note"] = None
-                return
-            if arrived:
-                self._settle(job, lambda db, row: self._landed(db, row, at["commit"], at))
-                return
             if owed and there and self._made(job, at["checkout"], at["commit"], "approval_id" in (job["last_push"] or {})):
                 self._confirm(job, proof)
             if there is False and not sent and self._ended(job)[1] == at["commit"] and self._aimed(job, at):
                 # 옛 행이다. 끝냈던 커밋이면 보낸 곳에 있을 텐데 없다. 다른 저장소에서 끝냈을 수도 있으므로 여기 없다는 것만 적는다.
                 self._settle(job, lambda db, row: self._update(db, row, updated_at=row["updated_at"],
                                                                decisions=self._missing(row, at)))
-        if sent:
-            if there is False and self._unsent(job):
+            if sent and there is False and self._unsent(job):
                 self._settle(job, lambda db, row: self._released(db, row, at))
-        elif at["calm"] and job["mode"] == "lead" and at["asks"] == "push":
-            review = self._review(job, at["raw"], targets, readable=there is not None)
+            if not (arrived or notify):
+                return
+            targets = self._targets()
+            current = self._still_calm(job, at, targets)
+            if current is None:
+                return
+            if arrived:
+                self._settle(job, lambda db, row: self._landed(db, row, at["commit"], at))
+                return
+        if notify and current["asks"] == "push":
+            review = self._review(job, current["raw"], targets, readable=there is not None)
             if job["head_topic_id"] is None:
-                seen["note"] = self._push_note(at["raw"], review)
+                seen["note"] = self._push_note(current["raw"], review)
                 return
             with self._try_lock("job", *key) as got:   # 짝인 작업은 팀장 대신 그 헤드 대화에 보여 준다
                 if got:

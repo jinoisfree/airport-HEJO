@@ -1663,6 +1663,75 @@ def opened_by_old_server(env, job, head, told, count=1):
     env.service = env.remake()
 
 
+@pytest.mark.parametrize("paired", [False, True], ids=["lead", "head"])
+@pytest.mark.parametrize("there", [True, False, None], ids=["present", "missing", "unreadable"])
+def test_reopened_push_notice_waits_if_a_tab_starts_during_remote_read(env, monkeypatch, paired, there):
+    """다시 연 작업의 첫 확인 도중 다른 탭이 일을 시작하면 준비·막힘은 그 탭이 쉰 뒤에만 한 번 알린다."""
+    job = pushing(env)
+    head = built(env)
+    if there:
+        send_commit(*env.connector.raw["pushTargets"])
+    opened_by_old_server(env, job, head, ["pushed:apr_1"])
+    if paired:
+        with sqlite3.connect(env.service.db_path) as db:
+            db.execute("UPDATE studio_jobs SET head_topic_id='head_topic'")
+    env.chat.notice = lambda topic, key, text: env.chat.send(topic, "head", text, key)
+    side = dict(id="ses_side", state="waiting", pending=0)
+    tabs, contains, reads = env.connector.tabs, remote.contains, []
+    env.connector.tabs = lambda workspace, *, include_archived=False: [*tabs(workspace, include_archived=True), side]
+
+    def resumed(*args, **kwargs):
+        found = contains(*args, **kwargs) if there is not None else None
+        if not reads:
+            side["state"] = "running"
+        reads.append(found)
+        return found
+
+    monkeypatch.setattr(remote, "contains", resumed)
+    watched(env)
+    assert reads == [there]
+    assert titled(env, READY) == titled(env, BLOCKED) == env.chat.messages("head_topic") == []
+    if there:
+        assert status(env, job)["job"]["pushed"] and not titled(env, OUTSIDE)
+    side["state"] = "waiting"
+    env.clock[0] += 300                                                # 읽기 실패 뒤의 대기도 지났다
+    watched(env, 2)
+    if paired:
+        assert titled(env, READY) == titled(env, BLOCKED) == []
+        [notice] = env.chat.messages("head_topic")
+        assert ("푸시가 막혀 있습니다" if there is None else "푸시 준비가 됐습니다") in notice["text"]
+    else:
+        assert env.chat.messages("head_topic") == []
+        assert len(titled(env, READY)) == int(there is not None)
+        assert len(titled(env, BLOCKED)) == int(there is None)
+    assert not status(env, job)["job"]["completed"]
+
+
+def test_push_notice_waiting_for_the_lead_is_discarded_if_work_resumes(env, monkeypatch):
+    """팀장이 답하는 동안 보류한 안내는 다음 원격 조회 중 일이 이어지면 버린다."""
+    job = pushing(env)
+    built(env)
+    env.chat.busy_topics.add(job["topic_id"])
+    watched(env)
+    contains = remote.contains
+
+    def resumed(*args, **kwargs):
+        found = contains(*args, **kwargs)
+        env.connector.status = "running"
+        return found
+
+    monkeypatch.setattr(remote, "contains", resumed)
+    watched(env)
+    assert env.connector.status == "running"
+    env.chat.busy_topics.clear()
+    env.connector.status = "idle"
+    env.service.tick()                                                 # 다음 원격 확인 전에는 지난 안내도 없다
+    assert titled(env, READY) == titled(env, BLOCKED) == []
+    monkeypatch.setattr(remote, "contains", contains)
+    watched(env, 2)
+    assert len(titled(env, READY)) == 1
+
+
 def test_old_retry_does_not_end_the_job_when_origin_is_restored_before_the_first_check(env):
     """A에서 끝낸 커밋을 다시 열어 B로 보내다 실패했다. 업데이트 뒤 첫 확인 전에 origin을 A로 되돌렸다."""
     job = pushing(env)
