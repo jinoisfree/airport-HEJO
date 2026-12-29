@@ -229,8 +229,20 @@ def ending(facts: dict) -> str:
     return "yes" if answer and settled and tabs_at_rest(tabs, facts["session"]) else "no"
 
 
+def confirm_push_notices(endings: list, last: dict | None, proof: dict) -> list:
+    """구판의 승인 번호·외부 푸시 번호가 확인한 커밋의 것이면 알림 종류에 표시한다. 열쇠와 보고 출처는 그대로다."""
+    if not last or last.get("commit") != proof["commit"] or not proof["address_sha256"]:
+        return endings
+    if last.get("external"):
+        key, kind = f"pushed:external:{(last.get('managed') or {}).get('id')}", "pushed_external"
+    else:
+        key, kind = f"pushed:{last.get('approval_id')}", "pushed"
+    return [dict(e, kind="confirmed_" + kind) if e["key"] == key and e["kind"] == kind else e for e in endings]
+
+
 def ended_relay(kind: str, detail: str | None = None) -> str:
     """끝남·푸시 결과를 팀장에게 알리는 글. detail은 마지막 답의 앞부분이다."""
+    kind = kind.removeprefix("confirmed_")
     if kind == "pushed_external":
         return relay_text("HEJO 밖에서 푸시된 것을 확인했어요",
                           "이 개발의 커밋이 대상 저장소에 올라가 있어 작업을 완료로 표시했어요. 사용자에게 결과를 알려 "

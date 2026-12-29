@@ -17,7 +17,7 @@ from paseo_fake_daemon import FakeDaemon
 
 from hejo_app.errors import ApiError
 from hejo_app.studio import conflicts
-from hejo_app.studio.development import Caller, JobService, lead_guide, push_reasons
+from hejo_app.studio.development import Caller, JobService, lead_guide, push_reasons, remote
 from hejo_app.studio.development import lead as leads
 from hejo_app.studio.devroom import DevroomOps
 from hejo_app.studio.paseo import PaseoConnector, PaseoUnavailable
@@ -1375,6 +1375,62 @@ def test_push_outside_hejo_on_lead_job_relays_once_without_running_push(env):
     assert not any(m.startswith("workflow.push-") for m in env.connector.invokes)
 
 
+@pytest.mark.parametrize("change", ["tell", "tell_delayed", "session", "tab", "target"])
+def test_progress_during_remote_read_defers_completion(env, monkeypatch, change):
+    """원격을 읽는 사이 새 지시가 가거나 Paseo 상태가 바뀌면 앞서 본 푸시로 완료하지 않는다."""
+    job = pushing(env)
+    built(env)
+    raw = env.connector.raw
+    send_commit(*raw["pushTargets"])
+    raw.update(progress="pushed", managedPush=managed(raw, "pushed"))
+    contains, reads = remote.contains, []
+
+    def during(*args, **kwargs):
+        found = contains(*args, **kwargs)
+        if change.startswith("tell"):
+            env.service.lead_tell(job["job_id"], "추가 구현", "next")
+            if change == "tell":
+                env.connector.status = "running"
+                raw.update(progress="active", managedPush=None, pushTargets=[])
+        elif change == "session":
+            env.connector.status = "running"
+        elif change == "tab":
+            tabs = env.connector.tabs
+            env.connector.tabs = lambda *a, **kw: [*(tabs(*a, **kw) or []), dict(id="side", state="running", pending=0)]
+        else:
+            raw.update(progress="active", managedPush=None, pushTargets=[])
+        reads.append(found)
+        return found
+
+    monkeypatch.setattr(remote, "contains", during)
+    watched(env)
+    assert reads == [True]
+    if change.startswith("tell"):
+        assert env.connector.sent[-1][1] == "추가 구현"
+    shown = status(env, job)["job"]
+    assert shown["revision"] == job["revision"] and not shown["completed"] and "pushed" not in shown
+    assert titled(env, OUTSIDE) == []
+
+
+def test_approved_push_waits_if_the_session_resumes_during_confirmation(env, monkeypatch):
+    job = pushing(env)
+    built(env)
+    approval = review(env, job, "req_p1")["approval"]
+    contains = remote.contains
+
+    def resumed(*args, **kwargs):
+        found = contains(*args, **kwargs)
+        env.connector.status = "running"
+        return found
+
+    monkeypatch.setattr(remote, "contains", resumed)
+    assert approve(env, approval)["push"]["state"] == "unknown"
+    monkeypatch.setattr(remote, "contains", contains)
+    env.connector.status = "idle"
+    watched(env)
+    assert len(titled(env, PUSHED)) == 1 and env.connector.invokes.count("workflow.push-execute") == 1
+
+
 def test_commit_changed_while_waiting_is_told_again_and_ends_the_old_approval(env):
     """푸시를 기다리는 동안 사용자가 Paseo 탭에 글을 써 커밋이 바뀌었다: 앞의 승인은 거절되고 새 커밋을 다시 알린다."""
     job = pushing(env)
@@ -1410,6 +1466,29 @@ def test_push_is_told_after_the_other_tabs_rest(env):
     side["state"] = "waiting"
     watched(env, 2)
     assert len(titled(env, READY)) == 1
+
+
+def test_push_notice_waits_if_a_tab_starts_during_remote_read(env, monkeypatch):
+    job = pushing(env)
+    built(env)
+    send_commit(*env.connector.raw["pushTargets"])
+    side = dict(id="ses_side", state="waiting", pending=0)
+    tabs, contains = env.connector.tabs, remote.contains
+    env.connector.tabs = lambda workspace, *, include_archived=False: [*tabs(workspace, include_archived=True), side]
+
+    def resumed(*args, **kwargs):
+        found = contains(*args, **kwargs)
+        side["state"] = "running"
+        return found
+
+    monkeypatch.setattr(remote, "contains", resumed)
+    watched(env)
+    assert side["state"] == "running" and not status(env, job)["job"]["completed"]
+    assert titled(env, READY) == titled(env, BLOCKED) == []
+    monkeypatch.setattr(remote, "contains", contains)
+    side["state"] = "waiting"
+    watched(env)
+    assert len(titled(env, OUTSIDE)) == 1
 
 
 def test_blocked_push_is_told_once_for_each_reason(env):
@@ -1454,6 +1533,103 @@ def test_push_that_never_arrived_is_told_once_and_needs_a_new_approval(env):
     assert approve(env, second)["push"] == {"state": "pushed", "commit": head} and landed(env.bare) == head
     watched(env, 2)
     assert len(titled(env, PUSHED)) == 1 and titled(env, OUTSIDE) == []
+
+
+def old_pending_push(env, external):
+    job = pushing(env)
+    head = built(env)
+    if external:
+        last = dict(managed=dict(workflow_id=WORKFLOW, id=PUSH_ID, epoch=1), commit=head, external=True)
+        key, kind, title = f"pushed:external:{PUSH_ID}", "pushed_external", OUTSIDE
+    else:
+        last = dict(approval_id="apr_old", remote="origin", branch="main", commit=head, base=landed(env.bare))
+        key, kind, title = "pushed:apr_old", "pushed", PUSHED
+    notice = dict(key=key, kind=kind, session="ses_example_1", head_topic_id="old_topic", head_message_id="old_origin",
+                  detail=None, at=env.clock[0], tried_at=None)
+    with sqlite3.connect(env.service.db_path) as db:
+        db.execute("ALTER TABLE studio_jobs DROP COLUMN landed")
+        db.execute("""UPDATE studio_jobs SET state='completed', completed=1, push_state='pushed',
+                   last_push=?, endings=?""", (json.dumps(last), json.dumps([notice])))
+    env.service = env.remake()
+    return job, notice, title
+
+
+@pytest.mark.parametrize("external", [True, False], ids=["flow", "server"])
+def test_old_pending_push_notice_waits_for_its_confirmation(env, external):
+    """구판이 완료와 알릴 글을 함께 저장했다. 미전달 글은 원격 확인 뒤 원래 열쇠로 한 번만 보낸다."""
+    job, notice, title = old_pending_push(env, external)
+    key = notice["key"]
+    watched(env)
+    assert titled(env, title) == []
+    with sqlite3.connect(env.service.db_path) as db:
+        assert json.loads(db.execute("SELECT endings FROM studio_jobs").fetchone()[0]) == [notice]
+    send_commit(*env.connector.raw["pushTargets"])
+    env.clock[0] += 3600
+    env.service.tick()
+    assert status(env, job)["job"]["pushed"] and titled(env, title) == []
+    env.service = env.remake()
+    watched(env, 2)
+    assert len(titled(env, title)) == 1
+    with sqlite3.connect(env.service.db_path) as db:
+        endings, relays = db.execute("SELECT endings, relays FROM studio_jobs").fetchone()
+        assert endings is None and key in json.loads(relays)
+
+
+@pytest.mark.parametrize("external", [True, False], ids=["flow", "server"])
+@pytest.mark.parametrize("success", [True, False], ids=["sent", "failed"])
+def test_confirmed_old_notice_survives_the_next_push(env, external, success):
+    """팀장이 바빠 확인된 첫 푸시를 알리기 전에 다음 푸시가 마지막 기록을 덮었다."""
+    job, notice, title = old_pending_push(env, external)
+    send_commit(*env.connector.raw["pushTargets"])
+    env.chat.busy_topics.add(job["topic_id"])
+    watched(env)
+    shown = status(env, job)["job"]
+    assert shown["pushed"] and not env.chat.ended
+    run(env, shown, "reopen", "req_reopen")
+    built(env, "print('second')\n")
+    if not success:
+        def refused(payload):
+            env.connector.raw["managedPush"]["state"] = "failed"
+            return env.connector.raw["managedPush"]
+
+        env.connector.replies["workflow.push-execute"] = refused
+    approval = review(env, job, "req_second")["approval"]
+    assert approve(env, approval)["push"]["state"] == ("pushed" if success else "unknown")
+    watched(env)
+    assert not env.chat.ended
+    env.service = env.remake()
+    env.chat.busy_topics.clear()
+    watched(env, 2)
+    assert [(topic, origin) for _, topic, origin in env.chat.ended].count(("old_topic", "old_origin")) == 1
+    assert len(titled(env, title)) == 1 + int(success and not external)
+    with sqlite3.connect(env.service.db_path) as db:
+        endings, relays = db.execute("SELECT endings, relays FROM studio_jobs").fetchone()
+        assert endings is None and notice["key"] in json.loads(relays)
+
+
+def test_unconfirmed_old_notice_does_not_borrow_a_new_push_or_block_its_notice(env):
+    """다시 연 작업에서 다른 푸시가 확인돼도 옛 승인 건은 알리지 않고 만료 뒤 열쇠만 남긴다."""
+    job = pushing(env)
+    built(env)
+    key = "pushed:apr_old"
+    notice = dict(key=key, kind="pushed", session="ses_example_1", head_topic_id=None, head_message_id=None,
+                  detail=None, at=env.clock[0], tried_at=None)
+    with sqlite3.connect(env.service.db_path) as db:
+        [stored] = db.execute("SELECT decisions FROM studio_jobs").fetchone()
+        db.execute("UPDATE studio_jobs SET endings=?, decisions=?",
+                   (json.dumps([notice]), json.dumps(dict(json.loads(stored), reopened=1))))
+    env.chat.busy_topics.add(job["topic_id"])
+    send_commit(*env.connector.raw["pushTargets"])
+    watched(env)
+    env.chat.busy_topics.clear()
+    watched(env)
+    assert titled(env, PUSHED) == [] and len(titled(env, OUTSIDE)) == 1
+    env.clock[0] += 24 * 3600
+    watched(env)
+    with sqlite3.connect(env.service.db_path) as db:
+        endings, relays = db.execute("SELECT endings, relays FROM studio_jobs").fetchone()
+        assert endings is None and key in json.loads(relays)
+    assert titled(env, PUSHED) == []
 
 
 def test_push_completed_before_the_update_is_not_told_again(env):

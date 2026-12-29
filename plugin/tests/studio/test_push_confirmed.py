@@ -735,6 +735,10 @@ def test_an_ended_commit_removed_from_the_remote_finishes_the_job_when_it_lands_
     opened_again(env, job)
     git(env.bare, "update-ref", "refs/heads/main", env.base)
     failed_in(env, job, env.bare, head)
+    assert history(env, job) == ({head}, [json.loads(row(env, job)["landed"])])
+    assert pushed(env, job) == NONE
+    env.service = env.make()
+    assert pushed(env, job) == NONE and "prepare_push" in status(env, job)["job"]["capabilities"]
     ended_with(env, job, head)
     opened_again(env, job, "r2")
     told_again(env, head)
