@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from fake_hermes import FakeHermes
-from hejo_app.head.scope import Scope
+from hejo_app.head.scope import Scope, lead_texts
 from hejo_app.head.types import (
     KIND_DECISION,
     KIND_OPEN_ITEM,
@@ -220,7 +220,7 @@ class World:
                      seed.user(self.t3, "병원 예약", ["hera"]), seed.agent(self.t3, "hera", "예약했어요"),
                      seed.user(self.t3, "검수는 60분, 그리고 병원은 화요일", ["hera"])]
         mem.protect_session(mem.session_flags(seed.session(self.t6, "mira")))
-        self.links = DevLinks(lead_topics={self.t1}, other_topics={self.t2},
+        self.links = DevLinks(lead_topics={self.t1}, other_topics={self.t2}, leads={self.t1: "lead"},
                               head_messages={self.head[0]: self.t1, self.head[1]: self.t1, self.head[4]: self.t1})
 
     def is_private(self, flags) -> bool:  # `RecallService.is_private`와 같다
@@ -485,6 +485,22 @@ def test_a_session_that_read_private_material_closes_its_answers(world):
     assert w.why(asked) is None and w.why(answered) == w.why(answered, by="put") == "private"
 
 
+def test_what_others_were_asked_in_a_protected_talk_closes_the_item(world):
+    """개인 자료를 읽은 직원이 있는 팀장 대화에서는 팀장에게 보내지 않은 사용자 글도 개인 자료다. 팀장이 직접 받은 글과, 원문을 주지 않는
+    관제실 글에서 헤드가 적은 것은 그대로다."""
+    w = world
+    w.seed.user(w.t1, "헤드에게만", ["hera"])        # 7
+    w.seed.user(w.t1, "둘에게", ["hera", "lead"])    # 8
+    asked = w.add("헤드에게 물은 것", w.src(w.t1, 7, 7), route="auto")
+    kept = [w.add("둘에게 물은 것", w.src(w.t1, 8, 8), route="auto"), w.add("팀장과 나눈 것", w.src(w.t1, 1, 2), route="auto"),
+            w.add("관제실에서 정한 것", w.src(w.t3, 1, 1), route="note")]
+    assert [w.why(mid) for mid in (asked, *kept)] == [None] * 4
+    for tid in (w.t1, w.t3):
+        w.mem.protect_session(w.mem.session_flags(w.seed.session(tid, "hera")))
+    assert w.why(asked) == w.why(asked, by="put") == w.why(asked, by="auto", marked=True) == "private"
+    assert [w.why(mid) for mid in kept] == [None] * 3
+
+
 @pytest.mark.parametrize("outside", ["answer", "asked"])
 def test_a_message_outside_management_closes_the_item(world, outside):
     """정리 담당은 관리 밖의 글을 빼고 읽지만, 출처는 처음 글부터 끝 글까지이고 관련 직원에도 그 직원이 없다. 판정은 범위 안의 글을 본다."""
@@ -608,3 +624,28 @@ def test_source_text_is_given_only_for_the_lead_topic(world):
     first = w.mem.messages(w.t1)[0].id
     assert ok(w.src(w.t1, 1, 2), replace(w.links, head_messages={first: w.t1})) is False
     assert ok(w.src(w.t1, 1, 2), replace(w.links, other_topics={w.t1})) is False
+
+
+def test_lead_texts_keep_the_leads_own_and_judge_the_rest(world):
+    """팀장이 쓴 글과 직접 받은 글은 관리와 보호를 묻지 않는다. 누가 팀장인지 모르면 그 글도 다른 직원의 글처럼 본다."""
+    w = world
+    w.seed.user(w.t1, "미라에게만", ["mira"])         # 7
+    w.seed.agent(w.t1, "mira", "미라의 답")          # 8
+    w.seed.user(w.t1, "둘에게", ["mira", "lead"])    # 9
+
+    def seqs(links, tid=w.t1, texts=w.scope.lead_texts):
+        return [m.seq for m in texts(w.mem.messages(tid), links)]
+
+    own, unknown = [1, 2, 3, 4, 5, 6, 9], replace(w.links, leads={})
+    assert seqs(w.links) == seqs(unknown) == [*range(1, 10)]
+    assert seqs(w.links, texts=lead_texts) == own and seqs(unknown, texts=lead_texts) == []   # 판정이 없을 때
+    w.scope.set_managed("mira", False)
+    w.scope.set_managed("lead", False)
+    assert seqs(w.links) == own and seqs(unknown) == []
+    w.scope.set_managed("mira", True)
+    w.mem.protect_session(w.mem.session_flags(w.seed.session(w.t1, "lead")))
+    assert seqs(w.links) == [1, 2, 3, 4, 5, 6, 8, 9]
+    # 자리의 규칙은 원문과 같다: 관제실·도구 개발·이어지지 않은 대화의 글은 팀장의 것이어도 주지 않는다
+    assert [seqs(w.links, tid) for tid in (w.t2, w.t3, w.t5)] == [[]] * 3 and seqs(None) == []
+    assert seqs(replace(w.links, other_topics={w.t1})) == []
+    assert seqs(replace(w.links, head_messages={w.mem.messages(w.t1)[0].id: w.t1})) == [2, 3, 4, 5, 6, 8, 9]

@@ -528,34 +528,33 @@ def test_ship_asks_for_a_signature_and_says_nothing_was_pushed(d):
     assert d.sent == [] and _db_snapshot(d) == before
 
 
-def test_ship_is_bound_to_the_last_steered_text(d):
-    """AC-P9: 일하는 중에 끼워 넣은 글의 지시는 그 글에 묶인다. 끼워 넣지 못했거나 따로 줄 선 글에는 묶이지 않는다."""
-    steer(d, "끼워 넣지 못한 글", state="failed")
+def test_ship_is_bound_to_the_text_being_answered(d):
+    """AC-P9: 끼워 넣은 글이 없으면 답하고 있는 글에 묶인다. 뒤에 따로 줄 선 글에는 묶이지 않는다."""
     d.seed.delivery(d.seed.user(d.t_head, "줄 선 글", ["hera"]), d.ts, state="queued")
     assert d.call(SHIP)["ok"] is True
-    steer(d, "그건 됐고")
-    last = steer(d, "아까 그거 푸시해 줘")
-    assert d.call(SHIP)["ok"] is True
-    assert [c[1] for c in d.dev.calls] == [ship_turn(d, d.origin), ship_turn(d, last)]
+    assert [c[1] for c in d.dev.calls] == [ship_turn(d, d.origin)]
 
 
-def test_ship_is_held_until_the_steered_text_is_taken(d):
-    """끼워 넣은 글을 Hermes가 받았는지 모르는 동안에는 그 글에도 앞 글에도 묶지 않는다. 받은 것이 확인되면 같은 턴에서 다시 된다."""
-    text = steer(d, "아니, 푸시하지 마")
-    d.store.run("UPDATE deliveries SET started_at = NULL WHERE message_id = ?", (text,))
-    assert refused(d.call(SHIP)) == DEV_SHIP_STEERING
+@pytest.mark.parametrize("writer", ["user", "head", "system", None])
+@pytest.mark.parametrize("state", ["running", "failed"])
+def test_ship_is_refused_in_an_answer_with_a_steered_text(d, state, writer):
+    """끼워 넣은 글은 헤드가 읽었는지 알 수 없다. 그 글에도 앞 글에도 묶지 않고, 새 글로 다시 말하면 그 글에 묶는다."""
+    steer(d, "아까 그거 푸시해 줘", writer=writer, state=state)
+    assert refused(d.call(SHIP)) == DEV_SHIP_STEERING == (
+        "답하는 중에 끼워 넣은 글이 있어 이 답에서는 푸시를 요청하지 않았습니다. 푸시하려면 이 답이 끝난 뒤 새 글로 다시 말씀해 주세요.")
     assert d.dev.calls == []
-    d.store.run("UPDATE deliveries SET started_at = created_at WHERE message_id = ?", (text,))
+    again = next_message(d, "그거 푸시해 줘")
     assert d.call(SHIP)["ok"] is True
-    assert [c[1] for c in d.dev.calls] == [ship_turn(d, text)]
+    assert [c[1] for c in d.dev.calls] == [ship_turn(d, again)]
 
 
-@pytest.mark.parametrize("writer", ["head", "system", None])
-def test_ship_is_refused_when_the_steered_text_is_not_the_users(d, writer):
-    """본 글은 사용자가 썼어도 묶이는 글을 사용자가 쓰지 않았으면 요청하지 않는다."""
-    steer(d, "푸시해 줘", writer=writer)
-    assert refused(d.call(SHIP)) == DEV_SHIP_NO_ORIGIN
-    assert d.dev.calls == []
+@pytest.mark.parametrize("command", [START, TELL], ids=lambda c: c["action"])
+def test_a_steered_text_changes_nothing_for_the_other_dev_tools(d, command):
+    """푸시만 막는다. 맡기고 잇는 일은 지금처럼 답하고 있는 글을 근거로 한다."""
+    d.dev.add("t_lead", "하던 개발", head=d.t_head if command is TELL else None)
+    steer(d, "짧게 해 줘")
+    assert d.call(command)["ok"] is True
+    assert d.dev.calls[0][3] == d.origin
 
 
 def test_a_users_steered_text_does_not_open_a_report_turn(d):

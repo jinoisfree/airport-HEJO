@@ -111,7 +111,9 @@ _COLUMNS = (("mode", "TEXT NOT NULL DEFAULT 'develop'"), ("topic_id", "TEXT"), (
             ("seqmap", "TEXT NOT NULL DEFAULT '{}'"), ("decisions", "TEXT NOT NULL DEFAULT '{}'"),
             ("archived", "INTEGER NOT NULL DEFAULT 0"), ("workspace", "TEXT"),
             ("tabmaps", "TEXT NOT NULL DEFAULT '{}'"), ("head_topic_id", "TEXT"), ("head_origin", "TEXT"),
-            ("head_view", "TEXT"), ("head_hold", "TEXT"), ("finished", "INTEGER"), ("endings", "TEXT"))
+            ("head_view", "TEXT"), ("head_hold", "TEXT"), ("finished", "INTEGER"), ("endings", "TEXT"), ("landed", "TEXT"))
+# last_push는 보내려 한 커밋의 기록이고, landed는 원격에서 확인한 푸시의 기록(_proof의 값)이다. 푸시 완료의 근거는 landed 하나다. 옛 판이
+# 남긴 행에는 없고, 감시가 원격을 새로 읽은 뒤 적는다. 다시 열어도 남긴다.
 # finished는 주기 감시가 적어 둔 끝남(1 끝남, 0 아님, NULL 아직 보지 않음)이고 화면 값에만 쓴다. 다른 일을 막거나 푸는 결정은
 # 그 자리에서 새로 읽는다(_quiet). endings는 아직 보내지 못한 끝남 알림 목록이다(_ending). 보내면 지운다.
 # head_*는 헤드 주제와의 짝(계약 6절)이다. head_topic_id는 짝인 헤드 주제, head_origin은 헤드의 마지막 개발 쓰기가 답하던 사용자
@@ -128,7 +130,7 @@ HEAD_IS_LEAD = "이 주제는 개발팀장과의 대화라 헤드의 개발 짝�
 _UNPAIRED = dict(head_topic_id=None, head_view=None, head_hold=None)
 # 바뀌면 그 헤드 주제로 notify를 부르는 열(주제 응답의 dev_link를 만드는 값). 보여 준 승인이 바뀌어도 부른다(_head_sees).
 _HEAD_WATCHED = ("head_topic_id", "state", "push_state", "archived", "head_hold", "head_view", "topic_id", "title",
-                 "finished")
+                 "finished", "landed")
 # archived는 보관 여부(1이면 보관)다. 원본은 소유 작업 공간이 있으면 그 작업 공간, 이전 작업은 세션, 세션이 없으면 이
 # 열이고, 조회·주기 처리가 손대기 전에 Paseo에서 읽어 맞춘다(_sync_archive). workspace는 이 작업을 위해 새로 만든 Paseo
 # 작업 공간(소유 작업 공간) id이고 이전 작업은 NULL이다(응답에 싣지 않는다). tabmaps는 주 세션이 아닌 탭의 순번표
@@ -142,7 +144,8 @@ _HEAD_WATCHED = ("head_topic_id", "state", "push_state", "archived", "head_hold"
 # 글 id, "id": 팀장에게 보낸 글의 보낸 쪽 id, "at": 시각}. "work": 지금 일을 Paseo에 보낸 때의 짝 {"topic", "origin"} 또는 null.
 # "autostart": 헤드가 맡긴 개발을 저절로 시작할 허락(_autostart). head_start로 만든 작업에만 있다. {"change": 헤드가 받은 start,
 # "values": 허락한 값}에서 시작해, 보내기 전에 "request": {"request_id", "input"}을, 끝나면 "end": started(시작함)·user(사용자가 먼저
-# 고름)·stopped(시작하지 못함)를 더한다. "notice"는 헤드 주제에 아직 넣지 않은 안내 글이고 넣으면 지운다.
+# 고름)·stopped(시작하지 못함)·unpaired(요청을 적기 전에 짝이 풀림, _lapsed)를 더한다. "notice"는 헤드 주제에 아직 넣지 않은 안내
+# 글이고 넣으면 지운다.
 # 팀장의 읽기가 쓰는 셋(lead_reads.LeadReads, 계약 10절). "links": 관제실에서 이 개발의 지시로 나간 글의 번호들. 지시가 팀장에게 전달된
 # 때 쌓고 덮어쓰지 않는다(_told). "read": 읽은 곳 {"turn": 팀장의 전달 id, "target", "commit": 그 차례에 읽을 커밋, "docs": {자료 번호:
 # material.note의 값}, "knowledge": {ref·출처 참조: 같은 모양}, "reached": {자료 번호: {"mark", "end"}} 비우기 전에 닿았던 끝}. "given":
@@ -154,7 +157,7 @@ _LEAD_SCHEMA = ("""CREATE TABLE IF NOT EXISTS studio_leads (
     server_id TEXT NOT NULL, request_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (server_id, request_id))""")
 _JSON = (("paths", []), ("approval", None), ("consumed", []), ("last_push", None), ("commands", {}), ("applies", {}),
          ("proposals", []), ("relays", {}), ("seqmap", {}), ("decisions", {}), ("tabmaps", {}), ("head_view", None),
-         ("endings", []))
+         ("endings", []), ("landed", None))
 # 작업을 다시 움직이지 않는 변경 명령. 나머지는(팀장에게 보내는 message 빼고) 모두 끝남을 지운다.
 _STILL = ("complete", "cancel", "archive")
 ENDING_KEPT = 24 * 3600        # 이보다 오래된 끝남은 알리지 않는다(초)
@@ -163,11 +166,12 @@ _RELAY_KEEP = 500
 _DIRECT_RECENT = 3        # Paseo 앱 직접 지시 알림은 아직 보내지 않은 최근 몇 개만(한꺼번에 몰아 보내지 않는다)
 _NOTE_KEEP = 100          # decisions의 질문 호출 짝·검토 대기 사본 보관 수(오래된 것부터 버린다)
 # 푸시 감시(_watch_pushes): 한 주기에 흐름을 보는 작업 수, 작업마다 원격을 다시 읽기까지의 시간, 원격 읽기 한도, 읽지 못한 저장소가
-# 쉬는 시간(초).
+# 쉬는 시간, 확인한 기록 없이 끝난 작업을 다시 확인하기까지의 시간(초).
 _WATCH_JOBS = 3
 _WATCH_EVERY = 60
 _WATCH_TIMEOUT = 10.0
 _WATCH_REST = 300
+_WATCH_AGAIN = 3600
 
 
 # 세션 생성이 일어나지 않았음이 확실한 연결부 실패 코드(paseo/connector.py PaseoUnavailable.code).
@@ -397,9 +401,10 @@ class JobService:
         self._syncing: set[tuple[str, str]] = set()
         self._ticking = threading.Lock()              # 진행 알림 감시(tick)는 한 번에 하나만 돈다
         # 푸시 감시의 기억(메모리에만 둔다). 작업 키 → {read_at: 원격을 읽은 시각, note: 알릴 것(_push_note)}이고 오래 안 본 작업이
-        # 앞이다. _resting은 원격을 읽지 못한 작업 사본 → 다시 읽을 시각이다.
+        # 앞이다. _resting은 원격을 읽지 못한 작업 사본 → 다시 읽을 시각이고, _unconfirmed는 확인한 기록 없이 끝난 작업 → 다시 볼 시각이다.
         self._watched: dict[tuple[str, str], dict] = {}
         self._resting: dict[str, float] = {}
+        self._unconfirmed: dict[tuple[str, str], float] = {}
         self.ship = Ship(self)                        # 말로 한 푸시(계약 6절): 헤드 대화에 보여 주기, 요청, 서명
         self.reads = LeadReads(self)                  # 팀장의 읽기(계약 1.9.1절): knowledge, material, 건넨 것의 기록
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -608,9 +613,11 @@ class JobService:
         if "archived" in values or values.get("state") == "cancelled":
             # 보관·취소하면 헤드 주제와의 짝이 풀리고(보관을 풀어도 돌아오지 않는다) 보내지 못한 알림과 보여 준 푸시 승인을 버린다.
             values = dict(values, endings=None, approval=None, **_UNPAIRED)
+        if "head_topic_id" in values and values["head_topic_id"] is None:
+            values["decisions"] = self._lapsed(values.get("decisions", job["decisions"]))
         values.setdefault("updated_at", _iso(self.clock()))
         for key in ("paths", "approval", "consumed", "last_push", "commands", "scope", "applies", "proposals", "relays",
-                    "seqmap", "decisions", "tabmaps", "head_view", "endings"):
+                    "seqmap", "decisions", "tabmaps", "head_view", "endings", "landed"):
             if key in values and values[key] is not None:
                 values[key] = json.dumps(values[key], sort_keys=True)
         watched = not values.keys().isdisjoint((*_HEAD_WATCHED, "approval", "revision"))
@@ -688,8 +695,8 @@ class JobService:
         if "head_topic_id" not in present:
             return []
         columns = ("job_id", "topic_id", "title", "lead", "state", "push_state", "archived", "head_view", "head_hold",
-                   "head_topic_id", "finished", *more)
-        # 업데이트 직후 개발 작업 서비스가 붙기 전에는 finished 열이 아직 없다.
+                   "head_topic_id", "finished", "last_push", "landed", *more)
+        # 업데이트 직후 개발 작업 서비스가 붙기 전에는 finished·landed 열이 아직 없다.
         picked = ",".join(c if c in present else "NULL" for c in columns)
         # 조건은 짝 색인(_HEAD_INDEX)과 같아야 색인으로 찾는다.
         rows = [dict(zip(columns, row)) for row in db.execute(
@@ -726,9 +733,25 @@ class JobService:
         return {row["head_topic_id"] for row in JobService._head_pairs(db) if row["status"] != "departed"}
 
     @staticmethod
+    def _lapsed(decisions: dict) -> dict:
+        """짝이 풀린 작업의 decisions. 아직 요청을 적지 않은 자동 시작 허락은 끝난다(사용자가 카드로 시작한다). 적은 요청은 결과를
+        끝까지 확인하므로 둔다. 짝을 푸는 두 자리(_update, 채팅 저장소의 연결로 도는 _unpair_topics)가 부르고, _pair는 이전 판이 짝만
+        푼 행에 부른다."""
+        found = decisions.get("autostart")
+        if found is None or "request" in found or "end" in found:
+            return decisions
+        return dict(decisions, autostart=dict(found, end="unpaired"))
+
+    @staticmethod
     def _unpair_topics(db, where: str, params) -> None:
-        if JobService._heads_ready(db):
-            db.execute(f"UPDATE studio_jobs SET {','.join(f'{k}=NULL' for k in _UNPAIRED)} WHERE {where}", params)
+        if not JobService._heads_ready(db):
+            return
+        sets = ",".join(f"{k}=NULL" for k in _UNPAIRED)
+        for server_id, job_id, stored in db.execute(
+                f"SELECT server_id, job_id, decisions FROM studio_jobs WHERE {where}", params).fetchall():
+            decisions = JobService._lapsed(json.loads(stored) if stored else {})
+            db.execute(f"UPDATE studio_jobs SET {sets},decisions=? WHERE server_id=? AND job_id=?",
+                       (json.dumps(decisions, sort_keys=True), server_id, job_id))
 
     @staticmethod
     def unlink_head(db, head_topic_id: str) -> None:
@@ -974,16 +997,27 @@ class JobService:
             result["pushed"] = True
         return result
 
-    @staticmethod
-    def _confirmed(view: dict, raw: dict | None) -> bool:
+    def _confirmed(self, view: dict, raw: dict | None) -> bool:
         """작업의 최종 커밋이 원격에 있는 것을 확인했는지(계약 6절 **푸시 완료**). 화면이 푸시 완료를 말하는 근거는 이것 하나다.
-        흐름이 올렸다고 보고한 것(progress, managedPush)은 보지 않는다. 다시 연 작업은 흐름이 보고하는 커밋이 그때 확인한 커밋(last_push)
-        그대로인 동안만 참이다."""
+        보내려 한 기록(last_push)과 흐름이 올렸다고 보고한 것(progress, managedPush)은 보지 않는다. 다시 연 작업은 흐름이 보고하는 대상이
+        이 작업의 대상이고 확인한 기록(landed)과 저장소·원격·브랜치·커밋까지 같은 동안만 참이다."""
         if headlink.landed(view):
             return True
-        commit = (view["last_push"] or {}).get("commit") if view["push_state"] is None else None
         found = leads.push_targets(raw)
-        return commit is not None and len(found) == 1 and isinstance(found[0], dict) and found[0].get("commit") == commit
+        if view["landed"] is None or view["push_state"] is not None or not found:
+            return False
+        try:
+            checkout, branch, _ = self._target(self._targets(), view["target"])
+        except ApiError:
+            return False                               # 대상 정책이 없으면 어느 저장소인지 알 수 없다
+        commit, _ = self._flow_target(found, checkout, branch)
+        return commit is not None and self._proof(view, checkout, branch, commit) == view["landed"]
+
+    @staticmethod
+    def _proof(job: dict, checkout: str, branch: str, commit: str) -> dict:
+        """원격에서 확인한 푸시의 기록(landed 열). 저장소는 _flow_target이 견주는 작업 사본의 실제 경로이고, 경로 대신 지문을 남긴다."""
+        return dict(target=job["target"], repository=_sha(os.path.realpath(checkout)), remote=remote.REMOTE, branch=branch,
+                    commit=commit)
 
     # ---- 끝남(계약 6절 **끝남**) ----
     # 두 가지를 가른다. view["ending"]은 Paseo의 일이 끝났는지이고 알림·발주·푸시 준비가 쓴다. view["over"]는 작업이 끝났는지이고
@@ -1177,14 +1211,16 @@ class JobService:
             return dict(relays=dict(job["relays"], **{finish["key"]: self.clock()}))
         return dict(endings=job["endings"] + [self._ending(job, "finished", finish["key"], finish["detail"])])
 
-    def _landed(self, db, job: dict, commit: str) -> dict:
-        """푸시 완료를 적고 같은 트랜잭션에서 알릴 것도 적는다. 완료의 판정은 _arrived 하나다. 새 행을 돌려준다."""
+    def _landed(self, db, job: dict, commit: str, at: dict) -> dict:
+        """푸시 완료와 원격에서 확인한 기록을 적고 같은 트랜잭션에서 알릴 것도 적는다. 완료의 판정은 _arrived 하나다. at은 그 판정에 쓴
+        _outlook이고, 확인한 그 작업 사본과 브랜치를 기록에 적는다. 새 행을 돌려준다."""
         own = (job["last_push"] or {}).get("commit") == commit
         key, values = f"pushed:{commit}", {}
         if job["mode"] == "lead" and not self._known(job, key):
             values["endings"] = job["endings"] + [self._ending(job, "pushed" if own else "pushed_external", key)]
         self._update(db, job, push_state="pushed", state="completed", completed=1, approval=None,
-                     last_push=job["last_push"] if own else {"commit": commit}, revision=job["revision"] + 1, **values)
+                     last_push=job["last_push"] if own else {"commit": commit}, revision=job["revision"] + 1,
+                     landed=self._proof(job, at["checkout"], at["branch"], commit), **values)
         return self._row(db, job["server_id"], job_id=job["job_id"])
 
     def _released(self, db, job: dict) -> None:
@@ -1500,7 +1536,7 @@ class JobService:
                                     json.dumps({} if autostart is None else {"autostart": autostart})))
                         job = self._row(db, caller.server_id, job_id=job_id)
                         if head is not None:
-                            job = self._pair(db, job, *head, self._create_message(job), replaces)
+                            job = self._pair(db, job, *head, self._create_message(job), replaces, starts=True)
             require(job["digest"] == digest, 409)
             if job["mode"] != "lead":
                 redirect = True
@@ -1540,11 +1576,12 @@ class JobService:
             AND state<>'cancelled'""", (head_topic_id, server_id)).fetchone()
         return self._row(db, server_id, job_id=row["job_id"]) if row is not None else None
 
-    def _pair(self, db, job, head_topic_id, origin_key, message_id, replaces=None) -> dict:
+    def _pair(self, db, job, head_topic_id, origin_key, message_id, replaces=None, *, starts=False) -> dict:
         """1:1 확인과 기록(부르는 쪽의 트랜잭션 안). 어느 한쪽이라도 다른 짝이 있으면 409다. 이미 이 짝이면 이번 글만 적는다.
         message_id는 이번 지시를 팀장에게 보낼 글의 보낸 쪽 id다.
 
-        replaces(_replaceable의 결과)가 있으면 그 끝난 짝을 여기서 푼다. 확인한 뒤 다시 움직였거나 새 지시를 받았으면 409다."""
+        replaces(_replaceable의 결과)가 있으면 그 끝난 짝을 여기서 푼다. 확인한 뒤 다시 움직였거나 새 지시를 받았으면 409다.
+        starts는 이 작업을 만든 dev_start인지다. 짝이 없던 작업의 자동 시작 허락은 그 요청일 때만 살아 있다."""
         other = self._paired(db, job["server_id"], head_topic_id)
         if other is not None and other["job_id"] != job["job_id"]:
             seen, finish = replaces or (None, None)
@@ -1556,6 +1593,11 @@ class JobService:
         decisions = dict(job["decisions"], told={"origin": origin_key, "id": message_id, "at": self.clock()})
         if job["head_topic_id"] is None:
             decisions.pop("work", None)                # 짝짓기 전의 일은 이 헤드가 맡긴 것이 아니다
+            if not starts:
+                decisions = self._lapsed(decisions)    # 이전 판이 짝만 푼 행에는 허락이 남아 있다
+            elif (found := decisions.get("autostart") or {}).get("end") == "unpaired":
+                # 첫 전달이 실패해 풀린 뒤 같은 dev_start가 다시 왔다: 허락도 그 요청의 것이다.
+                decisions["autostart"] = {k: v for k, v in found.items() if k != "end"}
         # 아직 보지 않은 행(NULL)은 그대로 둔다: 화면은 0과 같고, 이미 끝나 있던 일을 새 끝남으로 알리지 않는다.
         self._update(db, job, head_topic_id=head_topic_id, head_origin=origin_key, decisions=decisions,
                      finished=None if job["finished"] is None else 0)
@@ -1567,7 +1609,10 @@ class JobService:
             with self._txn() as db:
                 current = self._row(db, job["server_id"], job_id=job["job_id"])
                 require(current is not None and current["state"] == "active" and not current["archived"], 409)
-                job = self._pair(db, current, head_topic_id, origin_key, self._create_message(current))
+                # 풀린 짝을 다시 맺기 전에 헤드 주제가 지워졌으면 짝도 허락도 되살리지 않는다.
+                require(current["head_topic_id"] is not None or not self._has_topics(db)
+                        or db.execute("SELECT 1 FROM topics WHERE id=?", (head_topic_id,)).fetchone() is not None, 409)
+                job = self._pair(db, current, head_topic_id, origin_key, self._create_message(current), starts=True)
         try:
             return self._start_lead(caller, job, body)
         except Exception as exc:
@@ -2866,11 +2911,13 @@ class JobService:
         require(raw is not None or state.get("workflow") is None, 503)
         return raw
 
-    def _review(self, job, raw, targets, *, readable: bool | None = None) -> dict:
+    def _review(self, job, raw, targets, *, readable: bool | None = None, address: str | None = None) -> dict:
         """지금 다시 읽은 푸시 검사(계약 6절 **푸시 검토**의 push 객체에서 승인과 문장을 뺀 것). 저장하지도 보내지도 않는다.
 
         raw는 원본 흐름이다(없으면 작업이 만든 커밋을 본다). readable은 방금 원격을 새로 읽은 쪽이 주는 결과이고, 없으면 여기서
-        새로 읽는다. git과 연결부를 읽으므로 쓰기 트랜잭션 밖에서 부른다.
+        새로 읽는다. address는 보낼 쪽이 방금 읽은 보내는 곳(remote.destination, 정해지지 않았으면 빈 문자열)이고, 없으면 여기서 읽는다.
+        주소는 싣지 않고 지문만 checks_sha256에 넣는다. 그래서 다른 것이 모두 같아도 보내는 저장소가 바뀌면 보여 준 승인은 무효다.
+        git과 연결부를 읽으므로 쓰기 트랜잭션 밖에서 부른다.
         """
         checkout, branch, paths = self._target(targets, job["target"])
         if raw is not None:
@@ -2887,9 +2934,11 @@ class JobService:
                           others=self._others(job, checkout, targets), **only)
             require(isinstance(found, list) and all(isinstance(c, str) for c in found), 503)
             codes = set(found)
+            if readable and address is None:
+                address = remote.destination(checkout)
             if not readable:
                 codes.add("remote_unknown")
-            elif remote.destination(checkout) is None:  # 읽어서 검사한 저장소가 아닌 곳으로 가거나 다른 곳에도 간다
+            elif not address:                          # 읽어서 검사한 저장소가 아닌 곳으로 가거나 다른 곳에도 간다
                 codes.add("remote_mismatch")
         changes = self.read_changes(checkout, job["base"], commit) if commit else dict(files=[], commits=[], ok=False)
         if changes["ok"] and not changes["commits"]:
@@ -2901,7 +2950,8 @@ class JobService:
         review = dict(target=job["target"], remote=remote.REMOTE, branch=branch, commit=commit, base=job["base"],
                       files=changes["files"], summary=f"커밋 {len(changes['commits'])}개, 파일 {len(changes['files'])}개",
                       checks=checks, conflicts=sorted(codes))
-        return dict(review, checks_sha256=_sha({k: review[k] for k in review if k != "summary"}))
+        return dict(review, checks_sha256=_sha(dict({k: review[k] for k in review if k != "summary"},
+                                                    address_sha256=remote.fingerprint(address))))
 
     def _reasons(self, review, **device) -> list[dict]:
         """지금 푸시하지 못하는 이유의 문장들. 서명할 기기가 없는 것도 이유지만 검사(conflicts)는 아니다. device는 어느 기기를 셀지다
@@ -3005,15 +3055,19 @@ class JobService:
         기록하기 전의 실패는 보내지 않은 것이라 오류이고, 그 뒤의 실패는 모두 결과 불명이다(감시가 이어서 확인한다).
         """
         raw = self._push_flow(job)
-        review = self._review(job, raw, targets)
+        checkout, _, _ = self._target(targets, job["target"])
+        # 보낼 주소는 여기서 한 번만 읽는다. 승인과 맞춰 본 이 값으로만 보내고 메모리에만 둔다.
+        address = remote.destination(checkout) or ""
+        review = self._review(job, raw, targets, address=address)
         if review["conflicts"]:
             raise _stale(push_reasons.reasons(review["conflicts"], review["branch"]))
-        if any(review[k] != record[k] for k in approvals.CHECKED):
-            raise _stale()
-        checkout, _, _ = self._target(targets, job["target"])
+        changed = [k for k in approvals.CHECKED if review[k] != record[k]]
+        if changed:
+            # 커밋과 기준이 같고 막힌 것도 없으면 검사값에서 달라질 것은 보내는 주소뿐이다. 주소를 넣지 않던 이전 판의 승인도 여기서 걸린다.
+            raise _stale(push_reasons.reasons(["remote_changed"], review["branch"]) if changed == ["checks_sha256"] else ())
         last = {k: record[k] for k in ("approval_id", "remote", "branch", "commit", "base")}
         if raw is not None:
-            last["managed"] = self._managed(raw["id"], record, checkout)
+            last["managed"] = self._managed(raw["id"], record, checkout, address)
         with self._txn() as db:
             current = self._row(db, job["server_id"], job_id=job["job_id"])
             if current is None or current["revision"] != job["revision"] or current["push_state"] is not None:
@@ -3028,20 +3082,21 @@ class JobService:
             else:
                 self.pusher(dict(job_id=job["job_id"], approval_id=record["approval_id"], target=record["target"],
                                  remote=record["remote"], branch=record["branch"], commit=record["commit"],
-                                 base=record["base"], checkout=checkout))
+                                 base=record["base"], checkout=checkout, address=address))
         except Exception:
             pass                                       # 보냈는지는 답이 아니라 원격으로 정한다
         try:
             at = self._outlook(job, targets)
             if self._arrived(job, at, remote.contains(checkout, at["branch"], at["commit"])):
                 with self._txn() as db:
-                    job = self._landed(db, self._row(db, job["server_id"], job_id=job["job_id"]), at["commit"])
+                    job = self._landed(db, self._row(db, job["server_id"], job_id=job["job_id"]), at["commit"], at)
         except Exception:
             pass
         return job
 
-    def _managed(self, workflow_id: str, record: dict, checkout: str) -> dict:
-        """플러그인의 푸시 준비를 만들고 그 대상이 승인과 같은지 본다. 실행에 쓸 기록 id를 돌려준다(플러그인은 이 id만 받는다)."""
+    def _managed(self, workflow_id: str, record: dict, checkout: str, address: str) -> dict:
+        """플러그인의 푸시 준비를 만들고 그 대상과 보낼 주소가 승인과 같은지 본다(address는 승인과 맞춰 본 주소다). 실행에 쓸 기록 id를
+        돌려준다(플러그인은 이 id만 받는다)."""
         output = self._invoke("workflow.push-prepare", {"id": workflow_id})
         if output is _REJECTED:
             raise _stale()
@@ -3050,6 +3105,9 @@ class JobService:
         commit, _ = self._flow_target(managed["targets"], checkout, record["branch"])
         if managed["state"] != "prepared" or commit != record["commit"]:
             raise _stale()
+        told = managed["targets"][0]["address_sha256"]     # 플러그인은 주소를 스스로 읽고, 준비한 그 주소로 보낸다
+        if told != remote.fingerprint(address):
+            raise _stale(push_reasons.reasons(["remote_changed" if told else "remote_unreported"], record["branch"]))
         return dict(workflow_id=workflow_id, id=managed["id"], epoch=managed["epoch"])
 
     @_reading
@@ -3077,13 +3135,23 @@ class JobService:
         if there is not True or not at["calm"]:
             return False
         sent = job["push_state"] == "unknown"
-        if not sent and (job["last_push"] or {}).get("commit") == at["commit"]:
-            return False                               # 이미 이 커밋으로 끝낸 작업을 다시 열었다
+        return (sent or not self._ended_with(job, at["commit"])) and self._made(job, at["checkout"], at["commit"], sent)
+
+    @staticmethod
+    def _ended_with(job: dict, commit: str) -> bool:
+        """이미 이 커밋으로 끝낸 작업을 다시 열었는지. 다시 연 작업을 같은 커밋으로 도로 끝내지 않는다. 확인한 기록이 없는 옛 행은
+        last_push로 본다. 다시 연 적이 없는 행의 last_push는 옛 판이 올라가지 않은 것을 확인한 푸시라 끝낸 것이 아니다."""
+        return ((job["landed"] or {}).get("commit") == commit
+                or bool(job["decisions"].get("reopened")) and (job["last_push"] or {}).get("commit") == commit)
+
+    @staticmethod
+    def _made(job: dict, checkout: str, commit: str, sent: bool) -> bool:
+        """원격에 있는 그 커밋이 이 작업이 만든 것인지. sent는 HEJO가 승인받아 보낸 커밋인지다."""
         if job["base"] is None:
             return sent                                # 새 커밋인지 알 수 없으니 HEJO가 승인받아 보낸 것만 믿는다
         try:
             # 푸시 검사의 no_changes·base_moved와 같은 조건이다. 기준에서 갈라진 커밋은 이 작업이 만든 것이 아니다.
-            return at["commit"] != job["base"] and remote.ancestor(at["checkout"], job["base"], at["commit"])
+            return commit != job["base"] and remote.ancestor(checkout, job["base"], commit)
         except Exception:
             return False                               # 이어진 커밋인지 확인하지 못했다
 
@@ -3123,11 +3191,43 @@ class JobService:
                 self._watch_push(key, seen, targets, now)
             except Exception:
                 pass                                   # 다음 차례에 다시 본다
-            if seen["read_at"] == now or looked == _WATCH_JOBS:
+            if seen["read_at"] == now:
+                return
+            if looked == _WATCH_JOBS:
                 break
+        self._watch_unconfirmed(targets, now)          # 이번 주기에 원격을 읽지 않았을 때만
+
+    def _watch_unconfirmed(self, targets, now: float) -> None:
+        """푸시 완료로 끝났지만 원격에서 확인한 기록이 없는 작업(옛 판이 끝냈다)을 최근 것부터 하나 확인한다. 원격에 있으면 기록만 더한다.
+        다시 알리거나 revision을 올리지 않는다. 없거나 확인하지 못하면 완료로만 두고 한참 뒤에 다시 본다."""
+        with self._txn() as db:
+            found = [dict(r) for r in db.execute("""SELECT server_id, job_id, state, push_state, last_push, landed
+                FROM studio_jobs WHERE state='completed' AND push_state='pushed' ORDER BY updated_at DESC, job_id""")]
+            rows = [self._row(db, r["server_id"], job_id=r["job_id"]) for r in found if not headlink.landed(r)]
+        jobs = {(job["server_id"], job["job_id"]): job for job in rows}
+        self._unconfirmed = {k: until for k, until in self._unconfirmed.items() if k in jobs}
+        for key, job in jobs.items():
+            last = job["last_push"] or {}
+            checkout, branch = (_attr(targets.get(job["target"]), k) for k in ("checkout", "branch"))
+            branch = last.get("branch") or branch or "main"            # 흐름의 보고로 끝난 옛 행에는 브랜치가 없다
+            if (checkout is None or not matches(last.get("commit"), OBJECT) or last.get("remote", remote.REMOTE) != remote.REMOTE
+                    or now < self._unconfirmed.get(key, 0) or now < self._resting.get(checkout, 0)):
+                continue
+            self._unconfirmed[key] = now + _WATCH_AGAIN
+            there = remote.contains(checkout, branch, last["commit"], timeout=_WATCH_TIMEOUT)
+            if there is None:
+                self._resting[checkout] = now + _WATCH_REST
+            elif there and self._made(job, checkout, last["commit"], "approval_id" in last):
+                self._confirm(job, self._proof(job, checkout, branch, last["commit"]))
+            return
+
+    def _confirm(self, job: dict, proof: dict) -> None:
+        """이미 끝낸 커밋을 원격에서 확인했다. 기록만 적고 작업의 상태는 그대로 둔다."""
+        self._settle(job, lambda db, row: self._update(db, row, landed=proof, updated_at=row["updated_at"]))
 
     def _watch_push(self, key, seen: dict, targets, now: float) -> None:
-        """작업 하나를 본다: 올라갔으면 완료, 올라가지 않은 채 끝났으면 결과 불명을 풀고, 푸시를 기다리면 알릴 것을 정한다. 읽는 동안
+        """작업 하나를 본다: 올라갔으면 완료, 올라가지 않은 채 끝났으면 결과 불명을 풀고, 푸시를 기다리면 알릴 것을 정한다. 다시 연 작업이
+        끝낸 커밋 그대로인데 그 대상을 확인한 기록이 없으면(옛 판이 끝냈거나 대상이 바뀜) 일하는 중이어도 확인해 기록만 더한다. 읽는 동안
         트랜잭션과 잠금을 쥐지 않는다."""
         with self._txn() as db:
             job = self._row(db, key[0], job_id=key[1])
@@ -3135,7 +3235,9 @@ class JobService:
         if job is None or job["archived"] or key in self._pushing:
             return
         at, sent, there = self._outlook(job, targets), job["push_state"] == "unknown", None
-        if not (sent or at["calm"]):
+        proof = None if at["commit"] is None else self._proof(job, at["checkout"], at["branch"], at["commit"])
+        owed = proof is not None and not sent and proof != job["landed"] and self._ended_with(job, at["commit"])
+        if not (sent or at["calm"] or owed):
             return
         if at["commit"] is not None:
             seen["read_at"] = now
@@ -3143,12 +3245,14 @@ class JobService:
             if there is None:
                 self._resting[at["checkout"]] = now + _WATCH_REST
             if self._arrived(job, at, there):
-                self._settle(job, lambda db, row: self._landed(db, row, at["commit"]))
+                self._settle(job, lambda db, row: self._landed(db, row, at["commit"], at))
                 return
+            if owed and there and self._made(job, at["checkout"], at["commit"], "approval_id" in (job["last_push"] or {})):
+                self._confirm(job, proof)
         if sent:
             if there is False and self._unsent(job):
                 self._settle(job, self._released)
-        elif job["mode"] == "lead" and at["asks"] == "push":
+        elif at["calm"] and job["mode"] == "lead" and at["asks"] == "push":
             review = self._review(job, at["raw"], targets, readable=there is not None)
             if job["head_topic_id"] is None:
                 seen["note"] = self._push_note(at["raw"], review)
@@ -3192,6 +3296,12 @@ class JobService:
                              (server_id,)).fetchone()
         return dict(row) if row is not None else None
 
+    @staticmethod
+    def lead_in(db, server_id: str) -> str:
+        """그 연결의 트랜잭션이 보는 지정된 팀장, 없으면 빈 글. 헤드 지정이 저장하는 자리에서 다시 볼 때 쓴다."""
+        row = db.execute("SELECT profile FROM studio_leads WHERE server_id=?", (server_id,)).fetchone()
+        return row["profile"] if row is not None else ""
+
     def _designated(self, server_id) -> str | None:
         found = self._lead_row(server_id)
         return found["profile"] if found is not None else None
@@ -3219,6 +3329,8 @@ class JobService:
         return {"profile": found["profile"], "display_name": name}
 
     def _store_lead(self, db, server_id, profile, name):
+        """지정을 저장한다(부르는 쪽의 쓰기 트랜잭션 안). 앞선 확인 뒤에 그 직원이 헤드가 됐으면 409이고 아무것도 저장되지 않는다."""
+        self._admin("check_lead", profile, db)
         db.execute("""INSERT INTO studio_leads (server_id, profile, display_name, updated_at) VALUES (?,?,?,?)
             ON CONFLICT(server_id) DO UPDATE SET profile=excluded.profile, display_name=excluded.display_name,
             updated_at=excluded.updated_at""", (server_id, profile, name, _iso(self.clock())))
@@ -3245,20 +3357,31 @@ class JobService:
             self._admin("check_lead", profile)
             previous = self._designated(caller.server_id)
             self._admin("set_toolset", profile, leads.DEVROOM_TOOLSET, True)
-            if previous is not None and previous != profile:
+            replaced = previous if previous != profile else None
+            if replaced is not None:
                 try:
-                    self._admin("set_toolset", previous, leads.DEVROOM_TOOLSET, False)
+                    self._admin("set_toolset", replaced, leads.DEVROOM_TOOLSET, False)
                 except ApiError:
-                    try:                               # 지정을 바꾸지 못하므로 새로 켠 툴셋을 되돌린다
-                        self.admin.set_toolset(profile, leads.DEVROOM_TOOLSET, False)
-                    except Exception:
-                        pass
+                    self._revert_lead_tools(profile, None)
                     raise
-            with self._txn() as db:
-                self._store_lead(db, caller.server_id, profile, name)
-                db.execute("INSERT INTO studio_lead_requests (server_id, request_id, digest) VALUES (?,?,?)",
-                           (caller.server_id, body["request_id"], digest))
+            try:
+                with self._txn() as db:
+                    self._store_lead(db, caller.server_id, profile, name)
+                    db.execute("INSERT INTO studio_lead_requests (server_id, request_id, digest) VALUES (?,?,?)",
+                               (caller.server_id, body["request_id"], digest))
+            except BaseException:
+                self._revert_lead_tools(profile if previous != profile else None, replaced)
+                raise
         return {"lead": {"profile": profile, "display_name": name}}
+
+    def _revert_lead_tools(self, off, on) -> None:
+        """지정을 바꾸지 못했을 때 새로 켠 툴셋을 끄고 끈 툴셋을 다시 켠다(최선 노력)."""
+        for target, enabled in ((off, False), (on, True)):
+            if target is not None:
+                try:
+                    self.admin.set_toolset(target, leads.DEVROOM_TOOLSET, enabled)
+                except Exception:
+                    pass
 
     def adopt_hired_lead(self, server_id: str, profile: str) -> dict | None:
         """고용 템플릿 dev_lead로 새 직원을 만든 뒤 부른다. 지정된 팀장이 없을 때만 그 직원이 팀장이 된다.
@@ -3563,13 +3686,16 @@ class JobService:
                       "questions": [{"question": x["question"], "header": x["header"],
                                      "options": [o["label"] for o in x["options"]]} for x in q["questions"]],
                       "actions": [a["label"] for a in q["actions"]]} for q in shown["questions"]]
+        # 푸시 완료는 서버가 원격에서 확인한 것만 말한다. 흐름만 올렸다고 하면 확인하는 중이다.
+        said = job["push_state"] if job["push_state"] == "unknown" else (flow or {}).get("push_state")
+        push = "pushed" if shown.get("pushed") else "checking" if said == "pushed" else said
         result = dict(
             state=shown["state"], busy=shown["busy"], ordered=job["session"] is not None, title=job["title"],
             target=job["target"], beneficiary=job["beneficiary"], attention=shown["attention"], flow=flow,
             flow_note=shown["flow_note"], questions=questions, last_report=report,
             changes={"files": list(changes["files"])[:100], "commits": len(changes["commits"])},
             push={"ready": shown["attention"] == "push", "can_prepare": "prepare_push" in shown["capabilities"],
-                  "state": job["push_state"] or (flow or {}).get("push_state")},
+                  "state": push},
             proposals=shown["proposals"], hold=headlink.HOLD_TEXT.get(job["head_hold"]))
         return self._clean(job, result)
 
@@ -3653,7 +3779,7 @@ class JobService:
                               (topic_id, profile)).fetchone() is not None
 
     def _job_summary(self, row) -> dict:
-        if row["push_state"] == "pushed":
+        if headlink.landed(dict(row)):
             outcome = "pushed"
         elif row["state"] in ("completed", "cancelled", "paused"):
             outcome = row["state"]
@@ -3667,8 +3793,8 @@ class JobService:
     def lead_library(self, server_id: str) -> dict:
         """진행 중 작업 목록(중복 확인용)과 주입된 라이브러리·부여 현황(library, 없으면 null)."""
         with self._txn() as db:
-            rows = db.execute("""SELECT title, mode, target, beneficiary, developer, state, push_state, finished, updated_at
-                FROM studio_jobs WHERE server_id=? AND state NOT IN ('completed','cancelled') AND archived=0
+            rows = db.execute("""SELECT title, mode, target, beneficiary, developer, state, push_state, last_push, landed,
+                finished, updated_at FROM studio_jobs WHERE server_id=? AND state NOT IN ('completed','cancelled') AND archived=0
                 ORDER BY updated_at DESC LIMIT 50""", (server_id,)).fetchall()
         library = None
         if self.library is not None:
@@ -3684,8 +3810,8 @@ class JobService:
         require(query is None or (isinstance(query, str) and len(query) <= 200))
         needle = query.strip().casefold() if isinstance(query, str) else ""
         with self._txn() as db:
-            rows = db.execute("""SELECT title, preview, mode, target, beneficiary, developer, state, push_state, finished,
-                updated_at FROM studio_jobs WHERE server_id=? ORDER BY updated_at DESC LIMIT 500""",
+            rows = db.execute("""SELECT title, preview, mode, target, beneficiary, developer, state, push_state, last_push,
+                landed, finished, updated_at FROM studio_jobs WHERE server_id=? ORDER BY updated_at DESC LIMIT 500""",
                               (server_id,)).fetchall()
         found = [self._job_summary(r) for r in rows
                  if not needle or needle in r["title"].casefold() or needle in r["preview"].casefold()]
@@ -3939,7 +4065,8 @@ class JobService:
         notes가 있으면 판별용 관측(대기 질문 → 도구 호출 id, 검토 대기 사본)을 담는다(_remember가 저장한다)."""
         if job["state"] == "completed":
             if job["push_state"] == "pushed":
-                return []                              # 푸시 완료는 적는 때 endings에 남는다(_landed)
+                # 푸시 완료는 적는 때 endings에 남는다(_landed). 원격에서 확인하지 못한 옛 완료도 그때 이미 알렸다.
+                return []
             reopened = job["decisions"].get("reopened")
             reopened = reopened if type(reopened) is int else 0
             if reopened == 0 and any(re.fullmatch(r"completed:\d+", k) for k in job["relays"]):

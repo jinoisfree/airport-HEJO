@@ -326,6 +326,30 @@ def test_a_message_outside_management_is_never_given_as_text(room, seed, outside
     assert room.know.revoked({"refs": [ref], "ranges": [[room.t1, 7, 9]]}) == 1  # 고치기 전에 건넨 것은 거둔 것이다
 
 
+def test_what_others_were_asked_in_a_protected_talk_is_never_given(room, seed):
+    """헤드가 팀장 대화에서 개인 자료를 읽었다. 그 답뿐 아니라 헤드에게 물은 글에서 나온 기억과 원문도 나가지 않는다."""
+    seed.user(room.t1, "헤드에게만 물은 글", ["hera"])  # 7
+    asked, before = room.add("헤드에게 물은 것", room.src(room.t1, 7, 7), route="auto"), room.add("앞", room.src(room.t1, 5, 6), route="auto")
+    rows = room.rows()
+    mark = rows[asked]["sources"][0]["source"]
+    assert "헤드에게만" in room.ask("source", mark).result["text"]
+    room.mem.protect_session(room.mem.session_flags(seed.session(room.t1, "hera")))
+    room.outside.add(asked)
+    assert room.ask("read", rows[asked]["ref"]) == room.ask("source", mark) == GONE
+    assert room.ask("search", room.marks[asked]) == EMPTY and set(room.rows()) == {before}
+    assert room.know.revoked({"refs": [rows[asked]["ref"]], "ranges": []}) == 1  # 이미 건넨 것은 거둔 것이다
+
+
+def test_another_staffs_answer_is_not_the_leads(room, seed):
+    """팀장 대화에서 답한 다른 직원의 글을 팀장의 것으로 적지 않는다."""
+    seed.agent(room.t1, "mira", "미라의 답")  # 7
+    mid = room.add("함께 정한 것", room.src(room.t1, 5, 7), route="auto")
+    row = room.rows()[mid]
+    assert row["by"] == ["user", "lead", "staff"]
+    text = room.ask("source", row["sources"][0]["source"]).result["text"]
+    assert [line.split(" · ")[0] for line in text.splitlines() if line.startswith("[")] == ["[사용자", "[팀장", "[직원"]
+
+
 def test_k6_mixed_records_leave_no_trace(room):
     """이유별 건수는 헤드의 목차에만 있다. 팀장의 답에는 구역 안의 수뿐이다."""
     m = room.common()

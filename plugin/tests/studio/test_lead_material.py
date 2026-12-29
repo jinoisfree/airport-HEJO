@@ -685,6 +685,28 @@ def test_ac2_a_plan_of_another_branch_is_not_an_uncommitted_plan(repo):
     assert "일부는" not in material.list().body["text"]
 
 
+@pytest.mark.parametrize("target,head", [(None, False), (None, True), ("HEAD", False), ("", False)],
+                         ids=["둘 다 모름", "읽을 커밋을 모름", "HEAD를 모름", "빈 값"])
+def test_ac2_a_plan_is_not_read_from_disk_unless_the_commit_is_confirmed(repo, tmp_path, monkeypatch, target, head):
+    """읽을 커밋이나 작업 사본의 HEAD를 확인하지 못했으면 디스크의 계획을 열지 않는다. 확인하지 못한 둘을 같다고 보지 않는다(나4)."""
+    folder = repo if head or target else tmp_path / "plain"               # 둘 다 모르는 때는 git 저장소가 없는 폴더다
+    target = git(repo, "rev-parse", "HEAD") if target else target
+    write(folder, {PLAN: "# 커밋 전 계획 숨은표식\n"})
+    if not head:
+        monkeypatch.setattr(reader, "head", lambda checkout, branch=None: None)
+    other = OtherPlan("job_b", "다른 개발", str(folder), target, (PLAN,), True, True)
+    for given, document in ((dict(plans=(PLAN,)), mod._number("plan", PLAN)), (dict(others=(other,)), mod._number("plan", "job_b", PLAN))):
+        material = Material(Sources(public=True, checkout=str(folder), commit=target, **given))
+        body = material.find("숨은표식", kind="plan").body
+        assert body["total"] == 0 and "읽지 못한 종류: plan" in body["text"]
+        assert denied(material.read, document) == ("unavailable", "지금은 읽지 못했습니다. 잠시 뒤 다시 하세요.")
+        assert "일부는 지금 읽지 못함" in material.list().body["text"]
+    monkeypatch.undo()
+    material = Material(sources(repo, plans=(PLAN,)))                      # 둘을 확인했고 같으면 커밋 전 계획을 전처럼 읽는다
+    write(repo, {PLAN: "# 커밋 전 계획 숨은표식\n"})
+    assert material.read(mod._number("plan", PLAN)).body["text"] == "# 커밋 전 계획 숨은표식\n"
+
+
 def test_ac2_other_jobs_material_does_not_open(repo):
     """다른 작업·다른 팀장 대화의 번호는 이 작업에서 통하지 않는다."""
     write(repo, {PLAN: "# 계획\n"})
@@ -985,6 +1007,22 @@ def test_ac4c_old_talk_beyond_the_callers_limit_is_marked(repo):
     assert body["cut"] == {"talk": 8} and "잘린 범위 밖은 보지 못함" in body["text"]
     document = number(material, "팀장 대화 #8")
     assert reached(read_state(material, document, {})[document])[1] is True
+
+
+def test_talk_picked_from_the_whole_is_not_cut(repo):
+    """부른 쪽이 대화 전체에서 줄 수 있는 글만 골라 준 것이면 앞 번호가 비어도 잘렸다고 적지 않는다."""
+    material = Material(sources(repo, talk=lambda: [talk_row(8, "여덟째")], talk_whole=True))
+    body = material.find("없는말", kind="talk").body
+    assert "cut" not in body and "찾은 곳이 없습니다." in body["text"]
+    assert "보지 못함" not in material.list().body["text"]
+
+
+def test_an_answer_of_other_staff_carries_their_name(repo):
+    """팀장이 아닌 직원의 답은 받은 이름으로 적는다. 이름의 줄바꿈은 목록의 줄을 나누지 않는다."""
+    material = Material(sources(repo, talk=lambda: [
+        talk_row(1, "팀장의 답", author="agent"), dict(talk_row(2, "직원의 답", author="agent"), staff="둘째\n줄")]))
+    text = material.list().body["text"]
+    assert "팀장 대화 #1 팀장" in text and "팀장 대화 #2 직원 둘째 줄" in text and "팀장 대화 #2 팀장" not in text
 
 
 def test_ac4c_unreadable_source_is_not_an_empty_answer(repo):

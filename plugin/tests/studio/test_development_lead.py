@@ -181,8 +181,10 @@ class Chat:
         return [dict(m) for m in self.logs.get(topic_id, [])]
 
     def talk(self, topic_id):
-        return [dict(topic=topic_id, id=f"{topic_id}#{m['seq']}", seq=m["seq"], author=m["author"], text=m["text"], at=m["at"])
-                for m in self.logs.get(topic_id, [])]
+        # 누구의 글인지 적지 않은 글은 사용자가 팀장에게 보낸 글과 팀장의 답이다
+        return [dict(topic=topic_id, id=f"{topic_id}#{m['seq']}", seq=m["seq"], author=m["author"], text=m["text"], at=m["at"],
+                     profile=None if m["author"] == "user" else m["profile"] or LEAD, name=m["profile"] or LEAD,
+                     to=[LEAD] if m["author"] == "user" else []) for m in self.logs.get(topic_id, [])]
 
     def topic_of_session(self, profile, hermes_session_id):
         return self.sessions.get((profile, hermes_session_id))
@@ -199,7 +201,7 @@ class Admin:
             raise TimeoutError("down")
         return self.names.get(profile)
 
-    def check_lead(self, profile):
+    def check_lead(self, profile, db=None):
         pass                                             # 헤드와의 겹침은 test_head_lead_apart.py가 실제 조립으로 본다
 
     def set_toolset(self, profile, name, enabled):
@@ -233,10 +235,15 @@ def reported(repo, commit):
     return [dict(repository=str(repo), remote="origin", branch="main", commit=commit)]
 
 
+def push_address(target):
+    """플러그인이 준비할 때 작업 사본에서 읽는 전송 주소(remoteUrl)."""
+    return git(target["repository"], "remote", "get-url", "--push", target["remote"])
+
+
 def managed(raw, state):
     """플러그인의 푸시 기록(managedPush). 대상은 그 흐름이 보고한 푸시 대상이다."""
     return dict(id=PUSH_ID, workflowId=raw["id"], epoch=1, state=state, createdAt="t", updatedAt="t", approvedAt=None, error="",
-                targets=[dict(t, remoteUrl="https://example.com/tools.git", exitCode=None, verified=None, alreadyIncluded=False)
+                targets=[dict(t, remoteUrl=push_address(t), exitCode=None, verified=None, alreadyIncluded=False)
                          for t in raw["pushTargets"]])
 
 
@@ -1888,6 +1895,28 @@ def test_a_plan_committed_on_another_branch_is_not_read_in_the_same_turn(hejo):
     assert material(hejo, document=number)["code"] == "unavailable"
     turn(hejo, job, "dlv_2")                                                  # 다음 차례에는 지금 HEAD의 글이다
     assert material(hejo, document=number)["text"] == "# 딴 계획\n딴곳표식\n"
+
+
+def test_a_plan_is_not_read_when_the_commit_cannot_be_confirmed(hejo):
+    """작업 사본의 git을 읽지 못하면 읽을 커밋도 HEAD도 모른다. 디스크에 있는 계획을 읽지 않고 읽지 못했다고 답하며, 나으면 다시 읽는다."""
+    job, name = develop(hejo), "docs/changes/now/handoff.md"
+    develop(hejo, "b")                                                        # 다른 진행 개발의 계획도 같다
+    for n in (1, 2):
+        hejo.connector.works[f"ses_example_{n}"].items = [said_plan(name)]
+    turn(hejo, job, "dlv_1")
+    (hejo.repo / name).parent.mkdir(parents=True)
+    (hejo.repo / name).write_text("# 계획\n커밋전표식\n")
+    (hejo.repo / ".git").rename(hejo.repo / "git-away")
+    body = material(hejo, find="커밋전표식", kind="plan")
+    assert body["total"] == 0 and "읽지 못한 종류: plan" in body["text"]
+    listing = material(hejo)["text"]
+    assert "일부는 지금 읽지 못함" in listing and name not in listing
+    (hejo.repo / "git-away").rename(hejo.repo / ".git")
+    number = next(r.split(" | ")[0] for r in material(hejo)["text"].split("\n") if f"이 개발의 계획 {name}" in r)
+    assert material(hejo, document=number)["text"] == "# 계획\n커밋전표식\n"
+    (hejo.repo / ".git").rename(hejo.repo / "git-away")
+    turn(hejo, job, "dlv_2")
+    assert material(hejo, document=number)["code"] == "unavailable"
 
 
 def test_before_a_push_the_commit_to_push_is_read(hejo):

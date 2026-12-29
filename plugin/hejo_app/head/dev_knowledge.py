@@ -48,7 +48,7 @@ WITHHELD_NOTE = "관제실 글, 원문은 주지 않음"
 _KIND_ORDER = (KIND_DECISION, KIND_TOPIC_SUMMARY, KIND_OPEN_ITEM, KIND_RECORD)  # 그 밖의 종류는 뒤에 온다
 _LEAD, _CONTROL = "lead", "control"  # 출처의 자리: 팀장 대화, 관제실
 # 글을 쓴 이(`by`)와 원문 머리줄의 이름. `by`는 이 차례로 준다
-_WRITERS = {"user": "사용자", "head": "헤드", "lead": "팀장", "system": "서버", "unknown": "쓴 이 모름"}
+_WRITERS = {"user": "사용자", "head": "헤드", "lead": "팀장", "staff": "직원", "system": "서버", "unknown": "쓴 이 모름"}
 
 
 class Refused(Exception):
@@ -142,9 +142,14 @@ class DevKnowledge:
                 _cut("", start)  # 줄 글이 없으므로 처음 말고는 없는 자리다
                 at = self._mem.source_messages(found, text=False)[0].created_at
                 return Answer({"withheld": True, "note": WITHHELD_NOTE, "at": at})
-            text = "\n\n".join(f"[{_WRITERS[_writer(m, _LEAD)]} · {m.created_at}]\n{m.text}"
+            text = "\n\n".join(f"[{_WRITERS[_writer(m, _LEAD, zone.links)]} · {m.created_at}]\n{m.text}"
                                for m in self._mem.source_messages(found))
         return Answer(self._piece(text, start), ranges=(_range(found),))
+
+    # -- 팀장 대화 -----------------------------------------------------------------------------------------------------
+    def talk(self, messages: list[ConvMessage], links: DevLinks) -> list[ConvMessage]:
+        """팀장이 자기 대화를 읽을 때(`material`) 줄 수 있는 글. 다른 직원의 글은 위 읽기들의 출처와 같은 판정으로 뺀다."""
+        return self._scope.lead_texts(messages, links)
 
     # -- 거둔 것 -------------------------------------------------------------------------------------------------------
     def revoked(self, given: Any) -> int:
@@ -213,7 +218,7 @@ class DevKnowledge:
         for source in entry.sources:
             place = _LEAD if self._scope.source_text_ok(source, links) else _CONTROL
             messages = self._mem.source_messages(source, text=False)
-            writers.update(_writer(m, place) for m in messages)
+            writers.update(_writer(m, place, links) for m in messages)
             devs += [m.topic_id if place == _LEAD else links.head_messages.get(m.id) for m in messages]
             mark = _source_ref(entry.ref, source)
             places[mark] = {"source": mark, "place": place, "at": messages[0].created_at}
@@ -292,10 +297,10 @@ def _source_ref(ref: str, source: MemorySource) -> str:
     return f"s_{_digest('source', ref, *_range(source))}"
 
 
-def _writer(message: ConvMessage, place: str) -> str:
-    """그 글을 쓴 이. 적히지 않은 옛 글을 사용자로 단정하지 않는다."""
+def _writer(message: ConvMessage, place: str, links: DevLinks) -> str:
+    """그 글을 쓴 이. 적히지 않은 옛 글을 사용자로, 팀장 대화에서 답한 다른 직원을 팀장으로 단정하지 않는다."""
     if message.author_kind == "agent":
-        return "lead" if place == _LEAD else "head"
+        return "head" if place != _LEAD else "lead" if message.author_profile == links.leads.get(message.topic_id) else "staff"
     return message.written_by if message.written_by in ("user", "head", "system") else "unknown"
 
 

@@ -423,9 +423,12 @@ class HeadDesk:
                     await self._revert(profile if turned_on else "", "")
                     raise
         try:
-            if self.head.mem.state().revision != revision:
-                raise errors.revision_conflict(self.head.mem.state().revision)
-            scope.assign(profile, memory_profile)
+            with svc.store.txn():  # 툴셋을 기다리는 사이 바뀐 것을 저장하는 트랜잭션 안에서 다시 본다
+                if self.head.mem.state().revision != revision:
+                    raise errors.revision_conflict(self.head.mem.state().revision)
+                if profile != previous:
+                    svc.refuse_head_and_lead(profile, "head", svc.store.conn)
+                scope.assign(profile, memory_profile)
         except BaseException:
             await self._revert(profile if turned_on else "", previous if turned_off else "")
             raise

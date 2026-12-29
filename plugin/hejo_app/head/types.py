@@ -82,7 +82,7 @@ WHY_USER_FACT = "user_fact"       # 사용자에 대한 사실
 WHY_NO_SOURCE = "no_source"       # 출처 없음
 WHY_SOURCE_GONE = "source_gone"   # 출처 글이 지워짐
 WHY_UNMANAGED = "unmanaged"       # 관리 끔
-WHY_PRIVATE = "private"           # 개인 자료를 읽은 세션의 답
+WHY_PRIVATE = "private"           # 개인 자료를 읽은 세션의 답, 그런 세션이 있는 팀장 대화에서 팀장에게 보내지 않은 사용자 글
 WHY_OTHER_TARGET = "other_target"  # 도구·스킬 개발
 WHY_NOT_LINKED = "not_linked"     # 개발과 이어지지 않음
 WHY_MIXED = "mixed"               # 이어진 글과 아닌 글이 섞임
@@ -190,6 +190,7 @@ class DevLinks:
     lead_topics: Collection[str]       # 대상이 HEJO 저장소인 개발의 팀장 대화 주제(보관된 개발 포함)
     other_topics: Collection[str]      # 도구·스킬 개발의 팀장 대화 주제
     head_messages: Mapping[str, str]   # {관제실 글 id: 그 지시가 나간 개발의 팀장 대화 주제}. 지시로 나간 사용자 글과 그 글에 대한 헤드의 답
+    leads: Mapping[str, str] = field(default_factory=dict)  # {`lead_topics`의 주제: 그 대화의 팀장}. 없으면 누가 팀장인지 모르는 것이다
 
 
 @dataclass(frozen=True)
@@ -751,6 +752,9 @@ class MemoryStoreP(Protocol):
         다음 헤드 전달에 안내와 목차 전체가 다시 붙는다. 표시를 지운 세션 수."""
         ...
     def session_for(self, topic_id: str, profile: str) -> SessionFlags | None: ...
+    def protected(self, key: str) -> bool:
+        """개인 자료를 읽었다는 표시가 있는가. `key`는 `session.<세션 id>`나, 그런 세션이 있는 주제의 `topic.<주제 id>`다."""
+        ...
     def hejo_candidates(self, query: str, limit: int = 100) -> list[ConvMessage]: ...
     def session_flags(self, topic_session_id: str) -> SessionFlags | None: ...
     def save_session_flags(self, flags: SessionFlags) -> None: ...
@@ -762,8 +766,8 @@ class MemoryStoreP(Protocol):
         사용자 글은 `messages` 행 그대로 읽는다(끝난 글 조건을 적용하지 않는다)."""
         ...
     def bound_message(self, delivery_id: str) -> tuple[str, int, str | None] | None:
-        """그 턴에 들어온 마지막 글의 (id, 순번, `written_by`). 끼워 넣은 글이 있으면 그 마지막 것, 없으면 답하고 있는 글이다.
-        Hermes가 거절한 글은 세지 않는다. 받았는지 모르는 끼워 넣은 글이 하나라도 있거나 없는 전달이면 None."""
+        """그 전달이 답하고 있는 글의 (id, 순번, `written_by`). 그 답에 끼워 넣은 글이 하나라도 있거나(Hermes가 받았든 아니든 헤드가
+        읽었는지 알 수 없다) 없는 전달이면 None."""
         ...
 
     def attachments_of(self, topic_id: str, attachment_ids: list[str]) -> list[dict[str, Any]]:
@@ -902,6 +906,10 @@ class ScopeP(Protocol):
         ...
     def source_text_ok(self, source: MemorySource, links: DevLinks | None) -> bool:
         """그 출처 범위의 원문을 팀장에게 줄 수 있는가: 남아 있는 글이 모두 HEJO 개발의 팀장 대화 글일 때만. 관제실 글은 언제나 거짓."""
+        ...
+    def lead_texts(self, messages: list[ConvMessage], links: DevLinks | None) -> list[ConvMessage]:
+        """팀장 대화의 글 가운데 그 대화의 팀장이 원문을 읽어도 되는 것. 팀장이 쓴 글과 직접 받은 글은 그대로이고, 나머지는 기억의
+        출처(`dev_zone`)와 같은 판정으로 뺀다. 글의 본문은 보지 않는다."""
         ...
     def purge_plan(self, profile: str) -> PurgePlan:
         """그 직원이 출처에 든 기억을 나눈다: 출처의 관련 직원이 그 직원뿐이면 삭제, 다른 직원도 있으면 그 주제를 다시 정리."""

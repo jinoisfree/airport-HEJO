@@ -90,7 +90,8 @@ def test_push_executor_sends_exact_commit_once_and_never_forces(tmp_path, monkey
     (work / "a.txt").write_text("1")
     _git(work, "add", "a.txt"), _git(work, "commit", "-m", "one")
     first = _git(work, "rev-parse", "HEAD")
-    request = dict(job_id="job", approval_id="ap", target="tool", remote="origin", branch="main", commit=first, base="", checkout=str(work))
+    request = dict(job_id="job", approval_id="ap", target="tool", remote="origin", branch="main", commit=first, base="", checkout=str(work),
+                   address=str(remote))
     assert git_push(request) == {"state": "pushed", "commit": first}
     assert _git(remote, "rev-parse", "refs/heads/main") == first
     # 원격이 앞서 나간 뒤에는 강제 옵션이 없으므로 거절되고 원격은 그대로다.
@@ -105,7 +106,8 @@ def test_push_executor_sends_exact_commit_once_and_never_forces(tmp_path, monkey
     with pytest.raises(RuntimeError):
         git_push(dict(request, commit=_git(work, "rev-parse", "HEAD")))
     assert _git(remote, "rev-parse", "refs/heads/main") == ahead
-    for bad in (dict(commit="HEAD"), dict(branch="--force"), dict(remote="-x"), dict(checkout="relative")):
+    for bad in (dict(commit="HEAD"), dict(branch="--force"), dict(remote="-x"), dict(checkout="relative"), dict(address=""),
+                dict(address=None)):
         with pytest.raises(ValueError):
             git_push(dict(request, **bad))
 

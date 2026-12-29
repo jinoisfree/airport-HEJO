@@ -12,6 +12,7 @@ import os
 import binascii
 import json
 import re
+import sqlite3
 import unicodedata
 from zoneinfo import ZoneInfo
 from .natural_control import NaturalControl
@@ -329,11 +330,20 @@ class Service:
             return None
         return role if role != skip else None
 
-    def refuse_head_and_lead(self, profile: str, role: str) -> None:
+    def refuse_head_and_lead(self, profile: str, role: str, db: sqlite3.Connection | None = None) -> None:
         """헤드(`head`)와 개발팀장(`dev_lead`)은 한 직원이 함께 맡지 못한다. 헤드는 대화 전체의 기억을, 팀장은 그 가운데 개발 구역의
-        것만 받는다. 둘 가운데 `role`로 지정하려는 직원이 다른 하나를 맡고 있으면 409다. 두 역할을 지정하는 길은 모두 여기에 묻는다."""
+        것만 받는다. 둘 가운데 `role`로 지정하려는 직원이 다른 하나를 맡고 있으면 409다. 두 역할을 지정하는 길은 모두 여기에 묻는다.
+
+        툴셋을 건드리기 전에 한 번, 저장하는 쓰기 트랜잭션 안에서 그 연결(`db`)로 다시 묻는다. 두 지정은 같은 DB에 서로 다른 연결로
+        쓰므로, 쓰기 잠금을 쥔 동안에는 먼저 저장된 쪽이 보이고 그 뒤에 다른 쪽이 끼어들지 못한다."""
         other = {"head": "dev_lead", "dev_lead": "head"}[role]
-        if profile and self._assigned_roles()[other] == profile:
+        if db is None:
+            holder = self._assigned_roles()[other]
+        elif other == "head":
+            holder = self.head.mem.state_in(db).profile if self.head is not None else ""
+        else:
+            holder = JobService.lead_in(db, "local") if self.studio_jobs is not None else ""
+        if profile and holder == profile:
             raise errors.role_conflict(profile, other)
 
     def _now_epoch(self) -> int:

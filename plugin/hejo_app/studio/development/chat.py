@@ -39,7 +39,8 @@ class ChatPort(Protocol):
         """[{"seq": int, "author": "user" | "agent", "text": str}]. 생성 시각이 있으면 at도 전한다."""
 
     def talk(self, topic_id: str) -> list[dict]:
-        """그 주제의 글 전부 [{topic, id, seq, author, text, at}]. 한도가 없다(팀장이 자기 대화를 읽을 때 쓴다)."""
+        """그 주제의 글 전부 [{topic, id, seq, author, profile, name, to, text, at}]. profile·name은 답한 직원과 표시 이름, to는 받은
+        직원들이다. 한도가 없고 거르지 않는다(팀장이 자기 대화를 읽을 때 쓰며, 줄 수 있는 글은 LeadReads._talk이 고른다)."""
 
 
 def notice(readiness: dict) -> str:

@@ -16,7 +16,8 @@ from functools import cached_property
 from typing import Any, Callable
 
 from ...errors import ApiError
-from ...head.types import DevLinks
+from ...head.scope import lead_texts
+from ...head.types import ConvMessage, DevLinks
 from ..guard import require
 from . import flow as flows
 from . import lead as leads
@@ -50,14 +51,14 @@ class LeadReads:
     def zone_links(self) -> DevLinks:
         """구역 판정이 쓰는 연결. 보관·취소한 작업도 든다. 저장된 값만 읽고 읽기 연결을 쓴다(판정은 다른 쓰기 트랜잭션 안에서도 부른다).
         읽지 못하면 예외다. 받는 쪽(Scope.links)이 그때는 모두 구역 밖으로 본다."""
-        head, lead, other, sent = self.head_profile(), set(), set(), {}
+        head, lead, other, sent = self.head_profile(), {}, set(), {}
         with self.jobs._reader() as db:
-            for row in db.execute("""SELECT topic_id, target, session, order_digest, head_topic_id, decisions FROM studio_jobs
+            for row in db.execute("""SELECT topic_id, lead, target, session, order_digest, head_topic_id, decisions FROM studio_jobs
                     WHERE mode='lead' AND topic_id IS NOT NULL ORDER BY rowid""").fetchall():
                 job = dict(row, decisions=json.loads(row["decisions"]))
                 target = self.target(job)
                 if target == PUBLIC:
-                    lead.add(job["topic_id"])
+                    lead[job["topic_id"]] = job["lead"]
                     sent.update(dict.fromkeys(job["decisions"].get("links") or (), job["topic_id"]))
                 elif target is not None:
                     other.add(job["topic_id"])
@@ -68,7 +69,7 @@ class LeadReads:
                         AND reply_message_id IS NOT NULL AND head_relay IS NULL AND head_wake IS NULL AND follow_up_of IS NULL
                         AND message_id IN (SELECT value FROM json_each(?))""", (head, json.dumps(list(sent)))).fetchall():
                     sent.setdefault(row["reply_message_id"], sent[row["message_id"]])
-        return DevLinks(lead_topics=frozenset(lead), other_topics=frozenset(other), head_messages=sent)
+        return DevLinks(lead_topics=frozenset(lead), other_topics=frozenset(other), head_messages=sent, leads=lead)
 
     # ---- knowledge ----
 
@@ -140,18 +141,21 @@ class LeadReads:
             public=public, checkout=checkout, commit=commit, base=job["base"] if ordered else None,
             plans=own.plans() if plans and ordered else (),
             others=self._other_plans(job, checkout) if plans and public and checkout is not None else (),
-            topic=job["topic_id"], talk=lambda: self._talk(job),
+            topic=job["topic_id"], talk=lambda: self._talk(job), talk_whole=True,
             record=(lambda: own.items) if ordered else None,
             checks=(lambda: (own.raw or {}).get("verification")) if ordered else None,
             read=(job["decisions"].get("read") or {}).get("docs") or {})
 
     def _talk(self, job: dict) -> list[dict]:
-        """팀장 대화의 글 가운데 원문을 줄 수 있는 것. 판정은 knowledge의 source와 같다(Scope.source_text_ok): 대상이 HEJO인 개발의 팀장
-        대화에 있고 관제실 글이 아니어야 한다."""
+        """팀장 대화의 글 가운데 원문을 줄 수 있는 것. 고르는 자리는 여기 하나다: material은 목록·찾기·본문·쪽·이어 찾기를 모두 이 결과로만
+        만든다. 판정은 knowledge와 같다(Scope.lead_texts). 헤드 기억을 읽을 수 없으면 다른 직원의 글은 판정할 수 없어 뺀다."""
         links, topic = self.zone_links(), job["topic_id"]
-        if topic not in links.lead_topics or topic in links.other_topics:
-            return []
-        return [m for m in self.jobs._chat("talk", topic) if m["topic"] == topic and m["id"] not in links.head_messages]
+        rows = [m for m in self.jobs._chat("talk", topic) if m["topic"] == topic]
+        texts = [ConvMessage(id=m["id"], topic_id=topic, seq=m["seq"], author_kind=m["author"], author_profile=m["profile"],
+                             recipients=tuple(m["to"]), text="", created_at=m["at"]) for m in rows]
+        ok = {m.id for m in (lead_texts if self.knowledge is None else self.knowledge.talk)(texts, links)}
+        lead = links.leads.get(topic)
+        return [dict(m, staff=None if m["author"] == "user" or m["profile"] == lead else m["name"]) for m in rows if m["id"] in ok]
 
     def _other_plans(self, job: dict, checkout: str) -> tuple[OtherPlan, ...]:
         """진행 중인 다른 HEJO 개발의 계획. 그 개발에서는 세션 기록의 마지막 계획 블록만 본다."""
@@ -237,16 +241,16 @@ class LeadReads:
         except Exception:                              # noqa: BLE001 - 까닭에는 글이 들어 있을 수 있어 옮기지 않는다
             return max(1, sum(len(v) for v in given.values()))
 
-    def renewed(self, topic_id: str, profile: str, lost: int) -> None:
+    def renewed(self, topic_id: str, profile: str, lost: int, merged: bool = False) -> None:
         """이 팀장의 Hermes 세션을 바꿨다: 짝인 헤드 주제에 한 번 알리고 읽은 곳과 건넨 것을 비운다. 여기서 끊기면 건넨 것이 남아 다음
-        글에서 세션을 한 번 더 바꾸고, 알림은 같은 키라 다시 들어가지 않는다."""
+        글에서 세션을 한 번 더 바꾸고, 알림은 같은 키라 다시 들어가지 않는다. `merged`는 헤드와 겸하던 때 들어간 글 때문인지다."""
         job = self._job("j.topic_id=? AND j.lead=?", topic_id, profile)
         if job is None:
             return
         if job["head_topic_id"] is not None:
             # 헤드의 차례를 만들지 않는 안내 글이다. 넣지 못하면 푸시의 안내 글처럼 감시가 다시 넣는다.
-            self.jobs.ship._say(job["head_topic_id"], f"withdrawn:{job['job_id']}:{leads.key_hash(job['decisions'].get('given'))}",
-                                withdrawn_notice(job["title"], lost))
+            self.jobs.ship._say(job["head_topic_id"], f"withdrawn:{job['job_id']}:{leads.key_hash(job['decisions'].get('given') or {})}",
+                                withdrawn_notice(job["title"], lost, merged))
         self._write(job, lambda d: {"read": _emptied(d.get("read")), "given": {}})
 
     def compacted(self, profile: str, *sessions: str | None) -> None:
@@ -300,10 +304,13 @@ class _Session:
         return plan_names(self.items) or plan_names(self.items, (self.raw or {}).get("id"))
 
 
-def withdrawn_notice(title: str, lost: int) -> str:
+def withdrawn_notice(title: str, lost: int, merged: bool = False) -> str:
     """헤드 대화에 넣는 안내 글. 거둔 기억의 내용과 번호는 싣지 않는다."""
-    return (f"개발 '{' '.join(title.split())}': 거두기 전에 팀장에게 건넨 항목이 {lost}개 있었습니다. 팀장은 새 세션으로 이어 갑니다.\n"
-            "거두기 전에 팀장의 기억에 옮겨졌을 수 있습니다. 필요하면 팀장의 기억을 직접 정리해 주세요.")
+    why = [f"거두기 전에 팀장에게 건넨 항목이 {lost}개 있었습니다."] if lost else []
+    if merged:
+        why.append("팀장이 헤드를 겸하던 때의 대화라 헤드에게만 주는 기억이 들어 있을 수 있습니다.")
+    return (f"개발 '{' '.join(title.split())}': {' '.join(why)} 팀장은 새 세션으로 이어 갑니다.\n"
+            f"{'거두기 전에' if lost else '그동안'} 팀장의 기억에 옮겨졌을 수 있습니다. 필요하면 팀장의 기억을 직접 정리해 주세요.")
 
 
 def _place(value: Any) -> Any:

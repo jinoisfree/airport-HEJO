@@ -86,6 +86,13 @@ def job_row(env, head):
     return env.runtime.store.one("SELECT * FROM studio_jobs WHERE head_topic_id = ?", (head,))
 
 
+def mark_landed(env, head):
+    """원격에서 확인하고 푸시 완료로 적은 작업 행."""
+    seen = dict(target="public", repository="0" * 64, remote="origin", branch="main", commit="a" * 40)
+    env.runtime.store.run("""UPDATE studio_jobs SET state = 'completed', push_state = 'pushed', last_push = ?, landed = ?
+        WHERE head_topic_id = ?""", (json.dumps({"commit": seen["commit"]}), json.dumps(seen), head))
+
+
 @async_test
 async def test_head_start_reaches_the_lead_and_the_head_topic_shows_the_pair(hermes_home, tmp_path):
     """AC-01·06·07: 헤드의 창구로 맡기면 팀장 대화 주제 하나에 글 하나가 가고, 헤드 주제 응답과 갱신 이벤트에 짝이 실린다."""
@@ -185,6 +192,8 @@ async def test_decision_wait_and_landing_reach_pending_and_events(hermes_home, t
         assert dev_events(env, seq, head)[-1].data["topic"]["dev_link"] == topic["dev_link"]
 
         store.run("UPDATE studio_jobs SET state = 'completed', push_state = 'pushed' WHERE job_id = ?", (job_id,))
+        assert (await topic_of(env, head))["dev_link"] is None              # 원격에서 확인한 기록이 없는 옛 완료는 반영이 아니다
+        mark_landed(env, head)
         landed = (await topic_of(env, head))["dev_link"]
         assert (landed["attention"], landed["stage"], landed["status"]) == (None, "landed", "departed")
         assert (await env.ok(await env.get("/pending")))["card_topics"] == []
@@ -262,7 +271,7 @@ async def test_topic_with_an_unlanded_pair_is_listed_as_active(hermes_home, tmp_
         assert (await listed(env, pid, "done"))[0] == []
         assert (await listed(env, pid, "all"))[0] == [head]
 
-        env.runtime.store.run("UPDATE studio_jobs SET state = 'completed', push_state = 'pushed' WHERE head_topic_id = ?", (head,))
+        mark_landed(env, head)
         assert (await topic_of(env, head))["dev_link"]["status"] == "departed"
         assert await listed(env, pid, "done") == ([head], {"all": 1, "active": 0, "done": 1})
         assert (await listed(env, pid, "active"))[0] == []
@@ -413,27 +422,67 @@ async def answering(home):
         await env.idle()
 
 
+async def ship_while(env, ship, meanwhile, *, bound=False):
+    """`dev_ship`을 부르고, 묶을 글을 찾기 바로 앞(`bound`면 찾은 바로 뒤)에서 멈춘 사이 `meanwhile`을 한 뒤 마저 돌린다. (`ship`의 결과,
+    `meanwhile`의 결과)."""
+    mem = env.runtime.head.mem
+    look, there, go = mem.bound_message, threading.Event(), threading.Event()
+
+    def paused(delivery_id):
+        found = look(delivery_id) if bound else None
+        there.set()
+        assert go.wait(30)
+        return found if bound else look(delivery_id)
+
+    mem.bound_message = paused
+    call = asyncio.create_task(ship())
+    try:
+        await wait_for(there.is_set)
+        made = await meanwhile()
+    finally:
+        go.set()
+        out = await call
+        mem.bound_message = look
+    return out, made
+
+
 @async_test
-async def test_a_push_request_is_bound_to_the_text_steered_into_the_running_answer(hermes_home):
-    """AC-P9: 실제 끼워 넣기 경로에서, 헤드가 받은 마지막 사용자 글에 요청이 묶인다. 헤드가 받지 못한 글과 뒤에 줄 선 글은 아니다."""
+async def test_a_push_request_is_bound_to_the_text_being_answered(hermes_home):
+    """AC-P9: 끼워 넣은 글이 없으면 답하고 있는 글에 묶인다. 뒤에 줄 선 글에는 묶이지 않는다."""
     async with answering(hermes_home) as a:
-        a.env.fake.steer_error = HermesError("거부됨")
-        await a.write("받지 못한 글", mode="steer")
-        await wait_for(lambda: a.env.runtime.store.scalar("SELECT COUNT(*) FROM deliveries WHERE state = 'failed'") == 1)
         await a.write("줄 선 글")
         out, bound = await a.ship()
         assert out["ok"] is True and bound == (a.first["id"], a.first["seq"])
 
-        a.env.fake.steer_error = None
-        steered = await a.write("그거 푸시해 줘", mode="steer")
-        await wait_for(lambda: a.taken(steered))
-        out, bound = await a.ship()
-        assert out["ok"] is True and bound == (steered["id"], steered["seq"])
+
+@async_test
+async def test_a_cancellation_steered_in_after_dev_ship_began_is_not_its_basis(hermes_home):
+    """헤드가 앞 글에 답하며 `dev_ship`을 부른 뒤, 묶을 글을 찾기 전에 온 취소 글을 Hermes가 받았다. 헤드가 읽지 못한 글이다."""
+    async with answering(hermes_home) as a:
+        async def cancel():
+            made = await a.write("아니, 푸시하지 마", mode="steer")
+            await wait_for(lambda: a.taken(made))
+
+        result, _ = await ship_while(a.env, a.ship, cancel)
+        assert result == ({"ok": False, "error": DEV_SHIP_STEERING}, None)
 
 
 @async_test
-async def test_a_push_request_waits_until_hermes_takes_the_steered_text(hermes_home):
-    """저장만 되고 아직 Hermes에 넘기지 못한 글은 헤드가 읽지 못했다: 그 글에도, 앞 글에도 묶지 않고 거절한다."""
+async def test_a_text_steered_in_after_the_binding_leaves_the_request_as_it_was(hermes_home):
+    """묶을 글을 정한 뒤에 온 글은 요청을 바꾸지 않는다: 헤드가 읽은 앞 글에 묶인 채 간다."""
+    async with answering(hermes_home) as a:
+        async def cancel():
+            made = await a.write("아니, 푸시하지 마", mode="steer")
+            await wait_for(lambda: a.taken(made))
+
+        (out, bound), _ = await ship_while(a.env, a.ship, cancel, bound=True)
+        assert out["ok"] is True and bound == (a.first["id"], a.first["seq"])
+        assert await a.ship() == ({"ok": False, "error": DEV_SHIP_STEERING}, None)
+
+
+@async_test
+async def test_a_push_request_is_refused_before_and_after_hermes_takes_the_steered_text(hermes_home):
+    """Hermes가 받기 전에도, 받은 뒤에도 헤드가 읽었는지는 알 수 없다: 그 글에도 앞 글에도 묶지 않고 거절한다."""
     async with answering(hermes_home) as a:
         steer, sending, answer = a.env.fake.steer, threading.Event(), threading.Event()
 
@@ -450,14 +499,14 @@ async def test_a_push_request_waits_until_hermes_takes_the_steered_text(hermes_h
         finally:
             answer.set()
         await wait_for(lambda: a.taken(cancel))
-        out, bound = await a.ship()
-        assert out["ok"] is True and bound == (cancel["id"], cancel["seq"])
+        assert await a.ship() == ({"ok": False, "error": DEV_SHIP_STEERING}, None)
 
 
-@pytest.mark.parametrize("error", [HermesUnavailable("응답 시간 초과"), RuntimeError("뜻밖의 오류")], ids=["no_answer", "unexpected"])
+@pytest.mark.parametrize("error", [HermesError("거부됨"), HermesUnavailable("응답 시간 초과"), RuntimeError("뜻밖의 오류")],
+                         ids=["rejected", "no_answer", "unexpected"])
 @async_test
-async def test_a_push_request_is_refused_when_it_is_unknown_whether_hermes_took_the_text(hermes_home, error):
-    """보낸 뒤 답을 듣지 못했으면 받았는지 모른다. 그 턴에서는 앞 글로 대신 묶지 않는다."""
+async def test_a_push_request_is_refused_when_hermes_did_not_say_it_took_the_text(hermes_home, error):
+    """Hermes가 거절했거나 답을 듣지 못한 글이 있어도 같다. 사용자가 그 답에 한 말이 있는데 앞 글로 대신 묶지 않는다."""
     async with answering(hermes_home) as a:
         tried, steer = threading.Event(), a.env.fake.steer
 

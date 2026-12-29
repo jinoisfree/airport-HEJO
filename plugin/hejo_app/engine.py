@@ -36,7 +36,8 @@ log = logging.getLogger("hejo_app")
 Photo = tuple[bytes, Callable[[], bool]]  # 답에 붙일 사진과, 저장한 뒤에도 남겨도 되는지 다시 보는 확인 함수
 THINKING_LABEL = "생각 중"
 SEARCH_PHOTO_TIMEOUT = 3.0
-_ROTATED = "session_rotated."  # `meta` 키 머리(뒤는 `topic_sessions.id`). 값 {"n": Hermes 세션을 바꾼 횟수, "intro": 첫 안내를 다시 실을지}
+# `meta` 키 머리(뒤는 `topic_sessions.id`). 값 {"n": Hermes 세션을 바꾼 횟수, "intro": 첫 안내를 다시 실을지, "since": 바꾼 때의 마지막 글 순번}
+_ROTATED = "session_rotated."
 STOPPED_BY_USER = "사용자가 중단했습니다."
 CLOSED_AT_EXIT = "플러그인이 종료되어 중단되었습니다."
 CLOSED_AT_START = "플러그인이 다시 시작되어 중단되었습니다."
@@ -89,6 +90,14 @@ class _ReplyStream:
     index: int = 0
     chunks: list[str] = field(default_factory=list)
     mark: topic_title.MarkStream | None = None
+
+
+@dataclass(frozen=True)
+class _Unfit:
+    """개발팀장의 Hermes 세션을 다시 쓰지 않는 까닭(`Engine._withdrawn`)."""
+
+    lost: int     # 건넨 기억 가운데 거둔 것의 수
+    merged: bool  # 헤드와 겸하던 때 들어간 헤드에게만 주는 글이 있는가
 
 
 class Engine:
@@ -289,7 +298,8 @@ class Engine:
 
     # -- Hermes 세션 바꾸기 -------------------------------------------------------------------------------------
     # 같은 열쇠로 다시 열면 Hermes가 옛 세션을 돌려준다. 바꾼 횟수를 `meta`에 적어 열쇠를 달리한다. 행의 id는 그대로다(그 행에 묶인 표시와
-    # 화면의 글, 이미 본 글의 순번이 남는다). 바꾼 적이 없는 세션의 열쇠는 행의 id 그대로다.
+    # 화면의 글, 이미 본 글의 순번이 남는다). 바꾼 적이 없는 세션의 열쇠는 행의 id 그대로다. 바꾸는 일을 마치면 그때까지의 글 순번
+    # `since`를 더한다: 그 행에 묶인 표시 가운데 어디까지가 옛 세션의 것인지 안다.
     def _rotated(self, topic_session_id: str) -> dict[str, Any]:
         value = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_ROTATED + topic_session_id,))
         return json.loads(value) if value is not None else {"n": 0, "intro": False}
@@ -309,6 +319,21 @@ class Engine:
             self._set_rotated(topic_session_id, {"n": self._rotated(topic_session_id)["n"] + 1, "intro": True})
             self.store.run("UPDATE topic_sessions SET hermes_session_id = NULL WHERE id = ?", (topic_session_id,))
 
+    def _settle_rotated(self, topic_session_id: str) -> None:
+        """바꾼 뒤의 정리(`lead.renewed`)까지 끝났다: 헤드 주입 표시를 지우고 `since`를 적는다. 그 전에 끊기면 다음 전달이 다시 바꾼다."""
+        with self.store.txn():
+            if self.head is not None:
+                self.head.reset_session(topic_session_id)
+            since = self.store.scalar("SELECT MAX(m.seq) FROM messages m JOIN topic_sessions s ON s.topic_id = m.topic_id WHERE s.id = ?",
+                                      (topic_session_id,), 0)
+            self._set_rotated(topic_session_id, dict(self._rotated(topic_session_id), since=since))
+
+    def _closed_to(self, topic_session_id: str, profile: str) -> bool:
+        """개인 기억을 참고한 이전 헤드의 세션인가. 새 질문도 후속 답도 받지 않는다. 그 표시는 지난 답을 가리키므로 지우지 않는다. 그 뒤에
+        Hermes 세션을 바꿨으면 지금 세션에는 그 기억이 없다."""
+        return (self.head is not None and self.head.mem.protected("session." + topic_session_id)
+                and self.head.scope.head() != profile and "since" not in self._rotated(topic_session_id))
+
     def forget_rotated(self, *, topic_id: str | None = None, project_id: str | None = None) -> None:
         """지워질 주제(또는 그 프로젝트의 주제들)의 세션에 적어 둔 바꾼 횟수를 지운다. 그 행들이 지워지기 전에, 같은 트랜잭션에서 부른다."""
         sessions = ("SELECT id FROM topic_sessions WHERE topic_id = ?" if topic_id is not None else
@@ -316,11 +341,18 @@ class Engine:
         self.store.run(f"DELETE FROM meta WHERE key IN (SELECT ? || id FROM ({sessions}))",
                        (_ROTATED, topic_id if topic_id is not None else project_id))
 
-    async def _withdrawn(self, topic_id: str, profile: str) -> int:
-        """이 직원이 개발팀장이고 건넨 기억 가운데 거둔 것이 있으면 그 수. 그 밖의 직원은 저장된 값만 보고 0이다."""
-        if self.lead is None or not self.lead.handed(self.store.conn, topic_id, profile):
-            return 0
-        return await self._call(self.lead.withdrawn, topic_id, profile)
+    async def _withdrawn(self, topic_id: str, profile: str) -> _Unfit | None:
+        """이 직원이 개발팀장이고 그 Hermes 세션에 다시 쓰면 안 되는 글이 들어 있으면 그 까닭, 아니면 None. 까닭은 둘이다: 건넨 기억 가운데
+        거둔 것, 헤드와 겸하던 때 들어간 헤드에게만 주는 글. 그 밖의 직원은 저장된 값만 본다."""
+        if self.lead is None:
+            return None
+        lost, merged = 0, False
+        if self.head is not None and self.head.scope.lead_talk(topic_id, profile):
+            session = self.store.scalar("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
+            merged = self.head.mem.head_text_in(session, self._rotated(session).get("since"))
+        if self.lead.handed(self.store.conn, topic_id, profile):
+            lost = await self._call(self.lead.withdrawn, topic_id, profile)
+        return _Unfit(lost, merged) if lost or merged else None
 
     async def _execute(self, d: Any, reply: Any) -> None:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
@@ -358,17 +390,17 @@ class Engine:
                          error_code=None, error_message=None, text=result)
             return
 
-        # 개발팀장에게 건넨 기억을 거뒀으면 그 글이 남은 세션을 다시 쓰지 않는다(계약 1.9.1절 **건넨 것과 세션 교체**). 건넨 것은 세션을
-        # 비운 뒤에 지운다: 그 사이에 끊기면 다음 전달이 다시 바꾼다.
-        if lost := await self._withdrawn(topic_id, profile):
+        # 개발팀장에게 건넨 기억을 거뒀거나 헤드에게만 주는 글이 들어 있으면 그 글이 남은 세션을 다시 쓰지 않는다(계약 1.9.1절 **건넨 것과
+        # 세션 교체**). 그 근거는 세션을 비운 뒤에 지운다: 그 사이에 끊기면 다음 전달이 다시 바꾼다.
+        if unfit := await self._withdrawn(topic_id, profile):
             self.rotate_session(session["id"])
-            await self._call(self.lead.renewed, topic_id, profile, lost)
+            await self._call(self.lead.renewed, topic_id, profile, unfit.lost, unfit.merged)
+            self._settle_rotated(session["id"])
             session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (session["id"],))
 
         # 1) (주제, 직원) Hermes 세션: 저장된 id가 있으면 그것을 쓰고(영구 고정의 근거), 없을 때만 새로 연다.
         hermes_session_id = session["hermes_session_id"]
-        if (self.head is not None and self.head.mem.protected("session." + session["id"])
-                and self.head.scope.head() != profile):
+        if self._closed_to(session["id"], profile):
             self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
                          error_message="개인 기억을 참고한 이전 헤드 세션입니다. 새 주제를 열어 주세요.", text=None)
             return
@@ -486,7 +518,7 @@ class Engine:
             block = voice_guide.with_guide(block, user_msg["voice"])
         elif not customer:
             block = document_guide.with_guide(block)
-        is_head = self.head is not None and self.head.scope.head() == profile
+        is_head = self.head is not None and self.head.scope.is_head(profile, topic_id)
         # 아티팩트(9.8절): 안내는 서식 안내 바로 뒤, 요청 블록과 사용자가 고친 판은 맥락 블록의 맨 끝이다.
         # 음성 전달의 답도 저장은 하지만, 안내와 고친 판은 붙이지 않고 붙였다는 표시도 남기지 않는다(9.9절 3번).
         saves_artifacts = self._saves_artifacts(d)
@@ -701,8 +733,7 @@ class Engine:
                                   (turn.session.profile, turn.session.hermes_session_id))
         if len(sessions) != 1 or format_guide._customer_topic(self.store, sessions[0]["topic_id"]):
             return None
-        if (self.head is not None and self.head.mem.protected("session." + sessions[0]["id"])
-                and self.head.scope.head() != turn.session.profile):
+        if self._closed_to(sessions[0]["id"], turn.session.profile):
             return None  # 새 질문도 거절하는 이전 헤드의 세션이다(`_execute`)
         ordinary = "SELECT * FROM deliveries WHERE topic_session = ? AND steer_of IS NULL AND follow_up_of IS NULL"
         if turn.resumed:  # 다시 시작되기 전에 낸 질문. 보고·깨우기는 헤드가 스스로 다시 만들므로 여기서 잇지 않는다
@@ -761,7 +792,7 @@ class Engine:
             if st is None:
                 reply = self._open_reply(d, at)
                 st = self._streams[d["id"]] = _ReplyStream(d["topic_id"], reply["id"])
-                is_head = self.head is not None and self.head.scope.head() == d["recipient_profile"]
+                is_head = self.head is not None and self.head.scope.is_head(d["recipient_profile"], d["topic_id"])
                 ratings.record_delivery(self.store, reply["id"], is_head, ())
                 for ev in early:
                     self._on_activity(d, reply["id"], ev)

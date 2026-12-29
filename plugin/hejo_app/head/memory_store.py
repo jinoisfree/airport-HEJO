@@ -137,7 +137,18 @@ class MemoryStore:
 
     # -- 상태 ---------------------------------------------------------------------------------------------
     def state(self) -> HeadState:
-        raw = self.store.scalar("SELECT value FROM meta WHERE key = ?", (constants.HEAD_META_KEY,))
+        return self._state(self.store.one(self._STATE_SQL, (constants.HEAD_META_KEY,)))
+
+    @classmethod
+    def state_in(cls, db: sqlite3.Connection) -> HeadState:
+        """같은 DB의 다른 연결에서 그 트랜잭션이 보는 값. 이 저장소의 잠금을 기다리지 않는다."""
+        return cls._state(db.execute(cls._STATE_SQL, (constants.HEAD_META_KEY,)).fetchone())
+
+    _STATE_SQL = "SELECT value FROM meta WHERE key = ?"
+
+    @staticmethod
+    def _state(row: Any) -> HeadState:
+        raw = row["value"] if row is not None else None
         if not raw:
             return HeadState()
         try:
@@ -701,6 +712,21 @@ class MemoryStore:
         row = self.store.one(f"SELECT {self._FLAG_COLS} FROM topic_sessions WHERE id = ?", (topic_session_id,))
         return self._flags(row) if row else None
 
+    def head_text_in(self, topic_session_id: str, since: int | None) -> bool:
+        """이 세션의 지금 Hermes 세션에 헤드에게만 주는 글이 들어갔다는 기록이 있는가: 안내·목차·기억을 붙인 표시, 개인 자료를 읽은
+        표시, 헤드로서 한 답. 첫째는 안내문의 판이 바뀌거나 압축되면 지워지므로 그것만으로는 모른다. `since`는 Hermes 세션을 마지막으로
+        바꾼 때의 글 순번이고(바꾼 적이 없으면 None), 지워지지 않는 뒤의 둘은 그 뒤의 것만 지금 세션의 것이다."""
+        flags = self.session_flags(topic_session_id)
+        if flags is None:
+            return False
+        if flags.guide_sent_at or flags.index_sent_at or flags.recall or flags.turn_no:
+            return True
+        if since is None and self.protected("session." + topic_session_id):
+            return True
+        return self.store.one(
+            "SELECT 1 FROM messages m JOIN answer_ratings r ON r.message_id = m.id WHERE m.topic_id = ? AND m.author_profile = ? "
+            "AND m.seq > ? AND r.is_head = 1 LIMIT 1", (flags.topic_id, flags.profile, since or 0)) is not None
+
     def guide_gen(self) -> int:
         raw = self.store.scalar("SELECT value FROM meta WHERE key = ?", (constants.HEAD_GUIDE_GEN_META_KEY,))
         try:
@@ -820,16 +846,11 @@ class MemoryStore:
                              relay_id=turn.relay_id, wake_id=turn.wake_id, written_by=msg["written_by"])
 
     def bound_message(self, delivery_id: str) -> tuple[str, int, str | None] | None:
-        # Hermes가 받은 끼워 넣은 글에만 `started_at`이 있다(`Engine._run_steer`). Hermes가 거절한 글은 그 턴에 들어오지 않았으므로 세지
-        # 않고, 답을 듣지 못한 글(`hermes_unavailable`)은 받았을 수도 있으므로 모르는 글로 남긴다.
+        # Hermes는 끼워 넣은 글을 받았다고만 알리고 직원이 읽었는지는 알리지 않는다(계약 1.5절 **끼워 넣기**). 그래서 상태를 가리지 않는다.
         row = self.store.one(
-            "SELECT m.id, m.seq, m.written_by, d.steer_of IS NOT NULL AND d.started_at IS NULL AS unknown "
-            "FROM deliveries d JOIN messages m ON m.id = d.message_id "
-            "WHERE d.id = ? OR (d.steer_of = ? AND (d.state != 'failed' OR d.error_code = 'hermes_unavailable')) "
-            "ORDER BY unknown DESC, d.steer_of IS NULL, m.seq DESC LIMIT 1",
-            (delivery_id, delivery_id),
-        )
-        return (row["id"], row["seq"], row["written_by"]) if row is not None and not row["unknown"] else None
+            "SELECT m.id, m.seq, m.written_by FROM deliveries d JOIN messages m ON m.id = d.message_id "
+            "WHERE d.id = ? AND NOT EXISTS (SELECT 1 FROM deliveries s WHERE s.steer_of = d.id)", (delivery_id,))
+        return (row["id"], row["seq"], row["written_by"]) if row is not None else None
 
     # -- 헤드 저장소(`head_files`) ---------------------------------------------------------------------
     @staticmethod

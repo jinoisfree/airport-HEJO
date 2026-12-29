@@ -197,33 +197,46 @@ class StudioService(Dispatcher):
 
 
 def git_push(request: dict) -> dict:
-    """기기 서명을 확인하고 승인을 쓴 뒤에만 불린다. 강제 옵션 없이 정확한 커밋 하나를, 원격을 읽는 그 저장소 하나에 한 번 보낸다.
+    """기기 서명을 확인하고 승인을 쓴 뒤에만 불린다. 강제 옵션 없이 정확한 커밋 하나를, 승인과 맞춰 본 주소(address) 하나에 한 번 보낸다.
 
-    성공을 확인하지 못하면 예외를 낸다. 호출자는 그 경우 결과 불명으로 두고 다시 부르지 않는다.
+    주소는 다시 조회하지 않는다. 인증 정보가 들어 있을 수 있어 예외와 명령의 인자에 넣지 않는다. 성공을 확인하지 못하면 예외를 낸다.
+    호출자는 그 경우 결과 불명으로 두고 다시 부르지 않는다.
     """
     import os
     import re
+    import secrets
     import subprocess
 
     from .development import remote
 
-    commit, branch, checkout = request["commit"], request["branch"], request["checkout"]
+    commit, branch, checkout, address = request["commit"], request["branch"], request["checkout"], request["address"]
     if not (re.fullmatch(r"[0-9a-f]{40}", commit) and re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch)
             and ".." not in branch and not branch.startswith(("-", "/")) and request["remote"] == remote.REMOTE
-            and os.path.isabs(checkout)):
-        raise ValueError("invalid push target")
-    address = remote.destination(checkout)
-    if address is None:
+            and os.path.isabs(checkout) and isinstance(address, str) and address):
         raise ValueError("invalid push target")
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_COUNT="3")
-    # 확인한 주소만 가진 이 명령만의 원격으로 보내므로 그 뒤에 바뀐 origin 설정을 따르지 않는다. pushurl을 적으면 pushInsteadOf가,
-    # 주소 전체를 자신으로 바꾸는 규칙을 두면 더 짧은 insteadOf가 이미 바꾼 주소에 다시 걸리지 않는다.
-    for i, key in enumerate(("remote.hejo-push.url", "remote.hejo-push.pushurl", f"url.{address}.insteadOf")):
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+
+    def git(*args, timeout=remote.LOCAL_TIMEOUT):
+        return subprocess.run(["git", "-C", checkout, *args], env=env, capture_output=True, timeout=timeout, check=False)
+
+    # 그 주소만 가진 이 명령만의 원격으로 보내므로 그 뒤에 바뀐 origin 설정을 따르지 않는다. git은 같은 이름의 설정을 모두 합치므로
+    # 사용자의 설정 어디에도 없는 이름이어야 한다.
+    name = f"hejo-push-{secrets.token_hex(16)}"
+    settings = git("config", "--list")
+    if settings.returncode != 0 or name.encode() in settings.stdout:
+        raise ValueError("invalid push target")
+    # pushurl을 적으면 pushInsteadOf가, 주소 전체를 자신으로 바꾸는 규칙을 두면 더 짧은 insteadOf가 이미 바꾼 주소에 다시 걸리지 않는다.
+    env["GIT_CONFIG_COUNT"] = "3"
+    for i, key in enumerate((f"remote.{name}.url", f"remote.{name}.pushurl", f"url.{address}.insteadOf")):
         env.update({f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": address})
-    done = subprocess.run(["git", "-C", checkout, "push", "--porcelain", "--no-verify", "--no-follow-tags",
-                           "--no-recurse-submodules", "hejo-push", f"{commit}:refs/heads/{branch}"],
-                          env=env, capture_output=True, timeout=120, check=False)
+    # 보낼 때와 같은 환경에서 git이 실제로 보낼 곳을 확인한다. `git remote get-url`은 작업 사본의 설정에 없는 원격을 모른다고 한다.
+    shown = git("remote", "-v")
+    sent_to = [line for line in shown.stdout.split(b"\n") if line.startswith(f"{name}\t".encode()) and line.endswith(b" (push)")]
+    if shown.returncode != 0 or sent_to != [os.fsencode(f"{name}\t{address} (push)")]:
+        raise ValueError("invalid push target")
+    done = git("push", "--porcelain", "--no-verify", "--no-follow-tags", "--no-recurse-submodules", name,
+               f"{commit}:refs/heads/{branch}", timeout=120)
     if done.returncode != 0:
         raise RuntimeError("push not confirmed")
     return {"state": "pushed", "commit": commit}
@@ -381,13 +394,25 @@ class ServiceChat:
         return self._run(self._history, topic_id)
 
     def _talk(self, topic_id):
-        rows = self.service.store.all("SELECT id, seq, author_kind, text, created_at FROM messages WHERE topic_id = ? ORDER BY seq",
-                                      (topic_id,))
+        rows = self.service.store.all(
+            "SELECT m.id, m.seq, m.author_kind, m.author_profile, m.recipients, m.text, m.created_at, p.display_name FROM messages m "
+            "JOIN topics t ON t.id = m.topic_id LEFT JOIN project_members p ON p.project_id = t.project_id "
+            "AND p.profile = m.author_profile WHERE m.topic_id = ? ORDER BY m.seq", (topic_id,))
         return [dict(topic=topic_id, id=r["id"], seq=int(r["seq"]), author="user" if r["author_kind"] == "user" else "agent",
-                     text=r["text"] or "", at=r["created_at"]) for r in rows]
+                     profile=r["author_profile"], name=r["display_name"] or r["author_profile"],
+                     to=self._recipients(r["recipients"]), text=r["text"] or "", at=r["created_at"]) for r in rows]
+
+    @staticmethod
+    def _recipients(saved):
+        try:
+            found = json.loads(saved or "[]")
+        except ValueError:
+            return []                                  # 읽지 못한 받는 이는 없는 것이다. 그 글은 팀장에게 주지 않는다
+        return [p for p in found if isinstance(p, str)] if isinstance(found, list) else []
 
     def talk(self, topic_id: str) -> list[dict]:
-        """그 주제의 글 전부(한도 없음): topic, id, seq, author, text, at. 팀장이 자기 대화를 읽을 때(material)만 쓴다."""
+        """그 주제의 글 전부(한도 없음): topic, id, seq, author, profile·name(답한 직원과 표시 이름), to(받은 직원들), text, at. 팀장이 자기
+        대화를 읽을 때(material)만 쓴다. 여기서는 거르지 않는다. 줄 수 있는 글은 LeadReads._talk이 고른다."""
         return self._run(self._talk, topic_id)
 
     def _topic_of_session(self, profile, hermes_session_id):
@@ -414,8 +439,9 @@ class StudioAdmin:
             return None if info is None else self.service._identity(info)["display_name"]
         return self.chat._run(find)
 
-    def check_lead(self, profile: str) -> None:
-        self.service.refuse_head_and_lead(profile, "dev_lead")
+    def check_lead(self, profile: str, db=None) -> None:
+        """`db`는 지정을 저장하는 트랜잭션의 연결이다. 그 안에서는 서비스의 저장소 잠금을 기다리지 않게 그 연결로만 읽는다."""
+        self.service.refuse_head_and_lead(profile, "dev_lead", db)
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
         self.service.admin.set_toolset(profile, name, enabled)

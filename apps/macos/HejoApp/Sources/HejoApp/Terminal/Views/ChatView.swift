@@ -478,6 +478,44 @@ private struct ReplyVisibility: ViewModifier {
     }
 }
 
+/// 행 하나에서 지금 화면에 온전히 들어온 커밋·대상 브랜치 줄(`PushNoticeTarget`).
+struct PushNoticeLines: PreferenceKey {
+    static let defaultValue: Set<MarkdownListItem> = []
+    static func reduce(value: inout Set<MarkdownListItem>, nextValue: () -> Set<MarkdownListItem>) { value.formUnion(nextValue()) }
+}
+
+/// 본문이 그 줄 뒤에 두어 자리를 잰다. 줄의 일부만 걸치면 보인 것이 아니다(0.5pt까지는 반올림 오차로 본다).
+struct PushNoticeLineMark: View {
+    let line: MarkdownListItem
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = CGRect(origin: .zero, size: proxy.size)
+            let viewport = proxy.bounds(of: .scrollView)?.insetBy(dx: -0.5, dy: -0.5)
+            Color.clear.preference(key: PushNoticeLines.self, value: !frame.isEmpty && viewport?.contains(frame) == true ? [line] : [])
+        }
+    }
+}
+
+/// 말로 한 푸시의 자동 서명이 쓰는 '보였음'(계약 6절). 읽음(`ReplyVisibility`)은 행이 조금만 걸쳐도 세므로 쓰지 않는다.
+/// 커밋 줄과 대상 브랜치 줄이 같은 때에 온전히 보여야 한다. 가려진 채팅을 세지 않는 조건은 읽음과 같다.
+private struct PushTargetVisibility: ViewModifier {
+    let model: TerminalModel
+    let message: Message
+    @Environment(\.appearsActive) private var active
+    @Environment(\.isEnabled) private var enabled
+    @Local private var lines: Set<MarkdownListItem> = []
+
+    func body(content: Content) -> some View {
+        let counts = message.authorKind == .agent && message.state == .completed && active && enabled && model.overlay == nil
+        content
+            .onPreferenceChange(PushNoticeLines.self) { lines = $0 }
+            .onChange(of: counts ? PushNoticeTarget(lines) : nil, initial: true) { _, target in
+                if let target { model.pushTargetDisplayed(message, target: target) }
+            }
+    }
+}
+
 /// 보이는 첫 행과 하단 표식을 같은 레이아웃에서 읽는다. 미리 만든 행은 포함하지 않는다.
 /// 하단 표식(`bottom`)은 정착 보정에만 쓴다. '맨 아래에 붙어 있는가'는 실제 스크롤 위치(`ChatScrollReading`)로 정한다.
 struct ChatViewport: PreferenceKey, Equatable, Sendable {
@@ -909,6 +947,7 @@ struct MessageList: View {
                 isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, entrance: entrance, reveal: reveal,
                 rowID: key.id, isLocal: key.row.isLocal)
                 .modifier(ReplyVisibility(model: model, message: key.message))
+                .modifier(PushTargetVisibility(model: model, message: key.message))
                 // 읽던 자리는 글 id로 기억한다(`rowID(of:)`가 줄로 바꾼다).
                 .background { measure(id: key.message.id, seq: key.message.seq, destination: destination) }
         }

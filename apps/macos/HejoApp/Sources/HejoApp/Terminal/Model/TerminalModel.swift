@@ -739,13 +739,19 @@ final class TerminalModel {
         guard message.topicID == selectedTopicID, overlay == nil,
               message.authorKind == .agent, message.state == .completed else { return }
         readReporter.shown(topicID: message.topicID, seq: message.seq)
-        dependencies.pushSigning?.displayed(messageID: message.id)
         // 고객 채널에서 가져온 글과 예약 결과에는 전달이 없다. 이 앱의 새 글 표시는 이들을 세지 않는다.
         if message.deliveryID != nil { replyReads.markRead(topicID: message.topicID, through: message.seq) }
     }
 
     func replyHidden(_ message: Message) {
         readReporter.hidden(topicID: message.topicID, seq: message.seq)
+    }
+
+    /// 푸시 안내 글의 커밋과 대상 브랜치가 화면에 보였다. 읽음과 따로 센다(말로 한 푸시의 자동 서명, `ApprovalSigning`).
+    func pushTargetDisplayed(_ message: Message, target: PushNoticeTarget) {
+        guard message.topicID == selectedTopicID, overlay == nil,
+              message.authorKind == .agent, message.state == .completed else { return }
+        dependencies.pushSigning?.displayed(messageID: message.id, target: target)
     }
 
     private func makeReadReporter() -> ReadReporter {

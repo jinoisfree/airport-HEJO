@@ -164,6 +164,8 @@ private struct MarkdownBlockView: View, Equatable {
             marker(item).frame(minWidth: metrics.markerWidth, alignment: .trailing)
             text(item.content).lineSpacing(metrics.lineSpacing).fixedSize(horizontal: false, vertical: true)
         }
+        // 푸시 안내의 커밋·대상 브랜치 줄이면 온전히 보이는지 잰다. 채팅 행만 그 값을 읽는다.
+        .background { if PushNoticeTarget.isLine(item) { PushNoticeLineMark(line: item) } }
         .padding(.leading, CGFloat(item.depth) * metrics.listIndent)
     }
 
