@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import io
 import json
 import os
 import re
@@ -25,11 +26,14 @@ from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 import pytest
+from PIL import Image
 
 from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait, example
 from harness import PasskeyDevice, async_test, send, sha, wait_for
 from hejo_app import runtime as rt_mod
+from hejo_app.head import browser_cdp, mac_capture
+from hejo_app.head.mac_motion import Motion
 from hejo_app.head.types import ShipTurn
 from hejo_app.runner import AppliedItem, ModelOption, ModelRef
 from studio.test_development_lead import Native, built, git, landed, origin, push_plugin
@@ -60,6 +64,23 @@ SETTLE = 0.5   # 두 번 보내는 버튼은 이 안에 두 번째 요청이 온
 def browser(tmp_path_factory):
     with launch(_executable(), tmp_path_factory.mktemp("browser")) as endpoint:
         yield endpoint
+
+
+@pytest.fixture(autouse=True)
+def mac_screen(monkeypatch):
+    """서버 맥의 화면 대역. 이 컴퓨터에 도우미가 있어도 부르지 않고 합성 그림만 준다."""
+    picture = io.BytesIO()
+    Image.new("RGB", (640, 400), "#254478").save(picture, "JPEG")
+    screen = SimpleNamespace(installed=True, sensitive=False, frame=base64.b64encode(picture.getvalue()).decode())
+
+    async def capture(_location):
+        return dict(frame=screen.frame, pointer={"x": 0.5, "y": 0.5}, sensitive=screen.sensitive, blocked=False)
+
+    monkeypatch.setattr(mac_capture, "capture", capture)
+    monkeypatch.setattr(mac_capture, "installed", lambda: screen.installed)
+    monkeypatch.setattr(mac_capture, "sensitive", lambda: screen.sensitive)
+    monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: None)
+    return screen
 
 
 @dataclass
@@ -708,6 +729,24 @@ async def _answering(s: Stage) -> None:
     await s.page.shows(STOP)
 
 
+async def mac_working(s: Stage) -> Any:
+    """헤드가 답하며 서버 맥에서 단추를 누르는 중. 실제 추적기 자리에 살아 있는 동작 하나를 붙인다."""
+    await answering(s)
+    row, = s.rows("SELECT d.id, t.hermes_session_id AS session FROM deliveries d JOIN topic_sessions t ON t.id = d.topic_session"
+                  " WHERE d.state = 'running'")
+    motion = Motion(1, time.monotonic() + 600, "click", dict(pid=1, window_id=1, width=640, height=400, x=320, y=200))
+    turn = SimpleNamespace(mac_live=lambda: True, mac_activity=lambda: motion, mac_step=lambda: 1)
+    s.env.runtime.service.mac_preview.attach(row["id"], HEAD, row["session"], turn)
+    await s.page.shows(css("mac-preview"), "화면 전체를 보여 주는 중")
+    return SimpleNamespace(session=row["session"], answer=s.env.runtime.service.mac_preview._answers[row["id"]])
+
+
+@scene("mac-preview", "mac-preview-stop", "mac-preview-shield", "mac-preview-zoom", "@서버 맥 화면 크게 보기, 보기 전용",
+       within=css("mac-preview"))
+async def _mac_preview(s: Stage) -> None:
+    await mac_working(s)
+
+
 @scene("steer", "composer-send", "composer-stop", "composer-steer", within="#composer")
 async def _steer(s: Stage) -> None:
     await answering(s)
@@ -860,7 +899,7 @@ async def _drawer_offline(s: Stage) -> None:
     s.server.go_offline()
 
 
-@scene("account", "logout", "drawer-passkey", within=".drawer-person")
+@scene("account", "logout", "mac-preview-setting", "drawer-passkey", within=".drawer-person")
 async def _account(s: Stage) -> None:
     await open_drawer(s.page)
     await s.page.tap(css("drawer-account"))
@@ -1283,6 +1322,7 @@ NOT_BUTTONS = {
     "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
     "screen-origin", "screen-text", "screen-error", "card-reply-text", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
     "notify-result", "passkey-state", "passkey-result", "banner", "toast", "change-line", "change-state", "change-card", "sms-card", "sms-state",
+    "mac-preview",
 }
 
 
@@ -1293,6 +1333,55 @@ def test_ac2_every_named_button_has_a_scene():
     pressed = {"approval-*" if re.fullmatch("approval-(allow_once|allow_always_topic|deny)", button) else button for button in pressed}
     assert pressed & NOT_BUTTONS == set()
     assert pressed | NOT_BUTTONS == named
+
+
+@async_test
+async def test_mac_preview_shield_outlives_turning_the_monitor_off(browser, hermes_home):
+    """확대 → AI 눈 가리기 → 바로 끄기 → 이어서 하기. 끄기는 보호를 풀지 않고, 풀 단추는 남는다."""
+    async with stage(browser, hermes_home) as s:
+        work = await mac_working(s)
+        focused = "document.activeElement?.dataset.testid ?? document.activeElement?.className"
+        await s.page.tap(".mac-preview-view")
+        await s.page.shows(css("mac-preview-zoom"), "작게 보기")
+        assert await s.page.evaluate("document.querySelector('.mac-preview-dialog').open") is True
+        assert await s.page.evaluate(focused) == "mac-preview-zoom"
+        await s.page.shot("mac-preview-zoom")
+        await s.page.tap(css("mac-preview-zoom"))
+        await s.page.shows(css("mac-preview-zoom"), "크게 보기")
+        assert await s.page.evaluate(focused) == "mac-preview-view"
+
+        await s.page.tap(css("mac-preview-shield"), "AI 눈 가리기")
+        await s.page.shows(css("mac-preview-shield"), "이어서 하기")
+        await wait_for(lambda: work.answer.manual)
+        await s.page.tap(css("mac-preview-stop"))
+        await s.page.shows(TOAST, "모든 기기에서 미니 모니터를 껐어요.")
+        await s.page.gone(".mac-preview-view")
+        await s.page.gone(css("mac-preview-stop"))
+        await s.page.shows(css("mac-preview-shield"), "이어서 하기")
+        assert work.answer.manual, "끈다고 저절로 풀리지 않는다"
+        await s.page.shot("mac-preview-off-shielded")
+        await s.page.tap(css("mac-preview-shield"))
+        await s.page.gone(css("mac-preview"))
+        assert not work.answer.manual
+
+
+@async_test
+async def test_mac_preview_release_after_automatic_block(browser, hermes_home, mac_screen):
+    """자동 감지로 막힌 답도 사용자가 자기 기기에서 풀 수 있고, 도우미가 없으면 아무것도 띄우지 않는다."""
+    async with stage(browser, hermes_home) as s:
+        mac_screen.sensitive = None
+        work = await mac_working(s)
+        await s.page.shows(css("mac-preview-shield"), "이어서 하기")
+        await s.page.shows(css("mac-preview"), "AI 차단 미확인")
+        await s.page.shot("mac-preview-auto")
+        await s.page.tap(css("mac-preview-shield"))
+        await s.page.shows(css("mac-preview-shield"), "AI 눈 가리기")
+        assert work.answer.resumed and not work.answer.auto
+        mac_screen.installed = False
+        await s.page.gone(css("mac-preview"))
+        reads = len(s.sent("POST", "/head/mac-preview"))
+        await asyncio.sleep(2.5)
+        assert len(s.sent("POST", "/head/mac-preview")) == reads
 
 
 @async_test

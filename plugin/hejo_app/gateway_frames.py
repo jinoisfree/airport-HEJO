@@ -103,12 +103,15 @@ class FrameTranslator:
             key = str(payload.get("tool_id") or f"anon:{name}")
             if kind == "tool.start":
                 private = name in ("hejo_device", "hejo_vault_request", "hejo_vault_wait", "hejo_secure_input", "hejo_browser")
+                if name in ("computer_use", "terminal", "tool_call") and payload.get("context"):
+                    from .head.mac_motion import contains_input
+                    private = contains_input(name, payload.get("args"))
                 state, context = "running", None if private else _context(payload)
                 self._running_tool = name
             else:
                 state, context = ("failed" if _tool_failed(payload) else "done"), None
                 self._running_tool = None
-            # `args`와 결과 원문은 읽지 않는다(SPEC 4절: 저장·전송하지 않는다).
+            # 입력 동작 구분에만 인자를 쓴다. 인자·결과 원문은 활동으로 넘기지 않는다.
             return [{"type": "activity", "key": key, "kind": activity_kind(name), "name": name, "context": context, "state": state}]
         if kind == "tool.generating":
             name = str(payload.get("name") or "tool")

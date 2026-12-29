@@ -18,8 +18,8 @@ struct ChatView: View {
     @Local private var flip = DevFlipModel()
     /// 지금 화면에 붙인 개발실 연결. 앞면의 개발실 창과 뒷면이 함께 쓴다. 보관은 `model.devRooms`가 한다.
     @Local private var devRoom: DevRoom? = nil
-    /// 창이 가려지면 거짓(개발실 갱신을 멈춘다).
-    @Local private var windowVisible = true
+    /// 창이 보이는지 확인될 때만 개발실과 미니 모니터를 갱신한다.
+    @Local private var windowVisible = false
     /// 창에 시트(푸시 검토, 금고 승인 등)가 떠 있다. 그동안 스스로 뒤집으면 시트를 띄운 면이 내려가 시트가 닫힌다.
     @Local private var sheetOpen = false
 
@@ -49,6 +49,7 @@ struct ChatView: View {
                         voiceBar(topic.id)
                     } else {
                         towerSide(topic, session: session)
+                            .environment(\.macPreviewVisible, showsTower && windowVisible && !sheetOpen)
                     }
                 } else {
                     if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
@@ -231,7 +232,6 @@ struct ChatView: View {
     private func closeDevRoom() {
         guard let devRoom else { return }
         devRoom.session.detach()
-        windowVisible = true
     }
 
     /// 놓은 것 중 폴더는 받지 않고 한 줄로 알리며, 나머지 파일은 `attachURLs` 한 번으로 넘긴다(크기·개수 검사는 기존 첨부 규칙).
@@ -1529,6 +1529,17 @@ struct MessageRow: View {
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.
             VStack(alignment: .leading, spacing: 4) {
                 VStack(alignment: .leading, spacing: 0) {
+                    if !light, !isSecret, message.state == .streaming, !model.isFinanceSelected,
+                       model.selectedProject?.customerChannel == nil, model.messages.failure == nil,
+                       let topic = model.selectedTopic, !topic.secret, !topic.archived, topic.origin == nil,
+                       message.topicID == topic.id, let head = model.head, head.isAssigned,
+                       message.authorProfile == head.profile, let deliveryID = message.deliveryID,
+                       model.phase.isConnected, model.eventStream == .live, let client = model.pluginClient {
+                        MacPreviewRow(terminal: model, client: client,
+                                      target: .init(connection: client.connectionID, topic: topic.id, delivery: deliveryID),
+                                      activity: MacPreviewMonitor.activeTool(in: message.activities))
+                            .id(deliveryID)
+                    }
                     if !light, message.topicID == model.selectedTopicID,
                        model.secureInputs.topicID != message.topicID || model.secureInputs.items.isEmpty,
                        let deliveryID = message.deliveryID, let client = model.pluginClient,

@@ -328,6 +328,26 @@
    "messageId"
   ]
  },
+ "mac-preview": {
+  "branch": "ROW",
+  "data": []
+ },
+ "mac-preview-stop": {
+  "branch": "ROW",
+  "data": []
+ },
+ "mac-preview-shield": {
+  "branch": "ROW",
+  "data": []
+ },
+ "mac-preview-zoom": {
+  "branch": "ROW",
+  "data": []
+ },
+ "mac-preview-setting": {
+  "branch": "WEB",
+  "data": []
+ },
  "message-text": {
   "branch": "ROW",
   "data": []

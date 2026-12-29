@@ -13,6 +13,7 @@ provides_tools:
   - hejo_vault_wait
 provides_hooks:
   - pre_tool_call
+  - transform_tool_result
   - post_tool_call
   - pre_api_request
   - pre_llm_call

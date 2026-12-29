@@ -303,6 +303,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
 
     func bindSettings(_ context: SettingsContext, open: @escaping () -> Void) {
         model.navigation.context = context
+        context.controlRoom.onMacPreviewEnabled = { [weak self] in self?.model.macMonitor.allowAfterSettingChange() }
         model.navigation.clearFocus = { [weak self] in self?.panel.makeFirstResponder(nil) }
         model.navigation.prepareSettings = { [weak self] in
             guard let self else { return false }

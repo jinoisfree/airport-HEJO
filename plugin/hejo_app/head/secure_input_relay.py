@@ -6,6 +6,7 @@ from threading import Lock
 
 from ..hermes_gateway import _unique_fields
 from . import secure_browser_relay
+from .mac_motion import MacActivity, contains_input, screen_command, unpack
 from .secure_browser_tool import TOOLSET as BROWSER
 from .secure_input import DONE, ENTERED, checked_mode, validate_result
 from .secure_input_tool import NO_TAB, TAB_PROBE, TOOLSET, _parse, failed
@@ -19,11 +20,11 @@ def _clean(row):
             and row.get("truncated", False) is False)
 
 
-def _tab_probe(payload):
+def tab_probe(payload):
     return payload.get("name") == "browser_exec" and payload.get("args") == {"code": TAB_PROBE}
 
 
-def _document(raw):
+def tab_document(raw):
     if not isinstance(raw, str):
         return None
     try:
@@ -69,8 +70,10 @@ class SecureInputTurn:
         """따라가던 차례와 그 도구 상태를 모두 지운다. 다음 차례의 근거가 되지 않는다."""
         self._admission = self._generation = None
         self._broken = False
+        self._cards_closed = False
         self._calls = set()
         self._running = None
+        self._mac = MacActivity()
         self._probe = False
         self._binding = self._args = self._active = self._mode = None
 
@@ -137,7 +140,24 @@ class SecureInputTurn:
 
     def _invalidate(self):
         self._closed = True
+        self._mac = None
         self._binding = self._args = self._active = self._mode = None
+
+    def mac_live(self):
+        with self._lock, self._state.generation_lock:
+            return (not self._closed and not self._broken and self._own is not None
+                    and self._admission == self._own and self._connected())
+
+    def mac_step(self):
+        with self._lock:
+            return max(1, self._seq)
+
+    def mac_activity(self):
+        with self._lock, self._state.generation_lock:
+            if (self._closed or not self._running or self._broken or not self._own
+                    or self._admission != self._own or not self._connected()):
+                return None
+            return self._mac.current()
 
     def close(self):
         with self._lock:
@@ -150,7 +170,16 @@ class SecureInputTurn:
                 self._invalidate()
         # 조회 결과와 디버그 문맥은 여기에서만 소비하고 활동 큐에 넘기지 않는다.
         payload = params.get("payload")
-        if isinstance(payload, dict) and (_tab_probe(payload) or payload.get("name") in (BROWSER, TOOLSET)):
+        if isinstance(payload, dict):
+            name, args = unpack(payload.get("name"), payload.get("args"))
+            if name == "computer_use" or (name == "terminal" and screen_command(args)):
+                safe = {k: v for k, v in payload.items() if k in ("tool_id", "is_error", "admission_id")}
+                if not contains_input(name, args) and isinstance(payload.get("context"), str):
+                    safe["context"] = payload["context"]
+                if payload.get("error"):
+                    safe["is_error"] = True
+                return dict(params, payload=dict(safe, name=name))
+        if isinstance(payload, dict) and (tab_probe(payload) or payload.get("name") in (BROWSER, TOOLSET)):
             return dict(params, payload={k: v for k, v in payload.items() if k not in ("context", "result")})
         return params
 
@@ -235,6 +264,8 @@ class SecureInputTurn:
             return False
         generation, admission = params.get("execution_generation"), params.get("admission_id")
         if kind not in ("tool.start", "tool.complete"):
+            if kind in ("approval.request", "clarify.request", "session.error", "message.error"):
+                self._mac = MacActivity()
             if kind not in ("session.info", "session.usage", "message.delta", "thinking.delta", "reasoning.available"):
                 # 모델 호출 차례 경계와 대행 작성 중은 도구 실행이 아니므로 미실행일 때만 근거를 유지한다.
                 if self._running or not (kind == "agent.step" or (
@@ -259,15 +290,35 @@ class SecureInputTurn:
 
     def _tool(self, kind, seq, payload):
         call, name = payload.get("tool_id"), payload.get("name")
-        if not _identifier(call) or not _identifier(name):
+        if not _identifier(name):
             return False
-        if kind == "tool.complete":
-            return self._running == (call, name) and self._complete(name, payload)
-        if self._running or call in self._calls or len(self._calls) >= _MAX_CALLS:
+        # 보안 입력 카드는 순차 실행·호출 이력을 모두 증명해야 한다. 병렬 도구나 이력 한도는
+        # 카드만 닫는다. 접수·세대·이벤트 순서가 유효한 뒤의 독립된 화면 호출은 계속 추적한다.
+        start = kind == "tool.start"
+        if not _identifier(call) or (start and (self._running or len(self._calls) >= _MAX_CALLS)):
+            self._cards_closed = True
+            self._binding = self._args = self._active = self._mode = None
+            self._probe = False
+            if self._running or not _identifier(call):
+                self._mac = MacActivity()
+                self._running = None
+                return True
+        consistent = payload.get("tool_call_id", call) == call and payload.get("tool_name", name) == name
+        if not start:
+            matched = self._running == (call, name)
+            self._mac.complete(payload if matched and consistent and _clean(payload) else {})
+            if self._cards_closed:
+                self._running = None
+                return True
+            return matched and self._complete(name, payload)
+        if call in self._calls:
             return False
-        self._calls.add(call)
         self._running = (call, name)
         args = payload.get("args")
+        self._mac.start(seq, name if consistent else None, args if _clean(payload) else None)
+        if self._cards_closed:
+            return True
+        self._calls.add(call)
         if name == BROWSER:
             self._args = secure_browser_relay.parse(args)
             if not _clean(payload) or self._args is None:
@@ -286,7 +337,7 @@ class SecureInputTurn:
             self._args = dict(args)
         else:
             self._binding = None
-            self._probe = _tab_probe(payload) and _clean(payload)
+            self._probe = tab_probe(payload) and _clean(payload)
         return True
 
     def _complete(self, name, payload):
@@ -298,8 +349,8 @@ class SecureInputTurn:
         raw = payload.get("result")
         if self._probe:
             self._probe = False
-            if _tab_probe(payload):
-                self._binding = _document(raw)
+            if tab_probe(payload):
+                self._binding = tab_document(raw)
             return True
         if self._mode is None or self._args != payload.get("args"):
             return False

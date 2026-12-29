@@ -221,6 +221,11 @@ final class ControlRoomSettingsModel: ObservableObject {
     @Published private(set) var ratingFeedbackMessage: String?
     @Published private(set) var ratingFeedbackBusy = false
 
+    @Published private(set) var macPreviewEnabled: Bool?
+    @Published private(set) var macPreviewMessage: String?
+    @Published private(set) var macPreviewBusy = false
+    var onMacPreviewEnabled: (() -> Void)?
+
     @Published private(set) var claudeSettings: ClaudeMemorySettings?
     @Published private(set) var claudeMessage: String?
     @Published private(set) var claudeBusy = false
@@ -285,6 +290,26 @@ final class ControlRoomSettingsModel: ObservableObject {
     }
 
     // MARK: 답 평가 전달 (모든 직원 공통, 기본값은 서버에서 결정)
+
+    /// 설정을 다시 열 때마다 서버 값을 확인한다. 채팅의 바로 끄기와 다른 기기도 같은 값을 바꾼다.
+    func updateMacPreview(_ enabled: Bool? = nil) async {
+        guard !macPreviewBusy else { return }
+        macPreviewBusy = true
+        defer { macPreviewBusy = false }
+        macPreviewMessage = nil
+        do {
+            if let enabled {
+                macPreviewEnabled = try await api.setMacPreviewEnabled(enabled)
+                if enabled && macPreviewEnabled == true { onMacPreviewEnabled?() }
+            } else {
+                macPreviewEnabled = nil
+                macPreviewEnabled = try await api.macPreviewEnabled()
+            }
+        } catch {
+            macPreviewEnabled = nil
+            macPreviewMessage = "서버의 미니 모니터 설정을 확인하지 못했어요."
+        }
+    }
 
     func loadRatingFeedback() async {
         guard !ratingFeedbackBusy else { return }

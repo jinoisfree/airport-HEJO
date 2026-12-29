@@ -51,7 +51,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
 # 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개, 말로 한 푸시 3개를 더했다.
 # 시크릿 대화 2개(시작·첨부 거절)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 480  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 485  # 서버 맥 미니 모니터 5개, 기존 탭 연결 대기와 표시 전용 예시 포함
 # 개발 작업과 짝인 헤드 주제 예시와, 그 작업이 채우는 키(뒤의 셋은 있을 때만 있다).
 DEV_TOPIC_EXAMPLES = ("topics-get-dev.json", "topics-get-push-offer.json")
 DEV_TOPIC_KEYS = ("dev_link", "offers", "offer_messages", "sign_request")
@@ -140,7 +140,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 133  # 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
+    assert len(table) == 134  # 서버 맥 미니 모니터 1행, 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback"
@@ -190,6 +190,8 @@ def _seed_dev_defaults(env: Env, name: str) -> None:
 
 async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
+    if name.startswith("mac-preview-"):
+        return
     if (name.startswith("artifacts-") or "-artifact" in name) and name != VOICE_ARTIFACT_EXAMPLE:
         _prepare_artifacts(env, name)
         return
@@ -1069,12 +1071,12 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                     problems.append(f"첫 레코드 머리가 다르다: {record} != {ex['response_records'][0]}")
             return problems
         body = _with_home(req.get("body"))
-        if name.startswith(("vault-", "head-recall-")):
+        if name.startswith(("vault-", "head-recall-", "mac-preview-")):
             from unittest.mock import Mock
 
             @env.app.middleware("http")
             async def gated(request, call_next):
-                request.state.session = object()
+                request.state.session = Mock(provider="basic", user_id="owner", expires_at=4102444800)
                 return await call_next(request)
 
         if name.startswith("vault-"):

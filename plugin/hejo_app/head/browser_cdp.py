@@ -511,6 +511,73 @@ async def _choose(cdp_url: str) -> tuple[tuple[str, int, bool], str, str] | None
     return endpoint, picked[0], picked[1]
 
 
+_SENSITIVE_TABS = 8  # 한 번에 검사할 탭. 넘으면 확인하지 못한 것으로 본다
+# 미니 모니터의 노출 검사. 페이지가 바꾼 전역 함수와 분리하고 값·문구·그림을 가져오지 않는다.
+_SECRET_FIELD = """(() => {
+  const roots = [document];
+  while (roots.length) {
+    const root = roots.pop();
+    if (root.querySelector('input[type="password" i], input[autocomplete~="current-password" i], ' +
+                           'input[autocomplete~="new-password" i]')) return true;
+    for (const element of root.querySelectorAll('*')) if (element.shadowRoot) roots.push(element.shadowRoot);
+  }
+  return false;
+})()"""
+
+
+async def _sensitive_page(conn):
+    """암호 칸이 있으면 True, 모든 프레임에서 없음을 확인하면 False, 확인하지 못한 프레임이 있으면 None."""
+    known = True
+    tree = (await conn.call("Page.getFrameTree"))["frameTree"]
+    stack = [tree]
+    for _ in range(16):
+        if not stack:
+            return False if known else None
+        node = stack.pop()
+        context = await _world(conn, None, node["frame"])
+        reply = await conn.call("Runtime.evaluate", {
+            "expression": _SECRET_FIELD, "contextId": context, "returnByValue": True, "silent": True,
+            "timeout": 80,
+        })
+        found = None if "exceptionDetails" in reply else reply.get("result", {}).get("value")
+        if found is True:
+            return True
+        known = known and found is False
+        stack.extend(node.get("childFrames", []))
+    return None if stack or not known else False
+
+
+async def _sensitive_pages(url):
+    async with asyncio.timeout(0.5):
+        endpoint = _endpoint(url)
+        if not endpoint:
+            return None
+        pages = await _get_json(*endpoint, "/json/list")
+        if not isinstance(pages, list):
+            return None
+        urls = [page.get("webSocketDebuggerUrl") for page in pages if _http_page(page)]
+        known = len(urls) <= _SENSITIVE_TABS
+        for ws_url in urls[:_SENSITIVE_TABS]:
+            if not _ws_ok(ws_url, *endpoint):
+                return None
+            async with _connect(ws_url, _quiet) as ws:
+                found = await _sensitive_page(_Conn(ws, secure_input=True))
+            if found:
+                return True
+            known = known and found is False
+        return False if known else None
+
+
+def sensitive_browser(profile: str) -> bool | None:
+    """암호 칸이 있으면 True, 없으면 False, 확인하지 못했으면 None. 도구 통로 스레드에서만 부른다.
+    연결 설정이 없으면 macOS 감지 범위에 한정된다."""
+    try:
+        url = cdp_url_for(profile)
+        return asyncio.run(_sensitive_pages(url)) if url else False
+    except Exception:
+        return None
+
+
 async def _shoot(conn: _Conn) -> bytes | None:
     for quality in (_QUALITY, _RETRY_QUALITY):
         result = await conn.call("Page.captureScreenshot",
