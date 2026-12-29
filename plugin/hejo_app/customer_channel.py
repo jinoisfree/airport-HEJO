@@ -267,7 +267,7 @@ class CustomerChannelSync:
         sessions = await asyncio.to_thread(self.reader.list_root_sessions, channel.profile, channel.sources)  # type: ignore[union-attr]
         if not self._still(project_id, channel):
             return
-        candidates = self._candidates(channel, sessions)
+        candidates = self._candidates(project_id, channel, sessions)
         histories = await asyncio.to_thread(self._read_candidates, channel.profile, candidates)
         stats.skipped += len(candidates) - len(histories)  # 기록을 읽지 못한 후보 세션은 이번 주기에 건너뛴다
         if not self._still(project_id, channel):
@@ -293,16 +293,21 @@ class CustomerChannelSync:
                 log.warning("고객 기록 가져오기 실패(세션 %s): %s", short_id(origin), type(exc).__name__)
 
     # -- 발견 ---------------------------------------------------------------------------------------------------
-    def _candidates(self, channel: Channel, sessions: list[CustomerSession]) -> list[CustomerSession]:
-        """세션 조건(출처·아직 주제 없음·cwd 실경로 == workspace_path)을 만족하는 뿌리 세션. 연결 뒤 고객 행이 있는지는 기록을 읽어야 안다."""
+    def _candidates(self, project_id: str, channel: Channel, sessions: list[CustomerSession]) -> list[CustomerSession]:
+        """새 주제가 필요하거나 이 프로젝트의 기존 주제에 새 담당을 묶어야 하는 뿌리 세션."""
         if channel.workspace_path is None:
             return []
         workspace = os.path.realpath(channel.workspace_path)
-        known = {r["origin_session_id"] for r in self.store.all("SELECT origin_session_id FROM topics WHERE origin_session_id IS NOT NULL")}
+        excluded = {r["origin_session_id"] for r in self.store.all(
+            "SELECT t.origin_session_id FROM topics t WHERE t.origin_session_id IS NOT NULL AND "
+            "(t.project_id <> ? OR EXISTS (SELECT 1 FROM topic_sessions s "
+            "WHERE s.topic_id = t.id AND s.profile = ? AND s.hermes_session_id = t.origin_session_id))",
+            (project_id, channel.profile),
+        )}
         found: list[CustomerSession] = []
         for session in sessions:
-            if session.source not in channel.sources or session.id in known:
-                continue  # 출처가 아니거나 이미 주제가 있는 세션(보관한 주제도 다시 만들지 않는다)
+            if session.source not in channel.sources or session.id in excluded:
+                continue
             if not session.cwd or not os.path.isabs(session.cwd) or os.path.realpath(session.cwd) != workspace:
                 continue
             found.append(session)
@@ -340,7 +345,7 @@ class CustomerChannelSync:
             if rows is None:
                 continue
             try:
-                topic_id = self._create_topic(project_id, channel, session, rows)
+                topic_id = self._bind_topic(project_id, channel, session, rows)
             except sqlite3.IntegrityError:
                 continue  # 같은 세션의 주제가 그 사이 생겼다(UNIQUE)
             if topic_id is None:
@@ -349,28 +354,42 @@ class CustomerChannelSync:
             stats.topics += 1
             log.info("새 고객 주제(프로젝트 %s, 세션 %s, 출처 %s)", project_id, short_id(session.id), session.source)
 
-    def _create_topic(self, project_id: str, channel: Channel, session: CustomerSession, rows: list[CustomerRow]) -> str | None:
+    def _bind_topic(self, project_id: str, channel: Channel, session: CustomerSession, rows: list[CustomerRow]) -> str | None:
+        """같은 고객의 기존 주제는 그대로 이어 쓰고, 새로 만든 주제만 생성 알림 대상으로 돌려준다."""
         now = self.store.now_ts()
-        topic_id = new_id("topic")
-        origin = {"kind": "customer", "source": session.source, "hermes_session_id": session.id}
         with self.store.txn():
             if not any(self._eligible_rows(channel, session.id, rows)):
                 return None
-            project = self.store.one("SELECT next_flight_no, workspace_path FROM projects WHERE id = ?", (project_id,))
-            flight_no = int(project["next_flight_no"])
-            self.store.run("UPDATE projects SET next_flight_no = ?, updated_at = ? WHERE id = ?", (flight_no + 1, now, project_id))
-            self.store.run(
-                "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at, origin, origin_session_id) "
-                "VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)",
-                (topic_id, project_id, flight_no, topic_title(session), now, now, json.dumps(origin, ensure_ascii=False), session.id),
+            existing = self.store.one(
+                "SELECT t.id, s.id AS binding FROM topics t LEFT JOIN topic_sessions s ON s.topic_id = t.id AND s.profile = ? "
+                "WHERE t.project_id = ? AND t.origin_session_id = ?", (channel.profile, project_id, session.id),
             )
-            # (주제, 직원) 세션을 연결 프로필·뿌리 id로 미리 묶는다. 새 Hermes 세션은 열지 않는다. cwd를 프로젝트 폴더로 적어 두어
-            # 첫 전달이 `set_cwd`로 고객 세션의 폴더를 건드리지 않게 한다(실경로가 같은 세션만 발견한다).
+            if existing is not None:
+                topic_id = existing["id"]
+                if existing["binding"]:
+                    # 전에 지목한 직원이면 전달 기록이 달린 행을 유지한다. 전달 중에는 세션을 바꾸지 않는다.
+                    self.store.run(
+                        "UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, context_used = NULL, context_limit = NULL, "
+                        "context_percent = NULL, context_updated_at = NULL WHERE id = ? AND NOT EXISTS "
+                        "(SELECT 1 FROM deliveries WHERE topic_session = topic_sessions.id AND state IN ('queued','running'))",
+                        (session.id, channel.workspace_path, existing["binding"]),
+                    )
+                    return None
+            else:
+                topic_id = new_id("topic")
+                origin = {"kind": "customer", "source": session.source, "hermes_session_id": session.id}
+                flight_no = self.store.scalar("SELECT next_flight_no FROM projects WHERE id = ?", (project_id,))
+                self.store.run("UPDATE projects SET next_flight_no = ?, updated_at = ? WHERE id = ?", (flight_no + 1, now, project_id))
+                self.store.run(
+                    "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at, origin, origin_session_id) "
+                    "VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)",
+                    (topic_id, project_id, flight_no, topic_title(session), now, now, json.dumps(origin, ensure_ascii=False), session.id),
+                )
             self.store.run(
                 "INSERT INTO topic_sessions(id, topic_id, profile, hermes_session_id, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (new_id("topic_session"), topic_id, channel.profile, session.id, project["workspace_path"], now),
+                (new_id("topic_session"), topic_id, channel.profile, session.id, channel.workspace_path, now),
             )
-        return topic_id
+        return topic_id if existing is None else None
 
     # -- 가져오기 -----------------------------------------------------------------------------------------------
     def _bound_topics(self, project_id: str, profile: str) -> list[sqlite3.Row]:

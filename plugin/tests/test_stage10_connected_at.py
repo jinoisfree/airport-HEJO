@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from fake_customers import card_board
 from harness import async_test, make_env
 from test_stage10_sync import connect, events_after, messages_of, sid, topics_of
@@ -250,6 +252,49 @@ async def test_reconnect_keeps_imported_rows_and_ignores_rows_from_the_disconnec
         await env.runtime.customers.run_once()
         assert [m["text"] for m in await messages_of(env, tid)] == [card_board("가져온")["markdown"]]
         assert [t["title"] for t in await topics_of(env, pid)] == ["고객 A"]  # 끊긴 동안 생긴 세션은 새 연결 뒤 행이 있어야 주제가 된다
+
+
+@async_test
+@pytest.mark.parametrize("mentioned", [False, True])
+async def test_profile_change_continues_the_same_customer_topic_and_reply_session(tmp_path, mentioned):
+    async with make_env(tmp_path / "h") as env:
+        pid, ws = await connect(env)
+        env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
+        env.customers.add_text("mira", sid(1), "첫 문의", uid="first", ts=at(10))
+        await env.runtime.customers.run_once()
+        topic, = await topics_of(env, pid)
+        tid = topic["id"]
+        if mentioned:  # 새 담당에게 이 주제에서 이미 따로 물어본 적이 있다.
+            await env.ok(await env.post(f"/topics/{tid}/messages", {"text": "확인해줘", "to": ["atlas"]}), 201)
+            await env.idle()
+        previous = await messages_of(env, tid)
+        await env.ok(await env.post(f"/topics/{tid}/archive"))
+
+        env.clock.advance(90)
+        await put(env, pid, profile="atlas")
+        env.customers.add_session("atlas", sid(1), cwd=ws, title="다른 제목")
+        env.customers.add_text("atlas", sid(1), "교체 전", uid="old", ts=at(89))
+        env.customers.add_text("mira", sid(1), "이전 담당에게만 온 글", ts=at(91))
+        await env.runtime.customers.run_once()
+        assert await topics_of(env, pid) == []
+
+        board = card_board("새 문의")
+        env.customers.add_card("atlas", sid(1), board, uid="new", ts=at(92))
+        stats = await env.runtime.customers.run_once()
+        assert (stats.topics, stats.revived, stats.messages) == (0, 1, 1)
+        await env.runtime.customers.run_once()
+        current, = await topics_of(env, pid)
+        assert (current["id"], current["flight_no"], current["title"]) == (tid, topic["flight_no"], "고객 A")
+        assert current["default_recipient"] == {"profile": "atlas", "reason": "last_responder"}
+        messages = await messages_of(env, tid)
+        assert messages[:-1] == previous
+        assert (messages[-1]["author_profile"], messages[-1]["card"]) == ("atlas", board)
+
+        env.fake.bind_session(sid(1), "atlas")
+        await env.ok(await env.post(f"/topics/{tid}/messages", {"text": "승인"}), 201)
+        await env.idle()
+        turn = env.fake.calls_of("run_turn")[-1]
+        assert (turn["profile"], turn["session"], turn["text"]) == ("atlas", sid(1), "승인")
 
 
 @async_test
