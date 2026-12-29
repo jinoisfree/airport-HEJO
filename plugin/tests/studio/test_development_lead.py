@@ -168,8 +168,15 @@ class Chat:
         seq = self.add(message_id.split("#")[0], "agent", text, profile=profile)
         self.replies.setdefault(message_id, []).append(dict(seq=seq, text=text))
 
-    def answers(self, topic_id, developer, message_id, client_message_id):
-        return list(self.replies.get(message_id or self.made.get(client_message_id), []))
+    def answers(self, topic_id, developer, message_id, client_message_id, private):
+        found = self.replies.get(message_id or self.made.get(client_message_id), [])
+        return [] if not found or private(topic_id, developer) else [r["seq"] for r in found]
+
+    def forward(self, topic_id, developer, client_message_id, *, asked, seq, compose):
+        if seq not in self.answers(*asked):
+            return None
+        [text] = [r["text"] for r in self.replies[asked[2] or self.made[asked[3]]] if r["seq"] == seq]
+        return self.send(topic_id, developer, compose(text), client_message_id)
 
     def send_ended(self, topic_id, developer, text, client_message_id, *, head_topic_id, head_message_id):
         self.send(topic_id, developer, text, client_message_id)

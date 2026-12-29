@@ -373,11 +373,31 @@ class ServiceChat:
             "ORDER BY m.seq", (message_id, developer))
         return [dict(seq=int(r["seq"]), text=None if r["merged"] else r["text"] or "") for r in rows]
 
-    def answers(self, topic_id: str, developer: str, message_id: str | None, client_message_id: str) -> list[dict]:
-        """보낸 글 하나에 이어진 그 직원의 끝난 답 [{seq, text}]. 다시 시도한 답과 뒤이은 후속 답도 든다. 글 id를 모르면(None) 보낸 쪽 id로
-        찾고, 어느 글인지·어느 글의 답인지 알 수 없는 것은 넣지 않는다. 끼워 넣은 글과 합쳐진 답(합쳐졌는지 모르는 답 포함)은 text가
-        None이다. 읽지 못하면 예외다."""
-        return self._run(self._answers, topic_id, developer, message_id, client_message_id)
+    def _open_answers(self, topic_id, developer, message_id, client_message_id, private):
+        # 답과 보호 상태는 같은 때의 값이어야 한다. 따로 읽으면 그 사이에 주제가 지워지거나 그 세션이 개인 자료를 읽을 수 있다.
+        with self.service.store.txn():
+            answers = self._answers(topic_id, developer, message_id, client_message_id)
+            return [] if not answers or private(topic_id, developer) else answers
+
+    def answers(self, topic_id: str, developer: str, message_id: str | None, client_message_id: str, private) -> list[int]:
+        """보낸 글 하나에 이어진 그 직원의 끝난 답들의 순번. 다시 시도한 답과 뒤이은 후속 답도 든다. 글 id를 모르면(None) 보낸 쪽 id로
+        찾고, 어느 글인지·어느 글의 답인지 알 수 없는 것은 넣지 않는다. `private(topic_id, developer)`가 참이면 하나도 주지 않는다.
+        답의 글은 여기서 주지 않고 `forward`가 보낼 때 읽는다. 읽지 못하면 예외다."""
+        return [a["seq"] for a in self._run(self._open_answers, topic_id, developer, message_id, client_message_id, private)]
+
+    def _forward(self, topic_id, developer, client_message_id, asked, seq, compose):
+        # 다시 읽은 때부터 글을 적을 때까지 한 트랜잭션이라, 그 사이에 원본 주제가 지워지거나 보호되지 않는다.
+        with self.service.store.txn():
+            for answer in self._open_answers(*asked):
+                if answer["seq"] == seq:
+                    body = dict(text=compose(answer["text"]), to=[developer], client_message_id=client_message_id)
+                    return self.service.send_message(topic_id, body, written_by="system")["message"]["id"]
+        return None
+
+    def forward(self, topic_id: str, developer: str, client_message_id: str, *, asked: tuple, seq: int, compose) -> str | None:
+        """`answers(*asked)`가 준 답 하나를 지금 다시 읽어, `compose(글)`로 만든 글을 그 자리에서 보내고 글 id를 준다. 끼워 넣은 글과
+        합쳐진 답(합쳐졌는지 모르는 답 포함)은 글 대신 None을 넘긴다. 그 사이 지워지거나 보호된 답이면 보내지 않고 None이다."""
+        return self._run(self._forward, topic_id, developer, client_message_id, asked, seq, compose)
 
     def _send_ended(self, topic_id, developer, text, client_message_id, head_topic_id, head_message_id):
         # 이미 보낸 글이면 처음 응답이 그대로 온다. 두 일 사이에 await가 없어 팀장의 답이 먼저 시작하거나 끝나지 않는다.

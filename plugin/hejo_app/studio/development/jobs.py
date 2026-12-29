@@ -4077,8 +4077,11 @@ class JobService:
                     latest = self._row(db, server_id, job_id=job_id)
                 if latest is None or latest["archived"] or latest["state"] == "cancelled":
                     break                              # 삭제·보관·취소된 작업에는 알리지 않는다
-                self.chat.send(job["topic_id"], job["lead"], text,
-                               client_message_id=self._message_id(server_id, "relay", job_id, key))
+                message_id = self._message_id(server_id, "relay", job_id, key)
+                if not callable(text):
+                    self.chat.send(job["topic_id"], job["lead"], text, client_message_id=message_id)
+                elif text(job["topic_id"], job["lead"], message_id) is None:
+                    continue                           # 읽은 뒤 지워지거나 보호된 답이다. 보낸 것으로 적지 않는다
                 with self._txn() as db:
                     current = self._row(db, server_id, job_id=job_id)
                     relays = _capped(dict(current["relays"], **{key: self.clock()}), live, _RELAY_KEEP)
@@ -4131,8 +4134,8 @@ class JobService:
                 if values:
                     self._update(db, current, updated_at=current["updated_at"], **values)
 
-    def _events(self, job, notes: dict | None = None) -> list[tuple[str, str]]:
-        """이 작업의 지금 사건들(사건 키, 알림 글). 키가 같으면 같은 사건이다.
+    def _events(self, job, notes: dict | None = None) -> list[tuple[str, str | Callable[..., str | None]]]:
+        """이 작업의 지금 사건들(사건 키, 알림 글). 키가 같으면 같은 사건이다. 시험 과제의 답은 글 대신 보내는 함수다(`_trial_events`).
 
         notes가 있으면 판별용 관측(대기 질문 → 도구 호출 id, 검토 대기 사본)을 담는다(_remember가 저장한다)."""
         if job["state"] == "completed":
@@ -4373,10 +4376,14 @@ class JobService:
                         job["server_id"], job["job_id"]))
             return self._row(db, job["server_id"], job_id=job["job_id"])
 
-    def _trial_events(self, job) -> list[tuple[str, str]]:
+    def _trial_events(self, job) -> list[tuple[str, Callable[..., str | None]]]:
         """받아들인 시험 과제의 답(계약 6절 **시험 과제의 답**). 그 과제로 보낸 글에 이어진 수혜 직원의 답만이고, 그 주제의 다른 글은
-        읽지 않는다. 어느 글의 답인지나 개인 자료 보호를 확인하지 못하면 보내지 않는다. 끼워 넣은 글과 합쳐진 답은 내용 대신 안내가 간다."""
+        읽지 않는다. 어느 글의 답인지나 개인 자료 보호를 확인하지 못하면 보내지 않는다. 끼워 넣은 글과 합쳐진 답은 내용 대신 안내가 간다.
+
+        값은 글이 아니라 보내는 함수다. 여기서 읽은 뒤 주제가 지워지거나 보호될 수 있어, 보내는 순간 다시 읽은 글만 나간다."""
         events, knowledge = [], self.reads.knowledge
+        if knowledge is None:
+            return events                              # 개인 자료 보호를 물을 곳이 없다
         for p in job["proposals"]:
             if p.get("kind") != "trial" or p.get("state") != "accepted" or not p.get("topic"):
                 continue
@@ -4384,9 +4391,8 @@ class JobService:
                 continue                               # 수혜 직원이 아직 답하는 중
             beneficiary = p["data"]["beneficiary"]
             # 보낸 글의 id는 이전 판이 보낸 과제에 없다. 그때는 보낸 쪽 id로 찾는다.
-            answers = self._chat("answers", p["topic"], beneficiary, p.get("message"), self._trial_message(job, p))
-            if not answers or knowledge is None or knowledge.private(p["topic"], beneficiary):
-                continue
-            events += [(f"trial:{p['id']}:{answer['seq']}", leads.trial_relay(beneficiary, p["title"], answer["text"]))
-                       for answer in answers]
+            asked = (p["topic"], beneficiary, p.get("message"), self._trial_message(job, p), knowledge.private)
+            compose = partial(leads.trial_relay, beneficiary, p["title"])
+            events += [(f"trial:{p['id']}:{seq}", partial(self.chat.forward, asked=asked, seq=seq, compose=compose))
+                       for seq in self._chat("answers", *asked)]
         return events
