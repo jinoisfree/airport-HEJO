@@ -1470,6 +1470,65 @@ def test_push_completed_before_the_update_is_not_told_again(env):
     assert titled(env, PUSHED) == titled(env, OUTSIDE) == []
 
 
+def opened_by_old_server(env, job, head, told, count=1):
+    """옛 서버(0.8.18)에서 다시 연 팀장 작업. 마지막으로 보낸 푸시가 apr_2이고 결과 불명은 풀려 있다. told는 남아 있는 끝남 알림의 열쇠다."""
+    last = dict(approval_id="apr_2", remote="origin", branch="main", commit=head, base=git(env.repo, "rev-parse", f"{head}~1"))
+    with sqlite3.connect(env.service.db_path) as db:
+        [stored] = db.execute("SELECT decisions FROM studio_jobs").fetchone()
+        db.execute("UPDATE studio_jobs SET push_state=NULL, last_push=?, relays=?, decisions=?",
+                   (json.dumps(last), json.dumps({k: 1.0 for k in told}), json.dumps(dict(json.loads(stored), reopened=count))))
+    env.service = env.remake()
+
+
+# 남은 열쇠 → 끝남이 모두 다른 열쇠로 설명돼 apr_2가 끝낸 적 없는 시도임을 아는지.
+TOLD = [(["pushed:apr_1"], 1, True), (["pushed:external:" + PUSH_ID], 1, True), (["completed:r0"], 1, True),
+        (["pushed:apr_1", "completed:r1"], 2, True),
+        (["pushed:apr_2"], 1, False), (["pushed:apr_1", "pushed:apr_2"], 2, False),
+        ([], 1, False), (["pushed:apr_1"], 2, False), (["completed:3", "completed:7"], 1, False)]
+
+
+@pytest.mark.parametrize("told, count, failed", TOLD, ids=["+".join(t) + f"/{n}" for t, n, _ in TOLD])
+def test_the_told_endings_say_whether_the_last_push_of_an_old_server_ended_the_job(env, told, count, failed):
+    """그 커밋은 업데이트 전부터 원격에 있다. 끝낸 적이 없음을 알 때만 끝내고 한 번 알린다. 열쇠가 지워졌으면(보관, 한도) 모르는 것이다."""
+    job = pushing(env)
+    head = built(env)
+    send_commit(*env.connector.raw["pushTargets"])
+    opened_by_old_server(env, job, head, told, count)
+    watched(env, 3)
+    assert status(env, job)["job"]["state"] == ("completed" if failed else "waiting")
+    assert (len(titled(env, PUSHED)), titled(env, OUTSIDE)) == (int(failed), [])
+
+
+@pytest.mark.parametrize("told, failed", [(["pushed:apr_1"], True), ([], True), (["pushed:apr_2"], False)],
+                         ids=["ended_with_another", "nothing_left", "ended_with_it"])
+def test_a_push_an_old_server_lost_after_reopening_is_told_once_when_it_lands(env, told, failed):
+    """그 커밋이 원격에 없으면 끝낸 적 없는 시도였던 것이다. 그 커밋으로 끝낸 근거가 남아 있으면 원격에서 사라졌어도 끝냈던 커밋이다."""
+    job = pushing(env)
+    head = built(env)
+    opened_by_old_server(env, job, head, told)
+    watched(env, 2)
+    assert status(env, job)["job"]["state"] == "waiting"
+    send_commit(*env.connector.raw["pushTargets"])
+    watched(env, 3)
+    env.service = env.remake()
+    watched(env, 2)
+    assert status(env, job)["job"]["state"] == ("completed" if failed else "waiting")
+    assert (len(titled(env, PUSHED)), titled(env, OUTSIDE)) == (int(failed), [])
+
+
+def test_an_old_job_finished_by_hand_and_opened_again_keeps_counting_its_endings(env):
+    """옛 행을 이 판에서 손으로 끝내고 다시 열었다. 방금 끝남의 열쇠를 지워진 옛 끝남의 열쇠로 세지 않는다."""
+    job = pushing(env)
+    head = built(env)
+    send_commit(*env.connector.raw["pushTargets"])
+    opened_by_old_server(env, job, head, [])
+    run(env, status(env, job)["job"], "complete", "req_complete")
+    watched(env)
+    run(env, status(env, job)["job"], "reopen", "req_reopen")
+    watched(env, 3)
+    assert status(env, job)["job"]["state"] == "waiting" and titled(env, PUSHED) == titled(env, OUTSIDE) == []
+
+
 def test_legacy_lead_job_primes_without_flooding(env):
     """이 기능 이전에 발주한 작업(decisions 없음)은 지금 있는 기록·결정을 알리지 않고, 그 뒤의 일만 알린다."""
     job = ordered(env)

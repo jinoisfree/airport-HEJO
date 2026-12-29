@@ -141,6 +141,7 @@ _HEAD_WATCHED = ("head_topic_id", "state", "push_state", "archived", "head_hold"
 # question:{id}(question 명령, 또는 HEJO pause로 끊긴 대기 질문). 이 키가 없는데 풀린 결정은 HEJO 밖에서 풀린 것이다.
 # 그것이 사용자의 답·선택이었는지 가리려고 대기 중에 본 것도 남긴다: "calls": {질문 id: {"call": 도구 호출 id, "at": 시각}},
 # "reviews": {review:{mark}: {"snap": lead.review_snapshot, "at": 시각}}. "reopened"는 다시 연 횟수(모든 작업, 완료 알림 키). 근거가 확인되면 "Paseo 앱에서 …", 아니면 중립 알림이다.
+# "ended"는 다시 연 작업이 그 전에 푸시로 끝냈던 커밋들 {"count": 적은 때의 다시 연 횟수, "commits": [커밋]}(모든 작업, _ended).
 # 끝남 판정과 보고가 쓰는 셋도 여기 있다. "resumed": 다시 움직이는 명령을 받은 시각. "told": 헤드의 마지막 지시 {"origin": 사용자
 # 글 id, "id": 팀장에게 보낸 글의 보낸 쪽 id, "at": 시각}. "work": 지금 일을 Paseo에 보낸 때의 짝 {"topic", "origin"} 또는 null.
 # "autostart": 헤드가 맡긴 개발을 저절로 시작할 허락(_autostart). head_start로 만든 작업에만 있다. {"change": 헤드가 받은 start,
@@ -163,6 +164,8 @@ _JSON = (("paths", []), ("approval", None), ("consumed", []), ("last_push", None
 _STILL = ("complete", "cancel", "archive")
 ENDING_KEPT = 24 * 3600        # 이보다 오래된 끝남은 알리지 않는다(초)
 SYNCING = "작업 사본을 최신으로 맞추는 중입니다. 잠시 뒤 다시 하세요."
+# 작업의 끝남 하나를 가리키는 알림 열쇠(_ended). 한 끝남에 여럿일 수 있던 아주 옛 형식(열쇠가 revision)은 뺀다.
+_ENDED = re.compile(r"pushed:(?!(?:external:)?\d+$).+|completed:r\d+")
 _RELAY_KEEP = 500
 _DIRECT_RECENT = 3        # Paseo 앱 직접 지시 알림은 아직 보내지 않은 최근 몇 개만(한꺼번에 몰아 보내지 않는다)
 _NOTE_KEEP = 100          # decisions의 질문 호출 짝·검토 대기 사본 보관 수(오래된 것부터 버린다)
@@ -2424,9 +2427,14 @@ class JobService:
             # 다시 연 횟수(decisions.reopened)는 완료 알림 사건 키의 세대다(revision과 달리 제안·메시지로 오르지 않는다).
             count = current["decisions"].get("reopened")
             count = count if type(count) is int else 0
+            commits, unsure = self._ended(current)
+            if current["push_state"] == "pushed":
+                commits, unsure = commits | {(current["last_push"] or {}).get("commit")}, None
+            # 옛 행이라 끝냈던 커밋인지 모르는 것이 남았으면 적지 않는다. 다음에도 남은 것으로 가린다(_ended).
+            decisions = (self._opened(current, count + 1, commits) if unsure is None
+                         else dict(current["decisions"], reopened=count + 1))
             return dict(state="active", completed=0, push_state=None, approval=None,
-                        head_view=headlink.reopened(current),
-                        decisions=dict(current["decisions"], reopened=count + 1))
+                        head_view=headlink.reopened(current), decisions=decisions)
 
         return self._mutate(caller, body, "reopen", None, values=values)
 
@@ -3094,7 +3102,11 @@ class JobService:
             current = self._row(db, job["server_id"], job_id=job["job_id"])
             if current is None or current["revision"] != job["revision"] or current["push_state"] is not None:
                 raise _stale()
-            self._update(db, current, push_state="unknown", last_push=last, revision=current["revision"] + 1)
+            count, opened = current["decisions"].get("reopened"), {}
+            if type(count) is int:
+                # last_push를 덮어쓰기 전에 끝냈던 커밋을 적는다. 다시 연 뒤 승인받아 보내는 이 커밋은 끝냈던 것이 아니다.
+                opened = dict(decisions=self._opened(current, count, self._ended(current)[0] - {last["commit"]}))
+            self._update(db, current, push_state="unknown", last_push=last, revision=current["revision"] + 1, **opened)
             job = self._row(db, job["server_id"], job_id=job["job_id"])
         sending()
         try:
@@ -3158,14 +3170,41 @@ class JobService:
         if there is not True or not at["calm"]:
             return False
         sent = job["push_state"] == "unknown"
-        return (sent or not self._ended_with(job, at["commit"])) and self._made(job, at["checkout"], at["commit"], sent)
+        return (sent or not self._ended_with(job, at)) and self._made(job, at["checkout"], at["commit"], sent)
+
+    def _ended_with(self, job: dict, at: dict) -> bool:
+        """이미 이 푸시로 끝낸 작업을 다시 열었는지. 다시 연 작업을 같은 커밋으로 도로 끝내지 않는다. 그 커밋을 다른 저장소로 다시 보냈어도
+        먼저 확인해 둔 바로 그 대상에 있는 것은 이미 끝낸 푸시다."""
+        return at["commit"] in self._ended(job)[0] or self._proof(job, at) == job["landed"]
 
     @staticmethod
-    def _ended_with(job: dict, commit: str) -> bool:
-        """이미 이 커밋으로 끝낸 작업을 다시 열었는지. 다시 연 작업을 같은 커밋으로 도로 끝내지 않는다. 확인한 기록이 없는 옛 행은
-        last_push로 본다. 다시 연 적이 없는 행의 last_push는 옛 판이 올라가지 않은 것을 확인한 푸시라 끝낸 것이 아니다."""
-        return ((job["landed"] or {}).get("commit") == commit
-                or bool(job["decisions"].get("reopened")) and (job["last_push"] or {}).get("commit") == commit)
+    def _opened(job: dict, count: int, commits: set) -> dict:
+        """count번째로 다시 연 작업의 decisions. commits는 그 전에 푸시로 끝냈던 커밋들이다."""
+        return dict(job["decisions"], reopened=count, ended=dict(count=count, commits=sorted(commits - {None})))
+
+    @staticmethod
+    def _ended(job: dict) -> tuple[set, str | None]:
+        """다시 열기 전에 푸시로 끝냈던 커밋들과, 그중 끝냈던 것인지 모르는 커밋(없으면 None). 다시 연 뒤 보내려 한 커밋(last_push)은 끝냈던
+        것이 아니다. 답은 다시 열 때 적은 decisions.ended다. 옛 서버가 연 행에는 그 기록이 없거나 횟수가 맞지 않고 last_push가 둘 중
+        무엇인지 적혀 있지 않으므로 남은 것으로 가린다."""
+        decisions, last = job["decisions"], job["last_push"] or {}
+        count, kept = decisions.get("reopened"), decisions.get("ended") or {}
+        if type(count) is not int:
+            return set(), None                         # 다시 연 적이 없다
+        commits = set(kept.get("commits") or ())
+        if kept.get("count") == count:
+            return commits, None
+        commits |= {(job["landed"] or {}).get("commit")} - {None}
+        commit, approval = last.get("commit"), last.get("approval_id")
+        if commit is None or commit in commits:
+            return commits, None
+        # 끝남마다 알림의 열쇠가 하나 남는다(팀장 작업. 보관하거나 한도를 넘으면 지워진다). 옛 서버의 열쇠는 승인 번호, 지금은 커밋이다.
+        told = {k for k in (*job["relays"], *(e["key"] for e in job["endings"])) if _ENDED.fullmatch(k)}
+        if approval is None or not told.isdisjoint((f"pushed:{approval}", f"pushed:{commit}")):
+            return commits | {commit}, None            # 승인 없이 적힌 last_push는 바깥의 푸시로 끝낸 기록뿐이다
+        if len(told) >= count + (job["state"] == "completed"):
+            return commits, None                       # 끝남이 모두 다른 열쇠로 설명된다
+        return commits | {commit}, commit
 
     @staticmethod
     def _made(job: dict, checkout: str, commit: str, sent: bool) -> bool:
@@ -3265,7 +3304,7 @@ class JobService:
             return
         at, sent, there = self._outlook(job, targets), job["push_state"] == "unknown", None
         proof = None if at["commit"] is None else self._proof(job, at)
-        owed = proof is not None and not sent and proof != job["landed"] and self._ended_with(job, at["commit"])
+        owed = proof is not None and not sent and proof != job["landed"] and self._ended_with(job, at)
         if not (sent or at["calm"] or owed):
             return
         if at["commit"] is not None:
@@ -3276,6 +3315,10 @@ class JobService:
                 return
             if owed and there and self._made(job, at["checkout"], at["commit"], "approval_id" in (job["last_push"] or {})):
                 self._confirm(job, proof)
+            if there is False and self._ended(job)[1] == at["commit"] and job["last_push"].get("branch") == at["branch"]:
+                # 끝냈던 커밋이면 보낸 브랜치에 있다. 없으니 다시 연 뒤 올라가지 않은 시도였고, 나중에 올라가면 끝난다.
+                self._settle(job, lambda db, row: self._update(db, row, updated_at=row["updated_at"], decisions=self._opened(
+                    row, row["decisions"]["reopened"], self._ended(row)[0] - {at["commit"]})))
         if sent:
             if there is False and self._unsent(job):
                 self._settle(job, self._released)
