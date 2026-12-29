@@ -955,7 +955,10 @@ class Works:
                     workspace=f"ws_{session}")
 
     def tabs(self, workspace, **options):
-        return self.works[workspace.removeprefix("ws_")].tabs(workspace, **options)
+        # 세션 이름을 여기서 바꿔 주었으므로(ensure_workspace_session) 탭의 주 세션도 같은 이름으로 답한다
+        session = workspace.removeprefix("ws_")
+        found = self.works[session].tabs(workspace, **options)
+        return found and [dict(tab, id=session) for tab in found]
 
     def flow_invoke(self, method, payload):
         [work] = [w for w in self.works.values() if w.raw["id"] == payload["id"]]
