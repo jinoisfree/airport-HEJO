@@ -414,8 +414,9 @@ class StudioAdmin:
             return None if info is None else self.service._identity(info)["display_name"]
         return self.chat._run(find)
 
-    def check_lead(self, profile: str) -> None:
-        self.service.refuse_head_and_lead(profile, "dev_lead")
+    def check_lead(self, profile: str, db=None) -> None:
+        """`db`는 지정을 저장하는 트랜잭션의 연결이다. 그 안에서는 서비스의 저장소 잠금을 기다리지 않게 그 연결로만 읽는다."""
+        self.service.refuse_head_and_lead(profile, "dev_lead", db)
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
         self.service.admin.set_toolset(profile, name, enabled)

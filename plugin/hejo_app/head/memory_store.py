@@ -137,7 +137,18 @@ class MemoryStore:
 
     # -- 상태 ---------------------------------------------------------------------------------------------
     def state(self) -> HeadState:
-        raw = self.store.scalar("SELECT value FROM meta WHERE key = ?", (constants.HEAD_META_KEY,))
+        return self._state(self.store.one(self._STATE_SQL, (constants.HEAD_META_KEY,)))
+
+    @classmethod
+    def state_in(cls, db: sqlite3.Connection) -> HeadState:
+        """같은 DB의 다른 연결에서 그 트랜잭션이 보는 값. 이 저장소의 잠금을 기다리지 않는다."""
+        return cls._state(db.execute(cls._STATE_SQL, (constants.HEAD_META_KEY,)).fetchone())
+
+    _STATE_SQL = "SELECT value FROM meta WHERE key = ?"
+
+    @staticmethod
+    def _state(row: Any) -> HeadState:
+        raw = row["value"] if row is not None else None
         if not raw:
             return HeadState()
         try:
@@ -700,6 +711,21 @@ class MemoryStore:
     def session_flags(self, topic_session_id: str) -> SessionFlags | None:
         row = self.store.one(f"SELECT {self._FLAG_COLS} FROM topic_sessions WHERE id = ?", (topic_session_id,))
         return self._flags(row) if row else None
+
+    def head_text_in(self, topic_session_id: str, since: int | None) -> bool:
+        """이 세션의 지금 Hermes 세션에 헤드에게만 주는 글이 들어갔다는 기록이 있는가: 안내·목차·기억을 붙인 표시, 개인 자료를 읽은
+        표시, 헤드로서 한 답. 첫째는 안내문의 판이 바뀌거나 압축되면 지워지므로 그것만으로는 모른다. `since`는 Hermes 세션을 마지막으로
+        바꾼 때의 글 순번이고(바꾼 적이 없으면 None), 지워지지 않는 뒤의 둘은 그 뒤의 것만 지금 세션의 것이다."""
+        flags = self.session_flags(topic_session_id)
+        if flags is None:
+            return False
+        if flags.guide_sent_at or flags.index_sent_at or flags.recall or flags.turn_no:
+            return True
+        if since is None and self.protected("session." + topic_session_id):
+            return True
+        return self.store.one(
+            "SELECT 1 FROM messages m JOIN answer_ratings r ON r.message_id = m.id WHERE m.topic_id = ? AND m.author_profile = ? "
+            "AND m.seq > ? AND r.is_head = 1 LIMIT 1", (flags.topic_id, flags.profile, since or 0)) is not None
 
     def guide_gen(self) -> int:
         raw = self.store.scalar("SELECT value FROM meta WHERE key = ?", (constants.HEAD_GUIDE_GEN_META_KEY,))
