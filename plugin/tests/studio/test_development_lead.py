@@ -1487,23 +1487,46 @@ def opened_by_old_server(env, job, head, told, count=1):
     env.service = env.remake()
 
 
-# 남은 열쇠 → 끝남이 모두 다른 열쇠로 설명돼 apr_2가 끝낸 적 없는 시도임을 아는지.
-TOLD = [(["pushed:apr_1"], 1, True), (["pushed:external:" + PUSH_ID], 1, True), (["completed:r0"], 1, True),
-        (["pushed:apr_1", "completed:r1"], 2, True),
+def test_old_retry_does_not_end_the_job_when_origin_is_restored_before_the_first_check(env):
+    """A에서 끝낸 커밋을 다시 열어 B로 보내다 실패했다. 업데이트 뒤 첫 확인 전에 origin을 A로 되돌렸다."""
+    job = pushing(env)
+    head = built(env)
+    other = env.bare.with_name("elsewhere.git")
+    git(env.bare, "clone", "-q", "--bare", str(env.bare), str(other))
+    send_commit(*env.connector.raw["pushTargets"])
+    git(env.repo, "remote", "set-url", "origin", str(other))
+    opened_by_old_server(env, job, head, ["pushed:apr_1"])
+    git(env.repo, "remote", "set-url", "origin", str(env.bare))
+    before = status(env, job)["job"]
+    assert "pushed" not in before
+    for restart in (False, True):
+        if restart:
+            env.service = env.remake()
+        watched(env, 2)
+        shown = status(env, job)["job"]
+        assert (shown["state"], shown["revision"], shown["pushed"]) == ("waiting", before["revision"], True)
+        assert not shown["completed"]
+        assert titled(env, PUSHED) == titled(env, OUTSIDE) == titled(env, "작업이 완료로 표시됐어요") == []
+
+
+# 승인·외부 전송 번호만으로는 그때 끝낸 커밋이 apr_2의 커밋과 달랐는지 모른다.
+TOLD = [(["pushed:apr_1"], 1, False), (["pushed:external:" + PUSH_ID], 1, False), (["completed:r0"], 1, True),
+        (["pushed:apr_1", "completed:r1"], 2, False),
+        (["pushed:" + "a" * 40, "completed:r1"], 2, True), (["pushed:" + "b" * 64], 1, True),
         (["pushed:apr_2"], 1, False), (["pushed:apr_1", "pushed:apr_2"], 2, False),
         ([], 1, False), (["pushed:apr_1"], 2, False), (["completed:3", "completed:7"], 1, False)]
 
 
-@pytest.mark.parametrize("told, count, failed", TOLD, ids=["+".join(t) + f"/{n}" for t, n, _ in TOLD])
-def test_the_told_endings_say_whether_the_last_push_of_an_old_server_ended_the_job(env, told, count, failed):
+@pytest.mark.parametrize("told, count, new_attempt", TOLD, ids=["+".join(t) + f"/{n}" for t, n, _ in TOLD])
+def test_the_told_endings_say_whether_the_last_push_of_an_old_server_ended_the_job(env, told, count, new_attempt):
     """그 커밋은 업데이트 전부터 원격에 있다. 끝낸 적이 없음을 알 때만 끝내고 한 번 알린다. 열쇠가 지워졌으면(보관, 한도) 모르는 것이다."""
     job = pushing(env)
     head = built(env)
     send_commit(*env.connector.raw["pushTargets"])
     opened_by_old_server(env, job, head, told, count)
     watched(env, 3)
-    assert status(env, job)["job"]["state"] == ("completed" if failed else "waiting")
-    assert (len(titled(env, PUSHED)), titled(env, OUTSIDE)) == (int(failed), [])
+    assert status(env, job)["job"]["state"] == ("completed" if new_attempt else "waiting")
+    assert (len(titled(env, PUSHED)), titled(env, OUTSIDE)) == (int(new_attempt), [])
 
 
 @pytest.mark.parametrize("told, failed", [(["pushed:apr_1"], True), ([], True), (["pushed:apr_2"], False)],
@@ -1523,8 +1546,9 @@ def test_a_push_an_old_server_lost_after_reopening_is_told_once_when_it_lands(en
     assert (len(titled(env, PUSHED)), titled(env, OUTSIDE)) == (int(failed), [])
 
 
-@pytest.mark.parametrize("told, failed", [(["pushed:apr_1"], True), ([], True), (["pushed:apr_2"], False)],
-                         ids=["ended_with_another", "nothing_left", "ended_with_it"])
+@pytest.mark.parametrize("told, failed", [(["pushed:apr_1"], True), ([], True), (["pushed:apr_2"], False),
+                                         (["completed:r0"], True)],
+                         ids=["other_approval", "nothing_left", "ended_with_it", "manual"])
 def test_a_push_an_old_server_lost_in_another_repository_does_not_end_the_job_in_the_first(env, told, failed):
     """옛 서버가 apr_1로 A에 올려 끝낸 커밋을 다시 연 뒤 apr_2로 B에 다시 보냈지만 올라가지 않았다. 열쇠에는 승인 번호만 있어 두 승인의
     커밋이 같았는지 모른다. 감시가 B에 없는 것을 확인했으면 B에 올라올 때만 끝난다. apr_2로 끝낸 근거가 있으면 B에서도 끝나지 않는다."""
@@ -1536,9 +1560,11 @@ def test_a_push_an_old_server_lost_in_another_repository_does_not_end_the_job_in
     opened_by_old_server(env, job, head, told)
     git(env.repo, "remote", "set-url", "origin", str(other))
     watched(env, 2)
+    env.service = env.remake()
     git(env.repo, "remote", "set-url", "origin", str(env.bare))
     watched(env, 3)
     assert status(env, job)["job"]["state"] == "waiting" and titled(env, PUSHED) == titled(env, OUTSIDE) == []
+    env.service = env.remake()
     git(env.repo, "remote", "set-url", "origin", str(other))
     send_commit(*env.connector.raw["pushTargets"])
     watched(env, 3)

@@ -165,8 +165,8 @@ _JSON = (("paths", []), ("approval", None), ("consumed", []), ("last_push", None
 _STILL = ("complete", "cancel", "archive")
 ENDING_KEPT = 24 * 3600        # 이보다 오래된 끝남은 알리지 않는다(초)
 SYNCING = "작업 사본을 최신으로 맞추는 중입니다. 잠시 뒤 다시 하세요."
-# 작업의 끝남 하나를 가리키는 알림 열쇠(_ended). 한 끝남에 여럿일 수 있던 아주 옛 형식(열쇠가 revision)은 뺀다.
-_ENDED = re.compile(r"pushed:(?!(?:external:)?\d+$).+|completed:r\d+")
+# 끝낸 커밋이나 사용자의 직접 완료를 확인할 수 있는 알림 열쇠(_ended).
+_ENDED = re.compile(rf"pushed:(?:{OBJECT})|completed:r\d+")
 _RELAY_KEEP = 500
 _DIRECT_RECENT = 3        # Paseo 앱 직접 지시 알림은 아직 보내지 않은 최근 몇 개만(한꺼번에 몰아 보내지 않는다)
 _NOTE_KEEP = 100          # decisions의 질문 호출 짝·검토 대기 사본 보관 수(오래된 것부터 버린다)
@@ -3226,12 +3226,12 @@ class JobService:
         commit, approval = last.get("commit"), last.get("approval_id")
         if commit is None or commit in commits:
             return commits, None
-        # 끝남마다 알림의 열쇠가 하나 남는다(팀장 작업. 보관하거나 한도를 넘으면 지워진다). 옛 서버의 열쇠는 승인 번호, 지금은 커밋이다.
-        told = {k for k in (*job["relays"], *(e["key"] for e in job["endings"])) if _ENDED.fullmatch(k)}
+        told = set(job["relays"]).union(e["key"] for e in job["endings"])
         if approval is None or not told.isdisjoint((f"pushed:{approval}", f"pushed:{commit}")):
             return commits | {commit}, None            # 승인 없이 적힌 last_push는 바깥의 푸시로 끝낸 기록뿐이다
-        if len(told) >= count + (job["state"] == "completed"):
-            return commits, commit                     # 끝남이 모두 다른 열쇠로 설명된다. 그 열쇠의 커밋이 이것과 같았는지는 모른다
+        # 승인·외부 전송 번호가 달라도 같은 커밋일 수 있다. 모든 끝남이 직접 완료나 다른 커밋으로 확인돼야 새 시도다.
+        if sum(1 for k in told if _ENDED.fullmatch(k)) == count + (job["state"] == "completed"):
+            return commits, commit
         return commits | {commit}, commit
 
     @staticmethod
