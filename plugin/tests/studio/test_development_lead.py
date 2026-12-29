@@ -1855,6 +1855,25 @@ def test_one_commit_is_read_for_the_whole_turn(hejo):
     assert material(hejo)["basis"] == third
 
 
+def test_a_plan_committed_on_another_branch_is_not_read_in_the_same_turn(hejo):
+    """차례의 커밋을 정한 뒤 작업 사본의 브랜치가 바뀌면 그 브랜치의 계획은 커밋 전 계획이 아니다. 커밋 전 계획은 그 전까지 읽힌다."""
+    job, name = develop(hejo), "docs/changes/now/handoff.md"
+    hejo.connector.works["ses_example_1"].items = [said_plan(name)]
+    turn(hejo, job, "dlv_1")
+    (hejo.repo / name).parent.mkdir(parents=True)
+    (hejo.repo / name).write_text("# 계획\n커밋전표식\n")
+    assert material(hejo, find="커밋전표식", kind="plan")["total"] == 1
+    number = next(r.split(" | ")[0] for r in material(hejo)["text"].split("\n") if f"이 개발의 계획 {name}" in r)
+    assert material(hejo, document=number)["text"] == "# 계획\n커밋전표식\n"
+    git(hejo.repo, "switch", "-q", "-c", "elsewhere")
+    commit(hejo, name, "# 딴 계획\n딴곳표식\n")
+    body = material(hejo, find="딴곳표식", kind="plan")
+    assert body["total"] == 0 and "찾은 곳이 없습니다" not in body["text"]
+    assert material(hejo, document=number)["code"] == "unavailable"
+    turn(hejo, job, "dlv_2")                                                  # 다음 차례에는 지금 HEAD의 글이다
+    assert material(hejo, document=number)["text"] == "# 딴 계획\n딴곳표식\n"
+
+
 def test_before_a_push_the_commit_to_push_is_read(hejo):
     """푸시 승인을 기다리는 동안은 올릴 커밋이다. 작업 사본의 브랜치가 달라도 같고, 새 올릴 커밋이 오면 다음 차례에 그것을 읽는다."""
     job = develop(hejo)

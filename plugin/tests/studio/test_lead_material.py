@@ -11,6 +11,7 @@ import re
 import secrets
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -296,6 +297,77 @@ def test_ac1c_find_is_not_an_oracle_for_masked_values(repo):
         assert material.find(word).body["total"] == 0, word
 
 
+# 경로와 이름 안에 든 비밀 값(나2). 낱말처럼 생긴 값도 있다: 낱말로 이어졌는지만 보면 남길 경로로 보인다.
+INSIDE = {
+    "낱말 같은 토큰": "gh" + "p_" + "examplevalue" * 3, "글자뿐인 16진수": FAKE_HASH, "숫자뿐인 16진수": "12345678" * 5,
+    "카드": FAKE_CARD, "이어 쓴 카드": FAKE_CARD.replace("-", ""), "주민번호": "-".join(("900101", "1234567")),
+    "계좌": "-".join(("110", "123", "456789")), "낱말 같은 무작위 값": "Ghijkl123" * 4, "무작위 값": "aB3xY9" * 4,
+    "base64": "aB3+" * 7 + "cD4eF5==",
+}
+
+
+@pytest.mark.parametrize("value", INSIDE.values(), ids=INSIDE)
+def test_ac1c_a_secret_inside_an_api_path_is_masked_and_the_path_stays(repo, value):
+    """비밀 값의 판정이 경로를 남기는 것보다 먼저다. 값만 가려지고 경로의 나머지는 그대로다."""
+    def text(shown):
+        return f"부르는 곳 `/api/plugins/hejo_app/v1/topics/{shown}/messages`와 /studio/approvals/{shown}\n키: /api/status/{shown}\n끝\n"
+    write(repo, {PLAN: text(value)})
+    commit(repo, {"docs/api-contract.md": text(value)})
+    write(repo, {PLAN: text(value) + "커밋 전\n"})
+    material = Material(sources(repo, plans=(PLAN,), talk=lambda: [talk_row(1, text(value))],
+                                record=lambda: [record_item(1, text(value))], checks=lambda: text(value)))
+    for name in ("docs/api-contract.md", "이 개발의 계획", "팀장 대화 #1", "세션의 지시와 보고", "세션의 시험 기록"):
+        pieces, masked = read_all(material, number(material, name))
+        assert text(MASK) in "".join(pieces) and masked == 3, name
+    assert material.find(value).body["total"] == 0
+    assert mod.veil(text(value)) == (text(MASK), 3)                    # 헤드 기억(knowledge)도 같은 판정이다
+
+
+@pytest.mark.parametrize("value", [v for k, v in INSIDE.items() if k not in ("무작위 값", "base64")],
+                         ids=[k for k in INSIDE if k not in ("무작위 값", "base64")])
+def test_ac1c_a_secret_inside_a_long_name_is_masked_and_the_name_stays(value):
+    """낱말로 된 긴 이름과 파일 경로도 같다."""
+    assert mod.veil(f"파일 docs/members/received/files/{value}/note.md 끝") == (f"파일 docs/members/received/files/{MASK}/note.md 끝", 1)
+
+
+def test_ac1c_ordinary_paths_and_names_are_untouched(repo):
+    """비밀 값이 없는 경로는 한 글자도 바뀌지 않는다: 번호·대문자·자리표시·실제 커밋·UUID가 든 경로."""
+    real, uuid = git(repo, "rev-parse", "HEAD"), "069c3bdb-4da0-4124-bc17-bf2e65ea2390"
+    text = "\n".join((
+        "/api/plugins/hejo_app/v1/topics/{topicId}/messages?limit=200", "/api/v1/oauth2Cb/a/B/9", "/api/jobs/<job_id>/…/**/",
+        "/api/sessions/20261229_101530_ab12cd", "/api/status=200", f"/api/commits/{real}/files", f"키: /api/topics/{uuid}/messages",
+        f"docs/changes/{uuid}/handoff.md", f"docs/changes/2026-12-29/{uuid}/plan_review_notes.md", KEEP, "")) + "\n"
+    material = Material(sources(repo, talk=lambda: [talk_row(1, text)]))
+    pieces, masked = read_all(material, number(material, "팀장 대화 #1"))
+    assert "".join(pieces) == text and masked == 0
+    cardlike = "ab" + FAKE_CARD.replace("-", "") + "cd" * 11             # 카드번호처럼 숫자가 이어지는 실제 커밋
+    for around in ("커밋 {} 끝", "/api/commits/{}/files", "키: /api/commits/{}", "docs/changes/received/{}/handoff.md"):
+        assert mod._shield(around.format(cardlike), mod._OPEN, {cardlike}) == (around.format(cardlike), []), around
+
+
+def test_ac1c_no_answer_of_any_kind_shows_a_secret(repo, second):
+    """여섯 종류의 목록·찾기·읽기에 실리는 모든 글(이름, 절 제목, 덩이 머리, 다른 개발의 제목, 이름만 주는 파일)이 같은 가림을 지난다."""
+    token = INSIDE["낱말 같은 토큰"]
+    text = f"# 제목 /api/topics/{token}/messages\n공통낱말 /studio/approvals/{token}\n"
+    code = f"def f(a='/api/topics/{token}'):\n" + "    x = 1\n" * 9 + "    return '공통낱말'\n"
+    names = {f"docs/changes/{token}/handoff.md": text, "docs/ARCHITECTURE.md": text, "docs/api-contract.md": text,
+             f"plugin/{token}.py": code, f"art/{token}.png": "x"}
+    base = commit(repo, names)
+    head = commit(repo, {n: t.replace("공통낱말", "공통낱말 둘") + "\n" for n, t in names.items()})
+    other = f"docs/changes/{token}/design.md"
+    write(repo, {PLAN: text})
+    write(second, {other: text})
+    material = Material(sources(repo, base=base, commit=head, plans=(PLAN,), checks=lambda: text, record=lambda: [record_item(1, text)],
+                                others=(other_plan(second, other, title=f"제목 {token}"),), talk=lambda: [talk_row(1, text)]))
+    answers = [material.list().body, *(material.find("공통낱말", kind=k).body for k in (None, *KINDS))]
+    numbers = {r[0] for a in answers for r in rows(a["text"])}
+    assert {n[0] for n in numbers} == set("dprxct") and all(a["total"] for a in answers[1:])
+    answers += [material.read(n).body for n in numbers]
+    for answer in answers:
+        assert token not in json.dumps(answer, ensure_ascii=False) and answer["masked"] == answer["text"].count(MASK)
+    assert [a["text"] for a in answers if not a["masked"]] == [] and material.find(token).body["total"] == 0
+
+
 def test_ac1c_more_than_50_changed_files_are_all_visible(repo):
     base = git(repo, "rev-parse", "HEAD")
     names = [f"plugin/gen/part_{i:03d}.py" for i in range(120)]
@@ -368,6 +440,70 @@ def test_ac1d_diff_equals_git_diff(repo):
     assert "R plugin/before.py → plugin/after.py" in changed and "D plugin/gone.py" in changed
     assert "M art/pic.png (내용 없음)" in changed
     assert material.find("SETTING").body["total"] == 0
+
+
+def pem(rows=24, **changed):
+    """여러 줄 개인 키(가짜). changed는 바꿀 줄 {r번호: 글}이다. 줄마다 글이 달라 어느 줄이 새는지 알 수 있다."""
+    body = [changed.get(f"r{i}", f"MIIEXAMPLErow{i:02d}" + "aB3" * 16) for i in range(rows)]
+    return "\n".join(("-----BEGIN " + "PRIVATE KEY-----", *body, "-----END " + "PRIVATE KEY-----"))
+
+
+def diff_of(repo, name, before, after):
+    """그 파일 하나를 바꾼 개발의 (material, 번호, git diff의 글)."""
+    base = commit(repo, {name: before})
+    head = commit(repo, {name: after})
+    material = Material(sources(repo, base=base, commit=head))
+    return material, listed(material, "x")[0][name], git(repo, "diff", base, head, "--", name, raw=True).decode()
+
+
+@pytest.mark.parametrize("name", ["plugin/config.py", "docs/guide.md"])
+def test_ac1d_a_changed_line_inside_a_private_key_is_masked(repo, name):
+    """키의 가운데 줄만 바뀐 바뀐 부분에는 시작·끝 표시가 없다. 옛 값도 새 값도 덩이 머리의 제목도 보이지 않는다(나3)."""
+    old, new = "MIIEXAMPLEold" + "cD4" * 16, "MIIEXAMPLEnew" + "eF5" * 16
+    around = "FIRST = 1\nKEY = '''{}'''\nLAST = 1\n"
+    material, document, raw = diff_of(repo, name, around.format(pem(r12=old)), around.format(pem(r12=new)))
+    assert old in raw and new in raw and "PRIVATE KEY" not in raw and re.search(r"^@@ .* @@ MIIEXAMPLErow", raw, re.M)
+    pieces, masked = read_all(material, document)
+    got = "".join(pieces).split("\n")
+    assert "EXAMPLE" not in "".join(got) and "aB3" not in "".join(got)
+    assert [r[:1] for r in got] == [r[:1] for r in raw.split("\n")]     # 줄 수와 앞 글자는 그대로다
+    assert f"-{MASK}" in got and f"+{MASK}" in got and masked == 9      # 덩이 머리 하나, 앞뒤 세 줄씩, 옛 줄과 새 줄
+    for word in ("EXAMPLE", "MIIE", "cD4cD4", "eF5eF5", "row11"):
+        assert material.find(word, kind="diff").body["total"] == 0, word
+        assert material.find(word, document=document).body["total"] == 0, word
+
+
+def test_ac1d_a_line_hidden_on_either_side_is_masked(repo):
+    """시작 표시만 더해지거나 빠진 때: 한쪽 전문에서 키의 줄이면 앞뒤 문맥으로도 나오지 않는다."""
+    whole = pem()
+    for before, after in ((whole.split("\n", 1)[1], whole), (whole, whole.split("\n", 1)[1])):
+        material, document, raw = diff_of(repo, "plugin/config.py", f"A = 1\n{before}\nB = 1\n", f"A = 1\n{after}\nB = 1\n")
+        assert "MIIEXAMPLErow00" in raw
+        assert "EXAMPLE" not in "".join(read_all(material, document)[0])
+
+
+def test_ac1d_a_value_far_from_its_name_is_masked_in_a_diff(repo):
+    """문서의 "비밀번호:"와 값이 여러 줄 떨어져 있고 값만 바뀐 때도 전문의 판정을 따른다. 전문에서 남는 글은 바뀐 부분에서도 남는다."""
+    text = "# 안내\n비밀번호:\n\n\n\n\n\n{}\n\n보통 줄 하나\n보통 줄 {}\n"
+    material, document, raw = diff_of(repo, "docs/guide.md", text.format("hunter-old", 1), text.format("hunter-new", 2))
+    assert "hunter-old" in raw and "비밀번호" not in raw.split("@@")[2]
+    pieces, masked = read_all(material, document)
+    assert "".join(pieces) == raw.replace("hunter-old", MASK).replace("hunter-new", MASK) and masked == 2
+
+
+@pytest.mark.parametrize("before,after", [
+    ("", "one\ntwo\n"), ("one\ntwo\n", ""), ("one\ntwo", "one\nthree"), ("one\ntwo", "one\ntwo\n"), ("one\r\ntwo\r\n", "one\r\n2\r\n"),
+    ("a\n\n\nb\n", "a\n\nb\n\n"), ("-- x\n++ y\n@@ -1 +1 @@\n", "-- y\n++ x\n@@ -1 +1 @@\n\\ z\n"),
+    ("def f():\n" + "x\n" * 30 + "def 한글이름" + "긴" * 40 + "():\n" + "y\n" * 9, "def f():\nz\n" + "x\n" * 30 + "def 한글이름" + "긴" * 40
+     + "():\n" + "y\n" * 8 + "w\n"),
+    (b"caf\xe9 1\nplain\n", b"caf\xe9 2\nplain\n"),
+], ids=["빈 파일에서", "비움", "끝 줄바꿈 없음", "끝 줄바꿈 더함", "CRLF", "빈 줄", "diff처럼 생긴 줄", "긴 제목", "UTF-8 아님"])
+def test_ac1d_a_diff_without_secrets_is_exactly_the_git_diff(repo, before, after):
+    base = commit(repo, {"plugin/a.py": before})
+    head = commit(repo, {"plugin/a.py": after})
+    material = Material(sources(repo, base=base, commit=head))
+    pieces, masked = read_all(material, listed(material, "x")[0]["plugin/a.py"])
+    assert "".join(pieces) == git(repo, "diff", base, head, raw=True).decode("utf-8", "replace") and masked == 0
 
 
 def test_ac1d_listed_code_is_only_changed_or_named_by_the_plan(repo):
@@ -525,6 +661,28 @@ def test_ac2_plan_names_are_checked_on_disk(repo, tmp_path):
     assert "숨은표식" not in listing and material.find("숨은표식").body["total"] == 0
     for name in names:
         assert denied(material.read, mod._number("plan", name)) == NOT_FOUND, name
+
+
+def test_ac2_a_plan_of_another_branch_is_not_an_uncommitted_plan(repo):
+    """읽을 커밋을 정한 뒤 작업 사본이 다른 브랜치로 바뀌면 그 브랜치의 계획을 커밋 전 계획으로 읽지 않는다(나4). 없는 것으로도
+    답하지 않고 다시 읽으라고 한다. 사본이 읽을 커밋으로 돌아오면 커밋 전 계획을 전처럼 읽는다."""
+    kept, name = "docs/changes/old/handoff.md", mod._number("plan", PLAN)
+    want = git(repo, "rev-parse", "HEAD")
+    material = Material(sources(repo, commit=want, plans=(PLAN, kept)))
+    git(repo, "checkout", "-q", "-b", "other")
+    commit(repo, {PLAN: "# 다른 브랜치의 계획 딴표식\n", kept: "# 다른 브랜치가 고친 딴표식\n"})
+    names, text = listed(material)
+    assert [n for n, v in names.items() if v.startswith("p")] == [f"이 개발의 계획 {kept}"] and "일부는 지금 읽지 못함" in text
+    assert material.read(mod._number("plan", kept)).body["text"] == BASE_FILES[kept]          # 커밋된 계획은 읽을 커밋의 글이다
+    assert denied(material.read, name) == ("unavailable", "지금은 읽지 못했습니다. 잠시 뒤 다시 하세요.")
+    body = material.find("딴표식", kind="plan").body
+    assert body["total"] == 0 and "읽지 못한 종류: plan" in body["text"]
+    write(repo, {PLAN: "# 다른 브랜치에서 고치는 중 딴표식\n"})
+    assert denied(material.read, name)[0] == "unavailable" and material.find("딴표식").body["total"] == 0
+    git(repo, "checkout", "-q", "-f", "main")
+    write(repo, {PLAN: "# 커밋 전 계획\n"})
+    assert material.read(name).body["text"] == "# 커밋 전 계획\n"
+    assert "일부는" not in material.list().body["text"]
 
 
 def test_ac2_other_jobs_material_does_not_open(repo):
@@ -902,6 +1060,71 @@ def test_ac4d_talk_continues_after_new_messages(repo):
             got += rows(body["text"])
             value = body.get("next")
         assert [r[2] for r in got] == [f"{i + 1}줄" for i in range(120)]
+
+
+# ---- 가린 결과가 달라짐(나5) ----
+
+HASHED = ("팀장 대화 #1", "세션의 지시와 보고", "세션의 시험 기록", "이 개발의 계획", "docs/api-contract.md")
+
+
+def hashed_sources(repo, real, **changes):
+    """실제 커밋 해시가 많이 든 긴 글이 종류마다 있는 개발."""
+    text = "".join(f"{i}째 커밋 {real} 다음 글\n" for i in range(1500))
+    head = commit(repo, {"docs/api-contract.md": text})
+    write(repo, {PLAN: text})
+    return sources(repo, **{**dict(commit=head, plans=(PLAN,), talk=lambda: [talk_row(1, text)],
+                                   record=lambda: [record_item(1, text)], checks=lambda: text), **changes})
+
+
+@pytest.mark.parametrize("known_first", [True, False])
+@pytest.mark.parametrize("name", HASHED)
+def test_a_read_does_not_continue_when_the_masking_changed(repo, monkeypatch, name, known_first):
+    """커밋인지 확인한 결과가 조각 사이에 달라지면 같은 자료라도 가린 글의 길이가 다르다. 옛 `from`을 받지 않고 읽은 곳도 이어 세지 않는다."""
+    given = hashed_sources(repo, git(repo, "rev-parse", "HEAD"))
+    real, down = reader.commits, lambda checkout, hashes: None
+    before, after = (real, down) if known_first else (down, real)
+    monkeypatch.setattr(reader, "commits", before)
+    document = number(Material(given), name)
+    first = Material(given).read(document)
+    state = note({}, first.given)
+    [again] = [r for r in listed(Material(replace(given, read=state)))[1].split("\n") if r.startswith(document)]
+    assert "읽음, 이어서 from " + first.body["next"] in again
+    monkeypatch.setattr(reader, "commits", after)
+    second = Material(given).read(document)
+    assert second.body["size"] != first.body["size"] and second.body["basis"] == first.body["basis"]
+    assert denied(Material(given).read, document, first.body["next"]) == RESTART
+    [row] = [r for r in listed(Material(replace(given, read=state)))[1].split("\n") if r.startswith(document)]
+    assert "읽지 않음" in row
+    state = note(state, second.given)
+    assert state[document]["size"] == second.body["size"] and state[document]["spans"] == [second.given["span"]]
+    monkeypatch.setattr(reader, "commits", before)                      # 처음과 같은 글이 되면 옛 값도 다시 맞다
+    assert Material(given).read(document, first.body["next"]).body["start"] == len(first.body["text"])
+
+
+@pytest.mark.parametrize("kind", [None, "docs", "plan", "report", "talk"])
+def test_a_search_does_not_continue_when_the_masking_changed(repo, monkeypatch, kind):
+    """찾은 곳이 가림에 따라 늘거나 줄면 몇 번째인지가 밀린다. 옛 `next`를 받지 않는다."""
+    real = git(repo, "rev-parse", "HEAD")
+    text = "".join(f"{i} {real if i < 30 else real[:8]} 다음\n" for i in range(200))
+    head = commit(repo, {"docs/api-contract.md": text})
+    write(repo, {PLAN: text + "커밋 전\n"})
+    material = Material(sources(repo, commit=head, plans=(PLAN,), talk=lambda: [talk_row(1, text)], record=lambda: [record_item(1, text)]))
+    first = material.find(real[:8], kind=kind).body
+    assert material.find(real[:8], kind=kind, next=first["next"]).body["total"] == first["total"]
+    monkeypatch.setattr(reader, "commits", lambda checkout, hashes: None)
+    assert 50 < material.find(real[:8], kind=kind).body["total"] < first["total"]
+    assert denied(material.find, real[:8], kind=kind, next=first["next"]) == RESTART
+
+
+def test_a_commit_that_arrives_later_restarts_the_read(repo, second):
+    """확인이 실패하지 않아도 달라질 수 있다: 글에 적힌 커밋이 그 사이 저장소에 들어오면 가려졌던 해시가 보인다."""
+    later = commit(second, {"plugin/app.py": "LATER = 1\n"})
+    material = Material(sources(repo, talk=lambda: [talk_row(1, f"커밋 {later}\n" * 3000)]))
+    document = number(material, "팀장 대화 #1")
+    first = material.read(document).body
+    assert later not in first["text"] and first["next"]
+    git(repo, "fetch", "-q", str(second), "HEAD")
+    assert later in material.read(document).body["text"] and denied(material.read, document, first["next"]) == RESTART
 
 
 # ---- K-15 ④: 관제실 글 ----
