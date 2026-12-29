@@ -1224,6 +1224,15 @@ class MemoryStore:
                 count = int(data.get("count", 0)) + 1 if data.get("date") == day else 1
                 self._set_meta(constants.HEAD_WAKE_DAY_META_KEY, json.dumps({"date": day, "count": count}))
 
+    def wake_release(self, wake_id: str, now: str, retry_at: str) -> None:
+        """제출 전에 무효가 된 묶음만 풀어 다음에 새 범위로 고른다. 항목별 시도 횟수는 그대로 둔다."""
+        with self.store.txn():
+            released = self.store.run(
+                "UPDATE head_reminders SET state = ?, wake_id = NULL, updated_at = ? WHERE state = ? AND wake_id = ?",
+                (REMIND_PENDING, now, REMIND_SENDING, wake_id))
+            if released.rowcount:
+                self.set_wake_retry_at(retry_at)
+
     def wake_items(self, wake_id: str) -> list[Reminder]:
         rows = self.store.all(f"SELECT {_REMIND_COLS} FROM head_reminders r WHERE r.state = ? AND r.wake_id = ? "
                               f"ORDER BY {_REMIND_KEY}, r.due_at, r.memory_id", (REMIND_SENDING, wake_id))
