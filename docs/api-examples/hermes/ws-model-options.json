@@ -31,8 +31,26 @@
           "capabilities": {
             "model-example-1": {
               "fast": false,
-              "reasoning": true
+              "reasoning": true,
+              "context_window": 200000
             }
+          }
+        },
+        {
+          "slug": "anthropic",
+          "name": "Anthropic",
+          "is_current": false,
+          "models": ["claude-example"],
+          "authenticated": true
+        },
+        {
+          "slug": "openai-codex",
+          "name": "OpenAI Codex",
+          "is_current": false,
+          "models": ["codex-example"],
+          "authenticated": true,
+          "usage": {
+            "windows": [{"label": "Example", "used_percent": 0}]
           }
         }
       ],
