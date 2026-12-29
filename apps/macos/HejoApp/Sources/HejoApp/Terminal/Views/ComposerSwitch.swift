@@ -45,7 +45,7 @@ struct ChatComposer: View {
             }
         }
         .onChange(of: available, initial: true) { _, offered in
-            if !offered { model.switchComposer(toNew: false) }
+            if offered { model.uncoverComposer() } else { model.coverComposer() }
         }
     }
 
