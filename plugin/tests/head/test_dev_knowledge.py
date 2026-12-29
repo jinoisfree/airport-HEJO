@@ -32,6 +32,7 @@ from hejo_app.head.types import (
     zone_renew,
     zone_tag,
 )
+from hejo_app.studio.development.material import veil
 
 from .test_scope import World
 
@@ -302,6 +303,27 @@ def test_k5_a_lost_source_message_closes_only_its_item(room):
     assert room.ask("read", rows[m["M14"]]["ref"]) == room.ask("source", rows[m["M14"]]["sources"][0]["source"]) == GONE
     assert room.ask("read", rows[m["M3"]]["ref"]) == m3
     assert sorted(room.names(room.ask("index"))) == ["M2", "M3"]
+
+
+@pytest.mark.parametrize("outside", ["answer", "asked"])
+def test_a_message_outside_management_is_never_given_as_text(room, seed, outside):
+    """이미 저장된 출처: 관리 중인 글 사이에 관리를 끈 직원의 답이나 그 직원에게만 보낸 글이 끼어 있고, 관련 직원에는 팀장만 있다."""
+    room.common()
+    room.scope.set_managed("mira", False)
+    seed.user(room.t1, "새 물음", ["lead"])                                                                               # 7
+    seed.agent(room.t1, "mira", "밖의 글") if outside == "answer" else seed.user(room.t1, "밖의 글", ["mira"])               # 8
+    seed.agent(room.t1, "lead", "새 답")                                                                                 # 9
+    source = room.src(room.t1, 7, 9)
+    assert source.profiles == ("lead",)
+    mid, before = room.add("사이에 낀 결정", source, route="auto"), room.add("앞의 결정", room.src(room.t1, 7, 7), route="auto")
+    room.outside.add(mid)
+    ref = f"k_{_digest('ref', mid, zone_tag(room.zone(mid)))}"
+    assert room.ask("source", _source_ref(ref, source)) == GONE
+    assert room.ask("read", ref) == GONE
+    assert mid not in room.rows() and room.ask("search", room.marks[mid]) == EMPTY
+    mark = room.rows()[before]["sources"][0]["source"]
+    assert room.ask("source", mark).result["text"] == text_of(room, room.t1, 7, 7)
+    assert room.know.revoked({"refs": [ref], "ranges": [[room.t1, 7, 9]]}) == 1  # 고치기 전에 건넨 것은 거둔 것이다
 
 
 def test_k6_mixed_records_leave_no_trace(room):
@@ -657,7 +679,7 @@ def test_text_is_covered_before_it_is_cut(room, seed):
     room.know = DevKnowledge(room.mem, room.scope, cover)
     body = "가" * (20000 - 45) + SECRET + "나" * 20000 + SECRET + "다" * 9
     seed.user(room.t1, body, ["lead"])
-    mid = room.add("긴 글", room.src(room.t1, 7, 7), route="auto", body=body)
+    mid = room.add("검수 긴 글", room.src(room.t1, 7, 7), route="auto", body=body)
     row = room.rows()[mid]
     original = text_of(room, room.t1, 7, 7)
     for op, mark, raw in (("read", row["ref"], body), ("source", row["sources"][0]["source"], original)):
@@ -687,6 +709,47 @@ def test_lines_and_titles_are_covered_and_counted(room):
     got = room.ask("read", row["ref"]).result
     assert (got["line"], got["dev"]) == (row["line"], ["개발 [가림]"]) and "[가림]" in got["line"]
     assert got["masked"] == got["text"].count("[가림]") == 1
+
+
+ACCOUNT = "gildong"
+HOME = f"/Users/{ACCOUNT}/work/hejo"
+
+
+def test_a_covered_value_cannot_be_found(room, clock):
+    """찾기는 팀장이 받는 글에 남은 낱말만 본다. 가려진 값은 건수로도, 차례로도, 이어 읽기로도 드러나지 않는다."""
+    room.know = DevKnowledge(room.mem, room.scope, veil)
+    lead = room.src(room.t1, 1, 2)
+    ids = [room.add(f"P{n}", lead, route="auto", body=f"검수 자리는 {HOME}/{n} 이다") for n in range(21)]
+    line = room.add(f"검수 자리 {HOME} 를 정함", lead, route="auto", body="검수 자리")
+    # 키워드는 팀장에게 주지 않는 글이다. 대화의 경로에서 옮겨 적은 계정 이름이 키워드에만 있어도 드러나지 않는다
+    named = room.mem.add(kind=KIND_DECISION, line="검수 계정", body="검수 자리", keywords=(ACCOUNT, "work"), sources=(lead,))
+    room.marks[named.id] = "계정"
+    room.mem.set_zone(named.id, zone_new("auto", named, (lead,)))
+    clock.advance(60)
+    plain = room.add("검수 이름", lead, route="auto", body=f"검수 이름은 {ACCOUNT} 이다")  # 가려지지 않는 자리에 있는 같은 낱말
+
+    rows = room.rows()
+    assert set(rows) == {*ids, line, named.id, plain}
+    assert not [i for i in (*ids, named.id) if ACCOUNT in room.ask("read", rows[i]["ref"]).result["text"]]
+    for word in (ACCOUNT, ACCOUNT.upper(), ACCOUNT[:4], "Users", "work", "hejo"):
+        got = room.ask("search", word, old=True)
+        assert (got.result["total"], room.ids(got)) == ((1, [plain]) if word.lower() in ACCOUNT else (0, [])), word
+        assert "next" not in got.result
+    # 다른 낱말과 함께 물어도 같은 건수이고, 가려진 낱말이 맞은 것으로 앞서지 않는다
+    room.write(ids[3], body=f"검수 자리는 {HOME} 이다")
+    clock.advance(60)
+    room.write(ids[4], body="검수 자리는 아직 없다")
+    alone, both = room.ask("search", "검수 자리"), room.ask("search", f"검수 자리 work {ACCOUNT}x")
+    assert both.result["rows"] == alone.result["rows"] and both.result["total"] == alone.result["total"] == 24
+    assert room.ids(alone)[0] == ids[4]
+
+
+def test_the_cover_mark_itself_is_not_a_word_to_find(room):
+    """가린 자리의 `[가림]`은 글이 아니다. 가려진 값에 그 낱말이 들어 있어도 드러나지 않는다."""
+    room.know = DevKnowledge(room.mem, room.scope, veil)
+    room.add("자리", room.src(room.t1, 1, 2), route="auto", body="검수 자리는 /Users/가림/work 이다")
+    rule = room.add("가림 규칙", room.src(room.t1, 1, 2), route="auto")
+    assert room.ids(room.ask("search", "가림")) == [rule]
 
 
 def test_without_a_mask_the_text_is_as_it_is(room):

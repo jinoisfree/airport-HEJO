@@ -661,8 +661,8 @@ class MemoryStoreP(Protocol):
         모르는 모양이면 `ValueError`, 없는 id면 `KeyError`. `zone`을 쓰는 곳은 이것과 `clear_zone`·`out_zone`뿐이다."""
         ...
     def clear_zone(self, *, profile: str | None = None, memory_id: str | None = None) -> int:
-        """구역 소속(`dev:`)을 미분류로 되돌리고 지운 건수를 돌려준다(`out`은 둔다). `profile`은 그 직원이 출처의 관련 직원에 든 모든
-        항목, `memory_id`는 그 항목. 둘 다 없으면 `ValueError`. 부르는 쪽 트랜잭션 안에서도 쓸 수 있다."""
+        """구역 소속(`dev:`)을 미분류로 되돌리고 지운 건수를 돌려준다(`out`은 둔다). `profile`은 그 직원이 출처의 관련 직원에 들었거나
+        출처 범위 안에서 답한 모든 항목, `memory_id`는 그 항목. 둘 다 없으면 `ValueError`. 부르는 쪽 트랜잭션 안에서도 쓸 수 있다."""
         ...
     def out_zone(self, *, topic_ids: Iterable[str]) -> int:
         """곧 영구 삭제할 주제들과 남는 주제에 함께 걸친 기억을 `out`으로 적고 바꾼 건수를 돌려준다(이미 `out`인 것은 세지 않는다).
@@ -879,6 +879,10 @@ class ScopeP(Protocol):
     def filter(self, messages: list[ConvMessage]) -> list[ConvMessage]: ...
     def source_profiles(self, messages: list[ConvMessage]) -> tuple[str, ...]:
         """범위 안 메시지의 답한 직원과 받는 직원 가운데 관리 켬인 직원(중복 없이, 정렬)."""
+        ...
+    def managed_parts(self, source: MemorySource) -> tuple[MemorySource, ...]:
+        """그 출처 범위에서 관리 밖의 글(끈 직원의 답, 끈 직원에게만 보낸 사용자 글)을 뺀 이어진 조각들. 관련 직원은 그대로 둔다.
+        범위의 글이 지워졌거나 남는 글이 없으면 받은 범위 하나다."""
         ...
     def visible(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
         """그 기억을 헤드에게 보여도 되는가: 출처의 관련 직원이 모두 관리 켬이고 상태가 `removed`가 아니다.

@@ -465,6 +465,53 @@ async def test_k5_a_lost_source_message_closes_only_its_item(w):
     assert set(w.named(await w.pages("index"))) == {"M2", "M3"}
 
 
+# -- 관리 밖의 글과 가려진 값 --------------------------------------------------------------------------------------------
+@room
+async def test_an_answer_outside_management_never_reaches_the_lead(w):
+    """팀장 대화에서 관리를 끈 직원도 답했다. 새로 정리한 결정은 그 물음과 답을 뺀 출처로 구역에 들고, 전에 한 범위로 저장된 결정은
+    나가지 않는다. 그것을 이미 건네받은 팀장은 다음 글부터 새 세션이다."""
+    await w.env.ok(await w.env.post(f"/projects/{w.mem.topic(w.t1).project_id}/members", {"profiles": ["mira"]}))
+    await w.env.ok(await w.env.put("/head/scope/mira", {"managed": False}))
+    await w.say(w.t1, "하나 더 묻자", LEAD, "말씀하세요")
+    aside = [w.text_of(await w.say(w.t1, "너에게만 묻자", "mira", "독립일곱 의견"))["seq"]]
+    aside.append(aside[0] + 1)
+    await w.say(w.t1, "그럼 정하자", LEAD, "정했습니다")
+    last = w.seqs(w.t1)[-1]
+    mark = w.mark("NEW")
+    w.env.fake.tidy = lambda prompt: [dict(decision(f"새 결정 {mark}", "검수"), dev=True)] if TITLE in prompt else []
+    assert await digest(w.env) > 0
+    [new] = [i.id for i in w.mem.items(topic_id=w.t1) if i.line.endswith(mark)]
+    w.known("NEW", new, mark)
+    row = w.named(await w.pages("index"))["NEW"]
+    assert [(s.seq_from, s.seq_to) for s in w.mem.sources(new)] == [(1, aside[0] - 1), (aside[1] + 1, last)]
+    texts = [(await w.know("source", source=s["source"]))["text"] for s in row["sources"]]
+    assert "말씀하세요" in texts[0] and "정했습니다" in texts[1]
+    assert not [word for word in ("너에게만", "독립일곱") if word in "".join(texts)]
+
+    source = MemorySource(w.t1, aside[0] - 1, last, (LEAD,))
+    old = w.add("OLD", "전에 저장된 결정", source, route="auto", topic_id=w.t1)
+    w.outside.add(w.marks[old])
+    ref = f"k_{_digest('ref', old, zone_tag(w.mem.get(old).zone))}"
+    assert w.whys()["OLD"] == "unmanaged"
+    assert await w.know("read", ref=ref) == await w.know("source", source=_source_ref(ref, source)) == GONE
+    reads, session = w.jobs.reads, w.lead_row(w.t1)["hermes_session_id"]
+    reads._write(reads._job("j.topic_id=?", w.t1), lambda d: {"given": {"refs": [ref], "ranges": [[w.t1, source.seq_from, last]]}})
+    await w.say(w.t1, "다음은 뭐야?", LEAD, "다음은 시험입니다")
+    assert w.lead_row(w.t1)["hermes_session_id"] != session and not w.decisions()["given"]
+
+
+@room
+async def test_a_covered_value_is_not_found_by_the_lead(w):
+    """실제 가림으로 이은 길에서도 가려진 값은 건수에 나오지 않는다."""
+    mid, account = w.add("P", "자리를 정함", w.src(w.t1, 1, 2), route="auto", topic_id=w.t1), "gildong"
+    w.write(mid, body=f"자리는 /Users/{account}/work 이고 검수에 쓴다", keywords=("검수", account))
+    row = w.named(await w.pages("search", query="자리"))["P"]
+    read = await w.know("read", ref=row["ref"])
+    assert read["masked"] == 1 and account not in read["text"]
+    for query in (account, "Users", "work"):
+        assert await w.know("search", query=query, old=True) == {"total": 0, "rows": [], "masked": 0}, query
+
+
 # -- 주제를 영구 삭제한 뒤 -----------------------------------------------------------------------------------------------
 @room
 async def test_a_mixed_item_is_taken_out_when_one_of_its_topics_is_deleted(w):
