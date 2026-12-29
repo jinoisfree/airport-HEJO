@@ -519,6 +519,7 @@ def _attach_local_studio(runtime: Runtime) -> None:
         jobs.reads.knowledge = DevKnowledge(head.mem, head.scope, mask=veil)
         jobs.reads.head_profile = head.scope.head
         head.scope.dev_links = jobs.zone_links
+        head.scope.lead_talk = jobs.lead_talk
         head.learning.lead = jobs.reads.compacted
 
 

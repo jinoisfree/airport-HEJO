@@ -235,7 +235,7 @@ class NaturalControl:
     def _left_to_head(self, service: Service, key: tuple[str, str], text: str) -> bool:
         """받는 직원이 지금의 헤드라서 헤드에게 넘길 글인가(계약 1.12절 **헤드에게 보낸 글**). 이 판정은 여기서만 한다.
         여기 남는 것은 헤드 상태 조회와 기억 다시 만들기, 확인번호 입력, 기다리는 번호가 있을 때의 취소다."""
-        if not service._is_head(key[1]):
+        if not service._is_head(key[1], key[0]):
             return False
         pending = self._pending.get(key)
         if text == "설정 취소":

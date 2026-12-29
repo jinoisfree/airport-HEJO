@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from itertools import groupby
 
@@ -61,6 +62,8 @@ class Scope:
         self.external = external
         # 개발실이 확인한 연결을 주는 함수(`DevLinks`를 돌려준다). 조립이 넣어 주고, 없으면 어느 기억도 구역 안이 아니다
         self.dev_links = None
+        # 그 주제가 그 직원의 개발팀장 대화인지 답하는 함수(주제 id, 프로필). 조립이 넣어 주고, 개발실이 없으면 그런 대화도 없다
+        self.lead_talk: Callable[[str, str], bool] = lambda topic_id, profile: False
         self._approval_epoch = 0
 
     @property
@@ -71,6 +74,11 @@ class Scope:
     # -- 지정 ----------------------------------------------------------------------------------------------------------
     def head(self) -> str:
         return self._mem.state().profile
+
+    def is_head(self, profile: str, topic_id: str) -> bool:
+        """헤드와 개발팀장이 같은 직원으로 저장돼 있어도 팀장 대화는 헤드의 대화가 아니다. 팀장은 헤드 기억을 개발 구역 안의 것만,
+        `dev_knowledge`로만 받는다."""
+        return bool(profile) and profile == self.head() and not self.lead_talk(topic_id, profile)
 
     def memory_profile(self) -> str:
         return _maint_owner(self._mem.state())

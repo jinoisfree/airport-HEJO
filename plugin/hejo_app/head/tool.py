@@ -589,9 +589,8 @@ class HeadOps:
         """호출 프로필이 지금의 헤드이고 그 Hermes 세션이 헤드의 HEJO 주제 세션이면 그 세션 표시."""
         if not (isinstance(profile, str) and profile and isinstance(session, str) and session.strip()):
             return None
-        if profile != self.scope.head():
-            return None
-        return self.mem.head_session(profile, session)
+        flags = self.mem.head_session(profile, session)
+        return flags if flags is not None and self.scope.is_head(profile, flags.topic_id) else None
 
     def handle(self, profile: Any, session: Any, args: Any) -> str:
         try:

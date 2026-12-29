@@ -76,6 +76,9 @@ class FakeScope:
     def head(self) -> str:
         return self.h
 
+    def is_head(self, profile: str, topic_id: str) -> bool:
+        return bool(profile) and profile == self.h
+
     def is_managed(self, profile: str) -> bool:
         return profile == self.h or profile not in self.off
 

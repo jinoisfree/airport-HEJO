@@ -366,7 +366,8 @@ class JobService:
         # 개발 준비 상태(없으면 항상 ready)와 대화 모드 연결(ChatPort, 없으면 대화 모드 생성은 503).
         self._readiness = readiness
         self.chat = chat
-        # 직원 관리 연결(개발팀장 지정): display_name(profile) -> str | None(없는 직원), set_toolset(profile, name, enabled).
+        # 직원 관리 연결(개발팀장 지정): display_name(profile) -> str | None(없는 직원), check_lead(profile)(헤드이면 409),
+        # set_toolset(profile, name, enabled).
         # library()는 팀장 도구 library op에 싣는 라이브러리·부여 현황(dict)이다. 둘 다 없으면 그 기능만 빠진다.
         self.admin = admin
         self.library = library
@@ -3227,6 +3228,7 @@ class JobService:
             name = self._admin("display_name", profile)
             require(name is not None, 404)
             name = name.strip() if isinstance(name, str) and name.strip() else profile
+            self._admin("check_lead", profile)
             previous = self._designated(caller.server_id)
             self._admin("set_toolset", profile, leads.DEVROOM_TOOLSET, True)
             if previous is not None and previous != profile:
@@ -3247,13 +3249,15 @@ class JobService:
     def adopt_hired_lead(self, server_id: str, profile: str) -> dict | None:
         """고용 템플릿 dev_lead로 새 직원을 만든 뒤 부른다. 지정된 팀장이 없을 때만 그 직원이 팀장이 된다.
 
-        툴셋은 고용 템플릿이 이미 켰으므로 여기서는 지정만 한다. 지정했으면 lead, 아니면 None.
+        툴셋은 고용 템플릿이 이미 켰으므로 여기서는 지정만 한다. 지정했으면 lead, 아니면 None. 팀장이 될 수 없는 직원(헤드로 지정된
+        이름으로 다시 고용한 직원)이면 lead_set과 같은 409이고, 부르는 쪽은 고용을 그대로 둔다.
         """
         if not (isinstance(server_id, str) and server_id and leads.profile_name(profile)):
             return None
         with self._lock("lead", server_id):
             if self._designated(server_id) is not None:
                 return None
+            self._admin("check_lead", profile)
             name = profile
             if self.admin is not None:
                 try:
@@ -3626,6 +3630,13 @@ class JobService:
     def zone_links(self) -> DevLinks:
         """서버가 확인한 개발과 대화의 연결. 헤드의 구역 판정이 쓴다(조립부가 Scope.dev_links에 넣는다)."""
         return self.reads.zone_links()
+
+    def lead_talk(self, topic_id: str, profile: str) -> bool:
+        """그 주제가 그 직원의 개발팀장 대화인지. 취소·보관했거나 그 뒤 팀장이 바뀐 작업의 대화도 그렇다. 헤드로 답하는지의 판정이
+        쓴다(조립부가 Scope.lead_talk에 넣는다)."""
+        with self._reader() as db:
+            return db.execute("SELECT 1 FROM studio_jobs WHERE mode='lead' AND topic_id=? AND lead=?",
+                              (topic_id, profile)).fetchone() is not None
 
     def _job_summary(self, row) -> dict:
         if row["push_state"] == "pushed":
