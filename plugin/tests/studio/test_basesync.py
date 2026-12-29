@@ -136,6 +136,41 @@ def test_clean_behind_is_forwarded(repo):
     assert repo.sync() == "current"
 
 
+def test_an_overlapping_read_cannot_choose_the_order_base(repo, monkeypatch):
+    """A를 가져온 직후 옛 주소 B의 완료 확인이 공용 참조를 덮는다. B에만 있는 후손으로 전진하면 안 된다."""
+    head = repo.advance()
+    other = commit(repo.other, {"only-there.txt": "other\n"})
+    real, seen = remote.run, []
+
+    def overlap(checkout, *args, **options):
+        result = real(checkout, *args, **options)
+        if "fetch" in args and not seen:
+            seen.append(None)
+            seen[0] = remote.contains(checkout, "main", other, address=str(repo.other))
+        return result
+
+    monkeypatch.setattr(remote, "run", overlap)
+    assert repo.sync() == "forwarded"
+    assert seen == [True] and git(repo.work, "rev-parse", "origin/main") == other
+    assert git(repo.work, "rev-parse", "HEAD") == head
+    assert not (repo.work / "only-there.txt").exists()
+    assert git(repo.work, "for-each-ref", "refs/hejo/read/") == ""
+
+
+def test_origin_changed_just_before_forward_leaves_checkout_untouched(repo, monkeypatch):
+    repo.advance()
+    real = remote.run
+
+    def moved(checkout, *args, **options):
+        result = real(checkout, *args, **options)
+        if "status" in args:
+            git(repo.work, "remote", "set-url", "origin", str(repo.other))
+        return result
+
+    monkeypatch.setattr(remote, "run", moved)
+    repo.refused("base_failed")
+
+
 def test_unrelated_untracked_and_ignored_files_survive_forward(repo):
     repo.advance()
     (repo.work / "note.txt").write_text("mine\n")
@@ -239,7 +274,7 @@ def test_unreadable_remote_ref_is_unreachable(repo, monkeypatch):
     real = remote.run
 
     def unreadable(checkout, *args, **kw):
-        if "refs/remotes/origin/main^{commit}" in args:
+        if any(ref.startswith(("refs/remotes/", "refs/hejo/read/")) and ref.endswith("^{commit}") for ref in args):
             return 1, b"", b""
         return real(checkout, *args, **kw)
 

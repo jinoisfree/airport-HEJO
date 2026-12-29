@@ -119,6 +119,7 @@ def auto(dev):  # noqa: F811
         dict(id="model-plain", label="Plain", reasoning=[], default_reasoning=None)]
     dev.plugin = Plugin(dev)
     dev.store = Store(dev.service.db_path, TestClock())
+    rooms(dev, {HEAD: "prj_head", OTHER: "prj_other", "head_topic_c": "prj_third"})
     boot(dev)
     yield dev
     dev.store.close()
@@ -213,13 +214,23 @@ def test_a_choice_the_user_already_made_stays(auto, chosen):
     assert len(titled(auto, "Paseo 앱에서 진행 방식을 골랐어요")) == ("startChoice" in chosen)
 
 
-def test_after_brainstorming_the_user_starts_with_the_card(auto):
+def unreadable(*args, **kwargs):
+    raise PaseoUnavailable("down", code="timeout")
+
+
+@pytest.mark.parametrize("unread", [None, "pending_questions", "tabs"])
+def test_after_brainstorming_the_user_starts_with_the_card(auto, monkeypatch, unread):
     entrusted(auto)
     auto.connector.raw["brainstorm"] = True
-    auto.service.tick()
+    with monkeypatch.context() as patch:
+        if unread:
+            patch.setattr(auto.connector, unread, unreadable)
+        auto.service.tick()
+    observed = allowance(auto)
     auto.connector.raw["brainstorm"] = False
     ticks(auto)
     assert auto.plugin.asked == [] and len(titled(auto, "시작 카드가 도착했어요")) == 1
+    assert observed.get("end") == "user" and "request" not in observed
     assert values(auto)["attention"] == "start" and press(auto)["ok"] is True
 
 
@@ -297,6 +308,50 @@ def test_a_cut_right_after_saving_sends_the_saved_request(auto):
     auto.service.defaults.put({"method": "solo"})
     ticks(auto)
     assert auto.plugin.asked == [dict(PARALLEL, version=12, requestId=request_id)] and notices(auto) == [(HEAD, STARTED)]
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["first", "retry"])
+@pytest.mark.parametrize("unread", ["pending_questions", "tabs", "both", "snapshot", "flow_state"])
+def test_autostart_waits_for_readable_state(auto, monkeypatch, saved, unread):
+    entrusted(auto)
+    request_id = cut_after_saving(auto) if saved else None
+
+    with monkeypatch.context() as patch:
+        for method in (["pending_questions", "tabs"] if unread == "both" else [unread]):
+            patch.setattr(auto.connector, method, unreadable)
+        auto.service.tick()
+        assert auto.plugin.asked == [] and notices(auto) == []
+        assert allowance(auto).get("request") == ({"request_id": request_id, "input": PARALLEL} if saved else None)
+    ticks(auto)
+    [choice] = auto.plugin.begun
+    assert choice["requestId"] == (request_id or allowance(auto)["request"]["request_id"])
+    assert notices(auto) == [(HEAD, STARTED)]
+
+
+@pytest.mark.parametrize("unread", ["pending_questions", "tabs"])
+def test_a_choice_after_a_lost_reply_still_waits_for_readable_state(auto, monkeypatch, unread):
+    entrusted(auto)
+    auto.plugin.lost = 1
+    auto.service.tick()
+    [first] = auto.plugin.asked
+    with monkeypatch.context() as patch:
+        patch.setattr(auto.connector, unread, unreadable)
+        auto.service.tick()
+        assert auto.plugin.asked == [first] and "end" not in allowance(auto)
+    ticks(auto)
+    assert auto.plugin.asked == [first, first] and allowance(auto)["end"] == "started"
+
+
+@pytest.mark.parametrize("method, value", [
+    ("pending_questions", None), ("tabs", None), ("tabs", []),
+    ("tabs", [{"id": "ses_example_1", "state": "waiting", "pending": 0},
+              {"id": "side", "state": "unknown", "pending": 0}]),
+])
+def test_incomplete_reads_do_not_save_a_start(auto, monkeypatch, method, value):
+    entrusted(auto)
+    monkeypatch.setattr(auto.connector, method, lambda *args, **kwargs: value)
+    auto.service.tick()
+    assert auto.plugin.asked == [] and "request" not in allowance(auto)
 
 
 def test_a_choice_made_while_the_server_was_down_stays(auto):
@@ -517,6 +572,19 @@ def test_a_pair_broken_while_the_models_are_read_is_left_to_the_user(auto):
     assert ours(auto) == [] and len(auto.plugin.begun) == 1
 
 
+@pytest.mark.parametrize("unread", ["snapshot", "pending_questions", "tabs"])
+def test_autostart_losing_contact_during_model_lookup_keeps_its_request(auto, monkeypatch, unread):
+    entrusted(auto)
+    with monkeypatch.context() as patch:
+        while_models_are_read(auto, lambda: patch.setattr(auto.connector, unread, lambda *a, **kw: None))
+        auto.service.tick()
+        assert auto.plugin.asked == [] and notices(auto) == []
+        saved = allowance(auto)["request"]
+    boot(auto)
+    ticks(auto)
+    assert auto.plugin.asked == [dict(PARALLEL, version=12, requestId=saved["request_id"])]
+
+
 @pytest.mark.parametrize("stop, back, started", [("cancel", None, 0), ("archive", "unarchive", 0), ("pause", "resume", 1)])
 def test_a_job_stopped_while_the_models_are_read_is_not_started(auto, stop, back, started):
     """요청을 적기 전에 멈춘 작업은 시작하지 않는다. 다시 움직이면 짝이 남은 작업(멈춤)만 저절로 시작한다."""
@@ -578,10 +646,28 @@ def rooms(env, topics):
                        (topic, project, number))
 
 
+def delete_head(env):
+    with sqlite3.connect(env.service.db_path) as db:
+        db.row_factory = sqlite3.Row
+        JobService.unlink_head(db, HEAD)
+        assert db.execute("DELETE FROM topics WHERE id=?", (HEAD,)).rowcount == 1
+
+
+def test_deletion_during_initial_registration_prevents_autostart(auto):
+    def deleted():
+        assert rows(auto) == []
+        delete_head(auto)
+
+    while_models_are_read(auto, deleted)
+    denied(409, start, auto, begin=True)
+    ticks(auto)
+    assert rows(auto) == [] and auto.chat.opened == [] and auto.chat.sent == [] and auto.plugin.asked == []
+
+
 def break_pair(env, path):
     """작업이 남는 길 하나로 짝을 푼다(계약 6절 **유지와 풀림**)."""
     if path in ("project", "lead_project"):
-        rooms(env, {HEAD: "prj_head", "topic_1": "prj_lead"})
+        rooms(env, {"topic_1": "prj_lead"})
         unlinked(env, "unlink_head_project", "prj_head" if path == "project" else "prj_lead")
     elif path == "archive":
         env.connector.archive = env.connector.unarchive = lambda target: None
@@ -648,7 +734,6 @@ def test_an_allowance_left_by_an_older_server_ends_when_it_is_paired_again(auto)
 
 def test_the_same_dev_start_allows_it_again_after_a_failed_first_delivery(auto):
     """첫 전달이 실패하면 짝과 함께 허락도 끝난다. 같은 글의 같은 dev_start가 다시 오면 그 요청의 허락으로 시작한다."""
-    rooms(auto, {HEAD: "prj_head"})
     auto.chat.fail = "rejected"
     denied(409, start, auto, begin=True)
     auto.chat.fail = None
@@ -665,7 +750,7 @@ def test_a_head_topic_deleted_while_handing_over_is_not_paired_again(auto):
     hand_over = auto.service._start_head
 
     def deleted(*args):
-        unlinked(auto, "unlink_head", HEAD)                                   # 채팅 저장소에는 이제 이 주제가 없다
+        delete_head(auto)
         return hand_over(*args)
 
     auto.service._start_head = deleted

@@ -1524,6 +1524,14 @@ def test_non_string_job_id_is_422_before_lock(env, value):
     assert env.service._locks == {}                                    # 없는 작업의 잠금도 남지 않는다
 
 
+def test_incomplete_flow_state_does_not_offer_a_direct_push(env):
+    job = create(env)
+    built(env)
+    env.connector.flow_state = lambda session: {"plugin": "running"}
+    denied(503, review, env, job)
+    assert env.pushes == [] and env.connector.invokes == []
+
+
 def test_paseo_job_without_flow_sends_the_checked_out_commit(env):
     """흐름이 없으면 작업 사본의 HEAD를 서버가 직접 올린다. 로컬 main이 다른 곳을 가리켜도 그렇다."""
     job = create(env)

@@ -1077,15 +1077,18 @@ class PaseoConnector:
     # ---- Paseo 개발 흐름(role-workflow) ----
     @staticmethod
     def _flow_plugin_running(conn: _Connection) -> bool:
-        try:
-            listed = conn.request({"type": "plugin.list.request"}, "plugin.list.response")
-        except PaseoUnavailable as exc:
-            if exc.code == "rejected":
-                return False
-            raise
-        plugins = listed.get("plugins") if isinstance(listed.get("plugins"), list) else []
-        return any(isinstance(p, dict) and p.get("id") == ROLE_WORKFLOW_PLUGIN_ID and p.get("enabled") is True
-                   and p.get("status") == "running" for p in plugins)
+        listed = conn.request({"type": "plugin.list.request"}, "plugin.list.response")
+        plugins = listed.get("plugins")
+        if not isinstance(plugins, list) or listed.get("error"):
+            raise PaseoUnavailable("plugin list is malformed", code="protocol")
+        for plugin in plugins:
+            if not isinstance(plugin, dict) or not isinstance(plugin.get("id"), str) or not plugin["id"]:
+                raise PaseoUnavailable("plugin entry is malformed", code="protocol")
+            if plugin["id"] == ROLE_WORKFLOW_PLUGIN_ID:
+                if not isinstance(plugin.get("enabled"), bool) or not isinstance(plugin.get("status"), str):
+                    raise PaseoUnavailable("plugin state is malformed", code="protocol")
+                return plugin["enabled"] and plugin["status"] == "running"
+        return False
 
     def flow_state(self, session: str) -> dict:
         """{"plugin": "running"|"missing", "workflow": dict|None}. workflow는 workflow.status의 흐름 중
@@ -1100,7 +1103,8 @@ class PaseoConnector:
                                     "method": "workflow.status", "input": {}}, "plugin.rpc.invoke.response")
             except PaseoUnavailable as exc:
                 # 목록과 호출 사이에 플러그인이 내려간 경우("Plugin is not available: …")만 없음으로 본다.
-                if exc.code == "rejected" and "not available" in str(exc.detail or ""):
+                if exc.code == "rejected" and str(exc.detail or "").removeprefix("Request failed: ") == (
+                        f"Plugin is not available: {ROLE_WORKFLOW_PLUGIN_ID}"):
                     return {"plugin": "missing", "workflow": None}
                 if exc.code == "rejected":
                     raise PaseoUnavailable("workflow status failed", code="rejected") from None
@@ -1142,6 +1146,8 @@ class PaseoConnector:
 
         def run(conn: _Connection) -> list[dict]:
             agent = self._fetch_agent(conn, session)
+            if agent is not None and not isinstance(agent.get("pendingPermissions"), list):
+                raise PaseoUnavailable("pending permissions are malformed", code="protocol")
             return pending_of(agent) if agent is not None else []
         return self._read(run)
 
@@ -1370,8 +1376,13 @@ def _plan_workflow(output: Any, session: str) -> dict | None:
     """workflow.status output의 workflows 중 planAgentId == session. 여럿이면 은퇴하지 않은 것, 그다음 최근 것."""
     flows = output.get("workflows") if isinstance(output, dict) else None
     if not isinstance(flows, list):
-        return None
-    found = [w for w in flows if isinstance(w, dict) and w.get("planAgentId") == session]
+        raise PaseoUnavailable("workflow list is malformed", code="protocol")
+    found = []
+    for workflow in flows:
+        if not isinstance(workflow, dict) or not isinstance(workflow.get("planAgentId"), str) or not workflow["planAgentId"]:
+            raise PaseoUnavailable("workflow entry is malformed", code="protocol")
+        if workflow["planAgentId"] == session:
+            found.append(workflow)
     if not found:
         return None
     found.sort(key=lambda w: (not w.get("retired"), str(w.get("updatedAt") or "")))

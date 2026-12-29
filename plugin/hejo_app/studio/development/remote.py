@@ -31,13 +31,13 @@ class Failed(Exception):
     """git 결과를 믿을 수 없다. 문장·경로를 담지 않는다."""
 
 
-def read(checkout: str, branch: str, *, timeout: float = 20.0) -> str | None:
+def read(checkout: str, branch: str, *, address: str | None = None, timeout: float = 20.0) -> str | None:
     """원격 브랜치의 커밋. 원격은 읽었는데 그 브랜치가 없으면 빈 문자열, 못 읽으면 None.
 
-    읽은 결과는 원격 추적 참조에도 남는다(없어진 브랜치면 지운다). timeout은 원격을 읽는 명령의 한도다.
+    address를 주면 그 주소만 읽는다. 결과는 원격 추적 참조에도 남는다(없어진 브랜치면 지운다). timeout은 원격 읽기의 한도다.
     """
     try:
-        return _tip(checkout, branch, timeout)
+        return _tip(checkout, branch, timeout, address=address)
     except Exception:
         return None
 
@@ -127,23 +127,19 @@ def _tip(checkout: str, branch: str, timeout: float, until: float | None = None,
     if not os.path.samefile(line(checkout, "rev-parse", "--show-toplevel", until=until), checkout):
         raise Failed
     source, tracking = f"refs/heads/{branch}", f"refs/remotes/{REMOTE}/{branch}"
-    name, env, refs = REMOTE, {}, [tracking]
-    if address is not None:
-        # 추적 참조는 가져온 뒤에도 다른 조회(다른 작업의 푸시 검사, 사용자의 fetch)가 다른 저장소의 커밋으로 바꿀 수 있다. 그래서 이
-        # 읽기만 쓰는 참조에도 받아 그것을 본다. 추적 참조도 맞추는 것은 감시가 이 읽기 하나로 푸시 검사까지 하기 때문이다.
-        name, env = _only(checkout, address, until)
-        refs.append(f"{_READS}{int(time.time())}-{secrets.token_hex(16)}")
+    name, env = (REMOTE, {}) if address is None else _only(checkout, address, until)
+    # 푸시 검사에 쓰는 추적 참조는 다른 조회가 덮을 수 있다. 판정에는 이 호출에서만 쓰는 참조를 읽는다.
+    own = f"{_READS}{int(time.time())}-{secrets.token_hex(16)}"
     try:
         # 앞의 +는 원격 추적 참조와 이 읽기의 참조에만 걸린다(원격 기록이 다시 쓰였으면 갈라짐으로 판정하려고). 빈 refmap은
         # 사본의 fetch 설정이 다른 참조(로컬 브랜치 포함)를 함께 고치지 못하게 한다.
         code, _, err = run(checkout, "fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules",
                            "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", name,
-                           *(f"+{source}:{ref}" for ref in refs), timeout=timeout, until=until, env=env)
+                           f"+{source}:{tracking}", f"+{source}:{own}", timeout=timeout, until=until, env=env)
         if code == 0:
-            return commit_of(checkout, refs[-1], until=until)
+            return commit_of(checkout, own, until=until)
     finally:
-        if address is not None:
-            _drop(checkout, refs[-1])
+        _drop(checkout, own)
     if f"fatal: couldn't find remote ref {source}".encode() not in err.splitlines():
         raise Failed
     # 낡은 추적 참조를 남기면 푸시 검사가 없어진 브랜치를 지금의 원격으로 읽는다.

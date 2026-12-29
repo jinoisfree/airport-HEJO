@@ -1115,6 +1115,10 @@ def test_deleting_the_project_of_the_lead_topic_unpairs(dev, home, left):
         db.execute("DELETE FROM topics WHERE project_id='prj_dev'")
     db.close()
     assert [r["head_topic_id"] for r in rows(dev)] == [None, OTHER]           # 다른 프로젝트끼리의 짝은 그대로다
+    if home == "prj_dev":
+        denied(409, start, dev, origin="msg_new")
+        with sqlite3.connect(dev.service.db_path) as db:
+            db.execute("INSERT INTO topics VALUES (?, ?)", (HEAD, "prj_home"))  # 같은 번호가 다시 있어도 옛 짝은 없다
     assert start(dev, origin="msg_new")["created"] is True                    # 유령 짝이 헤드 주제를 막지 않는다
 
 

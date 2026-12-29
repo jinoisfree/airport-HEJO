@@ -29,10 +29,10 @@ def sync(target, busy: bool) -> str:
     """"current"(같거나 앞섬) 또는 "forwarded"(fast-forward함). 그 밖에는 ApiError(409)로 거절한다."""
     outcome = "base_unreachable"
     try:
-        tip = remote.read(target.checkout, target.branch, timeout=FETCH_TIMEOUT)
-        if tip:
+        address = remote.source(target.checkout)
+        if address and (tip := remote.read(target.checkout, target.branch, address=address, timeout=FETCH_TIMEOUT)):
             outcome = "base_failed"               # 원격은 읽었다. 여기부터의 실패(시간 초과 포함)는 사본 쪽 문제다.
-            outcome = _align(target.checkout, target.branch, tip, busy)
+            outcome = _align(target.checkout, target.branch, tip, busy, address)
     except Exception:
         pass
     # except 밖에서 올린다. 명령줄(경로)을 담은 원래 예외가 __context__로 딸려 나가지 않는다.
@@ -41,7 +41,7 @@ def sync(target, busy: bool) -> str:
     return outcome
 
 
-def _align(checkout: str, branch: str, tip: str, busy: bool) -> str:
+def _align(checkout: str, branch: str, tip: str, busy: bool, address: str) -> str:
     """사본을 읽어 둔 원격 커밋과 견주고, 깨끗하게 뒤처졌으면 맞춘다."""
     local_ref = f"refs/heads/{branch}"
     code, current, _ = remote.run(checkout, "symbolic-ref", "--quiet", "HEAD")
@@ -54,7 +54,7 @@ def _align(checkout: str, branch: str, tip: str, busy: bool) -> str:
         return "base_branch"
     local = remote.commit_of(checkout, local_ref)
     if remote.ancestor(checkout, tip, local):
-        return "current"
+        return "current" if remote.source(checkout) == address else "base_failed"
     if not remote.ancestor(checkout, local, tip):
         return "base_diverged"
     if not on_branch:
@@ -63,6 +63,8 @@ def _align(checkout: str, branch: str, tip: str, busy: bool) -> str:
         return "base_busy"
     if _dirty(checkout):
         return "base_dirty"
+    if remote.source(checkout) != address:
+        return "base_failed"
     return _forward(checkout, branch, local_ref, tip)
 
 

@@ -86,6 +86,36 @@ def test_flow_state_rpc_errors(conn, daemon):
     assert exc.value.code == "rejected" and "example-work" not in str(exc.value)
 
 
+def test_rejected_plugin_listing_is_not_a_missing_plugin(conn, daemon):
+    aid = daemon.add_agent()
+    daemon.errors["plugin.list.request"] = "Request failed: denied"
+    with pytest.raises(PaseoUnavailable) as exc:
+        conn.flow_state(aid)
+    assert exc.value.code == "rejected"
+
+
+def test_rejected_status_is_not_a_missing_plugin(conn, daemon):
+    aid = daemon.add_agent()
+    daemon.plugins = RUNNING
+    daemon.plugin_errors["workflow.status"] = "Request failed: status not available"
+    with pytest.raises(PaseoUnavailable) as exc:
+        conn.flow_state(aid)
+    assert exc.value.code == "rejected"
+
+
+@pytest.mark.parametrize("plugins, output", [
+    (None, {"workflows": []}), ([{"id": "role-workflow"}], {"workflows": []}),
+    (RUNNING, {}), (RUNNING, {"workflows": None}), (RUNNING, {"workflows": [{"id": "wf1"}]}),
+])
+def test_incomplete_status_is_not_an_absent_workflow(conn, daemon, plugins, output):
+    aid = daemon.add_agent()
+    daemon.plugins = plugins
+    daemon.plugin_outputs["workflow.status"] = output
+    with pytest.raises(PaseoUnavailable) as exc:
+        conn.flow_state(aid)
+    assert exc.value.code == "protocol"
+
+
 # ---- 흐름 호출 ----
 def test_flow_invoke_returns_output(conn, daemon):
     daemon.plugins = RUNNING
@@ -274,6 +304,14 @@ def test_pending_questions_mapping(conn, daemon):
 def test_pending_questions_missing_session(conn, daemon):
     import uuid
     assert conn.pending_questions(str(uuid.uuid4())) == []
+
+
+def test_missing_permissions_are_not_an_empty_list(conn, daemon):
+    aid = daemon.add_agent()
+    del daemon.agents[aid]["pendingPermissions"]
+    with pytest.raises(PaseoUnavailable) as exc:
+        conn.pending_questions(aid)
+    assert exc.value.code == "protocol"
 
 
 def test_answer_question_wire_shape(conn, daemon):

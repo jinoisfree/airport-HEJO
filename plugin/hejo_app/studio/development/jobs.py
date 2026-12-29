@@ -1078,7 +1078,7 @@ class JobService:
                 q["id"]: q["tool_use_id"] for q in pending if isinstance(q, dict) and isinstance(q.get("id"), str)
                 and isinstance(q.get("tool_use_id"), str) and q["tool_use_id"]} if isinstance(pending, list) else {}
             questions = flows.questions(pending)
-            view["read_ok"]["questions"] = True
+            view["read_ok"]["questions"] = isinstance(pending, list) and len(questions) == len(pending)
         except Exception:
             questions = []
         if view["mode"] == "lead":
@@ -1608,6 +1608,9 @@ class JobService:
 
         replaces(_replaceable의 결과)가 있으면 그 끝난 짝을 여기서 푼다. 확인한 뒤 다시 움직였거나 새 지시를 받았으면 409다.
         starts는 이 작업을 만든 dev_start인지다. 짝이 없던 작업의 자동 시작 허락은 그 요청일 때만 살아 있다."""
+        # 최초 등록도 외부 조회 중에 주제가 지워질 수 있다. 짝을 쓰는 트랜잭션에서 확인한다.
+        require(not self._has_topics(db)
+                or db.execute("SELECT 1 FROM topics WHERE id=?", (head_topic_id,)).fetchone() is not None, 409)
         other = self._paired(db, job["server_id"], head_topic_id)
         if other is not None and other["job_id"] != job["job_id"]:
             seen, finish = replaces or (None, None)
@@ -1635,9 +1638,6 @@ class JobService:
             with self._txn() as db:
                 current = self._row(db, job["server_id"], job_id=job["job_id"])
                 require(current is not None and current["state"] == "active" and not current["archived"], 409)
-                # 풀린 짝을 다시 맺기 전에 헤드 주제가 지워졌으면 짝도 허락도 되살리지 않는다.
-                require(current["head_topic_id"] is not None or not self._has_topics(db)
-                        or db.execute("SELECT 1 FROM topics WHERE id=?", (head_topic_id,)).fetchone() is not None, 409)
                 job = self._pair(db, current, head_topic_id, origin_key, self._create_message(current), starts=True)
         try:
             return self._start_lead(caller, job, body)
@@ -2795,6 +2795,13 @@ class JobService:
 
     def _cmd_flow(self, caller, body):
         def check(job):
+            # 모델 조회나 서버 재시작 뒤에는 저장해 둔 자동 시작 요청도 보내기 직전에 다시 확인한다.
+            request = (self._starting(job) or {}).get("request")
+            if body.get("action") == "begin_development" and request and request["request_id"] == body["request_id"]:
+                require(self._startable(job) is not None, 409)
+                flow = self._start_flow(job)
+                require(flow is not None, 503)
+                return flow
             shown, _ = self._flow_now(job["session"])
             require(shown is not None, 409)
             return shown
@@ -2941,7 +2948,7 @@ class JobService:
         state = self._port("flow_state", job["session"])
         require(isinstance(state, dict) and state.get("plugin") in ("running", "missing"), 503)
         raw = self._flow_of(state)[2]
-        require(raw is not None or state.get("workflow") is None, 503)
+        require(raw is not None or "workflow" in state and state["workflow"] is None, 503)
         return raw
 
     def _review(self, job, raw, targets, *, readable: bool | None = None, address: str | None = None) -> dict:
@@ -3986,14 +3993,36 @@ class JobService:
                 return job                             # 넣었는지 모른다: 다음 주기에 같은 키로 다시 넣는다
         return self._mark_start(job, notice=None)
 
+    def _start_flow(self, job) -> dict | None:
+        """시작 선택을 기다리거나 이미 고른 흐름. 화면용 대체 탭으로는 자동 시작을 판정하지 않는다."""
+        view = self._live(job)
+        flow, _, raw, questions = self._observe(view)
+        if flow is None:
+            return None
+        chosen = leads.start_chosen(flow)
+        # 요청을 적기 전의 선택은 사용자의 것이다. 잠깐 보인 브레인스토밍도 다른 조회 실패로 놓치지 않는다.
+        if chosen and "request" not in job["decisions"]["autostart"]:
+            return flow
+        if view["state"] == "unknown" or not view["read_ok"]["questions"]:
+            return None
+        tabs = self._all_tabs(view)
+        if not tabs or not any(t.get("id") == job["session"] for t in tabs):
+            return None
+        if any(t.get("state") in (None, "unknown") or t.get("pending") is None for t in tabs):
+            return None
+        # 이미 접수된 요청의 답이 유실된 경우에는 실행 중에도 같은 번호로 결과를 확인한다.
+        asking = questions or [t for t in tabs if not t.get("archived") and t["pending"]]
+        if chosen or leads.attention(flow, raw, asking, view["state"], []) == "start":
+            return flow
+        return None
+
     def _prepare_start(self, job, values: dict) -> dict:
         """시작 선택을 기다리는지 새로 읽고 보낼 요청을 적는다. 사용자가 먼저 골랐거나 허락한 모델을 쓸 수 없으면 끝낸다."""
-        shown = self._render(self._live(job), [])
-        flow = shown["flow"]
-        if flow is not None and leads.start_chosen(flow):
-            return self._mark_start(job, end="user")
-        if shown["attention"] != "start":
+        flow = self._start_flow(job)
+        if flow is None:
             return job
+        if leads.start_chosen(flow):
+            return self._mark_start(job, end="user")
         used = ("method", "build", "plan") if values["method"] == "solo" else tuple(values)
         try:
             require(self.defaults is not None, 503)
