@@ -1476,6 +1476,8 @@ class Engine:
                 return
             finally:
                 self._steer_pending.discard(delivery_id)
+            # 여기까지 와야 Hermes가 글을 받은 것이다. 그 전에는 저장만 된 글이라 `started_at`이 비어 있다(계약 10절 `deliveries`)
+            self.store.run("UPDATE deliveries SET started_at = ? WHERE id = ?", (self.store.now_ts(), delivery_id))
             primary = self.store.one("SELECT * FROM deliveries WHERE id = ?", (primary_id,))
             d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
             if d["state"] == "running" and primary["state"] in ("done", "failed"):

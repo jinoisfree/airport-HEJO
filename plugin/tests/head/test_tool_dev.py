@@ -37,6 +37,7 @@ from hejo_app.head.tool import (
     DEV_SHIP_NO_ORIGIN,
     DEV_SHIP_NOTE,
     DEV_SHIP_RELAY_TURN,
+    DEV_SHIP_STEERING,
     DEV_UNAVAILABLE,
     DEV_UNCONFIRMED,
     INVALID_ARGS,
@@ -536,6 +537,17 @@ def test_ship_is_bound_to_the_last_steered_text(d):
     last = steer(d, "아까 그거 푸시해 줘")
     assert d.call(SHIP)["ok"] is True
     assert [c[1] for c in d.dev.calls] == [ship_turn(d, d.origin), ship_turn(d, last)]
+
+
+def test_ship_is_held_until_the_steered_text_is_taken(d):
+    """끼워 넣은 글을 Hermes가 받았는지 모르는 동안에는 그 글에도 앞 글에도 묶지 않는다. 받은 것이 확인되면 같은 턴에서 다시 된다."""
+    text = steer(d, "아니, 푸시하지 마")
+    d.store.run("UPDATE deliveries SET started_at = NULL WHERE message_id = ?", (text,))
+    assert refused(d.call(SHIP)) == DEV_SHIP_STEERING
+    assert d.dev.calls == []
+    d.store.run("UPDATE deliveries SET started_at = created_at WHERE message_id = ?", (text,))
+    assert d.call(SHIP)["ok"] is True
+    assert [c[1] for c in d.dev.calls] == [ship_turn(d, text)]
 
 
 @pytest.mark.parametrize("writer", ["head", "system", None])

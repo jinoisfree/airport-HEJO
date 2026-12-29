@@ -13,7 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness import async_test, make_env, messages, new_topic
+from fake_hermes import Complete, Delta, Gate, Wait
+from harness import async_test, make_env, messages, new_topic, wait_for
 from hejo_app import runtime as rt_mod
 from hejo_app.head import Head
 from hejo_app.head.connect import PRIVATE_SESSION
@@ -60,8 +61,9 @@ TOMORROW_9 = "2026-01-02T00:00:00Z"  # 한국 1월 2일 09:00
 
 
 class World:
-    def __init__(self, env, room: str, topic: str, session: str, origin: str) -> None:
+    def __init__(self, env, room: str, topic: str, session: str, origin: str, gate: Gate) -> None:
         self.env, self.room, self.topic, self.session, self.origin = env, room, topic, session, origin
+        self.gate = gate  # 열면 헤드가 답을 끝낸다
         self.store, self.cron, self.book = env.runtime.store, env.cron, env.runtime.service.schedules.book
 
     async def call(self, command: dict | None = None, **fields) -> dict:
@@ -109,7 +111,7 @@ async def office(home):
         topic = await env.ok(await env.post(f"/projects/{room}/topics", {"title": "예약"}), 201)
         origin, session, gate = await ask_head(env, topic["id"], "예약을 부탁해")
         try:
-            yield World(env, room, topic["id"], session, origin["id"])
+            yield World(env, room, topic["id"], session, origin["id"], gate)
         finally:
             gate.open()
         await env.idle()
@@ -371,6 +373,30 @@ async def test_only_turns_answering_the_user_may_write(hermes_home):
         w.env.runtime.head.ops.external = w.env.runtime.head.external
         assert w.writes() == [] and w.store.scalar("SELECT COUNT(*) FROM schedule_jobs") == 0
         assert (await w.row(ADD))["created"] is True           # 같은 턴이 보통 턴이면 된다
+
+
+@async_test
+async def test_a_follow_up_turn_only_lists(hermes_home):
+    """백그라운드 작업이 끝나 이어 답하는 차례는 지난 사용자 글을 가리키지만 사용자가 지금 부탁한 것이 아니다."""
+    async with office(hermes_home) as w:
+        job = w.job()
+        w.gate.open()
+        await w.env.idle()
+        gate = Gate()
+        w.env.fake.auto_turn(w.session, Delta("백업이 끝났어요."), Wait(gate), Complete())
+        await wait_for(lambda: w.store.scalar("SELECT reply_message_id FROM deliveries WHERE follow_up_of IS NOT NULL"))
+        for command in WRITES[1:]:
+            assert await w.no({**command, "job_id": job}) == SCHEDULE_NO_ORIGIN, command
+        assert await w.no(ADD) == SCHEDULE_NO_ORIGIN
+        assert w.writes() == [] and w.store.scalar("SELECT COUNT(*) FROM schedule_jobs") == 0
+        assert [row["job_id"] for row in await w.rows(action="schedule_list")] == [job]  # 읽기는 된다
+        gate.open()
+        await w.env.idle()
+        _, w.session, gate = await ask_head(w.env, w.topic, "그 예약 지워 줘")
+        try:
+            assert (await w.row(action="schedule_remove", job_id=job))["status"] == "removed"  # 다음 사용자 글에서는 된다
+        finally:
+            gate.open()
 
 
 # -- 인자 ------------------------------------------------------------------------------------------------------------------
