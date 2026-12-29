@@ -341,11 +341,12 @@ private struct SeededRandom: RandomNumberGenerator {
         try #require(await waitUntil { (model.messages.items.last?.text.count ?? 0) >= total }, "장면 불성립: 조각이 모델에 반영되지 않았다")
     }
 
-    /// 다 쓴 짧은 답이 새로 온다.
-    func addReply(_ turn: Int) async throws {
+    /// 다 쓴 짧은 답이 새로 온다. `more`는 그 아래에 이어지는 줄이다.
+    func addReply(_ turn: Int, more: String = "") async throws {
         let id = "n\(turn)", before = h.model.messages.items.count
         let message = Fixture.message(
-            id, topic: "topic_a", seq: setup.count + turn, user: false, text: "새로 온 짧은 답 \(turn)입니다.", state: "completed", delivery: nil)
+            id, topic: "topic_a", seq: setup.count + turn, user: false,
+            text: MessageFollowScrollTests.jsonEscaped("새로 온 짧은 답 \(turn)입니다." + more), state: "completed", delivery: nil)
         emit("message.created", #"{"topic_id":"topic_a","message":\#(message),"deliveries":[]}"#)
         let model = h.model
         try #require(await waitUntil { model.messages.items.count > before }, "장면 불성립: 새 답이 오지 않았다")
@@ -540,15 +541,7 @@ private struct SeededRandom: RandomNumberGenerator {
         let response = try ConsentFixtures.text(ConsentFixtures.example("topics-get-push-offer").response)
         let offer = try #require(try JSONDecoder().decode(Topic.self, from: Data(response.utf8)).offers.first)
         try await ListScene.run(.init(seed: readingAbove ? 11 : 1, height: readingAbove ? 700 : 560), signing: signing) { scene in
-            /// 지금 이 맥에서 푸시하라고 말하면 서명하는가.
-            @MainActor func signs(_ id: String) -> Bool {
-                signing.sending(clientID: "cmid_\(id)", offers: [offer], notices: [offer.approvalID: "n1"])
-                signing.accepted(clientID: "cmid_\(id)", messageID: "msg_\(id)")
-                let request = StudioSignRequest(messageID: "msg_\(id)", approvalID: offer.approvalID)
-                let task = signing.handle(request, server: scene.h.model.pluginClient)
-                task?.cancel()
-                return task != nil
-            }
+            @MainActor func signs() -> Bool { signing.wouldSign(offer, notice: "n1", server: scene.h.model.pluginClient) }
             if readingAbove {
                 try #require(await waitUntil(timeout: .seconds(5)) {
                     scene.place.map { scene.distance($0) <= MessageFollowScrollTests.tolerance } == true
@@ -558,10 +551,11 @@ private struct SeededRandom: RandomNumberGenerator {
                 try await Task.sleep(for: .milliseconds(300))
                 scene.resize(420, 700)
             }
-            try await scene.addReply(1)
-            let shown = try await scene.shows("새로 온 짧은 답 1")
+            let target = "대상 브랜치: \(offer.branch)"
+            try await scene.addReply(1, more: "\n- 커밋: \(offer.commit.prefix(7))\n- \(target)\n푸시만 합니다.")
+            let shown = try await scene.shows(target)
             try #require(shown == !readingAbove, "장면 불성립: 안내가 보이는 자리가 다르다")
-            #expect(signs("1") == shown)
+            #expect(signs() == shown)
             guard readingAbove else { return }
             // 내려가는 동안 목록이 높이를 다시 어림하므로 닿을 때까지 되풀이한다.
             for _ in 0..<10 {
@@ -570,8 +564,8 @@ private struct SeededRandom: RandomNumberGenerator {
                 try scene.scrollUp(by: -left)
                 try await Task.sleep(for: .milliseconds(200))
             }
-            try #require(try await scene.shows("새로 온 짧은 답 1"), "장면 불성립: 내려가도 안내가 보이지 않는다")
-            #expect(signs("2"))
+            try #require(try await scene.shows(target), "장면 불성립: 내려가도 안내가 보이지 않는다")
+            #expect(signs())
         }
     }
 
