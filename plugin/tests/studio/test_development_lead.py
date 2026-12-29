@@ -141,6 +141,8 @@ class Chat:
         self.ended: list[tuple] = []                    # 끝남 알림이 헤드 보고에 넘긴 출처(글 id, 헤드 주제, 헤드 글)
         self.logs: dict[str, list] = {}
         self.ids: set[str] = set()
+        self.made: dict[str, str] = {}                  # {보낸 쪽 id: 글 id}
+        self.replies: dict[str, list] = {}              # {글 id: 그 글에 이어진 답}
         self.busy_topics: set[str] = set()
         self.sessions: dict[tuple, str] = {}
         self.respond = False                            # 켜면 보낸 주제는 받는 직원이 답하는 중(busy)이 된다
@@ -153,11 +155,21 @@ class Chat:
         self.sent.append((topic_id, developer, text, client_message_id))
         self.writers.append(written_by)
         if client_message_id in self.ids:
-            return
+            return self.made.get(client_message_id)
         self.ids.add(client_message_id)
-        self.add(topic_id, "user", text)
+        self.made[client_message_id] = f"{topic_id}#{self.add(topic_id, 'user', text)}"
         if self.respond:
             self.busy_topics.add(topic_id)
+        return self.made[client_message_id]
+
+    def answer(self, client_message_id, text, profile):
+        """보낸 글에 이어진 답을 적는다."""
+        message_id = self.made[client_message_id]
+        seq = self.add(message_id.split("#")[0], "agent", text, profile=profile)
+        self.replies.setdefault(message_id, []).append(dict(seq=seq, text=text))
+
+    def answers(self, topic_id, developer, message_id, client_message_id):
+        return list(self.replies.get(message_id or self.made.get(client_message_id), []))
 
     def send_ended(self, topic_id, developer, text, client_message_id, *, head_topic_id, head_message_id):
         self.send(topic_id, developer, text, client_message_id)
@@ -167,6 +179,7 @@ class Chat:
         log = self.logs.setdefault(topic_id, [])
         log.append(dict(seq=len(log) + 1, author=author, profile=profile, text=text,
                         at=at or "2026-01-01T00:00:%02dZ" % (int(self.clock[0]) % 60)))
+        return len(log)
 
     def interrupt(self, topic_id, developer):
         self.interrupts.append((topic_id, developer))
@@ -907,6 +920,30 @@ def test_tick_relays_each_event_once_and_waits_while_busy(env):
     assert len(set(ids)) == 3 and all(i.startswith("hejo-") for i in ids)
 
 
+UNPROTECTED = SimpleNamespace(private=lambda topic, profile: False)      # 개인 자료 보호의 실제 판정은 test_trial_relay.py가 본다
+
+
+def test_tick_waits_when_a_trial_answer_cannot_be_judged(env):
+    """답의 연결이나 개인 자료 보호를 읽지 못하면 보내지 않고, 다시 읽히는 주기에 한 번 보낸다."""
+    def down(*args):
+        raise TimeoutError("down")
+
+    designate(env)
+    job, service = create(env), env.service
+    trial = service.lead_propose(job["job_id"], kind="trial", title="시험",
+                                 data={"beneficiary": "helper", "task": "시트 목록"})["proposal"]
+    run(env, status(env, job)["job"], "proposal", "req_p1", proposal_id=trial["id"], action="accept")
+    env.chat.answer(env.chat.sent[-1][3], "시트는 둘입니다.", "helper")
+    assert service.reads.knowledge is None and service.tick() == 0      # 판정하는 쪽이 없다
+    service.reads.knowledge = SimpleNamespace(private=down)
+    assert service.tick() == 0
+    service.reads.knowledge, env.chat.answers = UNPROTECTED, down
+    assert service.tick() == 0 and relays(env) == []
+    del env.chat.answers
+    assert service.tick() == 1 and "시트는 둘입니다." in relays(env)[0]
+    assert service.tick() == 0
+
+
 def test_tick_trial_reply_failed_and_completed(env):
     designate(env)
     job = create(env)
@@ -915,8 +952,9 @@ def test_tick_trial_reply_failed_and_completed(env):
                                  data={"beneficiary": "helper", "task": "시트 목록"})["proposal"]
     job = run(env, status(env, job)["job"], "proposal", "req_p1", proposal_id=trial["id"], action="accept")["job"]
     trial_topic = env.chat.topics[f"server-a:{job['job_id']}:trial:{trial['id']}"]
+    service.reads.knowledge = UNPROTECTED
     assert service.tick() == 0
-    env.chat.add(trial_topic, "agent", "시트는 둘입니다.", profile="helper")
+    env.chat.answer(env.chat.sent[-1][3], "시트는 둘입니다.", "helper")
     env.chat.busy_topics.add(trial_topic)
     assert service.tick() == 0                                         # 수혜 직원이 아직 답하는 중
     env.chat.busy_topics.clear()
