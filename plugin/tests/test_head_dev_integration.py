@@ -410,13 +410,19 @@ async def answering(home):
             out = await asyncio.to_thread(tool, session, HEAD_PROFILE, **command)
             return out, requests[-1] if len(requests) > before else None
 
-        def taken(message):
+        def sent(message):
             return env.runtime.store.scalar("SELECT started_at FROM deliveries WHERE message_id = ?", (message["id"],)) is not None
+
+        def taken(message):
+            """Hermes가 그 글을 받았고 엔진이 끼워 넣기를 마쳤다. `started_at`은 보내기 직전에 적히므로 받았다는 뜻이 아니다."""
+            delivery = env.runtime.store.scalar("SELECT id FROM deliveries WHERE message_id = ?", (message["id"],))
+            received = any(call["text"] == message["text"] for call in env.fake.calls_of("steer"))
+            return received and delivery not in env.runtime.engine._steer_pending
 
         first = await write("지금 뭐가 남았어?")
         await wait_for(lambda: len(turns(env, HEAD_PROFILE)) == 2)
         try:
-            yield SimpleNamespace(env=env, first=first, write=write, ship=ship_from_the_answer, taken=taken)
+            yield SimpleNamespace(env=env, first=first, write=write, ship=ship_from_the_answer, sent=sent, taken=taken)
         finally:
             gate.open()
         await env.idle()
@@ -486,15 +492,17 @@ async def test_a_push_request_is_refused_before_and_after_hermes_takes_the_steer
     async with answering(hermes_home) as a:
         steer, sending, answer = a.env.fake.steer, threading.Event(), threading.Event()
 
-        def slow(*args):  # Hermes의 답이 늦는다
+        def slow(session, text, files, mark):  # 보냈지만 Hermes가 아직 받지 않았다
+            mark()
             sending.set()
             assert answer.wait(5)
-            steer(*args)
+            steer(session, text, files)
 
         a.env.fake.steer = slow
         cancel = await a.write("아니, 푸시하지 마", mode="steer")
         try:
             await wait_for(sending.is_set)
+            assert a.sent(cancel) and not a.taken(cancel)
             assert await a.ship() == ({"ok": False, "error": DEV_SHIP_STEERING}, None)
         finally:
             answer.set()
