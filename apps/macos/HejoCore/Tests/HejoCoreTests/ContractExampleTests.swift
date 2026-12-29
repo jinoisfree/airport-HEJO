@@ -784,6 +784,7 @@ private let baseCases: [String: ExampleCase] = [
     "topics-get-push-offer.json": .plugin {
         let topic = try await $0.topic(id: "topic_example_30")
         #expect(topic.offers.map(\.kind) == ["push"] && topic.offers.first?.topicID == topic.id, "topics-get-push-offer: 보여 준 기록")
+        #expect(topic.offerMessages == ["apr_example_1": "msg_example_shown"], "topics-get-push-offer: 보여 준 글")
         #expect(topic.signRequest == StudioSignRequest(messageID: "msg_example_40", approvalID: "apr_example_1"),
                 "topics-get-push-offer: 서명을 기다리는 글")
         return .model(topic)
@@ -1215,7 +1216,7 @@ private let baseCases: [String: ExampleCase] = [
     },
     "studio-approvals-post-ok.json": .plugin {
         let result = try await $0.approveStudioPush(approvalID: "apr_example_1", consent: sampleConsent)
-        #expect(result.push.isPushed && result.job.completed, "approvals-ok: 완료")
+        #expect(result.push.isPushed && result.job.completed && result.job.pushed, "approvals-ok: 완료")
         return .model(result)
     },
     // passkey의 서명(여섯 키)은 웹앱만 보내므로 타입 있는 인자로 만들 수 없다. 응답은 맥의 승인과 같은 형식이다.
@@ -1225,12 +1226,12 @@ private let baseCases: [String: ExampleCase] = [
                 "device": .string(String(repeating: "c", count: 64)), "nonce": .string(String(repeating: "e", count: 64)),
                 "expires": .number(1_767_225_660), "signature": .string("MEUCIQDexampleSignature=="),
                 "authenticator_data": .string("YXV0aF9leGFtcGxl"), "client_data": .string("Y2xpZW50X2V4YW1wbGU=")])]))
-        #expect(result.push.isPushed && result.job.completed, "approvals-said: 완료")
+        #expect(result.push.isPushed && result.job.completed && result.job.pushed, "approvals-said: 완료")
         return .model(result)
     },
     "studio-approvals-post-unknown.json": .plugin {
         let result = try await $0.approveStudioPush(approvalID: "apr_example_1", consent: sampleConsent)
-        #expect(!result.push.isPushed && !result.job.completed, "approvals-unknown: 결과를 모름")
+        #expect(!result.push.isPushed && !result.job.completed && !result.job.pushed, "approvals-unknown: 결과를 모름")
         return .model(result)
     },
     "studio-approvals-post-unsigned.json": .plugin(.forbidden) {

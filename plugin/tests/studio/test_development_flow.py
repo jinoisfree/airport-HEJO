@@ -1238,6 +1238,58 @@ def test_job_is_not_complete_without_its_new_commit_on_the_remote(env, change):
     watch(env, 3)
     assert (stored(env, job)["state"], stored(env, job)["push_state"], stored(env, job)["revision"]) == (
         "active", None, job["revision"])
+    assert "pushed" not in status(env, job)["job"]
+
+
+def pushed(env, job):
+    """응답이 말하는 푸시 완료. 상태 조회와 목록이 같고, 아니면 키가 없다."""
+    [listed] = env.service.command(DEV, dict(command="list", developer="dev"))["items"]
+    found = status(env, job)["job"].get("pushed", "없음")
+    assert listed.get("pushed", "없음") == found
+    return found
+
+
+@pytest.mark.parametrize("push", [by_hejo, by_paseo_app, by_terminal])
+def test_pushed_is_said_only_after_the_server_saw_the_commit_on_the_remote(env, push):
+    """누가 올렸든 원격에서 확인한 뒤에만 pushed다. 다시 연 작업은 그때 확인한 커밋에 머무는 동안만 그렇다."""
+    job, _, record = shown_push(env)
+    assert pushed(env, job) == "없음"
+    push(env, record)
+    if push is not by_hejo:
+        assert pushed(env, job) == "없음"                              # 올라갔어도 아직 원격을 읽지 않았다
+        watch(env)
+    assert pushed(env, job) is True
+    reopened = run(env, status(env, job)["job"], "reopen", "r1")["job"]
+    assert reopened.get("pushed") is True and pushed(env, job) is True
+    built(env, "print('more')\n")
+    assert pushed(env, job) == "없음"                                  # 새 커밋은 아직 올라가지 않았다
+    send_commit(*env.connector.raw["pushTargets"])
+    watch(env)
+    assert pushed(env, job) is True
+
+
+def test_an_unconfirmed_push_is_not_pushed(env):
+    job, head, record = shown_push(env)
+    env.connector.replies["workflow.push-execute"] = PaseoUnavailable("lost", code="timeout")
+    assert approve(env, record)["push"] == {"state": "unknown", "commit": head}
+    env.connector.raw.update(managedPush=managed(env.connector.raw, "pushed"), progress="pushed")
+    assert pushed(env, job) == "없음"
+
+
+@pytest.mark.parametrize("change", [built, said_pushed])
+def test_a_job_finished_by_hand_is_completed_but_not_pushed(env, change):
+    """수동 완료는 완료일 뿐이다. 흐름이 올렸다고 해도, 전에 확인한 커밋이 있어도 푸시 완료로 보이지 않는다."""
+    job = create(env)
+    change(env)
+    done = run(env, job, "complete", "c1")["job"]
+    assert done["completed"] is True and "pushed" not in done and pushed(env, job) == "없음"
+    again = run(env, done, "reopen", "r1")["job"]
+    assert "pushed" not in again
+    send_commit(*env.connector.raw["pushTargets"])
+    watch(env)
+    landed_job = run(env, status(env, job)["job"], "reopen", "r2")["job"]
+    assert landed_job["pushed"] is True
+    assert "pushed" not in run(env, landed_job, "complete", "c2")["job"]
 
 
 def counted(monkeypatch):

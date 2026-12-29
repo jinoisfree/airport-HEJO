@@ -454,11 +454,12 @@ struct ConversationCopiedToast: View {
 
 // MARK: 메시지 목록
 
-/// 미리 만들어진 행이나 가려진 창은 읽음으로 세지 않는다.
+/// 미리 만들어진 행, 가려진 창, 다른 화면에 덮여 막힌 채팅(`TerminalRootView`)은 보인 것으로 세지 않는다.
 private struct ReplyVisibility: ViewModifier {
     let model: TerminalModel
     let message: Message
     @Environment(\.appearsActive) private var active
+    @Environment(\.isEnabled) private var enabled
     @Local private var inViewport = false
 
     func body(content: Content) -> some View {
@@ -469,7 +470,7 @@ private struct ReplyVisibility: ViewModifier {
                 guard let viewport = proxy.bounds(of: .scrollView) else { return false }
                 return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
             } action: { inViewport = $0 }
-            .onChange(of: counts && inViewport && active && model.overlay == nil, initial: true) { _, visible in
+            .onChange(of: counts && inViewport && active && enabled && model.overlay == nil, initial: true) { _, visible in
                 if visible { model.replyDisplayed(message) } else { model.replyHidden(message) }
             }
             .onDisappear { model.replyHidden(message) }

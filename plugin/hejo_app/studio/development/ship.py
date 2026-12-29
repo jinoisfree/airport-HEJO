@@ -131,15 +131,18 @@ class Ship:
         return self._waiting(topic_id, self._offer(topic_id))
 
     def link(self, db, topic_id: str) -> dict | None:
-        """주제 응답이 읽는 값: 짝의 화면 값(JobService.head_view)과, 있을 때만 offers·sign_request. 작업 행은 한 번만 읽는다."""
+        """주제 응답이 읽는 값: 짝의 화면 값(JobService.head_view)과, 있을 때만 offers·offer_messages·sign_request. 작업 행은 한 번만
+        읽는다. offer_messages는 승인마다 그것을 보여 준 글이다. 기록의 열네 키는 서명하는 값이라 거기 넣지 않는다."""
         found = self.jobs.head_view(db, topic_id, "approval", "revision")
         if found is None:
             return None
         stored, revision = found.pop("approval"), found.pop("revision")
-        record = offered(dict(head_topic_id=topic_id, revision=revision, approval=json.loads(stored) if stored else None),
-                         self.jobs.clock())
+        approval = json.loads(stored) if stored else None
+        record = offered(dict(head_topic_id=topic_id, revision=revision, approval=approval), self.jobs.clock())
+        if record is None:
+            return found
         waiting = self._waiting(topic_id, record)
-        return dict(found, **({"offers": [record]} if record is not None else {}),
+        return dict(found, offers=[record], offer_messages={record["approval_id"]: approval["message"]},
                     **({"sign_request": waiting} if waiting is not None else {}))
 
     def _written(self, db, topic_id: str, message_id: str) -> dict | None:

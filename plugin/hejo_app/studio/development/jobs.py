@@ -908,7 +908,8 @@ class JobService:
         return view
 
     def _render(self, view: dict, models: list[dict]) -> dict:
-        """view → 계약 job. 읽은 사정과 끝남 판정은 view에 남는다(_observe). finished는 작업이 끝났을 때만 싣는다."""
+        """view → 계약 job. 읽은 사정과 끝남 판정은 view에 남는다(_observe). finished는 작업이 끝났을 때만, pushed는 푸시 완료를
+        확인했을 때만 싣는다."""
         shown, note, raw, questions = self._observe(view)
         archived = bool(view.get("archived"))
         if view["mode"] == "chat":
@@ -969,7 +970,20 @@ class JobService:
             updated_at=view["updated_at"])
         if view["over"] == "yes":
             result["finished"] = True
+        if self._confirmed(view, raw):
+            result["pushed"] = True
         return result
+
+    @staticmethod
+    def _confirmed(view: dict, raw: dict | None) -> bool:
+        """작업의 최종 커밋이 원격에 있는 것을 확인했는지(계약 6절 **푸시 완료**). 화면이 푸시 완료를 말하는 근거는 이것 하나다.
+        흐름이 올렸다고 보고한 것(progress, managedPush)은 보지 않는다. 다시 연 작업은 흐름이 보고하는 커밋이 그때 확인한 커밋(last_push)
+        그대로인 동안만 참이다."""
+        if headlink.landed(view):
+            return True
+        commit = (view["last_push"] or {}).get("commit") if view["push_state"] is None else None
+        found = leads.push_targets(raw)
+        return commit is not None and len(found) == 1 and isinstance(found[0], dict) and found[0].get("commit") == commit
 
     # ---- 끝남(계약 6절 **끝남**) ----
     # 두 가지를 가른다. view["ending"]은 Paseo의 일이 끝났는지이고 알림·발주·푸시 준비가 쓴다. view["over"]는 작업이 끝났는지이고

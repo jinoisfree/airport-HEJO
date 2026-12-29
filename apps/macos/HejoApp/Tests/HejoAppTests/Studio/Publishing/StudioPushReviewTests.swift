@@ -201,6 +201,24 @@ struct StudioPushReviewTests {
         }
         #expect(!StudioFixture.job("old").isCheckingPush)              // 보관 칸이 없는 이전 서버
     }
+
+    // MARK: 손으로 완료 처리한 작업
+
+    static let finishedByHand = "푸시가 확인되지 않은 채 완료 처리된 작업이에요. 푸시하려면 작업을 다시 열어 주세요."
+
+    /// 창을 연 사이 다른 기기가 완료 처리했다. 푸시가 끝난 것이 아니다. 서버가 원격에서 확인한 뒤에만 끝났다고 한다.
+    @Test func aJobFinishedByHandIsNotPushed() async {
+        let server = FakePushServer()
+        let model = await open(server)
+        await server.configure { $0.outcome = .finished }
+        await model.prepare()
+        #expect(model.phase == .failed(Self.finishedByHand) && !model.canConfirm)
+        await server.configure { $0.outcome = .pushed }
+        await model.prepare()
+        #expect(model.phase == .pushed)
+        #expect(await server.prepares == 1)
+        #expect(await server.confirms.isEmpty)
+    }
 }
 
 /// 실제 창에 띄운 검토 화면.
@@ -285,5 +303,24 @@ struct StudioPushReviewTests {
         #expect(!nodes.contains { ["studio.push.approve", "studio.push.prepare"].contains($0.identifier) })
         #expect(!nodes.contains { $0.label.contains("다시 확인") || $0.label == Self.pushOnly })
         #expect(await server.prepares == 0)
+    }
+
+    /// 푸시가 확인된 작업이면 스스로 닫히고, 손으로 완료 처리한 작업이면 까닭을 보이고 열려 있다.
+    @Test(arguments: [true, false]) func theWindowClosesOnlyForAConfirmedPush(confirmed: Bool) async throws {
+        let server = FakePushServer()
+        await server.configure { $0.outcome = confirmed ? .pushed : .finished }
+        var closed = 0
+        let window = RowInteraction.show(
+            StudioPushReviewView(job: PushFixtures.job(), client: FakePushClient(server: server), clipboard: MockClipboard(),
+                                 openDevices: {}, close: { closed += 1 }), size: CGSize(width: 600, height: 760))
+        defer { RowInteraction.close(window) }
+        if confirmed {
+            #expect(await waitUntil(timeout: .seconds(10)) { closed == 1 })
+        } else {
+            #expect(await waitUntil(timeout: .seconds(10)) {
+                StudioViewLabels.collect(window).contains(StudioPushReviewTests.finishedByHand)
+            })
+            #expect(closed == 0 && node(window, "studio.push.approve")?.enabled != true)
+        }
     }
 }

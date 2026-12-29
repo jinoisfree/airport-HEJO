@@ -60,14 +60,16 @@ enum StudioFlowNames {
         }
     }
 
-    /// workflow-list.ts workflowLabel에서 이 계약이 싣는 값으로 정할 수 있는 부분.
-    static func stateLabel(_ flow: StudioDevFlow) -> String {
+    /// workflow-list.ts workflowLabel에서 이 계약이 싣는 값으로 정할 수 있는 부분. 푸시 완료는 흐름의 말이 아니라 `push`로 정한다.
+    static func stateLabel(_ flow: StudioDevFlow, push: StudioPushProgress) -> String {
         if flow.status == "needs_input" { return "답변 필요" }
         if flow.status == "error" { return "확인 필요" }
         if flow.status == "paused" { return "일시정지" }
         if flow.progress == "no_push" { return "완료 · 푸시 불필요" }
-        if flow.progress == "pushed" { return "푸시 완료" }
-        if flow.status == "completed" || (flow.mode == "general" && flow.progress == "done") { return "구현 완료 · 미푸시" }
+        if push == .checking { return "푸시 결과 확인 중" }
+        if flow.progress == "pushed" || flow.status == "completed" || (flow.mode == "general" && flow.progress == "done") {
+            return push == .pushed ? "푸시 완료" : "구현 완료 · 미푸시"
+        }
         if flow.mode == "undecided" { return flow.brainstorm ? "논의 중" : "방식 선택 전" }
         if flow.progress == "plan" { return "계획" }
         if flow.mode == "federated" {
@@ -76,12 +78,26 @@ enum StudioFlowNames {
         return "진행 중"
     }
 
-    /// 상태 줄 한 줄: "방식 · 단계 · 설명".
-    static func statusLine(_ flow: StudioDevFlow) -> String {
-        var parts = [methodLabel(flow), stateLabel(flow)]
+    /// 상태 줄 한 줄: "방식 · 단계 · 설명". 푸시 결과를 확인하는 동안에는 흐름의 설명이 완료를 말할 수 있어 붙이지 않는다.
+    static func statusLine(_ flow: StudioDevFlow, push: StudioPushProgress) -> String {
+        var parts = [methodLabel(flow), stateLabel(flow, push: push)]
         let detail = flow.detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !detail.isEmpty { parts.append(detail) }
+        if !detail.isEmpty, push != .checking { parts.append(detail) }
         return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - 푸시 완료의 근거
+
+/// 화면이 말하는 푸시의 진행. 상태 줄·카드·검토 창이 이것 하나를 쓴다.
+enum StudioPushProgress: Equatable, Sendable { case none, checking, pushed }
+
+extension StudioDevJob {
+    /// 푸시 완료는 서버가 원격에서 확인한 값(`pushed`)뿐이다. 보냈거나 흐름이 올렸다고 보고했으면 확인하는 중이다.
+    /// 흐름의 `pushState`는 보지 않는다. 다시 연 작업에는 옛 값이 남는다.
+    var pushProgress: StudioPushProgress {
+        if pushed { return .pushed }
+        return isCheckingPush || flow?.progress == "pushed" ? .checking : .none
     }
 }
 

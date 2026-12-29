@@ -18,6 +18,7 @@ final class StudioPushReviewModel {
     }
 
     static let checkingNote = "푸시 결과를 확인하고 있어요. 1분마다 확인해 알려 드려요"
+    static let finishedNote = "푸시가 확인되지 않은 채 완료 처리된 작업이에요. 푸시하려면 작업을 다시 열어 주세요."
 
     private(set) var phase: Phase = .idle
     private(set) var job: StudioDevJob
@@ -103,12 +104,19 @@ final class StudioPushReviewModel {
         }
     }
 
-    /// 작업의 지금 상태를 읽는다. 푸시가 끝났거나 결과를 확인하는 중이면 그 상태로 바꾸고 false다.
+    /// 작업의 지금 상태를 읽는다. 작업이 끝났거나 결과를 확인하는 중이면 그 상태로 바꾸고 false다.
+    /// 손으로 완료 처리한 작업은 푸시가 끝난 것이 아니다.
     private func refresh() async throws -> Bool {
         let current = try await client.status(jobID: job.jobID)
         guard current.jobID == job.jobID else { throw HejoError.unexpected("다른 작업의 상태") }
         job = current
-        if job.completed { phase = .pushed } else if job.isCheckingPush { phase = .unknown } else { return true }
+        if job.completed {
+            phase = job.pushProgress == .pushed ? .pushed : .failed(Self.finishedNote)
+        } else if job.isCheckingPush {
+            phase = .unknown
+        } else {
+            return true
+        }
         return false
     }
 
@@ -121,7 +129,7 @@ final class StudioPushReviewModel {
         do {
             let result = try await client.confirm(review)
             job = result.job
-            phase = result.push.isPushed && result.push.commit == approval.commit ? .pushed : .unknown
+            phase = job.pushProgress == .pushed ? .pushed : .unknown
         } catch {
             switch PushConfirmError.classify(error) {
             case .invalidated(let reasons):
