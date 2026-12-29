@@ -571,4 +571,25 @@ struct TerminalModeIntegrationTests {
         #expect(model.selectedTopicID == previous)
         #expect(!model.lightReady)
     }
+
+    @Test("빈 프로젝트 목록이 늦게 와도 먼저 고른 주제가 남는다")
+    func lateEmptyProjectListKeepsTheChosenTopic() async throws {
+        var late: MockGate?
+        let h = await TerminalHarness.make(ready: false) { server in
+            server.plugin("GET", "/projects", .ok(Fixture.page([])))
+            late = server.gate("GET", "/projects")
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = prepare(h)
+        let gate = try #require(late)
+        // 프로젝트 목록을 기다리는 동안 주제를 먼저 고른다(펫 알림으로 여는 주제가 이 순서다).
+        try #require(await waitUntil { h.server.sent("GET", "/projects").count == 1 })
+        model.selectTopic("topic_a")
+        try #require(await waitUntil { model.messages.items.count == 2 })
+        gate.open()
+        try #require(await waitUntil { model.projects.hasLoadedInitialPage })
+        #expect(model.projects.items.isEmpty && model.selectedProjectID == nil)
+        #expect(model.selectedTopicID == "topic_a")
+        #expect(model.messages.items.count == 2)
+    }
 }

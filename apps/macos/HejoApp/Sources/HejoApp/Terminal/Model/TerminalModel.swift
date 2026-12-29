@@ -1160,12 +1160,13 @@ final class TerminalModel {
         if let id = place.projectID {
             topicFilter = place.filter
             selectProject(id, topic: place.topicID)
-        } else {
-            selectFirstProject()
+        } else if let first = state.items.first(where: { !$0.kind.isBuiltIn }) {
+            // 일반 프로젝트가 없으면 그대로 둔다. 목록이 늦게 와도 먼저 고른 주제를 비우지 않는다.
+            selectProject(first.id)
         }
     }
 
-    /// 첫 일반 프로젝트를 고른다. 내장 공간(금융·관제실)은 서버가 목록에서 빼지만, 들어와 있더라도 일반 채팅이 스스로 고르지 않는다.
+    /// 첫 일반 프로젝트를 고른다. 없으면 선택을 비운다(모드 전환·프로젝트 삭제). 내장 공간(금융·관제실)은 서버가 목록에서 빼지만, 들어와 있더라도 일반 채팅이 스스로 고르지 않는다.
     private func selectFirstProject() {
         if let first = projects.items.first(where: { !$0.kind.isBuiltIn }) { selectProject(first.id) } else { deselectProject() }
     }
