@@ -769,7 +769,8 @@ class HeadOps:
             rows.append({"refresh": self.external.head_refresh(flags)})
         if not query:
             return rows
-        candidates = self.scope.filter(self.mem.hejo_candidates(query, limit=100))
+        with self.mem.txn():  # 도구 스레드라서, 읽고 거르는 사이에 주제가 지워지면 세션도 없어져 보호된 답이 걸러지지 않는다
+            candidates = self.scope.filter(self.mem.hejo_candidates(query, limit=100))
         evidence = [
             {"source": "hejo", "topic_id": m.topic_id, "seq": m.seq, "role": m.author_kind,
              "author": m.author_profile, "at": m.created_at, "text": m.text}
@@ -837,7 +838,8 @@ class HeadOps:
         if self.mem.topic(topic_id) is None:
             raise Refused(NOT_FOUND)
         after = max(0, (seq_from or 0) - 1)
-        messages = self.scope.filter(self.mem.messages(topic_id, after_seq=after, upto_seq=seq_to))
+        with self.mem.txn():  # 읽기와 거르기는 같은 때의 값으로 한다(`_conversations`와 같다)
+            messages = self.scope.filter(self.mem.messages(topic_id, after_seq=after, upto_seq=seq_to))
         rows: list[dict[str, Any]] = []
         left = HEAD_READ_MAX_CHARS
         for m in messages:
