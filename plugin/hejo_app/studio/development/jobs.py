@@ -3174,12 +3174,16 @@ class JobService:
             commit, branch = job["last_push"]["commit"], job["last_push"]["branch"]
         else:
             commit, _ = self._flow_target(leads.push_targets(raw), checkout, branch)
-        read = job["runtime"] != "paseo" or all(view["read_ok"].values())
-        resting = ("waiting", "failed", "paused")
-        calm = (read and view["state"] in resting and asks in (None, "push")
-                and leads.tabs_at_rest(self._all_tabs(view) or [], view["session"], main=resting))
+        calm = self._push_calm(view, asks)
         address = None if commit is None else self._address(job, checkout)
         return dict(commit=commit, branch=branch, checkout=checkout, address=address, raw=raw, asks=asks, calm=calm)
+
+    def _push_calm(self, view: dict, asks: str | None) -> bool:
+        """푸시 감시와 안내 전달 때 모두 주 세션과 전체 탭이 쉬는지 확인한다."""
+        read = view["runtime"] != "paseo" or all(view["read_ok"].values())
+        resting = ("waiting", "failed", "paused")
+        return (read and view["state"] in resting and asks in (None, "push")
+                and leads.tabs_at_rest(self._all_tabs(view) or [], view["session"], main=resting))
 
     def _arrived(self, job: dict, at: dict, there: bool | None) -> bool:
         """원격에서 확인한 커밋으로 이 작업을 끝낼 수 있는지. 세션과 탭이 계속 쉬고 있는지는 _still_calm에서 따로 본다."""
@@ -4287,10 +4291,15 @@ class JobService:
             events.append((f"review:{mark}",
                            leads.relay_text("검토 선택을 기다려요", "사용자가 검토 카드에서 골라야 진행돼요. 무엇을 고르는지 "
                                             "쉽게 설명해 주세요.")))
-        note = (self._watched.get((job["server_id"], job["job_id"])) or {}).get("note")
-        if (shown["attention"] == "push" and note is not None and job["head_topic_id"] is None
-                and note["targets"] == leads.push_targets(view["flow_raw"])):
-            events.append(note["event"])                  # 감시가 검사한 대상 그대로일 때만 알린다
+        seen = self._watched.get((job["server_id"], job["job_id"]))
+        if seen is not None and seen["note"] is not None:
+            note = seen["note"]
+            if (shown["attention"] == "push" and job["head_topic_id"] is None
+                    and note["targets"] == leads.push_targets(view["flow_raw"])
+                    and self._push_calm(view, shown["attention"])):
+                events.append(note["event"])
+            else:
+                seen["note"] = None                     # 다시 쉬어도 다음 감시가 확인할 때까지 지난 안내는 버린다
         reports = [(k, i) for k, i in keyed if i["kind"] == "card" and i["card"]["kind"] == "report"]
         if reports:
             # 마지막 보고만 알린다(다시 켜졌을 때 지난 보고를 한꺼번에 보내지 않는다). 키는 원본 키라 조회 창과 무관하다.

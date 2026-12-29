@@ -1707,6 +1707,43 @@ def test_reopened_push_notice_waits_if_a_tab_starts_during_remote_read(env, monk
     assert not status(env, job)["job"]["completed"]
 
 
+@pytest.mark.parametrize("there, change", [
+    (True, "side"), (False, "side"), (None, "side"),
+    (False, "main"), (False, "tabs_unreadable"), (False, "questions_unreadable"),
+])
+def test_pending_push_notice_is_discarded_before_delivery(env, monkeypatch, there, change):
+    """감시와 전달 사이에 일이 재개되거나 확인이 끊기면 다음 원격 확인 전까지 지난 안내를 보내지 않는다."""
+    job = pushing(env)
+    head = built(env)
+    if there:
+        send_commit(*env.connector.raw["pushTargets"])
+    elif there is None:
+        monkeypatch.setattr(remote, "contains", lambda *a, **kw: None)
+    opened_by_old_server(env, job, head, ["pushed:apr_1"])
+    env.service.tick()                                                 # 푸시 안내를 정한 주기
+    assert titled(env, READY) == titled(env, BLOCKED) == []
+    with monkeypatch.context() as during:
+        if change == "side":
+            tabs = env.connector.tabs
+            side = dict(id="ses_side", state="running", pending=0)
+            during.setattr(env.connector, "tabs", lambda *a, **kw: [*tabs(*a, **kw), side]
+                           if kw.get("include_archived") else None)
+        elif change == "main":
+            during.setattr(env.connector, "status", "running")
+        elif change == "tabs_unreadable":
+            during.setattr(env.connector, "tabs", lambda *a, **kw: None)
+        else:
+            during.setattr(env.connector, "fail_pending", True)
+        env.service.tick()                                             # 안내를 전달하는 주기
+        assert titled(env, READY) == titled(env, BLOCKED) == []
+    env.service.tick()                                                 # 다시 쉬어도 지난 안내는 버렸다
+    assert titled(env, READY) == titled(env, BLOCKED) == []
+    env.clock[0] += 300
+    watched(env, 2)
+    assert len(titled(env, READY)) == int(there is not None)
+    assert len(titled(env, BLOCKED)) == int(there is None)
+
+
 def test_push_notice_waiting_for_the_lead_is_discarded_if_work_resumes(env, monkeypatch):
     """팀장이 답하는 동안 보류한 안내는 다음 원격 조회 중 일이 이어지면 버린다."""
     job = pushing(env)
