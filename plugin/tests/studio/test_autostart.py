@@ -17,7 +17,7 @@ from hejo_app.studio.paseo import PaseoUnavailable
 from hejo_app.store import Store
 from test_development_lead import CHOICE, CREATE, START, command, create, denied, relays, run, status, titled
 from test_head_link import (  # noqa: F401 (dev·env는 fixture)
-    HEAD, OTHER, HeadChat, dev, env, job_of, rows, start, tell, together, values,
+    HEAD, OTHER, HeadChat, dev, env, job_of, rows, start, tell, together, unlinked, values,
 )
 from test_head_link import place as ordered
 
@@ -491,6 +491,50 @@ def test_an_unpaired_job_is_left_to_the_user(auto):
         JobService.unlink_head(db, HEAD)
     ticks(auto)
     assert auto.plugin.asked == [] and notices(auto) == [] and len(titled(auto, "시작 카드가 도착했어요")) == 1
+
+
+def while_models_are_read(env, change):
+    """시작을 판정한 뒤 쓸 모델의 목록을 읽는 사이에 change가 한 번 일어난다."""
+    read, left = env.plugin.models, [change]
+
+    def models(payload):
+        if left:
+            left.pop()()
+        return read(payload)
+
+    env.connector.replies["workflow.models"] = models
+
+
+def test_a_pair_broken_while_the_models_are_read_is_left_to_the_user(auto):
+    """판정한 뒤 요청을 적기 전에 헤드 주제가 지워졌다: 요청을 적지도 보내지도 않고 팀장이 시작 카드를 알린다."""
+    entrusted(auto)
+    while_models_are_read(auto, lambda: unlinked(auto, "unlink_head", HEAD))
+    ticks(auto)
+    assert rows(auto)[0]["head_topic_id"] is None
+    assert auto.plugin.asked == [] and notices(auto) == [] and allowance(auto) == {"change": {}, "values": INITIAL}
+    assert len(titled(auto, "시작 카드가 도착했어요")) == 1 and press(auto)["ok"] is True
+    assert ours(auto) == [] and len(auto.plugin.begun) == 1
+
+
+@pytest.mark.parametrize("stop, back, started", [("cancel", None, 0), ("archive", "unarchive", 0), ("pause", "resume", 1)])
+def test_a_job_stopped_while_the_models_are_read_is_not_started(auto, stop, back, started):
+    """요청을 적기 전에 멈춘 작업은 시작하지 않는다. 다시 움직이면 짝이 남은 작업(멈춤)만 저절로 시작한다."""
+    entrusted(auto)
+    auto.connector.archive = auto.connector.unarchive = lambda target: None
+    job = job_of(auto)
+
+    def stopped():
+        auto.connector.status = "running"                                     # 멈춤은 일하는 중에만 받는다
+        run(auto, job, stop, "req_stop")
+        auto.connector.status = "idle"
+
+    while_models_are_read(auto, stopped)
+    ticks(auto)
+    assert auto.plugin.asked == [] and notices(auto) == [] and allowance(auto) == {"change": {}, "values": INITIAL}
+    if back is not None:
+        run(auto, status(auto, rows(auto)[0])["job"], back, "req_back")
+        ticks(auto)
+    assert len(auto.plugin.begun) == len(notices(auto)) == started
 
 
 def test_an_unpaired_job_still_settles_the_request_it_sent(auto):
