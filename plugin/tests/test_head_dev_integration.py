@@ -86,6 +86,13 @@ def job_row(env, head):
     return env.runtime.store.one("SELECT * FROM studio_jobs WHERE head_topic_id = ?", (head,))
 
 
+def mark_landed(env, head):
+    """원격에서 확인하고 푸시 완료로 적은 작업 행."""
+    seen = dict(target="public", repository="0" * 64, remote="origin", branch="main", commit="a" * 40)
+    env.runtime.store.run("""UPDATE studio_jobs SET state = 'completed', push_state = 'pushed', last_push = ?, landed = ?
+        WHERE head_topic_id = ?""", (json.dumps({"commit": seen["commit"]}), json.dumps(seen), head))
+
+
 @async_test
 async def test_head_start_reaches_the_lead_and_the_head_topic_shows_the_pair(hermes_home, tmp_path):
     """AC-01·06·07: 헤드의 창구로 맡기면 팀장 대화 주제 하나에 글 하나가 가고, 헤드 주제 응답과 갱신 이벤트에 짝이 실린다."""
@@ -185,6 +192,8 @@ async def test_decision_wait_and_landing_reach_pending_and_events(hermes_home, t
         assert dev_events(env, seq, head)[-1].data["topic"]["dev_link"] == topic["dev_link"]
 
         store.run("UPDATE studio_jobs SET state = 'completed', push_state = 'pushed' WHERE job_id = ?", (job_id,))
+        assert (await topic_of(env, head))["dev_link"] is None              # 원격에서 확인한 기록이 없는 옛 완료는 반영이 아니다
+        mark_landed(env, head)
         landed = (await topic_of(env, head))["dev_link"]
         assert (landed["attention"], landed["stage"], landed["status"]) == (None, "landed", "departed")
         assert (await env.ok(await env.get("/pending")))["card_topics"] == []
@@ -262,7 +271,7 @@ async def test_topic_with_an_unlanded_pair_is_listed_as_active(hermes_home, tmp_
         assert (await listed(env, pid, "done"))[0] == []
         assert (await listed(env, pid, "all"))[0] == [head]
 
-        env.runtime.store.run("UPDATE studio_jobs SET state = 'completed', push_state = 'pushed' WHERE head_topic_id = ?", (head,))
+        mark_landed(env, head)
         assert (await topic_of(env, head))["dev_link"]["status"] == "departed"
         assert await listed(env, pid, "done") == ([head], {"all": 1, "active": 0, "done": 1})
         assert (await listed(env, pid, "active"))[0] == []

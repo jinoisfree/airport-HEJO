@@ -20,24 +20,31 @@ _STORED_STAGES = ("intake", "plan", "build", "review", "push")
 _ASKING_STAGE = {"start": "plan", "review": "review", "push": "push"}
 
 
+def _object(value) -> dict:
+    """행의 JSON 열. 글이면 풀고, 없으면 빈 사전이다."""
+    found = json.loads(value) if isinstance(value, str) else value
+    return found if isinstance(found, dict) else {}
+
+
 def stored(row: dict) -> dict:
     """주기 감시가 적어 둔 값 {attention, stage, failed}. 아직 없거나 모르는 값이면 처음 값(intake)이다."""
-    found = row.get("head_view")
-    if isinstance(found, str):
-        found = json.loads(found)
-    found = found if isinstance(found, dict) else {}
+    found = _object(row.get("head_view"))
     return {"attention": found.get("attention") if found.get("attention") in leads.DECISION_ATTENTIONS else None,
             "stage": found.get("stage") if found.get("stage") in _STORED_STAGES else "intake",
             "failed": found.get("failed") is True}
 
 
 def landed(row: dict) -> bool:
-    """원격에서 확인하고 푸시 완료로 적은 작업인지(jobs의 _landed). 손으로 완료 처리한 작업은 아니다."""
-    return row["state"] == "completed" and row["push_state"] == "pushed"
+    """푸시로 끝났고 끝낸 커밋(last_push)을 원격에서 확인한 기록(landed 열)이 있는 작업인지. 손으로 완료 처리한 작업은 아니다.
+    push_state만으로는 모른다. 옛 판은 원격을 읽지 않고도 pushed를 적었다."""
+    if row["state"] != "completed" or row["push_state"] != "pushed":
+        return False
+    commit = _object(row.get("landed")).get("commit")
+    return commit is not None and commit == _object(row.get("last_push")).get("commit")
 
 
 def values(row: dict) -> dict:
-    """작업 행 → {attention, stage, status, hold(코드)}. 반영은 작업 행의 state·push_state로만 정한다(landed).
+    """작업 행 → {attention, stage, status, hold(코드)}. 반영은 작업 행의 값으로만 정한다(landed).
 
     완료된 작업에 적어 둔 결정 대기·실패는 완료 전 값이라 쓰지 않는다. 푸시할 것 없이 끝난 작업(finished)은 done이다.
     """
@@ -57,7 +64,7 @@ def values(row: dict) -> dict:
 
 
 def view(row: dict | None) -> dict | None:
-    """화면에 보이는 작업의 값(values). 보관·취소됐거나 푸시 없이 완료 처리된 작업은 보이지 않는다(None)."""
+    """화면에 보이는 작업의 값(values). 보관·취소됐거나 푸시를 확인하지 못한 채 완료된 작업은 보이지 않는다(None)."""
     if row is None or row["archived"] or row["state"] == "cancelled" \
             or (row["state"] == "completed" and not landed(row)):
         return None
