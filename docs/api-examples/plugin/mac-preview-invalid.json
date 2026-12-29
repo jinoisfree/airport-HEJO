@@ -1,0 +1,28 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/mac-preview",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "action": "set",
+      "enabled": "false"
+    }
+  },
+  "status": 400,
+  "response_headers": {
+    "Cache-Control": "no-store"
+  },
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "미니 모니터 요청을 확인해 주세요.",
+      "details": {
+        "field": "body"
+      }
+    }
+  }
+}

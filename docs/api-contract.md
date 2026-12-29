@@ -313,7 +313,7 @@
   - **다시 알림.** `remind_at`의 형식은 아래 **다시 볼 날짜**와 같다. 사용자 글에 답하는 턴에서 정한 것은 부탁한 것으로 본다. 문자 알림 턴에서 헤드가 스스로 정하는 것은 문자 하나에 두 번까지다.
 - **다시 볼 날짜 (V7.8).** `remind_at`은 ISO-8601 시각이다(오프셋이 없으면 `HEAD_TIMEZONE`으로 읽고 UTC로 저장한다). `requested`는 사용자가 알려 달라고 직접 부탁한 알림이면 `true`다(기본 `false`, 하루 한도 예외, 6절 **먼저 말 걸기**). 날짜를 붙일 수 있는 종류는 `decision`·`open_item`·`user_fact`·`record`이고 요약(`topic_summary`·`project_summary`)과 `conflict`는 거절한다. 날짜를 정하면 같은 트랜잭션에서 그 항목이 사용자 확인 항목(`user_confirmed: true`)이 된다(정리 담당이 만든 항목도 같다). 날짜를 바꾸면 알림 상태가 대기로 돌아가고 시도 횟수가 0이 된다. 지워도 사용자 확인 표시는 그대로다. 형식이 틀린 시각, 클로드 기억 id, 없는 항목은 거절한다.
 - **깨우기 턴의 거절 (V7.8).** 깨우기 전달(6절 **먼저 말 걸기**)이 실행 중인 턴에서는 `index`·`search`·`read`·`files`만 받고 나머지 action(`connect`·`photo`·`note`·`remind`·`forget`·`file_save`·`file_delete`·`dev_list`·`dev_start`·`dev_tell`·`dev_ship`·`schedule_*`·`settings_*`·`sms_*`)은 `{"ok": false, "error": …}`로 거절한다(`dev_list`는 읽기지만 깨우기 턴에서는 받지 않는다). 주제·글·전달·기억·파일·위임 기록을 만들거나 바꾸지 않는다. **문자 알림 턴**(깨우기 id가 `swk_…`, 6절 **헤드 문자**)에서만 `sms_read`·`sms_send`·`sms_remind`를 더 받는다.
-- **도구 관문 (V7.8).** 플러그인은 Hermes의 문서화된 공개 플러그인 훅 `PluginContext.register_hook`으로 `pre_tool_call` 하나를 등록한다(플러그인이 쓰는 공개 표면 목록에 더한다). 호출한 프로필·세션에 깨우기 전달이 실행 중이면 `hejo_head`가 아닌 모든 도구 호출을 `{"action": "block", "message": …}`로 거부한다(Hermes 기본 도구와 MCP 도구 포함). 그 밖의 턴에서는 아무것도 막지 않는다. 판정은 예외를 밖으로 내지 않는다. 같은 턴에서 플러그인의 다른 도구 진입점(`hejo_device`·금고 요청·`hejo_studio`·`hejo_finance`·`hejo_devroom`)도 거절한다(헤드가 다른 역할을 겸해도 같다). 이 Hermes가 훅을 지원하지 않거나 등록이 실패하면 등록을 건너뛰고 기존 기능은 그대로이며, 먼저 말 걸기만 동작하지 않는다(6절 **먼저 말 걸기**의 시작 조건).
+- **도구 관문 (V7.8).** 플러그인은 Hermes의 문서화된 공개 플러그인 훅 `PluginContext.register_hook`으로 `pre_tool_call` 하나를 등록한다(플러그인이 쓰는 공개 표면 목록에 더한다). 호출한 프로필·세션에 깨우기 전달이 실행 중이면 `hejo_head`가 아닌 모든 도구 호출을 `{"action": "block", "message": …}`로 거부한다(Hermes 기본 도구와 MCP 도구 포함). 그 밖에는 HEJO 헤드의 전달로 확인된 세션에서만 6절 **서버 맥 미니 모니터**에 명시한 도구의 비밀 입력 보호를 적용한다. 본체가 응답하지 않으면 그 훅 프로세스가 이미 헤드 전달로 확인한 세션의 화면 도구만 막는다. 아직 확인하지 못한 세션, 다른 세션, 보통 도구는 막지 않는다. 판정은 예외를 밖으로 내지 않는다. 같은 턴에서 플러그인의 다른 도구 진입점(`hejo_device`·금고 요청·`hejo_studio`·`hejo_finance`·`hejo_devroom`)도 거절한다(헤드가 다른 역할을 겸해도 같다). 이 Hermes가 훅을 지원하지 않거나 등록이 실패하면 등록을 건너뛰고 기존 기능은 그대로이며, 먼저 말 걸기만 동작하지 않는다(6절 **먼저 말 걸기**의 시작 조건).
 - **결과 사진 (사용자 결정 2026-12-24).** 사용자가 끝난 화면을 사진으로 남겨 달라고 부탁했을 때만 쓴다.
   - `photo`의 `tab`은 헤드가 자기 브라우저에서 **작업 탭 확인**(6절)과 같은 코드로 출력한 한 줄 `HEJO_TAB <frameId> <loaderId>`다(두 id는 32자리 16진수). 그 탭의 그 문서만 찍고 다른 탭으로 대체하지 않는다. 헤드가 사용자 글에 답하는 턴에서만 받고 깨우기 턴과 보고 턴은 거절한다. 같은 답에서 다시 부르면 마지막에 성공한 한 장만 남는다.
   - 사진은 메모리에 두었다가 답이 `completed`로 끝날 때 그 답의 첨부 한 장(`결과 화면.jpg`)으로 저장한다. 답이 실패·중단되면 버린다. 검색 결과 사진과 겹치면 이 사진을 붙인다. 보관·읽기·재사용 거부는 6절 **검색 결과 자동 첨부**와 같다. 추론 입력이나 헤드 저장소에 복사하지 않는다.
@@ -414,6 +414,7 @@
     - 주소가 `https://` 이름이 아니면(IP 주소 등) passkey를 만들 수 없으므로 등록 단추 대신 이유를 보인다. 서버 주소가 바뀌면 다시 등록한다.
     - 서명: 이 화면의 입력칸에서 보낸 글마다 글 id와 보낼 때의 `Topic.offers` 사본을 화면 메모리에만 둔다. 서명 요청이 오면 내용(번호, 제목, 커밋, 브랜치)과 단추를 웹앱의 확인 창에 보이고, 누르면 Face ID를 받아 한 번 보낸다. 취소하면 아무것도 보내지 않는다.
     - 열쇠, 등록 값, 사본을 브라우저 저장소에 두지 않는다.
+12. **서버 맥 미니 모니터.** 6절의 보기 전용 화면은 보이는 채팅 안에서 자동으로 읽고 canvas에서만 그린다. 설정에서 끄거나 다시 켤 수 있다.
 
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
@@ -750,6 +751,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured, description}`(지금 헤드의 `hejo_head` 끄기는 `409 head_tool_required`) | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json`, `plugin/agent-toolset-put-head-tool-required.json` |
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
 | `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
+| `/head/mac-preview` | POST | 서버 맥 미니 모니터 | `plugin/mac-preview-idle.json` | `plugin/mac-preview-invalid.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview` | GET | 헤드 브라우저 미리보기 | `plugin/browser-preview-empty.json` | `plugin/browser-preview-invalid.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click` | POST | 미리보기 화면 직접 누르기 `{frame_id, x, y}` → `{clicked: true}` | `plugin/browser-preview-click.json` | `plugin/browser-preview-click-stale.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/input` | POST | 미리보기 키보드와 포인터 위치 스크롤 | `plugin/browser-preview-input.json` | `plugin/browser-preview-input-stale.json` |
@@ -1041,6 +1043,20 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - poll은 action, channel, profiles(허용한 직원 문자열 배열), workspace(auto, desktop)를 보낸다. 빈 목록은 철회다. 응답은 request가 null이거나 {id,profile,topic_id,delivery_id,op,payload,expires_at,location}인 객체다. id는 재사용하지 않는 실행 ID, expires_at은 Unix 초, location은 local 또는 desktop이다. 서버 우선이며 기기 전용 대상은 다른 기기에 보내지 않는다.
 - result는 action, channel, id, ok(불리언), output(최대 4096자), error(성공 시 빈 문자열, 실패 시 1.9.1의 값)를 보낸다. close는 action, channel만 보낸다. 응답은 {"accepted":true} 또는 거부 시 {"accepted":false}다. 다른 채널, 만료, 종료 및 중복 결과를 거부한다. poll 응답에 active_ids(해당 채널의 유효 실행 ID 배열)를 포함한다. 이미 전달한 실행을 다시 배포하지 않는다.
 - 승인과 실행을 합쳐 최대 60초다. 기한 도달 시 {"ok":false,"error":"timeout"}, session.interrupt·철회·채널 종료 시 {"ok":false,"error":"cancelled"}로 대기를 해제한다. 앱은 실행 직전 허락·세대·기한을 재검사하고 통신 실패·유효 목록 이탈·철회 시 실행을 중단한다. 실제 기기 화면 원본은 로컬 메모리에서만 미리보며 접기·종료·권한 상실 때 폐기한다. 허락한 작업의 제한된 텍스트 결과만 모델에 반환한다.
+
+**서버 맥 미니 모니터** 인증된 `POST /head/mac-preview`는 단일 본인 계정의 유효한 Hermes basic 로그인 쿠키로 HTTPS 또는 직접 루프백에서만 쓴다. 접근 쿠키 `hermes_session_at`에는 게이트웨이 접미사와 HTTPS의 `__Host-` 또는 `__Secure-` 접두사가 붙을 수 있다. 브라우저는 같은 출처에서만 요청한다. 세션·출처·전송 조건이 맞지 않으면 거절한다(플러그인에서 걸리면 403 forbidden). 요청은 쿼리 없이 application/json 1024바이트 이내, 다음 필드만 허용한다. 형식 오류는 400 invalid_request, 응답은 Cache-Control: no-store다.
+
+- `{"action":"get"}` 또는 `{"action":"set","enabled":false}`(enabled는 불리언) → 200 `{"enabled":false}`처럼 현재 설정. 기본 켬. 바로 끄기는 모든 기기에서 이 설정을 끈다.
+- `{"action":"read","topic_id":"topic_example_1","delivery_id":"dlv_example_31"}` → 200 `{"state":"idle","frame":null}`. 대상 없음·종료는 idle, 꺼짐 off, 도우미가 응답하지 않거나 촬영 대상이나 그림을 확인할 수 없으면 hidden, 터미널 조작 글만 terminal. 시스템 차단은 blocked. 이 다섯 상태에서는 그림과 포인터를 즉시 화면에서 지운다. 서버에 도우미가 설치되지 않았고 그 답에 남은 보호도 없으면 `{"state":"idle","frame":null,"available":false}`다(선택 필드, 기본 true). 앱은 경고를 띄우지 않고 그 답에서는 다시 읽지 않는다. 설치됐는데 촬영에 실패한 것은 idle이 아니라 hidden 또는 blocked이고 shield는 clear가 아니다. 같은 전달에서 다음 클릭으로 움직일 출발점 한 개만 메모리에 최장 10초 유지할 수 있다. 입력·위치 불명 클릭·보호·화면 이탈 때는 그 점도 버린다.
+- 그림이 있을 때만 `{"state":"visible","frame":str,"step":int,"motion":str,"pointer":object|null}`이다. frame은 주 화면 전체의 JPEG(긴 변 960픽셀 이하, 원본 384 KiB 이하)를 표준 base64로 담는다. step은 현재 전달의 양의 도구 시작 순번이다. motion은 watch, click, drag, type(입력 중), up, down, left, right 중 하나다. pointer는 같은 그림의 왼쪽 위 기준 0~1 비율 `{"x":number,"y":number}`(누르기), 여기에 `from_x`·`from_y`를 함께 더한 값(끌기), 그 밖에는 null이다. 위치나 배율이 불확실하면 동작만 표시한다. 같은 번호의 동작은 그림과 함께 한 번만 재생하고 동작 줄이기에서는 곧장 옮긴다. 도구의 입력 문자열은 보내지 않는다. 본인의 주 화면 안에 보이는 글은 포함된다.
+- 현재 헤드의 일반 대화에서 진행 중인 computer_use 호출만, 공개 연결의 해당 접수와 호출 번호가 확인되는 동안 최대 10초 허용한다. 도구·답 종료나 연결 단절 시 닫는다. 터미널은 명확한 osascript·screencapture도 글만 보인다. 실행 전 차단한 computer_use는 공개 훅에서 같은 전달과 호출을 확인하고 거절하기 전 최대 3초만 본인에게 보인다. 보이는 답에서 도구 활동이 없을 때 상태 읽기는 초당 1회 이하다.
+- `{"action":"shield","topic_id":"topic_example_1","delivery_id":"dlv_example_31","enabled":true}` → 200 `{"manual":true}`. ‘AI 눈 가리기’(true)와 ‘이어서 하기’(false)는 해당 헤드 답에만 적용한다. 종료·대상 없음은 false다. false는 수동 보호를 풀고, 읽기에 `auto:true`가 있던 때에는 그 답이 끝날 때까지 자동 감지도 함께 푼다. 수동 보호만 있었으면 자동 감지는 계속된다. 다시 true를 보내면 자동 감지도 돌아온다. 어느 쪽이든 이미 막은 결과는 되살리지 않고, 다음 답은 처음부터 다시 검사한다. 열려 있는 보안 입력·금고·보안 화면 카드의 보호는 풀리지 않으며 카드에서만 끝난다. 이 요청은 본인 로그인으로만 받는다. AI의 도구나 훅에는 푸는 경로가 없다.
+- 읽기의 선택 필드 manual(불리언, 기본 false), auto(불리언, 기본 false. 자동 감지나 확인 실패로 이 답의 화면 도구를 막는 중이고 사용자가 풀 수 있음), shield(기본 clear, pending 확인 중, protected ‘나만 보는 중 · AI는 볼 수 없음’, limited 차단 미확인)는 보호와 차단 확인 상태다. manual이나 auto가 true면 ‘이어서 하기’를 보인다. 잠금·보호 입력·시스템 인증·암호 관리 창·웹 암호칸 감지 중에도 시스템이 허용한 본인의 그림을 보낸다. 시스템 차단·권한 부족은 그림 없이 알린다. 다른 사용자 화면은 허용하지 않는다.
+- 도우미가 설치된 HEJO 헤드 세션에서 `computer_use`, `browser_*`, `hejo_browser`, `vision_analyze`와 `terminal`·`execute_code`·`process_manage`의 명시적 화면 촬영 명령을 검사한다. `tool_call` 안에서도 대상 도구를 확인한다. 수동 가림·비밀 입력 감지·확인 실패 때 이 호출만 막는다. 검사 결과는 비밀 입력, 아님, 확인하지 못함(권한 없음, 응답 늦음, 창·탭·요소 한도 초과, 읽지 못한 웹 영역)의 셋이고 비밀 입력이 우선한다. 확인하지 못해 막을 때는 ‘사용자가 비밀 입력 중’이라고 하지 않고 확인하지 못했다고 알린다. 맨 앞 앱에 포커스된 창이나 요소가 없다는 것만으로는 막지 않는다. 호출 추적이 끊긴 것도 비밀 입력이 아니다. 이때도 화면 상태를 다시 확인해 민감하지 않으면 통과시킨다. 보안 입력 카드의 순차 규칙은 이와 따로 그대로 적용한다. 모르는 앱이나 일반 입력칸·검색창만으로는 비밀로 보지 않는다. 일반 명령·파일 조회·MCP·위임은 이 보호로 막지 않는다. 사용자 직접 입력은 기존 `hejo_secure_input`의 확인 신호만 쓴다. 미니 모니터 설정을 꺼도 자동 검사와 남은 보호는 유지한다. 끈다고 보호가 풀리지 않는다. 그동안 읽기는 그림 없이 `{"state":"off","frame":null,"manual":true,"shield":"limited"}`처럼 보호 상태를 함께 주고, 맥과 폰은 ‘이어서 하기’를 계속 보인다. 남은 보호가 없으면 `{"state":"off","frame":null}`만 준다. 꺼진 동안의 상태 읽기는 5초에 1회 이하다. 도우미가 없으면 자동 감지는 작동하지 않는다.
+- **작업 탭 확인의 예외.** `browser_exec`의 인자가 `hejo_secure_input`이 안내한 고정 코드 하나와 글자까지 같으면 보호 중에도 실행을 막지 않는다. 비밀번호 화면에서 본인 입력 카드를 열기 위한 예외다. 다른 코드·인자·호출을 섞으면 막는다. 보호 중의 결과는 훅이 `HEJO_TAB`과 32자리 식별자 둘로 된 한 줄만 남기고, 그 밖의 출력이 섞였거나 형식이 다르면 결과 전체를 바꾼다. 작업 폴더의 도우미 파일이 출력 함수를 바꿔도 화면 글이 나가지 않는다.
+- 공개 `pre_tool_call`에서 먼저 검사한다. 도중이나 결과 직전에 감지한 호출은 `transform_tool_result`에서 결과 전체를 ‘사용자가 비밀 입력 중’으로, 확인하지 못했으면 확인하지 못했다는 글로 교체한다. Hermes가 따로 보관하는 조작 그림과 요소 글 사본은 삭제하지 않는다. 차단한 결과에서 확인한 사본 파일명은 해당 훅 프로세스의 메모리에 최근 128개까지 두고 헤드가 그 이름을 직접 지정해 읽는 요청을 막는다. 사본을 특정할 수 없거나 이름·경로가 바뀌거나 프로세스를 다시 시작하면 보호를 보장할 수 없다.
+- 하위 에이전트와 다른 세션, 다시 붙은 전달, 도우미 직접 실행, 임의 명령·간접 파일 접근, 이미 전달된 자료, 도구 내부 보조 모델, 선행 변환 훅, 훅 누락·시간 초과·본체 연결 실패, 비표준 웹 입력칸과 검사 사이의 짧은 노출은 보호를 보장할 수 없다.
+- 로그인한 맥 앱과 웹앱의 보이는 채팅에서만 기기당 최대 초당 3회, 한 번에 한 요청으로 읽는다. ‘화면 전체를 보여 주는 중’과 ‘바로 끄기’를 보이고 확대만 지원한다. 입력·제어·이력은 없다. 창이 맨 앞이 아니어도 보이면 읽는다. 화면 이탈·연결 단절·오류 때 그림을 즉시 비운다. 일시적인 읽기 실패에는 같은 답이 보이는 동안에만 재조회하며, 보호를 풀 수 있도록 ‘이어서 하기’를 유지한다. 확대 화면은 도구 호출 사이에 최대 5초 열어 두되 그림은 바로 지운다. 그림과 위치는 메모리로만 다루며 AI·대화·로그·알림·기억으로 전달하지 않는다.
 
 **헤드 브라우저 미리보기** 인증된 `GET /topics/{topic_id}/deliveries/{delivery_id}/browser-preview` → `200 BrowserPreview`(JSON, `Cache-Control: no-store`). 탭 지정 등 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 지정한 전달이 **밀려나지 않은** 헤드 전달이면 상태(`queued` 제외)와 관계없이 헤드의 브라우저를(사용자 결정 2026-12-20: 헤드가 답을 기다리는 동안에도 미리보기·누르기·숫자 입력을 쓴다. 사용자 결정 2026-12-24: 이어서 물어도 브라우저를 새로 쓰기 전까지 보던 화면을 유지한다), 그 전달에서 `connect`로 넘긴 위임(`sent`·`reporting`)의 대상 직원 전달이 수행 중이면 그 직원의 브라우저를 요청마다 고른다. **밀려남**: 같은 주제에서 지정한 전달보다 뒤의 헤드 전달(`queued`와 끼워 넣은 전달 제외) 가운데 하나라도 브라우저 도구를 시작했거나, 그 전달이 `connect`로 넘긴 위임(상태 무관)의 대상 직원 전달이 브라우저 도구를 시작했으면 지정한 전달은 밀려난 것이고 헤드 화면도 직원 화면도 내주지 않는다. 한번 밀려나면 되돌아오지 않는다. 사용자가 그 (주제, 전달)의 조작 권한을 가진 동안에는 밀려남을 적용하지 않고 권한을 돌려준 뒤 적용한다(같은 전달의 위임 직원이 화면을 넘겨받거나, 헤드가 바뀌거나, 인증이 시작되면 지금처럼 권한이 끝난다). 위임받은 직원 전달이 수행 중이면 그 직원 화면이 우선하고, 여럿이면 가장 최근에 시작한 직원 전달을 보인다. 이렇게 고른 전달이 브라우저 도구를 시작한 적이 있을 때만 화면을 읽는다(사용자 결정 2026-12-21: 브라우저를 쓴 작업에서만 미리보기를 연다). 브라우저 도구는 이름이 `browser_`로 시작하거나 `hejo_secure_input`인 도구이고, 시작은 그 전달에서 Hermes `tool.start`(또는 시작 없이 온 `tool.complete`)를 받은 것이다. 호출을 만드는 중(`tool.generating`)은 시작이 아니다. 시작한 적이 있는지는 `deliveries.browser_used`에 남는다(10절). 시작한 적이 없으면 `200 {"frame":null}`이고 누르기·입력·권한도 받지 않으며(`409 preview_stale`), 브라우저를 쓴 다른 전달이나 다른 프로필의 화면으로 대체하지 않는다. 화면은 해당 프로필의 Hermes 브라우저 설정이 가리키는 CDP 주소(`browser.cdp_url`)의 현재 페이지를 `Page.captureScreenshot`(JPEG)으로 읽는다. 특정 브라우저 제품에 묶이지 않으며 브라우저 교체는 그 주소 변경으로 한다. 루프백 CDP 주소만 쓴다. 응답 `BrowserPreview`에는 선택 필드 `profile`(화면의 주인 프로필)과 `origin`(그 화면의 최상위 문서 출처. `https://example.com`처럼 http·https의 스킴·호스트·포트만)이 붙는다. `origin`은 화면을 찍기 전후의 문서가 같을 때만 붙이고, 페이지 제목·경로·쿼리는 어느 필드에도 싣지 않는다. 앱은 표시에만 쓰며 탭 선택이나 권한 판단에 쓰지 않는다. 주제·전달·위임이 없거나 서로 맞지 않으면 `200 {"frame":null}`을 반환한다. 지정한 전달이 밀려났거나 헤드 전달이 아니거나 CDP 주소가 없거나 화면 읽기 실패·크기 초과 때도 같다. 다른 탭이나 이전 화면으로 대체하지 않는다. 서버와 앱은 화면을 메모리에서만 처리하며 DB·디스크에 저장하지 않는다.
 
@@ -2028,6 +2044,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 ## 10. 저장 관계
 
+서버 맥 미니 모니터는 기존 `meta`에 `mac_preview_enabled` 값(`1`·`0`, 없으면 켬)만 저장한다. 프레임·위치·호출 정보는 저장하지 않는다.
+
 **외부 대화 사본.** 기존 클로드 기억 폴더의 메모리 전용 정책은 유지한다. 새로 승인된 앱 내보내기·직접 Code·사용자 참여 Paseo 대화만 서버 HEJO가 등록 SSD의 별도 개인 SQLite에 둔다. 검색은 로컬에서 수행한다. 원본·인증값은 변경하지 않는다. 설정·색인·기기·판본·철회 이력과 작업 상태는 개인 칸이다. 볼륨 이탈 시 다른 경로에 생성하지 않는다. 백업은 별도 동의 후 SSD 최근 7일, 암호화 iCloud 주간 2개·월간 12개월을 보관하며 검증한 새 복구본이 있을 때만 만료분을 정리한다. 예전 백업은 만료 전까지 자료를 포함할 수 있다. 복원은 현재 차단 이력을 먼저 적용한다.
 
 **HEJO 자료 백업.** 외부 대화 백업과 같은 SSD 볼륨을 서버에 등록하면 하루 한 번 `recall/backups/data-<날짜>.bin`(권한 600)을 만든다. 외부 대화 사본을 켜지 않아도 된다. 담는 것은 `hejo.db`, 가계부 원장, 헤드 저장소의 파일(새것부터 512 MiB까지)이다. 알림 등록과 가계부 기기 값, 이벤트 기록은 사본에서 뺀다. 첨부 파일, 로그인 정보, 키는 담지 않는다. 서버의 원본은 읽기만 한다. SSD에는 최근 7일을 두고 새 사본을 다시 읽어 확인한 뒤에만 옛것을 지운다. 맥 앱의 iCloud 자동 백업을 켜면 같은 사본을 외부 대화와 같은 암호 형식과 기간(주간 2개·월간 12개월)으로 올린다. 지운 대화도 옛 백업이 만료될 때까지 그 안에 남을 수 있다. 되살리기는 명령 하나(`scripts/hermes/hejo-data.py restore`)이고 새 폴더에만 푼다. `meta.data_backup`은 마지막으로 백업이 괜찮았던 날짜(없으면 처음 시도한 날짜)다. 이틀 넘게 되지 않으면 관제실에 **정해진 글**(6절 **먼저 말 걸기**)을 한 번 남긴다. 까닭은 DB에 적지 않는다.
@@ -2214,6 +2232,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 ## 11. 이벤트
 
+서버 맥 미니 모니터 그림·좌표·설정은 이벤트에 넣지 않는다. 화면은 6절의 단건 읽기에서만 받는다.
+
 개별 주제 삭제 시 `events.data` JSON의 이벤트 종류별 `topic_id`, `topic.id`, `pending.topic_id`, `message.topic_id`와 일치하는 해당 주제의 기록을 제거한다. 순번은 다시 쓰지 않는다. 삭제 이벤트는 추가하지 않는다. 삭제한 앱은 같은 서버에 열린 화면에 변경을 전파하고, 다른 기기는 다음 목록 재조회나 재연결 때 반영한다.
 
 브라우저 미리보기는 6절의 조회 요청으로만 제공한다. 화면을 SSE에 싣거나 조회 이벤트를 만들지 않는다.
@@ -2346,7 +2366,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `setting_not_found` | 404 | 헤드가 바꾼 설정 또는 확인 카드가 없음(주제를 지운 경우 포함) | 메시지 다시 읽기 |
 | `setting_conflict` | 409 | 되돌릴 수 없거나 이미 처리됐거나 그 뒤에 값이 또 바뀐 설정 변경 | 메시지 다시 읽기 |
 | `sms_card_not_found` | 404 | 문자 확인 카드가 없음(주제를 지운 경우 포함) | 메시지 다시 읽기 |
-| `forbidden` | 403 | 개발실의 권한이 없거나 기기 서명이 없음·만료·재사용·불일치(6절 **기기 서명**). 아무것도 바꾸지 않음 | 등록된 기기인지 확인 |
+| `forbidden` | 403 | 서버 맥 미니 모니터의 인증·전송 조건 불충족, 개발실의 권한이 없거나 기기 서명이 없음·만료·재사용·불일치(6절 **기기 서명**). 아무것도 바꾸지 않음 | 등록된 기기인지 확인 |
 | `studio_unavailable` | 503 | 개발실 중계 불가(개발 작업은 `details.reason`에 개발 준비 상태) | 개발실 연결 확인 |
 | `hermes_unavailable` | 503 | 플러그인이 Hermes 표준 API·세션에 연결 못 함 | 서버 연결 문제 |
 | `hermes_error` | 502 | Hermes가 오류로 응답 | 서버 오류 |
@@ -2628,6 +2648,11 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/deliveries-retry-not-found.json` | http | false | 없는 전달(404) |
 | `plugin/deliveries-retry-not-retryable.json` | http | false | 실패하지 않은 전달(409) |
 | `plugin/deliveries-retry-ok.json` | http | false | 실패한 전달 다시 시도(새 전달 queued, recipient_rule retry) |
+| `plugin/mac-preview-get.json` | http | false | 서버 맥 미니 모니터 설정 읽기 |
+| `plugin/mac-preview-shield.json` | http | false | 미니 모니터 수동 보호 해제 |
+| `plugin/mac-preview-set.json` | http | false | 서버 맥 미니 모니터 설정 끄기 |
+| `plugin/mac-preview-idle.json` | http | false | 서버 맥 미니 모니터 진행 중인 호출 없음 |
+| `plugin/mac-preview-invalid.json` | http | false | 서버 맥 미니 모니터 잘못된 설정 |
 | `plugin/browser-preview-stream.json` | http | false | 화면 연속 전송 첫 레코드 헤더 |
 | `plugin/secure-screen-stream.json` | http | false | 도움 화면 연속 전송 첫 레코드 헤더 |
 | `plugin/browser-preview-empty.json` | http | false | 브라우저 미리보기 화면 없음 |
