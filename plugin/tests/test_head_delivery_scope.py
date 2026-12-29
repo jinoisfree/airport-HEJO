@@ -12,6 +12,8 @@ from head.test_acceptance_delegation import HEAD, ask_head, delegate, delegation
 from head.test_acceptance_proactive import remember, wakes
 from hejo_app import runtime
 from hejo_app.adapter import GatewayRunner
+from hejo_app.constants import HEAD_WAKE_RETRY_MINUTES
+from hejo_app.head.types import MemorySource
 from hejo_app.runner import HermesUnavailable
 from test_head_dev_integration import HEAD_PROFILE, LEAD, ended, entrusted
 
@@ -38,10 +40,12 @@ async def test_queued_report_skips_before_settings_can_fail(hermes_home, monkeyp
         assert not called.is_set() and len(reports(env, "failed")) == 1
 
 
-@pytest.mark.parametrize("kind", ["report", "development", "wake"])
+@pytest.mark.parametrize("kind,change", [
+    ("report", "unmanage"), ("development", "unmanage"), ("wake", "delete"), ("wake", "index"),
+])
 @pytest.mark.parametrize("when", ["first", "rejoin", "accepted"])
 @async_test
-async def test_withdrawal_at_gateway_submission(hermes_home, tmp_path, fake_gateway, gateway_pool, monkeypatch, kind, when):
+async def test_withdrawal_at_gateway_submission(hermes_home, tmp_path, fake_gateway, gateway_pool, monkeypatch, kind, change, when):
     """제품 어댑터의 첫 제출·재접수 대기 중 철회한다. 이미 접수된 요청은 다시 보내지 않고 이어 듣는다."""
     async with make_env(hermes_home) as env:
         gate = Gate()
@@ -56,7 +60,11 @@ async def test_withdrawal_at_gateway_submission(hermes_home, tmp_path, fake_gate
                 await delegate(env, topic, project, instruction="확인해 줘")
             else:
                 runtime.mark_guard(HEAD)
-                remember(env.runtime, project, topic, "삭제될 일정", profiles=(LEAD,))
+                if change == "index":
+                    remember(env.runtime, project, topic, "여권 갱신")
+                    env.runtime.head.mem.add(kind="user_fact", line="직원표식", sources=(MemorySource(topic, 1, 1, (LEAD,)),))
+                else:
+                    remember(env.runtime, project, topic, "삭제될 일정", profiles=(LEAD,))
         if kind != "wake":
             await wait_for(lambda: bool(turns(env, LEAD)) and not env.runtime.store.scalar(
                 "SELECT 1 FROM deliveries WHERE topic_id=? AND state IN ('running','queued')", (topic,)))
@@ -71,8 +79,12 @@ async def test_withdrawal_at_gateway_submission(hermes_home, tmp_path, fake_gate
                 await asyncio.sleep(0.005)
             return await original(*args, **kwargs)
 
+        prepared = []
+
         def run(request):
-            fake_gateway.add_session(request.session.profile, request.session.hermes_session_id)
+            if not prepared:
+                fake_gateway.add_session(request.session.profile, request.session.hermes_session_id)
+            prepared.append(request)
             return runner.run_turn(request)
 
         monkeypatch.setattr(runner, attr, wait)
@@ -85,7 +97,10 @@ async def test_withdrawal_at_gateway_submission(hermes_home, tmp_path, fake_gate
             gate.open()
         try:
             await wait_for(paused.is_set)
-            if kind == "wake":
+            if change == "index":
+                [request] = prepared
+                assert "직원표식" in request.context_block and "직원표식" not in request.text
+            if change == "delete":
                 assert (await env.delete(f"/topics/{topic}")).status_code in (200, 204)
             else:
                 await env.ok(await env.put(f"/head/scope/{LEAD}", {"managed": False}))
@@ -97,6 +112,13 @@ async def test_withdrawal_at_gateway_submission(hermes_home, tmp_path, fake_gate
         assert delivery["state"] == ("done" if when == "accepted" else "failed")
         if kind != "wake":
             assert delegations(env)[0]["state"] == ("reported" if when == "accepted" else "skipped")
+        if change == "index" and when != "accepted":
+            env.clock.advance(HEAD_WAKE_RETRY_MINUTES * 60)
+            assert env.runtime.head.reminders.tick()
+            await env.idle()
+            text = fake_gateway.calls_of("prompt.submit")[-1]["text"]
+            assert "여권 갱신" in text and "직원표식" not in text
+            assert wakes(env.runtime)[-1]["state"] == "done"
 
 
 @contextmanager

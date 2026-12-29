@@ -575,10 +575,13 @@ class Engine:
         # 헤드에게 가는 전달의 헤드 안내·목차·관련 기억과, 헤드가 연결한 글의 브리핑을 기존 블록 앞에 둔다(9.7절 자리 규칙).
         # 헤드가 아니고 브리핑도 없는 전달은 여기서 아무것도 바뀌지 않는다.
         head_plan = None
+        wake_epoch = None
         if self.head is not None:
             if relay_id:  # 관련 기억 검색은 원래 사용자 글로 한다(9.7절 8번). 브리핑·저장소 줄은 붙이지 않는다
                 extra, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], None)
             elif wake_id:  # 관련 기억 검색어는 깨우기 항목들의 한 줄이다(9.7절 9번). 브리핑·저장소 줄은 붙이지 않는다
+                # 알림 본문에 없는 직원의 기억도 목차와 관련 기억에 들어갈 수 있다.
+                wake_epoch = self.head.scope.approval_epoch
                 extra, head_plan = self.head.delivery_block(session["id"], profile, self.head.wake_query(wake_id), None)
             else:
                 extra, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], user_msg["head_brief"],
@@ -608,6 +611,8 @@ class Engine:
             # 재접속 뒤에도 이미 만든 맥락에 옛 내용이 남을 수 있어 본문만 바꿔 보내지 않는다.
             if not self._is_open(d["id"]) or self._head_text(profile, relay_id, wake_id) != relay_text:
                 raise HermesError("보고나 알림의 내용이 바뀌어 보내지 않았습니다.")
+            if wake_epoch is not None and self.head.scope.approval_epoch != wake_epoch:
+                raise HermesError("헤드 관리 범위가 바뀌어 알림을 보내지 않았습니다.")
 
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=relay_text if special else user_msg["text"],
