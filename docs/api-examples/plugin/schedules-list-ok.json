@@ -30,6 +30,29 @@
         "pause_note": "점검 기간이라 쉬는 중",
         "paused_at": "2026-01-02T03:00:00Z",
         "seen_execution_id": "exec_example_4"
+      },
+      {
+        "profile": "atlas",
+        "job_id": "c1b2c3d4e5f6",
+        "name": "금융 예약",
+        "destination": "none",
+        "topic_id": null,
+        "pause_note": null,
+        "paused_at": null,
+        "seen_execution_id": null,
+        "signal": "finance"
+      },
+      {
+        "profile": "atlas",
+        "job_id": "d1b2c3d4e5f6",
+        "name": "아티팩트 새로 만들기",
+        "destination": "topic",
+        "topic_id": "topic_example_1",
+        "pause_note": null,
+        "paused_at": null,
+        "seen_execution_id": null,
+        "signal": "artifact",
+        "artifact_id": "art_example_1"
       }
     ],
     "moving": 0
