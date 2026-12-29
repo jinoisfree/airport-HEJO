@@ -485,6 +485,17 @@ def test_a_session_that_read_private_material_closes_its_answers(world):
     assert w.why(asked) is None and w.why(answered) == w.why(answered, by="put") == "private"
 
 
+def test_answers_to_pass_on_are_private_unless_known_otherwise(world, mem):
+    """시험 과제의 답에만 쓰는 판정이다. 세션이 없거나 판정할 곳이 없으면 보호된 것으로 본다. 다른 판정의 뜻은 그대로다."""
+    w = world
+    w.seed.session(w.t1, "lead")
+    gone = replace(w.mem.messages(w.t6)[1], topic_id="t_gone")
+    assert w.scope.private_answers(w.t1, "lead") is False and w.scope.private_answers(w.t6, "mira") is True
+    assert w.scope.private_answers("t_gone", "mira") is True and w.scope.private_answers(w.t1, "mira") is True
+    assert Scope(mem).private_answers(w.t1, "lead") is True
+    assert w.scope.in_scope(gone) is True
+
+
 def test_what_others_were_asked_in_a_protected_talk_closes_the_item(world):
     """개인 자료를 읽은 직원이 있는 팀장 대화에서는 팀장에게 보내지 않은 사용자 글도 개인 자료다. 팀장이 직접 받은 글과, 원문을 주지 않는
     관제실 글에서 헤드가 적은 것은 그대로다."""

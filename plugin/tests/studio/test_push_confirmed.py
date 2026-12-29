@@ -403,6 +403,64 @@ def test_origin_moved_between_the_address_check_and_the_read_of_the_watch(env, m
     assert json.loads(row(env, job)["landed"])["address_sha256"] == remote.fingerprint(str(other))
 
 
+def overtaken(env, monkeypatch, job, other, back):
+    """완료 확인이 원격을 가져온 뒤 커밋을 확인하기 바로 앞에서 origin이 other로 바뀌고, 다른 푸시 검사(_review)가 그곳을 읽어 같은 추적
+    참조를 덮는다. 두 조회는 모두 실제 git이고 끼어드는 자리만 정한다. back이면 검사 뒤에 origin을 돌려놓는다. 검사가 추적 참조에 남긴
+    커밋을 준다."""
+    real, seen, service = remote.run, [], env.service
+
+    def between(checkout, *args, **options):
+        done = real(checkout, *args, **options)
+        if "fetch" in args and not seen:
+            seen.append(None)                                          # 검사의 가져오기에는 끼어들지 않는다
+            first = remote.source(str(env.repo))
+            move(env.repo, other)
+            with service._txn() as db:
+                current = service._row(db, DEV.server_id, job_id=job["job_id"])
+            service._review(current, service._push_flow(current), service._targets())
+            seen[0] = git(env.repo, "rev-parse", "refs/remotes/origin/main")
+            if back:
+                move(env.repo, first)
+        return done
+
+    monkeypatch.setattr(remote, "run", between)
+    return seen
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["left_at_b", "back_at_a"])
+@pytest.mark.parametrize("made", [built, by_server])
+def test_another_check_between_the_read_and_the_verdict_after_sending(env, monkeypatch, made, back):
+    """A로 보내다 실패했다. 완료 확인이 A를 가져온 뒤 커밋을 확인하기 전에 다른 푸시 검사가 B를 읽었고 B에는 그 커밋이 있다."""
+    job, head = create(env), made(env)
+    record = review(env, job)["push"]["approval"]
+    other, seen = other_repository(env, head), []
+    failing(env, lambda: seen.append(overtaken(env, monkeypatch, job, other, back)))
+    answer = approve(env, record)["push"]
+    assert seen == [[head]] and landed(env.bare) == env.base           # 끼어든 검사가 B에서 읽은 커밋이고, A에는 없다
+    assert (answer["state"], *settled(env, job)) == ("unknown", *UNSETTLED)
+    assert row(env, job)["landed"] is None
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["left_at_b", "back_at_a"])
+@pytest.mark.parametrize("made", [built, by_server])
+@pytest.mark.parametrize("arrived", [False, True], ids=["only_in_b", "only_in_a"])
+def test_another_check_between_the_read_and_the_verdict_of_the_watch(env, monkeypatch, made, back, arrived):
+    """감시가 결과를 모르는 푸시를 A에서 확인하는 사이다. A에 없으면 B에 있어도 끝나지 않고, A에 늦게 도착했으면 B에 없어도 끝난다."""
+    job, head = create(env), made(env)
+    record = review(env, job)["push"]["approval"]
+    failing(env)
+    assert approve(env, record)["push"]["state"] == "unknown"
+    other = other_repository(env, None if arrived else head)
+    if arrived:
+        git(env.repo, "push", "-q", str(env.bare), f"{head}:refs/heads/main")
+    seen = overtaken(env, monkeypatch, job, other, back)
+    watch(env)
+    assert seen == [env.base if arrived else head]
+    assert settled(env, job) == (("completed", "pushed", True) if arrived else ("active", None, NONE))
+    kept = json.loads(row(env, job)["landed"] or "{}")
+    assert kept.get("address_sha256") == (remote.fingerprint(str(env.bare)) if arrived else None)
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["finished", "opened_again"])
 def test_a_confirmation_that_names_no_address_is_read_again(env, opened):
     """주소를 적지 않던 판이 남긴 확인 기록은 없는 것과 같다. 원격을 새로 읽은 뒤에만 푸시 완료이고 기록만 바뀐다."""
@@ -569,6 +627,197 @@ def test_the_same_commit_sent_again_to_another_repository_finishes_the_job_there
     assert stored(env, job)["state"] == "active"                       # A에 있는 것은 다시 열기 전에 끝낸 그 푸시다
     move(env.repo, other)
     ended_with(env, job, head)
+
+
+def without_it(env):
+    """A와 기준까지 기록이 같고 그 뒤의 커밋은 없는 다른 저장소 B."""
+    other = other_repository(env)
+    git(other, "update-ref", "refs/heads/main", env.base)
+    return other
+
+
+def failed_in(env, job, repository, head, plugin="running"):
+    """그 커밋을 그 저장소로 승인받아 보냈지만 올라가지 않았고, 감시가 그곳에 없는 것을 확인해 결과 불명을 풀었다. 흐름 플러그인이 없으면
+    서버가 직접 보낸다."""
+    move(env.repo, repository)
+    git(env.repo, "checkout", "-q", head)
+    env.connector.raw["pushTargets"] = reported(env.repo, head)
+    env.connector.plugin = plugin
+    failing(env)
+    answer = approve(env, review(env, status(env, job)["job"])["push"]["approval"])["push"]
+    assert answer == {"state": "unknown", "commit": head} and landed(repository) == env.base
+    watch(env)
+    assert settled(env, job)[:2] == ("active", None)
+    env.connector.plugin = "running"
+
+
+def history(env, job):
+    """적힌 (끝냈던 커밋들, 없는 것을 확인한 푸시들)."""
+    kept = json.loads(row(env, job)["decisions"]).get("ended") or {}
+    return set(kept.get("commits", ())), kept.get("absent", [])
+
+
+@pytest.mark.parametrize("plugin", ["running", "missing"], ids=["sent_by_flow", "sent_by_server"])
+def test_an_ended_commit_that_failed_in_another_repository_does_not_finish_the_job_again(env, plugin):
+    """A에서 C1과 C2로 끝내고 두 번 다시 열었다. C1을 C1이 없는 B로 다시 보내다 실패했고 origin은 A로 돌아왔다. A의 C1은 전에 끝낸 그
+    푸시다."""
+    job, other = create(env), other_repository(env)
+    first = built(env)
+    ended_with(env, job, first)
+    opened_again(env, job)
+    second = built(env, "print('more')\n")
+    ended_with(env, job, second)
+    opened_again(env, job, "r2")
+    failed_in(env, job, other, first, plugin)
+    move(env.repo, env.bare)
+    told_again(env, first)
+    assert stored(env, job)["state"] == "active"
+    assert history(env, job)[0] == {first, second}
+    told_again(env, second)
+    assert stored(env, job)["state"] == "active"
+    env.connector.raw["pushTargets"] = reported(env.repo, first)
+    move(env.repo, other)                                              # 승인받아 보내려 한 B에 정말 올라가면 끝난다
+    ended_with(env, job, first)
+
+
+@pytest.mark.parametrize("last", ["ended", "unknown"])
+def test_an_old_commit_missing_in_another_repository_does_not_finish_the_job_again(env, last):
+    """0.8.18에서 A에 올려 끝내고 다시 연 작업이다. 그 판은 보낸 주소를 적지 않았다. 감시가 처음 볼 때 origin은 그 커밋이 없는 B이고(그 판이 B로
+    다시 보낸 결과를 모르는 채일 수도 있다), 그 뒤 A로 돌아왔다."""
+    job, head = create(env), built(env)
+    send_commit(reported(env.repo, head)[0])
+    left(env, job, **dict(reopened(sent(env, head)), push_state="unknown" if last == "unknown" else None))
+    other = without_it(env)
+    move(env.repo, other)
+    watch(env)
+    assert settled(env, job) == ("active", None, NONE)
+    move(env.repo, env.bare)
+    watch(env, 2)
+    assert stored(env, job)["state"] == "active"
+    move(env.repo, other)
+    ended_with(env, job, head)
+
+
+def test_an_old_commit_sent_again_to_another_repository_does_not_finish_the_job_in_the_first(env):
+    """0.8.18에서 A에 올려 끝내고 다시 연 작업을 이 판에서 B로 다시 보내다 실패했다."""
+    job, head = create(env), built(env)
+    send_commit(reported(env.repo, head)[0])
+    left(env, job, **reopened(sent(env, head)))
+    other = without_it(env)
+    failed_in(env, job, other, head)
+    move(env.repo, env.bare)
+    watch(env, 2)
+    assert stored(env, job)["state"] == "active"
+    move(env.repo, other)
+    ended_with(env, job, head)
+
+
+def test_an_old_push_that_names_its_address_is_settled_only_there(env):
+    """이 판이 A로 보내다 실패한 뒤 되돌린 옛 서버가 결과 불명을 풀고, 손으로 끝낸 작업을 다시 열었다. B에 없는 것은 A로 보낸 푸시의 결과가
+    아니다. A에 없는 것을 확인하면 A에 올라올 때 끝난다."""
+    job, head = create(env), built(env)
+    last = sent(env, head, address_sha256=remote.fingerprint(str(env.bare)))
+    left(env, job, **dict(reopened(last), decisions={"reopened": 2, "ended": {"count": 1, "commits": []}}))
+    before = row(env, job)
+    move(env.repo, without_it(env))
+    watch(env, 2)
+    assert row(env, job)["decisions"] == before["decisions"]
+    move(env.repo, env.bare)
+    watch(env)
+    assert settled(env, job) == ("active", None, NONE)
+    ended_with(env, job, head)
+
+
+def test_an_ended_commit_removed_from_the_remote_finishes_the_job_when_it_lands_again(env):
+    """끝낸 커밋이 원격에서 지워져 같은 저장소로 다시 보내다 실패했다. 없는 것을 확인한 뒤에 올라온 것은 새 푸시다."""
+    job, head = create(env), built(env)
+    ended_with(env, job, head)
+    opened_again(env, job)
+    git(env.bare, "update-ref", "refs/heads/main", env.base)
+    failed_in(env, job, env.bare, head)
+    ended_with(env, job, head)
+    opened_again(env, job, "r2")
+    told_again(env, head)
+    assert stored(env, job)["state"] == "active"                       # 이번에는 그 커밋으로 끝낸 것이다
+
+
+def test_a_missing_commit_is_forgotten_once_the_job_ends_with_a_push(env):
+    """B에 없던 C1 위의 C2가 B에 올라가 작업이 끝났다. C1도 그때 함께 올라간 것이라, 다시 연 작업을 C1로 도로 끝내지 않는다."""
+    job, first = create(env), built(env)
+    ended_with(env, job, first)
+    opened_again(env, job)
+    failed_in(env, job, without_it(env), first)
+    second = built(env, "print('more')\n")
+    ended_with(env, job, second)
+    opened_again(env, job, "r2")
+    told_again(env, first)
+    assert stored(env, job)["state"] == "active"
+    assert history(env, job) == ({first, second}, [])
+
+
+def test_a_missing_commit_is_kept_when_the_job_is_finished_by_hand(env):
+    """손으로 끝낸 것은 그 푸시가 올라간 것이 아니다. 다시 연 뒤 B에 올라가면 끝나고, A에 있는 것으로는 끝나지 않는다."""
+    job, head = create(env), built(env)
+    ended_with(env, job, head)
+    opened_again(env, job)
+    other = without_it(env)
+    failed_in(env, job, other, head)
+    run(env, status(env, job)["job"], "complete", "c1")
+    opened_again(env, job, "r2")
+    move(env.repo, env.bare)
+    told_again(env, head)
+    assert stored(env, job)["state"] == "active"
+    move(env.repo, other)
+    ended_with(env, job, head)
+
+
+def test_a_missing_commit_noted_before_an_old_server_opened_the_job_is_not_read(env):
+    """B에 없는 것을 확인한 뒤 옛 서버로 되돌린 동안 B에 올라가 끝났고 옛 서버가 다시 열었다. 그 기록은 이번에 다시 열기 전의 것이다."""
+    job, head = create(env), built(env)
+    ended_with(env, job, head)
+    opened_again(env, job)
+    failed_in(env, job, without_it(env), head)
+    send_commit(reported(env.repo, head)[0])
+    left(env, job, decisions=dict(json.loads(row(env, job)["decisions"]), reopened=2), last_push=reported_by_flow(env, head))
+    watch(env, 2)
+    assert stored(env, job)["state"] == "active"
+
+
+def test_the_missing_commit_is_noted_once_by_the_fingerprint_of_the_target(env):
+    """없는 것을 확인한 기록은 확인한 기록(landed)과 같은 모양이다. 주소와 경로는 적지 않고, 같은 푸시를 두 번 적지 않는다."""
+    job, head = create(env), built(env)
+    ended_with(env, job, head)
+    opened_again(env, job)
+    other = without_it(env)
+    for _ in range(2):
+        failed_in(env, job, other, head)
+    confirmed = json.loads(row(env, job)["landed"])
+    assert history(env, job) == ({head}, [dict(confirmed, address_sha256=remote.fingerprint(str(other)))])
+    kept, shown = row(env, job)["decisions"], json.dumps(status(env, job))
+    assert not any(str(path) in kept for path in (other, env.repo, os.path.realpath(env.repo)))
+    assert remote.fingerprint(str(other)) not in shown
+
+
+@pytest.mark.parametrize("when", ["at_once", "late"])
+def test_an_ended_commit_sent_again_finishes_the_job_where_it_lands(env, when):
+    """다시 연 뒤 끝냈던 커밋을 B로 승인받아 보냈고 정말 올라갔다(보낸 직후, 결과를 모르는 동안 늦게)."""
+    job, head = create(env), built(env)
+    ended_with(env, job, head)
+    opened_again(env, job)
+    move(env.repo, without_it(env))
+    if when == "late":
+        failing(env)
+    answer = approve(env, review(env, status(env, job)["job"])["push"]["approval"])["push"]
+    if when == "late":
+        assert answer["state"] == "unknown"
+        send_commit(reported(env.repo, head)[0])
+        watch(env)
+    assert settled(env, job) == ("completed", "pushed", True)
+    opened_again(env, job, "r2")
+    for repository in (env.bare, env.bare.with_name("twin.git")):
+        move(env.repo, repository)
+        told_again(env, head)
+        assert stored(env, job)["state"] == "active"
 
 
 def test_an_old_failed_push_is_not_an_ending_after_the_job_was_finished_by_hand(env):

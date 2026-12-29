@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Callable, Protocol
 
 
 class ChatPort(Protocol):
@@ -19,9 +19,15 @@ class ChatPort(Protocol):
         """일반 채팅과 같은 경로로 보내고 그 글의 id를 준다. client_message_id마다 한 번만 보낸다. written_by는 글을 실제로 쓴
         이(user·head·system, 계약 10절)이고, 말하지 않으면 서버가 만든 글이다."""
 
-    def answers(self, topic_id: str, developer: str, message_id: str | None, client_message_id: str) -> list[dict]:
-        """보낸 글 하나에 이어진 그 직원의 끝난 답 [{seq, text}]. 글 id를 모르면(None) 보낸 쪽 id로 찾는다. 이어졌는지 알 수 없는 답은 넣지
-        않고, 읽지 못하면 예외다."""
+    def answers(self, topic_id: str, developer: str, message_id: str | None, client_message_id: str,
+                private: Callable[[str, str], bool]) -> list[int]:
+        """보낸 글 하나에 이어진 그 직원의 끝난 답들의 순번. 글 id를 모르면(None) 보낸 쪽 id로 찾는다. 이어졌는지 알 수 없는 답은 넣지
+        않고, private(주제, 직원)이 참이면 하나도 주지 않는다. 답과 그 판정은 같은 때의 값이다. 읽지 못하면 예외다."""
+
+    def forward(self, topic_id: str, developer: str, client_message_id: str, *, asked: tuple, seq: int,
+                compose: Callable[[str | None], str]) -> str | None:
+        """answers(*asked)가 준 답 하나를 다시 읽어 compose(글)로 만든 글을 send처럼 보낸다. 다른 글과 합쳐진 답은 글 대신 None을
+        넘긴다. 다시 읽기와 보내기 사이에는 아무것도 끼지 않는다. 이제 줄 수 없는 답이면 보내지 않고 None, 읽지 못하면 예외다."""
 
     def delivery_open(self, topic_id: str, client_message_id: str) -> bool | None:
         """그 글의 전달이 대기·실행 중인지. 끝났으면(성공·실패) 거짓, 그 글이 없으면 None, 읽지 못하면 예외다."""

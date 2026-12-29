@@ -913,7 +913,7 @@ class ScopeP(Protocol):
         ...
     def private_answers(self, topic_id: str, profile: str) -> bool:
         """그 주제에서 그 직원이 한 답이 개인 자료 보호 상태인가. `dev_zone`과 `lead_texts`가 직원의 답에 쓰는 보호 판정이고, 관리
-        여부는 묻지 않는다."""
+        여부는 묻지 않는다. 다만 그 세션이 없거나(주제가 지워짐) 판정할 곳이 없으면 여기서는 참이다."""
         ...
     def purge_plan(self, profile: str) -> PurgePlan:
         """그 직원이 출처에 든 기억을 나눈다: 출처의 관련 직원이 그 직원뿐이면 삭제, 다른 직원도 있으면 그 주제를 다시 정리."""

@@ -152,7 +152,8 @@ class DevKnowledge:
         return self._scope.lead_texts(messages, links)
 
     def private(self, topic_id: str, profile: str) -> bool:
-        """그 주제에서 그 직원이 한 답이 개인 자료 보호 상태인가. 개발실이 시험 과제의 답을 팀장에게 보내기 전에 묻는다."""
+        """그 주제에서 그 직원이 한 답이 개인 자료 보호 상태인가. 그 세션이 없어 확인할 수 없어도 참이다. 개발실이 시험 과제의 답을
+        팀장에게 보내기 전에, 답을 읽는 것과 같은 트랜잭션에서 묻는다."""
         return self._scope.private_answers(topic_id, profile)
 
     # -- 거둔 것 -------------------------------------------------------------------------------------------------------
