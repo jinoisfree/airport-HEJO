@@ -1516,6 +1516,29 @@ def test_a_push_an_old_server_lost_after_reopening_is_told_once_when_it_lands(en
     assert (len(titled(env, PUSHED)), titled(env, OUTSIDE)) == (int(failed), [])
 
 
+@pytest.mark.parametrize("told, failed", [(["pushed:apr_1"], True), ([], True), (["pushed:apr_2"], False)],
+                         ids=["ended_with_another", "nothing_left", "ended_with_it"])
+def test_a_push_an_old_server_lost_in_another_repository_does_not_end_the_job_in_the_first(env, told, failed):
+    """옛 서버가 apr_1로 A에 올려 끝낸 커밋을 다시 연 뒤 apr_2로 B에 다시 보냈지만 올라가지 않았다. 열쇠에는 승인 번호만 있어 두 승인의
+    커밋이 같았는지 모른다. 감시가 B에 없는 것을 확인했으면 B에 올라올 때만 끝난다. apr_2로 끝낸 근거가 있으면 B에서도 끝나지 않는다."""
+    job = pushing(env)
+    head = built(env)
+    other = env.bare.with_name("elsewhere.git")
+    git(env.bare, "clone", "-q", "--bare", str(env.bare), str(other))
+    send_commit(*env.connector.raw["pushTargets"])
+    opened_by_old_server(env, job, head, told)
+    git(env.repo, "remote", "set-url", "origin", str(other))
+    watched(env, 2)
+    git(env.repo, "remote", "set-url", "origin", str(env.bare))
+    watched(env, 3)
+    assert status(env, job)["job"]["state"] == "waiting" and titled(env, PUSHED) == titled(env, OUTSIDE) == []
+    git(env.repo, "remote", "set-url", "origin", str(other))
+    send_commit(*env.connector.raw["pushTargets"])
+    watched(env, 3)
+    assert status(env, job)["job"]["state"] == ("completed" if failed else "waiting")
+    assert (len(titled(env, PUSHED)), titled(env, OUTSIDE)) == (int(failed), [])
+
+
 def test_an_old_job_finished_by_hand_and_opened_again_keeps_counting_its_endings(env):
     """옛 행을 이 판에서 손으로 끝내고 다시 열었다. 방금 끝남의 열쇠를 지워진 옛 끝남의 열쇠로 세지 않는다."""
     job = pushing(env)
