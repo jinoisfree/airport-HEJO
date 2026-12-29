@@ -619,6 +619,17 @@ def test_head_methods_cannot_decide_for_the_user(dev):
 
 # ---- AC-10 화면 값 ----
 
+# 원격에서 확인하고 푸시 완료로 적은 작업 행의 값.
+LANDED = dict(state="completed", push_state="pushed", last_push=dict(commit="a" * 40),
+              landed=dict(target="public", repository="0" * 64, remote="origin", branch="main", commit="a" * 40))
+
+
+def mark_landed(env, where="1=1", *params):
+    with sqlite3.connect(env.service.db_path) as db:
+        db.execute(f"UPDATE studio_jobs SET state='completed', push_state='pushed', last_push=?, landed=? WHERE {where}",
+                   (json.dumps(LANDED["last_push"]), json.dumps(LANDED["landed"]), *params))
+
+
 def saved(attention=None, stage="build", failed=False, **row):
     return dict(dict(state="active", push_state=None, archived=0, head_hold=None,
                      head_view=dict(attention=attention, stage=stage, failed=failed)), **row)
@@ -631,8 +642,13 @@ def saved(attention=None, stage="build", failed=False, **row):
     (saved("review", "review", head_hold="base_dirty"), ("review", "review", "paging", "base_dirty")),   # paging이 먼저
     (saved(head_hold="not_ready"), (None, "build", "delayed", "not_ready")),
     (saved(failed=True), (None, "build", "delayed", None)),
-    (saved("push", "push", state="completed", push_state="pushed"), (None, "landed", "departed", None)),
-    (saved(push_state="pushed"), (None, "build", "boarding", None)),                        # completed가 아니면 반영이 아니다
+    (saved("push", "push", **LANDED), (None, "landed", "departed", None)),
+    (saved("push", "push", **{k: json.dumps(v) if isinstance(v, dict) else v for k, v in LANDED.items()}),
+     (None, "landed", "departed", None)),                                                   # 풀지 않은 행도 같다
+    (saved(**dict(LANDED, landed=None)), None),                                             # 원격에서 확인한 기록이 없다
+    (saved(**dict(LANDED, last_push=dict(commit="b" * 40))), None),                         # 다른 커밋을 확인한 기록이다
+    (saved(**dict(LANDED, push_state=None)), None),                                         # 다시 열고 손으로 완료했다
+    (saved(**dict(LANDED, state="active")), (None, "build", "boarding", None)),             # completed가 아니면 반영이 아니다
     (saved("nonsense", "nowhere"), (None, "intake", "boarding", None)),
     (saved(state="completed"), None),
     (saved(state="cancelled"), None),
@@ -1217,8 +1233,7 @@ def test_candidates_show_what_paseo_says_now(dev):
     assert candidate() == (None, "build", "delayed")
     dev.connector.status = "idle"
     assert rows(dev)[0]["head_view"] is None and dev.told == []               # 후보의 값은 적지 않는다
-    with sqlite3.connect(dev.service.db_path) as db:
-        db.execute("UPDATE studio_jobs SET state='completed', push_state='pushed'")
+    mark_landed(dev)
     assert candidate() == (None, "landed", "departed")
 
 
@@ -1634,6 +1649,59 @@ def test_unreadable_links_are_an_error_not_an_empty_value(dev, tmp_path):
         dev.service.zone_links()
 
 
+# ---- 옛 서버가 원격을 읽지 않고 끝낸 짝 ----
+
+def test_an_old_unconfirmed_push_is_landed_only_after_the_remote_is_read(paseo):
+    """0.8.18이 흐름의 보고만 믿고 푸시 완료로 적은 짝이다. 원격에서 확인하기 전에는 반영이 아니고, 확인되면 그 헤드 주제만 갱신한다."""
+    topic = begun(paseo)
+    raw = work(paseo, topic).raw
+    raw.update(startChoice=CHOICE, phase="execute", pushTargets=built(paseo))
+    raw.update(managedPush=managed(raw, "pushed"), progress="pushed")
+    last = dict(managed=dict(workflow_id=raw["id"], id="push_old", epoch=1), commit=raw["pushTargets"][0]["commit"],
+                external=True)
+    with sqlite3.connect(paseo.service.db_path) as db:
+        db.execute("UPDATE studio_jobs SET state='completed', completed=1, push_state='pushed', last_push=?, relays=?",
+                   (json.dumps(last), json.dumps({"pushed:external:push_old": 1.0})))
+    paseo.service = paseo.make(**paseo.options)
+
+    def said():
+        return paseo.service.lead_status(record(paseo, topic)["job_id"])["push"]["state"]
+
+    told, sent = len(paseo.told), len(paseo.chat.sent)
+    assert values(paseo) is None and JobService.head_live(store(paseo)) == set() and said() is None
+    [item] = listed(paseo)
+    assert (item["state"], item["stage"] == "landed", item["ended"]) == ("completed", False, True)
+    for _ in range(2):
+        paseo.clock[0] += 3600
+        paseo.service.tick()
+        assert values(paseo) is None and len(paseo.told) == told              # 원격에 없다
+    send_commit(*raw["pushTargets"])
+    paseo.clock[0] += 3600
+    paseo.service.tick()
+    assert values(paseo) == dict(attention=None, stage="landed", status="departed", hold=None)
+    assert paseo.told[told:] == [HEAD] and listed(paseo)[0]["stage"] == "landed" and said() == "pushed"
+    paseo.service.tick()
+    assert len(paseo.chat.sent) == sent and record(paseo, topic)["endings"] is None      # 옛 완료를 다시 알리지 않는다
+
+
+def test_the_lead_reads_pushed_only_after_the_remote_is_read(paseo):
+    """흐름이 올렸다고 해도 서버가 원격에서 확인하기 전에는 팀장에게 확인 중이라고 답한다."""
+    topic = begun(paseo)
+    raw = work(paseo, topic).raw
+    raw.update(startChoice=CHOICE, phase="execute", pushTargets=built(paseo))
+    raw.update(managedPush=managed(raw, "pushed"), progress="pushed")
+
+    def said():
+        return paseo.service.lead_status(record(paseo, topic)["job_id"])["push"]["state"]
+
+    paseo.service.tick()
+    assert said() == "checking"
+    send_commit(*raw["pushTargets"])
+    paseo.clock[0] += 60
+    paseo.service.tick()
+    assert said() == "pushed"
+
+
 # ---- 주제 목록의 반영 전 짝 ----
 
 def test_head_live_is_the_visible_pairs_that_have_not_landed(dev):
@@ -1651,8 +1719,8 @@ def test_head_live_is_the_visible_pairs_that_have_not_landed(dev):
             db.close()
 
     assert live() == set(heads)
+    mark_landed(dev, "head_topic_id=?", OTHER)
     with sqlite3.connect(dev.service.db_path) as db:
-        db.execute("UPDATE studio_jobs SET state='completed', push_state='pushed' WHERE head_topic_id=?", (OTHER,))
         db.execute("UPDATE studio_jobs SET state='completed' WHERE head_topic_id='head_topic_c'")
         db.execute("UPDATE studio_jobs SET head_hold='base_dirty' WHERE head_topic_id=?", (HEAD,))
     assert live() == {HEAD, "head_topic_d"}                                   # 멈춘 짝도 반영 전이다
