@@ -73,7 +73,7 @@ from .runner import (
     HermesAdmin, HermesConfirmationRequired, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, HermesUnsupported,
     SessionRef,
 )
-from .schedules import Schedules
+from .schedules import Book, Schedules
 from .store import Store
 from .studio.development import JobService
 from .views import Views, approval_choices, topic_flight_code
@@ -387,36 +387,40 @@ class Service:
         return result, ""
 
     async def tick_daily(self):
-        """옛 실행기: 아티팩트 예약, 금융 공간의 매일 예약, 아직 Hermes로 옮기지 못한 매일 예약, 금고 기록 정리."""
+        """옛 실행기: 아직 Hermes로 넘어가지 않은 매일 예약. 한 예약의 실패가 다른 예약을 막지 않는다."""
         now = self.clock.now().astimezone(ZoneInfo("Asia/Seoul"))
-        for job in self.store.all("SELECT * FROM daily_jobs WHERE due<=?", (format_ts(now),)):
-            due = parse_ts(job["due"]).astimezone(now.tzinfo)
-            today = due.replace(year=now.year, month=now.month, day=now.day)
-            fire = today <= now
-            next_due = today + timedelta(days=int(fire))
-            profile, topic_id = job["profile"], job["topic_id"]
-            with self.store.txn():
-                if not self.store.run("UPDATE daily_jobs SET due=? WHERE id=? AND due=?",
-                                      (format_ts(next_due), job["id"], job["due"])).rowcount:
-                    continue
-                topic = self.store.one("SELECT * FROM topics WHERE id=?", (topic_id,))
-                if (not fire or not topic or topic["origin"] or topic["archived"]
-                        or profile not in routing.project_members(self.store, topic["project_id"])):
-                    continue
-                context = None
-                if job["artifact_id"]:  # 매일 새로 만들기: 최신 판을 고쳐 달라는 요청으로 보낸다. 지운 것은 다음 날로 넘긴다
-                    artifact = self.artifacts.row(job["artifact_id"])
-                    if artifact is None or self.artifacts.revise_block(artifact) is not None:
-                        continue
-                    context = ArtifactContext("revise", artifact["id"], artifact["version"])
-                prompt = f"[HEJO 매일 실행 {job['id']}] {job['prompt']}"
-                message, deliveries = self._insert_user_message(
-                    topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now), written_by="system")
-                if context is not None:
-                    self.artifacts.add_request(message, topic_id, context)
-            self.engine.schedule_after_send(message, deliveries)
-        # 승인 화면을 열지 않은 동안에도 기존 예약 점검 주기에 정리한다.
-        self.store.expire_vault_history()
+        for job in Book(self.store).due_dailies(format_ts(now)):
+            try:
+                self._run_daily(job, now)
+            except Exception as exc:  # noqa: BLE001 - 차례를 넘기지 않았으므로 다음 점검에서 다시 한다
+                log.warning("매일 예약 실행 실패(예약 %s): %s", job["id"], type(exc).__name__)
+
+    def _run_daily(self, job: Any, now: datetime) -> None:
+        due = parse_ts(job["due"]).astimezone(now.tzinfo)
+        today = due.replace(year=now.year, month=now.month, day=now.day)
+        fire = today <= now
+        next_due = today + timedelta(days=int(fire))
+        profile, topic_id = job["profile"], job["topic_id"]
+        with self.store.txn():
+            if not self.store.run("UPDATE daily_jobs SET due=? WHERE id=? AND due=?",
+                                  (format_ts(next_due), job["id"], job["due"])).rowcount:
+                return
+            topic = self.store.one("SELECT * FROM topics WHERE id=?", (topic_id,))
+            if (not fire or not topic or topic["origin"] or topic["archived"]
+                    or profile not in routing.project_members(self.store, topic["project_id"])):
+                return
+            context = None
+            if job["artifact_id"]:  # 매일 새로 만들기: 최신 판을 고쳐 달라는 요청으로 보낸다. 지운 것은 다음 날로 넘긴다
+                artifact = self.artifacts.row(job["artifact_id"])
+                if artifact is None or self.artifacts.revise_block(artifact) is not None:
+                    return
+                context = ArtifactContext("revise", artifact["id"], artifact["version"])
+            prompt = f"[HEJO 매일 실행 {job['id']}] {job['prompt']}"
+            message, deliveries = self._insert_user_message(
+                topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now), written_by="system")
+            if context is not None:
+                self.artifacts.add_request(message, topic_id, context)
+        self.engine.schedule_after_send(message, deliveries)
 
     # -- 조회 보조 ------------------------------------------------------------------------------------------------
     def _project_row(self, project_id: str) -> Any:
@@ -688,6 +692,7 @@ class Service:
             for row in self.store.all("SELECT id FROM topics WHERE project_id = ? AND secret = 1", (project_id,)):
                 self.bus.forget_topic(row["id"])  # 시크릿 대화의 글은 이벤트 기록에도 남기지 않는다
             # 외래 키 연쇄 삭제. 여기서 Hermes 세션은 지우지 않는다(시크릿 대화의 세션은 장부 `secret_sessions`를 보고 따로 지운다)
+            Book(self.store).detach_project(project_id)
             self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))
         for head_topic_id in unlinked or ():
             dev_announce.emit_dev(self.bus, self.views, head_topic_id)  # 남는 헤드 주제의 `dev_link`가 사라졌다
@@ -1077,6 +1082,7 @@ class Service:
         self.bus.forget_topic(topic_id)
         self.store.run("DELETE FROM topic_departures WHERE topic_id = ?", (topic_id,))
         mem.out_zone(topic_ids=[topic_id], unmanaged=unmanaged_profiles(mem))
+        Book(self.store).detach_topic(topic_id)
         self.store.run("DELETE FROM topics WHERE id = ?", (topic_id,))
         # 마지막 실패·성공이 사라지면 다음 상태 이벤트의 비교 기준도 달라진다.
         for recipient in recipients:

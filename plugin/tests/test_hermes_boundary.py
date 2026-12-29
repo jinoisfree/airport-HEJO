@@ -106,6 +106,7 @@ def test_hermes_is_imported_only_inside_functions():
 
 def test_surface_file_shape():
     surface = _surface()
+    assert {"module": "cron.plugin_api", "name": "ensure_named_job", "required": False} in surface["imports"]
     context = surface["plugin_context"]
     assert context["required"] is False
     assert context["device_toolset"] == "hejo_device"

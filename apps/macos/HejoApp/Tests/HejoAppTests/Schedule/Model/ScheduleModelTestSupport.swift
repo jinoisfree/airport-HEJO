@@ -283,6 +283,7 @@ final class ScheduleFakeLinks: ScheduleLinkService, @unchecked Sendable {
     func setNotes(_ notes: [ScheduleNote]) { lock.withLock { pad = notes } }
     func setIncidents(_ profile: String, _ incidents: [ScheduleIncident]) { lock.withLock { ledger[profile] = incidents } }
     var sent: [ScheduleLinkChanges] { lock.withLock { changes } }
+    var resumeAnswersOnly = false
     var cancelReasons: [String] { lock.withLock { reasons } }
     func link(_ jobID: String) -> ScheduleLink? { lock.withLock { reply.schedules.first { $0.jobID == jobID } } }
 
@@ -326,6 +327,15 @@ final class ScheduleFakeLinks: ScheduleLinkService, @unchecked Sendable {
         _ = try await gate.enter("cancel", "\(profile)/\(jobID)")
         lock.withLock { reasons.append(reason) }
         return cron.all(profile).first { $0.id == jobID }?.live != nil
+    }
+    func resume(profile: String, jobID: String) async throws -> Date {
+        let lost = try await gate.enter("resume", "\(profile)/\(jobID)")
+        // 서버가 다음 시각을 답해도 Hermes 목록에서는 멈춰 있는 경우.
+        if resumeAnswersOnly { return ScheduleFixture.date(2026, 12, 25, 9) }
+        let job = try await cron.resume(profile: profile, jobID: jobID)
+        if let lost { throw lost.error }
+        guard let at = job.nextRunAt else { throw HejoError.unexpected("다음 시각이 없어요.") }
+        return at
     }
     func rearm(profile: String, jobID: String, at: Date) async throws -> Date? {
         let lost = try await gate.enter("rearm", "\(profile)/\(jobID)")

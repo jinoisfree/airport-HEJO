@@ -124,10 +124,14 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 - **예약 검사**는 `--schedule`을 지정한 경우에만 실행한다. 실제 예정 시각을 기다리는 항목이 있어 15분 넘게 걸린다.
   `compat_schedule.py`가 복사한 플러그인을 별도 웹 프로세스로 띄워 `service.schedules`와 예약 REST를 부르고, 앱이 쓰는 표준 경로 `/api/cron/…`은 운영과 같은 웹앱(`hermes dashboard`)에 부른다.
   - 플러그인: 만들기·목록·고치기·켜기·지금 실행·중지·지우기, 결과가 대화에 한 번 들어오고 답장 요청에 들어 있는지, 메모장, 문제 기록, 되살리기, 띄운 프로세스가 갑자기 죽은 뒤의 실행.
-  - 옮기기: 옛 `daily_jobs` 행이 Hermes 예약 하나가 되고 예정 시각에 한 번만 도는지, 도중에 끊긴 것을 이어 가는지, 예정 시각이 가까운 것은 옛 실행기가 그날 한 번 돌린 뒤 옮겨지는지, 대화를 지우면 옮긴 예약도 지워지는지.
-  - 앱 REST: 이유를 적어 멈춘 채 만들기, 나중에 붙이는 일곱 칸(`failure_deliver`·`reasoning_effort`·`pinned`·`monitor_script`·`monitor_url`·`interpreter`·`attach_to_session`), 켜기, 지금 실행, 중지, 삭제, 받을 곳, 견본.
+  - 새 DB의 `daily_jobs`가 비어 있는지 확인한다. 시험용 HEJO를 내리고 0.8.19의 행과 옮기다 끊긴 행을 재현한 뒤 다시 켠다. 예정 시각이 가까운(3분 뒤) 예약은 옛 실행기가 그날 한 번 돌린 뒤 옮겨지고, 나머지는 Hermes만 하루 한 번 실행해야 한다. 다시 켜도 기존 번호를 이어 쓰고 대화를 지우면 옮긴 예약도 지워져야 한다.
+  - 신호 시험은 복사본의 `hejo_app/schedules/hejo-signal.py`를 **임시 직원**의 `scripts/`에 한 번 준비한다. 기존 파일이나 링크가 있으면 중단한다. 금융 예약을 미리 등록한 뒤 HEJO만 내리고 실제 예정 시각에 Hermes의 모델 요청 0건과 `last_run_at` 변화를 확인한다. 121초 이상 늦게 돌아온 HEJO가 원래 대화로 한 번만 전달하는지, 재기동해도 답이 하나인지, 명령·실행 기록·로그·앱 연결·다른 주제에 표식이 없는지 센다. 첫 차례에 HEJO가 꺼져 있던 일반 주기 예약도 따로 센다.
+  - 주간 신호의 이른 수동 실행은 전달하지 않아야 한다. 정시 실행이 끝나면 HEJO의 시계만 하루 뒤로 주입해 놓침 안내가 한 번만 뜨는지 확인한다. 한 번짜리와 주간 예약 모두 `catch_up: true`를 읽어 확인한다.
+  - 전문을 읽을 때 같은 이름이 둘이면 거절하고 조회 도중 사라져도 새로 만들지 않아야 한다. 켜진 예약은 조회 뒤에도 정시에 한 번만 돌아야 한다. 멈춘 예약은 두 스킬·모델·제공자·추론·이어 보기·횟수·따라잡기 끔을 읽고 다시 만들어 비교한다.
+  - 검증 전 후보의 공개 함수도 시험할 수 있도록 전문 조회·설정 복사·지난 반복 재개 장면에서만 검사 프로세스의 `_detail_allowed` 판정을 임시로 허용한다. 실제 `ensure_named_job` 및 명령 응답은 대체하지 않는다. 이 결과가 제품의 지원 버전 목록이나 실행기 설정을 바꾸지는 않는다.
+  - 앱 REST는 이유를 적어 멈춘 채 만들기, 나중에 붙이는 일곱 칸(`failure_deliver`·`reasoning_effort`·`pinned`·`monitor_script`·`monitor_url`·`interpreter`·`attach_to_session`), HEJO와 옛 앱의 켜기, 지금 실행, 중지, 삭제, 받을 곳, 견본을 확인한다. 멈춘 사이 지난 차례는 같은 식과 바뀐 식 모두 다시 켜도 실행하지 않고 유예와 횟수가 보존돼야 한다. 완료한 한 번짜리는 켜기만 거절하고 새 시각으로 되살릴 수 있어야 한다.
   - 나머지 실행은 `hermes cron run`으로 앞당긴다. 장면이 중단되면 그 장면이 `FAIL`이고 뒤 항목은 확인하지 못한 것이다. `OBSERVED 예약` 줄에는 응답 시점·상태·사유 코드만 남긴다.
-  - 증명하지 못하는 것: launchd가 웹앱을 끝낼 때의 실행, 메신저로 보내기, 실제 모델의 답. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_schedule_compat.py`.
+  - 이 명령은 실행 중인 Hermes의 전역 놓침 설정을 바꾸거나 실행기를 내리지 않는다. AC-C13의 전역 따라잡기 꺼짐은 별도 격리 검증이 남는다. 전역 설정을 끈 상태에서 미리 등록한 주간 신호와 한 번짜리 신호가 실행기 중단으로 각각 하루·121초 늦었을 때, Hermes 실행 한 번과 HEJO 안내 한 번·같은 날 전달 한 번을 구분해 확인해야 한다. 지난 시각으로 새로 만드는 시험에는 120초 유예가 적용된다. launchd 종료, 메신저 전송, 실제 모델 답도 이 명령으로 증명하지 않는다. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_schedule_compat.py`.
 - **정적 검사**(`check_compat.py static`, 표준 라이브러리만): 선언 파일 `plugin/hejo_app/hermes_surface.json`의 공개 import가 후보의
   `hermes_cli/data/plugin_api.json`에 있고 정의가 있는지, 게이트웨이 메서드의 표본 파라미터가 후보 OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`)를
   통과하는지, 필수 메서드의 장부 결정(`tests/hermes_cli/serve_handler_ledger.json`)이 `authority`·`keep-host-wide`인지, 필수 기능·프로토콜·`gateway attach --json`·

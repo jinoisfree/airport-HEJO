@@ -60,7 +60,7 @@ async def _query(service: Service, topic: str, profile: str, text: str) -> str |
         return ("직원 목록 · 고용 템플릿 · 도구와 스킬 · 모델 목록 · 이 주제 설정 · 맥락 사용량\n"
                 "예시 — web 도구 켜줘, 이 주제 추론을 중간으로 바꿔줘, 리서처 example2 고용해줘\n"
                 "프로젝트 정보 · 주제 목록 · 대기 목록 · 주제 제목을 새 이름으로 바꿔줘\n"
-                "예약은 헤드에게 말해 주세요. 금융 공간의 예약은 아직 만들 수 없어요.")
+                "예약은 헤드에게 말해 주세요. 금융 예약은 헤드가 금융 총괄에게 맡깁니다.")
     if asks(r"프로젝트|주제|이 프로젝트|프로젝트 정보|대기|내 답이 필요한 일"):
         pid = service.get_topic(topic)["project_id"]
         if "주제" in text:

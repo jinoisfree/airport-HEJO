@@ -36,8 +36,9 @@ RELEASE = "b53e67f17224510469c6386dfd9a79188e7ecdb9"  # v0.8.18
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parents[1]
 DEV = Caller("local", frozenset({"dev"}))
-# 0.8.18 뒤에 두 갈래가 DB에 더한 것. 표는 열까지, 옛 표는 더한 열만 적는다.
+# 0.8.18 뒤에 DB에 더한 것. 표는 열까지, 옛 표는 더한 열만 적는다.
 ADDED = {
+    "schedule_jobs": {"signal", "due", "artifact_id"},
     "topics": {"secret"}, "messages": {"written_by"}, "head_memory": {"zone"}, "studio_jobs": {"landed"},
     "secret_sessions": {"profile", "hermes_session_id", "deleted_at"},
 }
@@ -217,6 +218,8 @@ def test_opening_changes_nothing_but_the_guide_marks_and_opening_twice_changes_n
     assert rows(path, "SELECT DISTINCT zone FROM head_memory") == [{"zone": ""}]
     assert rows(path, "SELECT DISTINCT written_by FROM messages") == [{"written_by": None}]  # 누가 썼는지 지어내지 않는다
     assert rows(path, "SELECT DISTINCT landed FROM studio_jobs") == [{"landed": None}]
+    assert rows(path, "SELECT DISTINCT signal, due, artifact_id FROM schedule_jobs") == [
+        {"signal": None, "due": None, "artifact_id": None}]
     once = dump(path)
     open_once(hermes_home)
     assert dump(path) == once

@@ -3,7 +3,7 @@ import Testing
 
 @testable import HejoCore
 
-// 보호하는 계약: docs/api-contract.md 4절의 예약 경로 8행과 6절 **예약**(연결 정보·메모장·중지와 되살리기·문제 기록·오류).
+// 보호하는 계약: docs/api-contract.md 4절의 예약 경로 9행과 6절 **예약**(연결 정보·메모장·중지와 되살리기·재개·문제 기록·오류).
 
 private let jobID = "a1b2c3d4e5f6"
 
@@ -24,6 +24,7 @@ private let jobCalls: [(name: String, call: LinkCall)] = [
     ("notes", { _ = try await $0.notes(profile: "atlas", jobID: jobID) }),
     ("setNote", { _ = try await $0.setNote(profile: "atlas", jobID: jobID, key: "k", value: "v") }),
     ("cancel", { _ = try await $0.cancel(profile: "atlas", jobID: jobID, reason: "") }),
+    ("resume", { _ = try await $0.resume(profile: "atlas", jobID: jobID) }),
     ("rearm", { _ = try await $0.rearm(profile: "atlas", jobID: jobID, at: Date(timeIntervalSince1970: 1767571200)) }),
 ]
 private let otherCalls: [(name: String, call: LinkCall)] = [
@@ -54,12 +55,73 @@ struct ScheduleLinkExampleTests {
         let check = ScheduleLink(
             profile: "atlas", jobID: "b1b2c3d4e5f6", name: "서버 점검", pauseNote: "점검 기간이라 쉬는 중",
             pausedAt: "2026-01-02T03:00:00Z", seenExecutionID: "exec_example_4")
+        let finance = ScheduleLink(profile: "atlas", jobID: "c1b2c3d4e5f6", name: "금융 예약", signal: .finance)
+        let artifact = ScheduleLink(
+            profile: "atlas", jobID: "d1b2c3d4e5f6", name: "아티팩트 새로 만들기", destination: .topic,
+            topicID: "topic_example_1", signal: .artifact, artifactID: "art_example_1")
         #expect(try await replay("schedules-list-ok.json") { try await $0.links() }
-            == ScheduleLinks(schedules: [unread, check], moving: 0))
+            == ScheduleLinks(schedules: [unread, check, finance, artifact], moving: 0))
         #expect(try await replay("schedules-put-ok.json") {
             try await $0.setLink(
                 profile: "atlas", jobID: jobID, changes: ScheduleLinkChanges(name: "아침 뉴스 정리", topicID: "topic_example_1"))
         } == news)
+    }
+
+    @Test("0.8.19 해독기는 새 목록의 신호 두 줄도 읽고 금융 연결의 실제 주제는 알 수 없다")
+    func oldAppReadsNewList() throws {
+        // 0.8.19의 키와 목적지 집합을 고정한다. 새 ScheduleLink를 쓰면 호환성 파손을 놓친다.
+        struct OldLink: Decodable {
+            enum Destination: String, Decodable { case topic, none, lost }
+            let profile, job_id, name: String
+            let destination: Destination
+            let topic_id, pause_note, paused_at, seen_execution_id, unread_since: String?
+        }
+        struct OldReply: Decodable {
+            let schedules: [Lenient<OldLink>]
+            let moving: Int
+        }
+        let response = try ExampleFiles.load("plugin", "schedules-list-ok.json").response
+        let reply = try JSONDecoder().decode(OldReply.self, from: JSONEncoder().encode(response))
+        let rows = reply.schedules.compactMap(\.value)
+        #expect(reply.moving == 0)
+        try #require(rows.count == 4)
+        let finance = try #require(rows.first { $0.profile == "atlas" && $0.job_id == "c1b2c3d4e5f6" })
+        #expect(finance.name == "금융 예약" && finance.destination == .none && finance.topic_id == nil)
+        #expect(finance.pause_note == nil && finance.paused_at == nil && finance.seen_execution_id == nil && finance.unread_since == nil)
+        let artifact = try #require(rows.first { $0.profile == "atlas" && $0.job_id == "d1b2c3d4e5f6" })
+        #expect(artifact.name == "아티팩트 새로 만들기" && artifact.destination == .topic && artifact.topic_id == "topic_example_1")
+    }
+
+    @Test("신호의 종류와 아티팩트 번호를 읽고 쓸 때 일반 예약에 선택 키를 추가하지 않는다")
+    func signalKeys() async throws {
+        let links = try await replay("schedules-list-ok.json") { try await $0.links() }
+        let data = try JSONEncoder().encode(links.schedules)
+        let rows = try JSONDecoder().decode([[String: JSONValue]].self, from: data)
+        try #require(rows.count == 4)
+        #expect(rows[0]["signal"] == nil && rows[0]["artifact_id"] == nil)
+        #expect(rows[2]["signal"] == "finance" && rows[2]["artifact_id"] == nil)
+        #expect(rows[3]["signal"] == "artifact" && rows[3]["artifact_id"] == "art_example_1")
+        await #expect(throws: HejoError.conflict(.other, ServerMessage(
+            code: "conflict", message: "신호 예약의 이름과 결과 주제는 여기서 바꿀 수 없습니다."))
+        ) {
+            _ = try await replay("schedules-put-signal-conflict.json") {
+                try await $0.setLink(profile: "atlas", jobID: "c1b2c3d4e5f6",
+                                     changes: ScheduleLinkChanges(name: "새 이름", topicID: .some(nil)))
+            }
+        }
+    }
+
+    @Test("플러그인에서 멈춘 예약을 켜거나 지난 한 번짜리를 거절한다")
+    func resume() async throws {
+        let at = try instant("2026-01-05T00:00:00Z")
+        #expect(try await replay("schedules-resume-ok.json") { try await $0.resume(profile: "atlas", jobID: jobID) } == at)
+        await #expect(throws: HejoError.conflict(
+            .other, ServerMessage(code: "conflict", message: "지난 한 번짜리 예약은 켤 수 없습니다."))
+        ) {
+            _ = try await replay("schedules-resume-conflict.json") {
+                try await $0.resume(profile: "atlas", jobID: "b1b2c3d4e5f6")
+            }
+        }
     }
 
     @Test("메모장을 읽고 적는다")
@@ -195,12 +257,27 @@ struct ScheduleLinkRuleTests {
         let transport = ScheduleFakeTransport(json: #"{"schedules":[\#(odd),\#(Self.link)],"moving":2}"#)
         let links = try await linkClient(transport).links()
         #expect(links.schedules.map(\.jobID) == [jobID] && links.moving == 2)
+        #expect(links.schedules.first?.signal == nil && links.schedules.first?.artifactID == nil)
+        await #expect(throws: HejoError.self) {
+            _ = try await linkClient(ScheduleFakeTransport(json: #"{"schedules":[]}"#)).links()
+        }
 
         for (name, call) in otherCalls + jobCalls where name != "rearm" {
             await #expect("\(name)") { try await call(linkClient(ScheduleFakeTransport(json: "{}"))) } throws: {
                 if case HejoError.decoding = $0 { return true }
                 return false
             }
+        }
+    }
+
+    @Test("다시 켜기의 다음 시각이 비거나 깨졌으면 성공으로 보지 않는다")
+    func malformedResume() async {
+        for json in [#"{"next_run_at":null}"#, #"{"next_run_at":"bad"}"#] {
+            let transport = ScheduleFakeTransport(json: json)
+            await #expect(throws: HejoError.self) {
+                _ = try await linkClient(transport).resume(profile: "atlas", jobID: jobID)
+            }
+            #expect(transport.requests.count == 1)
         }
     }
 

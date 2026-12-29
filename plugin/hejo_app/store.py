@@ -762,11 +762,19 @@ class Store:
             raise StoreError(f"스키마 이행 실패(아이폰 알림 표): {type(exc).__name__}") from exc
 
     def _ensure_schedules(self) -> None:
-        """계약 10절 **예약**: 번호를 올리지 않는 표 추가. 있는 표와 행은 건드리지 않는다."""
+        """새 설치와 옛 DB에 같은 세 열을 더한다. 기존 일반 예약은 모두 NULL로 읽힌다."""
         try:
-            for statement in _SCHEDULE_TABLES.split(";"):
-                if statement.strip():
-                    self.conn.execute(statement)
+            with self.txn():
+                for statement in _SCHEDULE_TABLES.split(";"):
+                    if statement.strip():
+                        self.conn.execute(statement)
+                columns = {r["name"] for r in self.all("PRAGMA table_info(schedule_jobs)")}
+                for name, kind in (("signal", "TEXT CHECK(signal IN ('finance','artifact'))"), ("due", "TEXT"),
+                                   ("artifact_id", "TEXT REFERENCES artifacts(id) ON DELETE SET NULL")):
+                    if name not in columns:
+                        self.run(f"ALTER TABLE schedule_jobs ADD COLUMN {name} {kind}")
+                self.run("CREATE UNIQUE INDEX IF NOT EXISTS schedule_jobs_artifact ON schedule_jobs(artifact_id) "
+                         "WHERE artifact_id IS NOT NULL")
         except sqlite3.Error as exc:
             raise StoreError(f"스키마 이행 실패(예약 표): {type(exc).__name__}") from exc
 

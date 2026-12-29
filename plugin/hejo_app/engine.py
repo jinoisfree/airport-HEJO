@@ -155,14 +155,22 @@ class Engine:
         while True:
             try:
                 await self.tick_daily()
-            except Exception:
-                log.exception("매일 예약 확인 실패")
-            try:
-                if self.artifacts is not None:
-                    self.artifacts.purge()
-            except Exception:
-                log.exception("지운 아티팩트 정리 실패")
+            except Exception as exc:
+                log.warning("매일 예약 확인 실패: %s", type(exc).__name__)
+            self._maintain()
             await asyncio.sleep(15)
+
+    def _maintain(self) -> None:
+        """예약과 무관하게 금고 기록과 휴지통을 각각 정리한다."""
+        try:
+            self.store.expire_vault_history()
+        except Exception as exc:
+            log.warning("금고 기록 정리 실패: %s", type(exc).__name__)
+        try:
+            if self.artifacts is not None:
+                self.artifacts.purge()
+        except Exception as exc:
+            log.warning("지운 아티팩트 정리 실패: %s", type(exc).__name__)
 
     # -- 작업 관리 ----------------------------------------------------------------------------------------------
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:

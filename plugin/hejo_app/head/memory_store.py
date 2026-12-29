@@ -1007,6 +1007,39 @@ class MemoryStore:
     def delegation_same(self, origin_delivery_id: str, digest: str) -> Delegation | None:
         return self._delegation_where("origin_delivery_id = ? AND digest = ?", (origin_delivery_id, digest))
 
+    def finance_delegation(self, profile: str, session: str) -> Delegation | None:
+        """전송 본문을 권한으로 읽지 않는다. 현재 실행 중인 전달과 양쪽 원문을 다시 대조한다."""
+        turn = self.store.executing_turn_of(profile, session)
+        if turn is None or turn.relay_id or turn.wake_id:
+            return None
+        d = self.delegation_by_target(turn.id)
+        if (not d or d.state != DELEGATION_SENT or d.target_profile != profile
+                or d.target_message_id != turn.message_id or not self.bound_message(turn.id)
+                or self.secure_input_origin(profile, session, turn.id) != (d.target_topic_id, None)):
+            return None
+        if not self.store.scalar(
+                "SELECT 1 FROM deliveries WHERE id=? AND message_id=? AND recipient_profile=? AND topic_id=? "
+                "AND topic_session=? AND steer_of IS NULL AND follow_up_of IS NULL "
+                "AND head_relay IS NULL AND head_wake IS NULL",
+                (d.origin_delivery_id, d.origin_message_id, d.head_profile, d.origin_topic_id, d.origin_session_id)):
+            return None
+        for mid, topic, recipient, author in ((d.target_message_id, d.target_topic_id, profile, "head"),
+                                              (d.origin_message_id, d.origin_topic_id, d.head_profile, "user")):
+            msg = self.message(mid)
+            if (not msg or msg.topic_id != topic or msg.author_kind != "user" or msg.written_by != author
+                    or recipient not in msg.recipients):
+                return None
+        return d
+
+    def schedule_brief(self, message_id: str) -> str:
+        return self.store.scalar(
+            "SELECT head_brief FROM messages WHERE id=? AND written_by='head' AND cleared=0", (message_id,), "")
+
+    def replace_schedule_brief(self, message_id: str, before: str, after: str) -> bool:
+        return self.store.run(
+            "UPDATE messages SET head_brief=? WHERE id=? AND head_brief=? AND written_by='head' AND cleared=0",
+            (after, message_id, before)).rowcount == 1
+
     def delegations_linked(self, delivery_id: str) -> list[tuple[str, Delegation]]:
         sent = self.store.all("SELECT * FROM head_delegations WHERE origin_delivery_id = ? ORDER BY seq", (delivery_id,))
         report = self.store.all("SELECT * FROM head_delegations WHERE report_delivery_id = ? AND state IN (?, ?) ORDER BY seq",

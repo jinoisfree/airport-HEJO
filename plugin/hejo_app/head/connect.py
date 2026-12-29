@@ -26,6 +26,7 @@ from ..constants import (
     HEAD_INSTRUCTION_MAX_CHARS,
     HEAD_ORIGIN_QUOTE_MAX_CHARS,
 )
+from . import finance_schedule
 from .claude_memory import is_claude_id
 from .types import (
     ClaudeMemoryP,
@@ -96,15 +97,20 @@ def digest_of(*, profile: str, topic_id: str | None = None, project_id: str | No
 class Connector:
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, send: ConnectSender, *, finance_lead: Callable[[], str],
                  mask: Callable[[str], str] = lambda s: s, files: FileStoreP | None = None,
-                 claude: ClaudeMemoryP | None = None, external=None):
+                 claude: ClaudeMemoryP | None = None, external=None, dev=None):
         self._mem, self._scope, self._send = mem, scope, send
         self._external = external
         self._claude = claude
         self._finance_lead, self._mask, self._files = finance_lead, mask, files
+        self.finance = finance_schedule.FinanceSchedules(mem, scope, finance_lead, dev, external, self.connect)
+
+    def schedule(self, flags, desk, action, **kwargs):
+        return self.finance.request(flags, desk, action, **kwargs)
 
     def connect(self, flags: SessionFlags, *, profile: str, topic_id: str | None = None, project_id: str | None = None,
                 title: str | None = None, memory_ids: tuple[str, ...] = (), note: str = "",
-                instruction: str | None = None, file_ids: tuple[str, ...] = (), photo: bool = False) -> ConnectResult:
+                instruction: str | None = None, file_ids: tuple[str, ...] = (), photo: bool = False,
+                _schedule=None) -> ConnectResult:
         if self._external is not None and self._external.is_private(flags):
             raise Refused(PRIVATE_SESSION)
         turn = self._mem.answering_turn(flags.topic_session_id)
@@ -115,9 +121,15 @@ class Connector:
         authored, text = self._text(instruction, origin.text)
         files = self._pick_files(file_ids)
         round_no = self._round(turn.relay_id)
-        digest = digest_of(profile=profile, topic_id=topic_id, project_id=project_id, title=title,
-                           instruction=instruction, file_ids=[f.id for f in files], memory_ids=memory_ids, note=note,
-                           photo=photo)
+        if _schedule:
+            delivery, task, version = _schedule
+            if delivery != turn.delivery_id:
+                raise Refused(NO_ORIGIN)
+            digest = finance_schedule.digest(delivery, profile, topic_id, task["action"], task["values"], version)
+        else:
+            digest = digest_of(profile=profile, topic_id=topic_id, project_id=project_id, title=title,
+                               instruction=instruction, file_ids=[f.id for f in files], memory_ids=memory_ids, note=note,
+                               photo=photo)
         same = self._mem.delegation_same(turn.delivery_id, digest)
         if same is not None:
             return ConnectResult(topic_id=same.target_topic_id, message_id=same.target_message_id,
@@ -126,7 +138,9 @@ class Connector:
         hejo_ids = tuple(mid for mid in _ids(memory_ids) if not is_claude_id(mid))
         brief = self._brief(project, profile, hejo_ids, note,
                             quote=origin.text if authored else None, head_profile=flags.profile)
-        if self._claude:
+        if _schedule:
+            brief = finance_schedule.encode(brief, task)
+        elif self._claude:
             selected = [mid for mid in _ids(memory_ids) if is_claude_id(mid) and self._claude.get(mid)]
             if selected:
                 brief = json.dumps({"hejo_brief": _BRIEF_VERSION, "text": brief, "claude_ids": selected},
@@ -146,6 +160,10 @@ class Connector:
             return ""
         try:
             data = json.loads(brief)
+            if isinstance(data, dict) and data.get("hejo_brief") == 2:
+                if not finance_schedule.decode(brief) or not data["text"].startswith(BRIEF_HEADER):
+                    return ""
+                return data["text"]
             if (not isinstance(data, dict) or set(data) != {"hejo_brief", "text", "claude_ids"}
                     or type(data["hejo_brief"]) is not int or data["hejo_brief"] != _BRIEF_VERSION
                     or not isinstance(data.get("text"), str) or not isinstance(data.get("claude_ids"), list)):

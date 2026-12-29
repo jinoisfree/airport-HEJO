@@ -487,12 +487,16 @@ def test_collections(world):
 def test_purge_after_thirty_days_even_if_pinned(world):
     aid = world.save("report", "", kind="file", blob=CSV)
     keep = world.save("keep")
+    world.repo.patch(aid, {"daily": True})
     world.do("pin", aid)
     world.do("trash", aid)
     world.clock.advance(30 * DAY - 1)
     assert world.repo.purge() == 0 and world.repo.row(aid) is not None
+    assert world.repo.detail(aid)["artifact"]["daily"] is True
     world.clock.advance(1)
     assert world.repo.purge() == 1 and world.repo.row(aid) is None and world.repo.row(keep) is not None
+    assert world.store.scalar("SELECT COUNT(*) FROM daily_jobs") == 0
+    assert not world.store.all("SELECT * FROM schedule_jobs WHERE artifact_id IS NOT NULL OR topic_id IS NOT NULL")
     for table in ("artifact_versions", "artifact_blobs"):
         assert world.store.scalar(f"SELECT COUNT(*) FROM {table} WHERE artifact_id = ?", (aid,)) == 0
     fails(404, "artifact_not_found", world.repo.detail, aid)
@@ -553,6 +557,11 @@ def test_daily_is_one_schedule_row(world):
     assert jobs() == [("t1", "mira", f"아티팩트 새로 만들기 {aid}: 일정", "2026-01-01T23:00:00Z")]
     world.repo.patch(aid, {"title": "새 일정"})
     assert jobs()[0][2] == f"아티팩트 새로 만들기 {aid}: 새 일정"
+    world.store.run("UPDATE daily_jobs SET due='2026-01-03T03:00:00Z' WHERE artifact_id=?", (aid,))
+    world.repo.patch(aid, {"daily": True})
+    assert jobs()[0][3] == "2026-01-03T03:00:00Z"
+    assert world.store.scalar("SELECT COUNT(*) FROM schedule_jobs") == 0  # 넘기기는 점검이 한다
+    assert world.repo.patch(aid, {"daily": False})["artifact"]["daily"] is False and jobs() == []
     assert world.repo.patch(aid, {"daily": False})["artifact"]["daily"] is False and jobs() == []
     world.clock.advance(22 * 3600 + 30 * 60)  # 서울 07:30이면 그날 08:00
     world.repo.patch(aid, {"daily": True})
@@ -561,6 +570,21 @@ def test_daily_is_one_schedule_row(world):
     assert world.repo.detail(aid)["artifact"]["daily"] is False
     for body, field in (({}, None), ({"title": " "}, "title"), ({"title": "가" * 121}, "title"), ({"daily": 1}, "daily"), ({"pinned": True}, "pinned")):
         fails(400, "invalid_request", world.repo.patch, aid, body, field=field)
+
+
+def test_daily_and_title_change_commit_together(world, monkeypatch):
+    aid = world.save("plan", title="일정")
+
+    def interrupted(*args):
+        raise RuntimeError("응답 직전 중단")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(world.repo, "detail", interrupted)
+        with pytest.raises(RuntimeError, match="중단"):
+            world.repo.patch(aid, {"title": "새 제목", "daily": True})
+    art = world.repo.detail(aid)["artifact"]
+    assert art["title"] == "일정" and art["daily"] is False
+    assert [world.store.scalar(f"SELECT COUNT(*) FROM {table}") for table in ("daily_jobs", "schedule_jobs")] == [0, 0]
 
 
 @pytest.mark.parametrize("now, at, zone, want", [

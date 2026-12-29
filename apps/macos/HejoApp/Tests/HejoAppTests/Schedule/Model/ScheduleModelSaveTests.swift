@@ -24,6 +24,7 @@ struct ScheduleModelSaveTests {
         await rig.send(.save(draft, paused: false))
         #expect(rig.cron.gate.calls.filter { !$0.hasPrefix("jobs") && !$0.hasPrefix("targets") }
             == ["create atlas", "update atlas/made1", "resume atlas/made1"])
+        #expect(rig.links.gate.count("resume") == 1)
         #expect(rig.cron.updates == [[.reasoningEffort: .string("high")]])
         #expect(rig.links.sent == [.init(name: "아침 브리핑", topicID: .some("t-head"))])
         let made = rig.cron.all()
@@ -50,6 +51,16 @@ struct ScheduleModelSaveTests {
         #expect(rig.cron.gate.count("resume") == 0)
         #expect(rig.cron.all().map(\.enabled) == [false])
         #expect(rig.state.toast?.text.hasPrefix("멈춘 채로 저장했어요") == true)
+    }
+
+    /// 0.8.19 플러그인에서도 새 예약이 한 번에 만들어지고 켜진다.
+    @Test func newJobTurnsOnWithAnOlderPlugin() async {
+        let rig = await ScheduleRig().open()
+        let draft = await rig.draft()
+        rig.links.gate.fail("resume", HejoError.http(status: 405, ServerMessage()))
+        await rig.send(.save(draft, paused: false))
+        #expect(rig.state.editor == nil)
+        #expect(rig.cron.all().map(\.enabled) == [true] && rig.cron.gate.count("create") == 1 && rig.cron.gate.count("resume") == 1)
     }
 
     /// 어느 단계에서 실패해도 창은 남고, 이어서 저장하면 같은 예약으로 끝난다.

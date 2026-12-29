@@ -49,12 +49,24 @@ public struct ScheduleLinkClient: ScheduleLinkService {
             body: ["key": .string(key), "value": value.map(JSONValue.string) ?? .null]).notes
     }
 
-    // MARK: 중지와 되살리기
+    // MARK: 중지, 다시 켜기와 되살리기
 
     public func cancel(profile: String, jobID: String, reason: String) async throws -> Bool {
         struct Reply: Decodable { let cancelled: Bool }
         return try await send(
             Reply.self, "POST", try Self.path(profile, jobID, "/cancel"), body: ["reason": .string(reason)]).cancelled
+    }
+
+    public func resume(profile: String, jobID: String) async throws -> Date {
+        struct Reply: Decodable {
+            let nextRunAt: String
+            enum CodingKeys: String, CodingKey { case nextRunAt = "next_run_at" }
+        }
+        let reply = try await send(Reply.self, "POST", try Self.path(profile, jobID, "/resume"))
+        guard let at = Timestamp.date(from: reply.nextRunAt) else {
+            throw HejoError.unexpected("다음 실행 시각을 읽지 못했어요.")
+        }
+        return at
     }
 
     public func rearm(profile: String, jobID: String, at: Date) async throws -> Date? {

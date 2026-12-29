@@ -20,6 +20,7 @@ import tarfile
 import threading
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -31,12 +32,14 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fake_hermes import Complete, Delta, ToolEnd, ToolStart
 from harness import REPO_ROOT, TestClock, async_test, make_env, messages, new_topic, send
 from hejo_app import data_backup, secret
-from hejo_app.clock import format_ts
+from hejo_app.clock import format_ts, parse_ts
 from hejo_app.finance_store import state_for
 from hejo_app.head import recall_backup
 from hejo_app.head.files import HeadFiles
 from hejo_app.head.memory_store import MemoryStore, RecallStore
 from hejo_app.head.recall_service import RecallService
+from hejo_app.schedules.book import Book
+from hejo_app.schedules.restore import recover
 from hejo_app.store import Store
 
 SCRIPT = REPO_ROOT / "scripts" / "hermes" / "hejo-data.py"
@@ -481,13 +484,13 @@ async def test_restored_folder_has_the_same_data(hermes_home, ssd, tmp_path):
         assert "같은 시점" in done.stdout
 
         store.run("DELETE FROM head_files WHERE id = ?", (lost,))
+        expected = {"today": format_ts(now - ago["today"] + timedelta(days=1)),
+                    "old": format_ts(now - ago["old"] + timedelta(days=6)), "ahead": format_ts(now - ago["ahead"])}
         with closing(sqlite3.connect(folder / "hejo.db")) as db:
             assert rows(db) == rows(store.conn)
             epoch = db.execute("SELECT value FROM meta WHERE key = 'db_epoch'").fetchone()[0]
             assert len(epoch) == 8 and epoch != store.epoch
-            assert dict(db.execute("SELECT id, due FROM daily_jobs")) == {
-                "today": format_ts(now - ago["today"] + timedelta(days=1)),
-                "old": format_ts(now - ago["old"] + timedelta(days=6)), "ahead": format_ts(now - ago["ahead"])}
+            assert dict(db.execute("SELECT id, due FROM daily_jobs")) == expected
         with (closing(sqlite3.connect(folder / "finance" / "ledger.db")) as new,
               closing(sqlite3.connect(store.path.parent / "finance" / "ledger.db")) as old):
             assert new.execute("SELECT * FROM meta ORDER BY key").fetchall() == old.execute(
@@ -498,6 +501,8 @@ async def test_restored_folder_has_the_same_data(hermes_home, ssd, tmp_path):
     assert {stat.S_IMODE(path.stat().st_mode) for path in folder.rglob("*") if path.is_file()} == {0o600}
     with closing(Store(folder / "hejo.db", TestClock())) as opened:  # 되살린 DB를 서버가 연다
         assert opened.scalar("SELECT text FROM messages WHERE author_kind = 'user'") == "남길 글"
+        assert Book(opened).reconcile() == []
+        assert {r["id"]: r["due"] for r in opened.all("SELECT id, due FROM daily_jobs")} == expected
 
 
 def bundle(**files: bytes) -> bytes:
@@ -508,6 +513,158 @@ def bundle(**files: bytes) -> bytes:
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
     return hashlib.sha256(out.getvalue()).digest() + out.getvalue()
+
+
+@pytest.mark.parametrize("legacy_table", [False, True])
+def test_restore_without_current_daily_jobs_still_settles_epoch_and_missing_files(store, tmp_path, legacy_table):
+    previous = store.scalar("SELECT value FROM meta WHERE key = 'db_epoch'")
+    lost = keep_file(store, tmp_path, "사라진 파일.txt", b"lost")
+    (store.path.parent / "head_files" / lost).unlink()
+    store.run("DROP TABLE IF EXISTS daily_jobs")
+    if legacy_table:
+        store.run("CREATE TABLE daily_jobs (id TEXT PRIMARY KEY, due TEXT NOT NULL)")
+        store.run("INSERT INTO daily_jobs VALUES ('old', '2000-01-01T03:00:00Z')")
+    before = datetime.now(timezone.utc)
+    source, folder = tmp_path / "backup", tmp_path / "new"
+    source.write_bytes(started(store).data.snapshot(0))
+    done = restore(source, folder)
+    assert done.returncode == 0, done.stderr
+    assert "- 사라진 파일.txt" in done.stdout
+    with closing(sqlite3.connect(folder / "hejo.db")) as db:
+        epoch, = db.execute("SELECT value FROM meta WHERE key = 'db_epoch'").fetchone()
+        assert epoch and epoch != previous
+        assert db.execute("SELECT id FROM head_files").fetchall() == []
+        if legacy_table:
+            due, = db.execute("SELECT due FROM daily_jobs WHERE id = 'old'").fetchone()
+            assert due.endswith("T03:00:00Z")
+            assert format_ts(before) < due <= format_ts(datetime.now(timezone.utc) + timedelta(days=1))
+        else:
+            assert db.execute("SELECT name FROM sqlite_master WHERE name = 'daily_jobs'").fetchall() == []
+
+
+def test_restore_does_not_ignore_broken_daily_jobs(store, tmp_path):
+    store.run("ALTER TABLE daily_jobs RENAME COLUMN due TO invalid_due")
+    source, folder = tmp_path / "backup", tmp_path / "new"
+    source.write_bytes(started(store).data.snapshot(0))
+    done = restore(source, folder)
+    assert done.returncode == 1 and "되살리지 못했어요" in done.stderr
+    assert not folder.exists()
+
+
+def signal_row(store, key, state, due, draft, *, signal="finance"):
+    now = store.now_ts()
+    kind = "finance" if signal == "finance" else "general"
+    store.run("INSERT OR IGNORE INTO projects(id, name, kind, created_at, updated_at) VALUES ('p', '예시', ?, ?, ?)", (kind, now, now))
+    store.run("INSERT OR IGNORE INTO topics(id, project_id, flight_no, title, created_at, updated_at) "
+              "VALUES ('t', 'p', 1, '대화', ?, ?)", (now, now))
+    artifact_id = key if signal == "artifact" else None
+    if artifact_id:
+        store.run("INSERT INTO artifacts(id, topic_id, profile, slug, kind, title, created_at, updated_at, updated_ord) "
+                  "VALUES (?, 't', 'mira', 'doc', 'document', '문서', ?, ?, 1)", (artifact_id, now, now))
+    book = Book(store)
+    book.begin(key, profile="mira", owner="head", name="예시", draft=draft, topic_id="t",
+               signal=signal, due=due, artifact_id=artifact_id)
+    if state != "making":
+        book.created(key, key)
+    if state == "ready":
+        book.ready(key)
+    return book.by_key(key)
+
+
+@async_test
+async def test_restore_keeps_original_schedule_but_marks_the_cutoff_for_the_server(store, tmp_path):
+    original = signal_row(store, "a", "ready", "2000-01-01T03:00:00Z", {"schedule": "every 2h", "signal_prompt": "원문"})
+    Book(store).put("mira", "other", {"name": "보통 예약"})
+    source, folder = tmp_path / "backup", tmp_path / "new" / "hejo_app"
+    folder.parent.mkdir()
+    source.write_bytes(started(store).data.snapshot(0))
+    before = format_ts(datetime.now(timezone.utc))
+    done = await asyncio.to_thread(restore, source, folder)
+    assert done.returncode == 0, done.stderr
+    with closing(sqlite3.connect(folder / "hejo.db")) as db:
+        assert db.execute("SELECT draft FROM schedule_jobs WHERE signal IS NULL").fetchone() == (None,)
+        due, raw = db.execute("SELECT due, draft FROM schedule_jobs WHERE signal = 'finance'").fetchone()
+        draft = json.loads(raw)
+        cutoff = draft.pop("restored_at")
+        assert before <= cutoff <= format_ts(datetime.now(timezone.utc))
+        assert due == "2000-01-01T03:00:00Z" and draft == original.draft
+    async with make_env(folder.parent, clock=TestClock(cutoff)) as restored:
+        row = restored.runtime.service.schedules.book.by_key("a")
+        assert row.due == format_ts(parse_ts(cutoff) + timedelta(hours=2))
+        assert row.draft == dict(original.draft, consumed_at=cutoff)
+
+
+@pytest.mark.parametrize("bad_draft", ["broken", "null", "[]", None])
+def test_restore_does_not_ignore_broken_signals(store, tmp_path, bad_draft):
+    signal_row(store, "a", "ready", "2000-01-01T03:00:00Z", {"schedule": "every 2h"})
+    store.run("UPDATE schedule_jobs SET draft = ? WHERE key = 'a'", (bad_draft,))
+    source, folder = tmp_path / "backup", tmp_path / "new"
+    source.write_bytes(started(store).data.snapshot(0))
+    done = restore(source, folder)
+    assert done.returncode == 1 and "되살리지 못했어요" in done.stderr
+    assert not folder.exists()
+
+
+def test_first_boot_skips_only_signal_slots_through_restore_time(store):
+    # 기동 시각이 복원보다 늦어도 그 사이에 도래한 차례는 평소처럼 처리해야 한다.
+    restored = "2026-01-01T00:00:00Z"
+    future = "2026-01-01T00:00:01Z"
+    past = "2025-12-31T00:00:00Z"
+    rows = [("once", "ready", restored, restored), ("making", "making", past, past),
+            ("later", "ready", future, future), ("repeat", "created", past, "every 3h"),
+            ("done", "ready", None, past)]
+    for key, state, due, schedule in rows:
+        signal_row(store, key, state, due, dict(schedule=schedule, timezone="Asia/Seoul", first=due))
+    book = Book(store)
+    book.patch("once", supplement=restored)
+    for key, *_ in rows:
+        recover(book, key)
+    assert book.by_key("once").due == restored and book.by_key("repeat").due == past
+    spec = spec_from_file_location("hejo_data", SCRIPT)
+    script = module_from_spec(spec)
+    spec.loader.exec_module(script)
+    with patch.object(script, "datetime", wraps=datetime) as clock:
+        clock.now.return_value = store.clock.now()
+        script.settle(store.path.parent)
+    store.clock.advance(24 * 3600)
+    for key, *_ in rows:
+        recover(book, key)
+    for key in ("once", "making", "repeat"):
+        row = book.by_key(key)
+        assert row.draft["consumed_at"] == restored
+        assert "restored_at" not in row.draft and "tell" not in row.draft
+        assert row.due == row.draft["first"] == ("2026-01-01T03:00:00Z" if key == "repeat" else None)
+    assert book.by_key("making").draft["hold"] is True
+    assert "supplement" not in book.by_key("once").draft
+    assert book.by_key("later").due == future and "consumed_at" not in book.by_key("later").draft
+    assert book.by_key("done").due is None
+    before = [book.by_key(key) for key, *_ in rows]
+    store.clock.advance(24 * 3600)
+    assert book.reconcile() == []
+    assert [book.by_key(key) for key, *_ in rows] == before
+
+
+def test_restored_cron_waits_for_clock_and_uses_restore_time_on_retry(store, monkeypatch):
+    cutoff = "2026-01-01T23:00:00Z"
+    draft = dict(schedule="0 8 * * 1-5", timezone="Asia/Seoul", restored_at=cutoff)
+    original = signal_row(store, "a", "ready", "2025-12-31T23:00:00Z", draft, signal="artifact")
+    book = Book(store)
+    with monkeypatch.context() as missing:
+        missing.setitem(sys.modules, "croniter", None)
+        recover(book, "a")
+        assert book.by_key("a") == original and book.signals() == []
+    if find_spec("croniter") is None:
+        def iterator(expression, wall):
+            assert (expression, wall) == ("0 8 * * 1-5", datetime(2026, 1, 2, 8))
+            return SimpleNamespace(get_next=lambda kind: kind(2026, 1, 5, 8))
+
+        monkeypatch.setitem(sys.modules, "croniter", SimpleNamespace(croniter=iterator))
+    store.clock.advance(5 * 86400)
+    recover(book, "a")
+    row = book.by_key("a")
+    assert row.due == "2026-01-04T23:00:00Z"
+    assert row.draft["consumed_at"] == cutoff and "restored_at" not in row.draft
+    assert book.signals() == [row]
 
 
 @pytest.mark.parametrize("case, says", [

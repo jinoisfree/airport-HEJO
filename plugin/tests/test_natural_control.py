@@ -223,7 +223,8 @@ async def test_queries_and_unrelated_messages(hermes_home):
 async def test_help_sends_reservations_to_the_head(hermes_home):
     async with make_env(hermes_home) as env:
         shown = await _chat(env)("채팅 관리 도움말")
-        assert "예약은 헤드에게 말해 주세요" in shown and "금융 공간의 예약은 아직 만들 수 없어요" in shown
+        assert "예약은 헤드에게 말해 주세요" in shown and "금융 예약은 헤드가 금융 총괄에게 맡깁니다" in shown
+        assert "금융 공간의 예약은 아직 만들 수 없어요" not in shown
         assert "예약 확인" not in shown and "매일" not in shown
 
 

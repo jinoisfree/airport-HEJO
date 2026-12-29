@@ -71,7 +71,7 @@ async def test_staff_are_told_where_a_reservation_can_be_made(hermes_home):
             await send(env, topic, "예약 목록", [profile])
             await env.idle()
             guide = turns(env, profile)[-1]["context_block"]
-            assert told in guide and "금융 공간의 예약은 아직 만들 수 없습니다" in guide
+            assert told in guide and "금융 예약은 헤드가 금융 총괄에게 맡깁니다" in guide
 
 
 @async_test
@@ -90,19 +90,24 @@ async def test_text_the_head_hands_over_reaches_the_staff_verbatim(hermes_home):
 # -- 이미 있던 매일 예약 --------------------------------------------------------------------------------------------------
 @async_test
 async def test_an_existing_finance_reservation_keeps_running_until_its_topic_goes(hermes_home):
-    """금융 공간의 매일 예약은 Hermes로 옮기지 않고 그 대화의 세션에서 돈다."""
+    """옛 금융 예약은 Hermes 신호로 옮긴 뒤에도 원래 금융 대화의 세션에서 돈다."""
     async with make_env(hermes_home) as env:
         await assign(env, HEAD)
         topic, session = await finance_session(env, HEAD)
         store, service = env.runtime.store, env.runtime.service
         store.run("INSERT INTO daily_jobs(id, topic_id, profile, prompt, due) VALUES (?, ?, ?, '어제 쓴 돈을 알려 줘', ?)",
                   (JOB, topic, HEAD, "2026-01-01T01:00:00Z"))  # 시험 시계(서울 09:00)의 한 시간 뒤
+        await service.schedules.tick()
+        job, = env.cron.jobs(HEAD)
+        assert job.name == "금융 예약" and job.next_run_at == "2026-01-01T01:00:00Z"
 
         async def ran() -> list[dict]:
-            await service.schedules.tick()
+            env.cron.fire_due()
             await service.tick_daily()
+            await service.schedules.tick()
+            await service.schedules.tick()
             await env.idle()
-            return [turn for turn in turns(env, HEAD) if turn["text"].startswith(f"[HEJO 매일 실행 {JOB}]")]
+            return [turn for turn in turns(env, HEAD) if turn["text"].startswith(f"[HEJO 매일 실행 {job.id}]")]
 
         env.clock.advance(3599)
         assert await ran() == []
@@ -119,9 +124,13 @@ async def test_an_existing_finance_reservation_keeps_running_until_its_topic_goe
         await env.ok(await env.post(f"/topics/{topic}/archive"))
         env.clock.advance(86400)
         assert len(await ran()) == 2
-        assert store.scalar("SELECT COUNT(*) FROM daily_jobs") == 1
+        assert store.scalar("SELECT COUNT(*) FROM schedule_jobs WHERE signal='finance'") == 1
         await env.ok(await env.delete(f"/topics/{topic}"))
-        nothing_reserved(env)
+        assert store.scalar("SELECT COUNT(*) FROM schedule_jobs WHERE topic_id IS NOT NULL") == 0
+        assert all("어제 쓴 돈" not in row["draft"] for row in store.all("SELECT draft FROM schedule_jobs WHERE draft IS NOT NULL"))
+        assert store.scalar("SELECT COUNT(*) FROM daily_jobs") == 0
+        await service.schedules.tick()
+        assert not env.cron.stored and store.scalar("SELECT COUNT(*) FROM schedule_jobs") == 0
 
 
 # -- 글을 실제로 쓴 이 ----------------------------------------------------------------------------------------------------

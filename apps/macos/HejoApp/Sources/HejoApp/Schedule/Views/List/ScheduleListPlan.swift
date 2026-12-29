@@ -59,6 +59,7 @@ struct ScheduleRowWords: Equatable {
         case .user: nil
         case .agent: "직원이 만듦"
         case .artifact: "아티팩트 갱신"
+        case .signal: "보기 전용"
         case .hejoInternal: "HEJO 내부용"
         }
         nextLine = alarm != nil ? row.next.map { "다음 \(moment($0))" } : nil

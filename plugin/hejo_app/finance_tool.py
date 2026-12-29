@@ -5,7 +5,7 @@
 - 신원: 등록 프로필 = 호출 프로필 = 홈 프로필이고 핸들러의 session_id가 있어야 한다(개발팀장 도구와 같은 대조). 그 뒤
   `FinanceOps`가 호출 프로필이 지금의 금융 총괄이고 그 세션이 내장 금융 공간 주제의 (주제, 직원) 세션인지 확인한다.
   인자로 프로필·세션을 받지 않는다.
-- 신원 확인 뒤에는 화면과 같은 `finance.command`로 넘긴다. 검증·거부 규칙을 여기서 다시 쓰지 않는다.
+- 장부는 화면과 같은 `finance.command`로 넘긴다. 금융 예약 위임은 동작 이름만 받아 현재 전달의 권한을 확인한다.
 - 결과는 JSON 문자열 `{"ok": true, "rows": [...]}` 또는 `{"ok": false, "error": "짧은 한국어 사유"}`다. 사유에 경로·토큰·
   내부 id를 담지 않는다.
 """
@@ -35,6 +35,8 @@ TOOL_SCHEMA = {
         "change_undo(id: 변경 기록 한 건 되돌리기). 필드는 금융 창이 쓰는 것과 같고 id는 snapshot 결과의 id를 씁니다. "
         "월은 YYYY-MM, 금액은 통화별 최소 단위 정수 문자열(원화는 원)입니다. 기기 키(device_*), 파일 가져오기(import_*), 가상 수신"
         "(test), chat_* 명령은 이 도구로 할 수 없으니 사용자에게 금융 창 화면에서 하도록 안내하세요. "
+        "헤드가 맡긴 금융 예약 관리는 전달받은 schedule_ 동작 이름 하나만 command의 action으로 보내세요. "
+        "예약 관리는 가계부 처리 승인이 아닙니다. "
         "결과의 ok가 true일 때만 완료를 알리세요."
     ),
     "parameters": {
@@ -97,8 +99,9 @@ def _await(coro) -> Any:
 class FinanceOps:
     """HEJO 본체의 실행 환경(저장소·러너)으로 도구 호출 하나를 처리한다."""
 
-    def __init__(self, store, runner):
+    def __init__(self, store, runner, *, schedule=None):
         self.store, self.runner = store, runner
+        self.schedule = schedule
 
     def _authorized(self, profile: str, session: str) -> bool:
         """호출 프로필이 지금의 금융 총괄이고 그 Hermes 세션이 금융 공간 주제의 그 직원 세션인지."""
@@ -120,6 +123,13 @@ class FinanceOps:
                 return refuse(INVALID_ARGS)
             if excluded(cmd["action"]):
                 return refuse(EXCLUDED)
+            if cmd["action"].startswith("schedule_"):
+                if self.schedule is None or cmd.keys() != {"action"}:
+                    return refuse(NOT_ALLOWED)
+                row = self.schedule(profile, session, cmd["action"])
+                if not isinstance(row, dict):
+                    return refuse("현재 위임에서 이 금융 예약 처리를 확인할 수 없습니다.")
+                return _dumps({"ok": True, "rows": [row]})
             rows = _await(finance.command(self.store, self.runner, dict(cmd), actor=profile))
             return _dumps({"ok": True, "rows": rows})
         except NotLead:
