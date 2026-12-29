@@ -97,6 +97,30 @@ def _exchange(root, perform, caller=_CALL, event=_CALL, *, effective_mode=None):
         return reply
 
 
+@pytest.mark.parametrize("result", [_DONE, "invalid"])
+def test_session_path_released_before_reply_eof(hermes_home, monkeypatch, result):
+    """도구가 EOF 직후 같은 세션으로 다시 요청해도 이전 소켓을 보지 않아야 한다."""
+    path, _ = ipc._endpoint(hermes_home, *_CALL)
+    accepted = []
+    at_close = []
+    accept, close = socket.socket.accept, socket.socket.close
+
+    def observe_accept(listener):
+        channel, peer = accept(listener)
+        accepted.append(channel)
+        return channel, peer
+
+    def observe_close(channel):
+        if channel in accepted:
+            at_close.append(path.exists())
+        close(channel)
+
+    monkeypatch.setattr(socket.socket, "accept", observe_accept)
+    monkeypatch.setattr(socket.socket, "close", observe_close)
+    assert _exchange(hermes_home, lambda _: result) == (_DONE if result == _DONE else _UNKNOWN)
+    assert at_close == [False]
+
+
 @pytest.mark.parametrize("mode", ["text", "keypad"])
 @pytest.mark.parametrize("raw", [
     '{"status":"done"}', _FAILED, _UNKNOWN, '{"status":"expired"}', '{"status":"cancelled"}', _DISCONNECTED,

@@ -15,7 +15,7 @@ import stat
 import struct
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import BoundedSemaphore
 from time import monotonic, sleep
@@ -215,18 +215,20 @@ def serve(root, profile, session, args, live, perform, *, effective_mode=None):
         mode = checked_mode(args["mode"], effective_mode)
         redirect = _SCREEN_REDIRECT if mode != args["mode"] else 0
         directories = _directories(path, create=True)
-        with socket.socket(socket.AF_UNIX) as listener:
-            with _address(path) as address:
-                listener.bind(address)
-                bound = _socket_info(path)
-            listener.listen(1)
-            path.chmod(0o600, follow_symlinks=False)
-            stage = "ipc_accept"
-            while not select.select([listener], [], [], min(_POLL, _remaining(deadline)))[0]:
-                _require(live() and _unchanged(path, directories, bound))
-            listener.setblocking(False)
-            channel, _ = listener.accept()
-            with channel:
+        # 도구는 EOF 직후 같은 세션으로 다시 요청할 수 있다. 경로를 먼저 정리하고 연결을 닫는다.
+        with socket.socket(socket.AF_UNIX) as listener, ExitStack() as connections:
+            try:
+                with _address(path) as address:
+                    listener.bind(address)
+                    bound = _socket_info(path)
+                listener.listen(1)
+                path.chmod(0o600, follow_symlinks=False)
+                stage = "ipc_accept"
+                while not select.select([listener], [], [], min(_POLL, _remaining(deadline)))[0]:
+                    _require(live() and _unchanged(path, directories, bound))
+                listener.setblocking(False)
+                channel, _ = listener.accept()
+                connections.enter_context(channel)
                 stage = "ipc_peer"
                 _require(_peer_uid(channel) == os.geteuid() and _unchanged(path, directories, bound))
                 challenges = _read(channel, _SIZE, deadline) + secrets.token_bytes(_SIZE)
@@ -263,11 +265,11 @@ def serve(root, profile, session, args, live, perform, *, effective_mode=None):
                 _require(intact() if result["status"] in NOT_ENTERED else connected())
                 channel.setblocking(False)
                 channel.sendall(payload + _tag(context, challenges, payload))
+            finally:
+                if bound is not None:
+                    try:
+                        _remove_socket(path, directories[-1], bound)
+                    except (OSError, ValueError):
+                        failed("ipc_cleanup")
     except Exception:
         failed(stage)
-    finally:
-        if bound is not None:
-            try:
-                _remove_socket(path, directories[-1], bound)
-            except (OSError, ValueError):
-                failed("ipc_cleanup")
