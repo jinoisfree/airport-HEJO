@@ -19,6 +19,7 @@ from harness import DeviceKey, PasskeyDevice, async_test, make_env, new_topic, s
 from head.test_acceptance_delegation import reports, tool, turns
 from hejo_app.dev_announce import DevNotifier
 from hejo_app.errors import ApiError
+from hejo_app.head.tool import DEV_SHIP_STEERING
 from hejo_app.head.types import ShipTurn
 from hejo_app.head_dev import HeadDev
 from hejo_app.studio import conflicts, device_check
@@ -30,6 +31,7 @@ from test_development_flow import Forbidden, commit
 from test_development_lead import (
     BLOCKED, OUTSIDE, PUSHED, READY, Native, built, git, landed, origin, push_plugin, send_commit,
 )
+from test_head_dev_integration import ship_while
 
 HEAD, LEAD, SERVER = "mira", "atlas", "local"
 ME = Caller(SERVER, frozenset({HEAD, LEAD}))
@@ -1036,18 +1038,26 @@ async def test_one_message_never_pushes_two_developments(hermes_home, tmp_path, 
         assert (landed(r.bare) == record["commit"], landed(other.bare) == before) == (won, won)
 
 
+STEERED = {"ok": False, "error": DEV_SHIP_STEERING}
+
+
 @async_test
-async def test_a_steered_text_is_the_one_that_asks(hermes_home, tmp_path):
-    """답하는 동안 준비가 끝나 보였고, 그 뒤에 끼워 넣은 글로 지시했다. 요청은 그 글에 묶인다."""
+async def test_a_steered_text_asks_for_nothing_until_it_is_said_again(hermes_home, tmp_path):
+    """답하는 동안 준비가 끝나 보였고, 그 뒤에 끼워 넣은 글로 지시했다. 헤드가 그 글을 읽었는지 알 수 없어 요청하지 않고, 답이 끝난 뒤 새
+    글로 다시 말하면 그 글에 묶인다."""
     async with room(hermes_home, tmp_path) as r:
         first = await r.say("지금 뭐가 남았어?")
         record = await r.ready()
         assert "나중" in (await r.ship(record["approval_id"]))["error"]          # 답하고 있는 글은 보여 주기 전의 글이다
         steered = await r.say("그거 푸시해 줘", mode="steer")
-        assert (await r.ship(record["approval_id"]))["ok"] is True
-        assert await r.waiting() == {"message_id": steered, "approval_id": record["approval_id"]}
-        assert (await r.approve(record, first)).status_code == 409 and r.sent_nothing()
-        assert (await r.approve(record, steered)).status_code == 200 and r.sent_once(record["commit"])
+        assert await r.ship(record["approval_id"]) == STEERED
+        assert await r.waiting() is None
+        for message in (first, steered):
+            assert (await r.approve(record, message)).status_code == 409
+        assert r.sent_nothing()
+        _, again = await r.asked("그거 푸시해 줘")
+        assert (await r.approve(record, steered)).status_code == 409 and r.sent_nothing()
+        assert (await r.approve(record, again)).status_code == 200 and r.sent_once(record["commit"])
 
 
 @async_test
@@ -1056,5 +1066,40 @@ async def test_what_was_shown_after_the_steered_text_is_refused(hermes_home, tmp
         await r.say("지금 뭐가 남았어?")
         await r.say("끝나면 푸시해 줘", mode="steer")
         record = await r.ready()
-        assert "나중" in (await r.ship(record["approval_id"]))["error"]
+        assert await r.ship(record["approval_id"]) == STEERED
         assert await r.waiting() is None and r.sent_nothing()
+
+
+async def cancelled(r):
+    """사용자가 맥에서 끼워 넣은 취소 글을 Hermes가 받았다. 글 id를 돌려준다."""
+    made = await r.say("아니, 푸시하지 마", mode="steer")
+    await wait_for(lambda: r.rows("SELECT 1 FROM deliveries WHERE message_id = ? AND started_at IS NOT NULL", made))
+    return made
+
+
+@pytest.mark.parametrize("device", ["mac", "phone"])
+@async_test
+async def test_a_cancellation_that_came_after_dev_ship_began_is_never_signed(hermes_home, tmp_path, device):
+    """앞 글을 어느 기기에서 보냈든, `dev_ship`이 시작된 뒤 맥에서 끼워 넣은 취소 글은 푸시의 근거가 되지 않는다. 서명할 요청도 없다."""
+    async with room(hermes_home, tmp_path) as r:
+        record = await r.ready()
+        first = await r.say("그거 푸시해 줘")
+        out, cancel = await ship_while(r.env, lambda: r.ship(record["approval_id"]), lambda: cancelled(r))
+        assert (await r.waiting(), out) == (None, STEERED)
+        assert (await r.approve(record, cancel)).status_code == 409             # 맥은 자기가 보낸 글에만 서명한다
+        proof = await r.sign(record, first, key=getattr(r, device))
+        assert (await r.approve(record, first, proof)).status_code == 409
+        assert r.sent_nothing() and started(record) not in r.notices()
+
+
+@async_test
+async def test_a_text_steered_in_after_the_binding_does_not_take_over_the_signature(hermes_home, tmp_path):
+    """묶을 글을 정한 뒤에 끼워 넣은 글이 왔다. 서명 요청은 헤드가 읽은 앞 글의 것이고, 끼워 넣은 글의 번호로는 서명할 수 없다."""
+    async with room(hermes_home, tmp_path) as r:
+        record = await r.ready()
+        first = await r.say("그거 푸시해 줘")
+        out, late = await ship_while(r.env, lambda: r.ship(record["approval_id"]), lambda: cancelled(r), bound=True)
+        assert out["ok"] is True
+        assert await r.waiting() == {"message_id": first, "approval_id": record["approval_id"]}
+        assert (await r.approve(record, late)).status_code == 409 and r.sent_nothing()
+        assert (await r.approve(record, first)).status_code == 200 and r.sent_once(record["commit"])

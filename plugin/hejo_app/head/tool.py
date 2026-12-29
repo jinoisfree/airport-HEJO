@@ -361,8 +361,8 @@ DEV_MARKED = {"no_lead": DEV_NO_LEAD, "no_target": DEV_NO_TARGET, "lead_chat": D
               "lead_topic": DEV_LEAD_TOPIC}  # lead_topic: 헤드 주제가 팀장 대화 주제 자신이다
 DEV_SHIP_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 푸시를 요청할 수 없습니다. 푸시하려면 사용자가 이 대화에 직접 써야 합니다."
 DEV_SHIP_RELAY_TURN = "직원 보고에 답하는 턴에서는 푸시를 요청할 수 없습니다. 사용자의 글을 받은 뒤에 하세요."
-DEV_SHIP_STEERING = ("사용자가 방금 끼워 넣은 글이 전해졌는지 확인되지 않아 푸시를 요청하지 않았습니다. 그 글까지 읽고도 푸시 지시가 맞으면 "
-                     "다시 부르고, 계속 거절되면 사용자에게 다시 말해 달라고 하세요.")
+DEV_SHIP_STEERING = ("답하는 중에 끼워 넣은 글이 있어 이 답에서는 푸시를 요청하지 않았습니다. 푸시하려면 이 답이 끝난 뒤 새 글로 다시 "
+                     "말씀해 주세요.")
 DEV_NO_RELEASE = "릴리스는 아직 말로 할 수 없습니다. 지금처럼 터미널의 `release.sh`로 합니다."
 DEV_SHIP_NOTE = ("아직 푸시하지 않았습니다. 그 글을 보낸 기기의 서명을 기다리는 요청입니다. 완료가 확인되기 전에는 푸시했다고 말하지 "
                  "마세요.")
@@ -985,7 +985,7 @@ class HeadOps:
         if do == "release":
             raise Refused(DEV_NO_RELEASE)
         bound = self.mem.bound_message(turn.delivery_id)
-        if bound is None:  # 받았는지 모르는 끼워 넣은 글이 있다: 다른 글로 대신 묶지 않는다
+        if bound is None:  # 끼워 넣은 글이 있는 답이다: 헤드가 읽었는지 알 수 없어 그 글에도 앞 글에도 묶지 않는다
             raise Refused(DEV_SHIP_STEERING)
         if bound[2] != "user":
             raise Refused(DEV_SHIP_NO_ORIGIN)
