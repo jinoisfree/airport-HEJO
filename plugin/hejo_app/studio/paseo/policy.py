@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from typing import Any
 
 GUEST_SERVER = "guest"
@@ -45,6 +46,11 @@ SESSION_POLICY: dict = {
 }
 
 MAX_TITLE_CHARS = 200  # @getpaseo/protocol agent-title-limits MAX_EXPLICIT_AGENT_TITLE_CHARS
+_AGENT_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+
+
+def is_agent_id(value) -> bool:
+    return isinstance(value, str) and _AGENT_ID.fullmatch(value) is not None
 
 
 def canonical_json(value: Any) -> bytes:

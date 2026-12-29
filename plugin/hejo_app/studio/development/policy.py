@@ -5,18 +5,21 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import os
 from dataclasses import dataclass
 
 from ...constants import ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_IMAGES, PROFILE_NAME_PATTERN
 from ..consent import IDENTIFIER, PUSH_TARGETS
 from ..guard import require
+from ..paseo.policy import is_agent_id
 from ..service import NAME, matches
 
 TARGETS = PUSH_TARGETS
+HUB_COMMANDS = ("hub_list", "hub_message")
 COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
             "complete", "reopen", "prepare_push", "access", "approve_scope", "seed", "caller", "apply",
             "flow", "flow_options", "question", "lead", "lead_set", "proposal",
-            "archive", "unarchive", "delete", "tab_create", "tab_stop", "image")
+            "archive", "unarchive", "delete", "tab_create", "tab_stop", "image", *HUB_COMMANDS)
 # 보관(archive)된 작업이 받는 명령. 그 밖의 명령은 모두 409다.
 ARCHIVED_COMMANDS = ("status", "unarchive", "delete")
 # 탭(세션) 상태와 한 작업이 싣는 탭 수 한도.
@@ -61,6 +64,8 @@ FLOW_COMMANDS = ("flow", "flow_options", "question")
 _CONTROL = {"command", "request_id", "job_id", "revision"}
 # 명령별로 받을 수 있는 필드. 그 밖의 필드(경로, 세션, 토큰, 승인 여부 등)는 모두 422다.
 _FIELDS = {
+    "hub_list": ({"command"}, set()),
+    "hub_message": ({"command", "request_id", "server_id", "agent_id", "text"}, set()),
     "create": ({"command", "request_id", "developer", "beneficiary", "target", "title", "prompt"},
                {"model", "reasoning", "access", "images"}),
     "list": ({"command", "developer"}, set()),
@@ -128,6 +133,25 @@ class Caller:
     server_id: str            # 서버가 확인한 앱 신원 범위
     profiles: frozenset[str]  # 이 호출자가 개발 담당으로 배정받은 프로필
     written_by: str = "system"  # 이 호출로 보내는 글을 쓴 이(계약 10절). 사용자의 HTTP 요청만 user, 헤드의 dev_start·dev_tell만 head다
+    hub_owner: bool = False    # HTTP에서 관리자로 지정한 로그인 한 명을 확인한 경우만
+
+
+def require_hub_owner(request) -> None:
+    """Hermes가 확인한 세션과 운영자가 고정한 신원만 쓴다. 요청 본문과 직원 배정은 근거가 아니다."""
+    session = getattr(request.state, "session", None)
+    provider = os.environ.get("HEJO_DEV_HUB_PROVIDER", "")
+    user_id = os.environ.get("HEJO_DEV_HUB_USER_ID", "")
+    require(provider.strip() and user_id.strip() and getattr(session, "provider", None) == provider
+            and getattr(session, "user_id", None) == user_id, 403)
+    h = request.headers
+    local = (request.client and request.client.host in ("127.0.0.1", "::1")
+             and request.url.hostname in ("localhost", "127.0.0.1", "::1")
+             and not any(key.startswith(("forwarded", "x-forwarded-")) for key in h))
+    require((request.url.scheme == "https" or local) and not request.url.query
+            and len(h.getlist("cookie")) == 1 and h["cookie"].strip() and "authorization" not in h
+            and len(h.getlist("content-type")) == 1 and h["content-type"].split(";")[0].strip().lower() == "application/json"
+            and h.getlist("origin") in ([], [f"{request.url.scheme}://{request.url.netloc}"])
+            and h.getlist("sec-fetch-site") in ([], ["same-origin"]), 403)
 
 
 def capabilities(job: dict) -> list[str]:
@@ -229,6 +253,9 @@ def check_shape(command: str, body: dict) -> None:
     for key in ("request_id", "job_id", "approval_id", "message_id"):
         if key in body:
             require(matches(body[key], IDENTIFIER))
+    if command == "hub_message":
+        require(matches(body["server_id"], IDENTIFIER) and is_agent_id(body["agent_id"]))
+        require(matches(body["text"], r"[^\ud800-\udfff]*"))
     for key in ("developer", "beneficiary", "profile"):
         if key in body:
             require(matches(body[key], PROFILE_NAME_PATTERN))
@@ -331,6 +358,9 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
     require(isinstance(caller, Caller) and isinstance(caller.server_id, str) and caller.server_id, 403)
     require(command in COMMANDS or command == "approve")
     check_shape(command, body)
+    if command in HUB_COMMANDS:
+        require(caller.hub_owner is True and caller.server_id == "local" and caller.written_by == "user", 403)
+        return
     if command == "list":
         require(body["developer"] in caller.profiles, 403)
         return
