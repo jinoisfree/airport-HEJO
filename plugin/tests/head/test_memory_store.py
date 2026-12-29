@@ -660,73 +660,47 @@ def test_answering_turn(ms, seed, store):
     assert ms.message(m4) is None
 
 
-def test_bound_message_is_the_last_text_that_entered_the_turn(ms, seed, store):
-    """계약 1.9.1절 **푸시 요청** 조건 1: 끼워 넣은 글이 있으면 그 마지막 것, 없으면 답하고 있는 글."""
+def test_bound_message_is_the_text_being_answered(ms, seed, store):
+    """계약 1.9.1절 **푸시 요청** 조건 1: 묶는 글은 답하고 있는 글이다. 뒤에 줄 선 글과 다른 차례에 끼워 넣은 글은 상관없다."""
     tid = seed.topic(seed.project("앱"))
     sid = seed.session(tid, "mira")
-    first = seed.user(tid, "첫 질문", ["mira"])
-    main = seed.delivery(first, sid)
-    seq = {row["id"]: row["seq"] for row in store.all("SELECT id, seq FROM messages")}
-    assert ms.bound_message(main) == (first, seq[first], "user")
 
     def follow(text, *, steer_of=None, state="running", writer="user"):
         message = seed.user(tid, text, ["mira"])
         delivery = seed.delivery(message, sid, state=state)
         store.run("UPDATE deliveries SET steer_of = ? WHERE id = ?", (steer_of, delivery))
         store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, message))
-        seq[message] = store.scalar("SELECT seq FROM messages WHERE id = ?", (message,))
-        return message, delivery
+        return (message, store.scalar("SELECT seq FROM messages WHERE id = ?", (message,)), writer), delivery
 
-    waiting, own = follow("끼워 넣지 못해 줄 선 글", state="queued")
-    follow("끼워 넣기에 실패한 글", steer_of=main, state="failed")
+    first, main = follow("첫 질문")
+    assert ms.bound_message(main) == first
+    waiting, own = follow("뒤에 줄 선 글", state="queued")
     follow("다른 차례에 끼워 넣은 글", steer_of="d_other")
-    assert ms.bound_message(main) == (first, seq[first], "user")
-
-    steered, _ = follow("끼어든 말", steer_of=main)
-    assert ms.bound_message(main) == (steered, seq[steered], "user")
-    last, _ = follow("헤드가 쓴 글", steer_of=main, writer="head")
-    assert ms.bound_message(main) == (last, seq[last], "head")
-    unknown, _ = follow("누가 썼는지 모르는 글", steer_of=main, writer=None)
-    assert ms.bound_message(main) == (unknown, seq[unknown], None)
-
-    assert ms.bound_message(own) == (waiting, seq[waiting], "user")
+    assert ms.bound_message(main) == first and ms.bound_message(own) == waiting
+    unknown, other = follow("누가 썼는지 모르는 글", writer=None)
+    assert ms.bound_message(other) == unknown
     assert ms.bound_message("d_none") is None
 
 
-def test_no_text_is_bound_while_a_steered_text_is_not_known_to_be_taken(ms, seed, store):
-    """계약 1.9.1절 **푸시 요청** 조건 1: Hermes가 받았는지 모르는 끼워 넣은 글이 하나라도 있으면 다른 글로 대신 묶지 않는다."""
+@pytest.mark.parametrize("writer", ["user", "head", None])
+@pytest.mark.parametrize("state,started_at,error_code", [
+    ("running", None, None),                          # 저장만 됐거나 보내는 중이다
+    ("running", "2026-01-01T00:00:00Z", None),        # Hermes가 받았다
+    ("failed", None, "hermes_error"),                 # Hermes가 거절했다
+    ("failed", None, "hermes_unavailable"),           # 보냈지만 답을 듣지 못했다
+], ids=["sending", "taken", "rejected", "no_answer"])
+def test_no_text_is_bound_once_a_text_was_steered_into_the_turn(ms, seed, store, state, started_at, error_code, writer):
+    """계약 1.9.1절 **푸시 요청** 조건 1: Hermes가 받은 글도 헤드가 읽었는지는 알 수 없다. 그 글에도 앞 글에도 묶지 않는다."""
     tid = seed.topic(seed.project("앱"))
     sid = seed.session(tid, "mira")
     first = seed.user(tid, "첫 질문", ["mira"])
     main = seed.delivery(first, sid)
-
-    def steer(text, *, of=main):
-        message = seed.user(tid, text, ["mira"])
-        delivery = seed.delivery(message, sid)
-        store.run("UPDATE deliveries SET steer_of = ?, started_at = NULL WHERE id = ?", (of, delivery))
-        return message, delivery
-
-    def put(delivery, **values):
-        store.run(f"UPDATE deliveries SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?", (*values.values(), delivery))
-
-    def bound():
-        found = ms.bound_message(main)
-        return found and found[0]
-
-    steer("다른 차례에 보내는 중인 글", of="d_other")
-    assert bound() == first
-    early, early_delivery = steer("먼저 보낸 글")
-    assert bound() is None                                       # 저장만 됐다
-    late, late_delivery = steer("나중에 보낸 글")
-    put(late_delivery, started_at="2026-01-01T00:00:00Z")
-    assert bound() is None                                       # 나중 글을 받았어도 앞 글은 아직 모른다
-    put(early_delivery, started_at="2026-01-01T00:00:00Z")
-    assert bound() == late
-    lost, lost_delivery = steer("보냈지만 답을 듣지 못한 글")
-    put(lost_delivery, state="failed", error_code="hermes_unavailable")
-    assert bound() is None                                       # 받았을 수도 있다
-    put(lost_delivery, error_code="hermes_error")
-    assert bound() == late                                       # Hermes가 거절했으니 그 턴에 들어오지 않았다
+    assert ms.bound_message(main)[0] == first
+    message = seed.user(tid, "아니, 하지 마", ["mira"])
+    store.run("UPDATE messages SET written_by = ? WHERE id = ?", (writer, message))
+    store.run("UPDATE deliveries SET steer_of = ?, started_at = ?, state = ?, error_code = ? WHERE id = ?",
+              (main, started_at, state, error_code, seed.delivery(message, sid)))
+    assert ms.bound_message(main) is None
 
 
 @pytest.mark.parametrize("writer", ["user", "head", "system", None])

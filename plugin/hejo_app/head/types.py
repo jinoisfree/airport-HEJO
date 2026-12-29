@@ -762,8 +762,8 @@ class MemoryStoreP(Protocol):
         사용자 글은 `messages` 행 그대로 읽는다(끝난 글 조건을 적용하지 않는다)."""
         ...
     def bound_message(self, delivery_id: str) -> tuple[str, int, str | None] | None:
-        """그 턴에 들어온 마지막 글의 (id, 순번, `written_by`). 끼워 넣은 글이 있으면 그 마지막 것, 없으면 답하고 있는 글이다.
-        Hermes가 거절한 글은 세지 않는다. 받았는지 모르는 끼워 넣은 글이 하나라도 있거나 없는 전달이면 None."""
+        """그 전달이 답하고 있는 글의 (id, 순번, `written_by`). 그 답에 끼워 넣은 글이 하나라도 있거나(Hermes가 받았든 아니든 헤드가
+        읽었는지 알 수 없다) 없는 전달이면 None."""
         ...
 
     def attachments_of(self, topic_id: str, attachment_ids: list[str]) -> list[dict[str, Any]]:
