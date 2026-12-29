@@ -113,7 +113,8 @@ _COLUMNS = (("mode", "TEXT NOT NULL DEFAULT 'develop'"), ("topic_id", "TEXT"), (
             ("tabmaps", "TEXT NOT NULL DEFAULT '{}'"), ("head_topic_id", "TEXT"), ("head_origin", "TEXT"),
             ("head_view", "TEXT"), ("head_hold", "TEXT"), ("finished", "INTEGER"), ("endings", "TEXT"), ("landed", "TEXT"))
 # last_push는 보내려 한 커밋의 기록이고, landed는 원격에서 확인한 푸시의 기록(_proof의 값)이다. 푸시 완료의 근거는 landed 하나다. 옛 판이
-# 남긴 행에는 없고, 감시가 원격을 새로 읽은 뒤 적는다. 다시 열어도 남긴다.
+# 남긴 행에는 없고, 감시가 원격을 새로 읽은 뒤 적는다. 다시 열어도 남긴다. 둘의 address_sha256은 보낸 주소와 읽은 주소의 지문이다(주소는
+# 적지 않는다). 옛 판의 last_push에는 없고, 이것이 없는 landed는 없는 것과 같다.
 # finished는 주기 감시가 적어 둔 끝남(1 끝남, 0 아님, NULL 아직 보지 않음)이고 화면 값에만 쓴다. 다른 일을 막거나 푸는 결정은
 # 그 자리에서 새로 읽는다(_quiet). endings는 아직 보내지 못한 끝남 알림 목록이다(_ending). 보내면 지운다.
 # head_*는 헤드 주제와의 짝(계약 6절)이다. head_topic_id는 짝인 헤드 주제, head_origin은 헤드의 마지막 개발 쓰기가 답하던 사용자
@@ -1000,24 +1001,44 @@ class JobService:
     def _confirmed(self, view: dict, raw: dict | None) -> bool:
         """작업의 최종 커밋이 원격에 있는 것을 확인했는지(계약 6절 **푸시 완료**). 화면이 푸시 완료를 말하는 근거는 이것 하나다.
         보내려 한 기록(last_push)과 흐름이 올렸다고 보고한 것(progress, managedPush)은 보지 않는다. 다시 연 작업은 흐름이 보고하는 대상이
-        이 작업의 대상이고 확인한 기록(landed)과 저장소·원격·브랜치·커밋까지 같은 동안만 참이다."""
+        이 작업의 대상이고 확인한 기록(landed)과 저장소·원격과 그 지금 주소·브랜치·커밋까지 같은 동안만 참이다."""
         if headlink.landed(view):
             return True
-        found = leads.push_targets(raw)
-        if view["landed"] is None or view["push_state"] is not None or not found:
+        found, kept = leads.push_targets(raw), view["landed"] or {}
+        if kept.get("address_sha256") is None or view["push_state"] is not None or not found:
             return False
         try:
             checkout, branch, _ = self._target(self._targets(), view["target"])
         except ApiError:
             return False                               # 대상 정책이 없으면 어느 저장소인지 알 수 없다
         commit, _ = self._flow_target(found, checkout, branch)
-        return commit is not None and self._proof(view, checkout, branch, commit) == view["landed"]
+        at = dict(checkout=checkout, branch=branch, commit=commit, address=None)
+        # 주소는 git을 돌려야 알고 목록은 자주 불리므로 나머지가 모두 같을 때만 읽는다.
+        return (self._proof(view, at) == dict(kept, address_sha256=None)
+                and remote.fingerprint(self._address(view, checkout)) == kept["address_sha256"])
 
     @staticmethod
-    def _proof(job: dict, checkout: str, branch: str, commit: str) -> dict:
-        """원격에서 확인한 푸시의 기록(landed 열). 저장소는 _flow_target이 견주는 작업 사본의 실제 경로이고, 경로 대신 지문을 남긴다."""
-        return dict(target=job["target"], repository=_sha(os.path.realpath(checkout)), remote=remote.REMOTE, branch=branch,
-                    commit=commit)
+    def _proof(job: dict, at: dict) -> dict:
+        """원격에서 확인한 푸시의 기록(landed 열). 저장소는 _flow_target이 견주는 작업 사본의 실제 경로이고, 경로 대신 지문을 남긴다.
+        원격은 이름과 실제로 읽은 주소(at["address"])의 지문을 남긴다. 이름은 그대로인데 다른 저장소를 가리킬 수 있기 때문이다."""
+        return dict(target=job["target"], repository=_sha(os.path.realpath(at["checkout"])), remote=remote.REMOTE,
+                    address_sha256=remote.fingerprint(at["address"]), branch=at["branch"], commit=at["commit"])
+
+    @staticmethod
+    def _address(job: dict, checkout: str) -> str | None:
+        """이 작업의 푸시를 확인할 원격 주소(메모리에만 둔다): origin이 지금 가리키는 곳. HEJO가 보낸 푸시의 결과는 보낸 그 주소에서만
+        알 수 있으므로, 보낸 주소의 지문(last_push)과 다르면 None이다. 지문을 적지 않던 옛 판의 푸시는 지금 주소에서 새로 확인한다."""
+        address = remote.source(checkout)
+        sent = (job["last_push"] or {}).get("address_sha256") if job["push_state"] is not None else None
+        return address if sent in (None, remote.fingerprint(address)) else None
+
+    @staticmethod
+    def _there(at: dict, **limits) -> bool | None:
+        """그 커밋이 원격 대상 브랜치에 있는지. 푸시를 확인하려고 원격을 읽는 길은 이것 하나다. 이름이 아니라 at["address"]를 읽으므로
+        _proof가 남기는 주소가 곧 읽은 주소다. 확인할 주소를 모르면 읽지 않고 None이다."""
+        if at["address"] is None:
+            return None
+        return remote.contains(at["checkout"], at["branch"], at["commit"], address=at["address"], **limits)
 
     # ---- 끝남(계약 6절 **끝남**) ----
     # 두 가지를 가른다. view["ending"]은 Paseo의 일이 끝났는지이고 알림·발주·푸시 준비가 쓴다. view["over"]는 작업이 끝났는지이고
@@ -1213,14 +1234,14 @@ class JobService:
 
     def _landed(self, db, job: dict, commit: str, at: dict) -> dict:
         """푸시 완료와 원격에서 확인한 기록을 적고 같은 트랜잭션에서 알릴 것도 적는다. 완료의 판정은 _arrived 하나다. at은 그 판정에 쓴
-        _outlook이고, 확인한 그 작업 사본과 브랜치를 기록에 적는다. 새 행을 돌려준다."""
+        _outlook이고, 확인한 그 작업 사본과 주소와 브랜치를 기록에 적는다. 새 행을 돌려준다."""
         own = (job["last_push"] or {}).get("commit") == commit
         key, values = f"pushed:{commit}", {}
         if job["mode"] == "lead" and not self._known(job, key):
             values["endings"] = job["endings"] + [self._ending(job, "pushed" if own else "pushed_external", key)]
         self._update(db, job, push_state="pushed", state="completed", completed=1, approval=None,
                      last_push=job["last_push"] if own else {"commit": commit}, revision=job["revision"] + 1,
-                     landed=self._proof(job, at["checkout"], at["branch"], commit), **values)
+                     landed=self._proof(job, at), **values)
         return self._row(db, job["server_id"], job_id=job["job_id"])
 
     def _released(self, db, job: dict) -> None:
@@ -3065,7 +3086,8 @@ class JobService:
         if changed:
             # 커밋과 기준이 같고 막힌 것도 없으면 검사값에서 달라질 것은 보내는 주소뿐이다. 주소를 넣지 않던 이전 판의 승인도 여기서 걸린다.
             raise _stale(push_reasons.reasons(["remote_changed"], review["branch"]) if changed == ["checks_sha256"] else ())
-        last = {k: record[k] for k in ("approval_id", "remote", "branch", "commit", "base")}
+        last = dict({k: record[k] for k in ("approval_id", "remote", "branch", "commit", "base")},
+                    address_sha256=remote.fingerprint(address))
         if raw is not None:
             last["managed"] = self._managed(raw["id"], record, checkout, address)
         with self._txn() as db:
@@ -3087,7 +3109,7 @@ class JobService:
             pass                                       # 보냈는지는 답이 아니라 원격으로 정한다
         try:
             at = self._outlook(job, targets)
-            if self._arrived(job, at, remote.contains(checkout, at["branch"], at["commit"])):
+            if self._arrived(job, at, self._there(at)):
                 with self._txn() as db:
                     job = self._landed(db, self._row(db, job["server_id"], job_id=job["job_id"]), at["commit"], at)
         except Exception:
@@ -3112,8 +3134,8 @@ class JobService:
 
     @_reading
     def _outlook(self, job: dict, targets) -> dict:
-        """푸시를 판정할 지금의 작업: 최종 커밋(정해지지 않았으면 None)과 그 브랜치, 원본 흐름(raw), 사용자 결정 대기(asks), 작업
-        공간의 모든 탭이 쉬고 있는지(calm. 읽지 못했으면 거짓). 주 세션은 실패했거나 사용자가 멈춘 것도 쉬는 것이다."""
+        """푸시를 판정할 지금의 작업: 최종 커밋(정해지지 않았으면 None)과 그 브랜치, 확인할 주소(_address), 원본 흐름(raw), 사용자 결정
+        대기(asks), 작업 공간의 모든 탭이 쉬고 있는지(calm. 읽지 못했으면 거짓). 주 세션은 실패했거나 사용자가 멈춘 것도 쉬는 것이다."""
         view = self._live(job)
         flow, _, raw, questions = self._observe(view)
         asking = questions or [t for t in self._tabs(view, len(questions)) if t["pending"] > 0]
@@ -3127,11 +3149,12 @@ class JobService:
         resting = ("waiting", "failed", "paused")
         calm = (read and view["state"] in resting and asks in (None, "push")
                 and leads.tabs_at_rest(self._all_tabs(view) or [], view["session"], main=resting))
-        return dict(commit=commit, branch=branch, checkout=checkout, raw=raw, asks=asks, calm=calm)
+        address = None if commit is None else self._address(job, checkout)
+        return dict(commit=commit, branch=branch, checkout=checkout, address=address, raw=raw, asks=asks, calm=calm)
 
     def _arrived(self, job: dict, at: dict, there: bool | None) -> bool:
         """푸시 완료의 판정(계약 6절 **푸시 완료**). 누가 올렸든, 보낸 뒤든 감시든 이것 하나다. at은 _outlook, there는 그 커밋이 원격
-        대상 브랜치에 있는지(remote.contains. 못 읽었으면 None)다."""
+        대상 브랜치에 있는지(_there. 못 읽었거나 보낸 주소가 아니면 None)다."""
         if there is not True or not at["calm"]:
             return False
         sent = job["push_state"] == "unknown"
@@ -3214,12 +3237,18 @@ class JobService:
                     or now < self._unconfirmed.get(key, 0) or now < self._resting.get(checkout, 0)):
                 continue
             self._unconfirmed[key] = now + _WATCH_AGAIN
-            there = remote.contains(checkout, branch, last["commit"], timeout=_WATCH_TIMEOUT)
-            if there is None:
-                self._resting[checkout] = now + _WATCH_REST
-            elif there and self._made(job, checkout, last["commit"], "approval_id" in last):
-                self._confirm(job, self._proof(job, checkout, branch, last["commit"]))
+            at = dict(checkout=checkout, branch=branch, commit=last["commit"], address=self._address(job, checkout))
+            there = self._watch_there(at, now)
+            if there and self._made(job, checkout, last["commit"], "approval_id" in last):
+                self._confirm(job, self._proof(job, at))
             return
+
+    def _watch_there(self, at: dict, now: float) -> bool | None:
+        """감시의 _there. 읽지 못한 저장소는 쉬게 한다. 보낸 주소가 아니어서 읽지 않은 것은 저장소의 문제가 아니므로 쉬게 하지 않는다."""
+        there = self._there(at, timeout=_WATCH_TIMEOUT)
+        if there is None and at["address"] is not None:
+            self._resting[at["checkout"]] = now + _WATCH_REST
+        return there
 
     def _confirm(self, job: dict, proof: dict) -> None:
         """이미 끝낸 커밋을 원격에서 확인했다. 기록만 적고 작업의 상태는 그대로 둔다."""
@@ -3235,15 +3264,13 @@ class JobService:
         if job is None or job["archived"] or key in self._pushing:
             return
         at, sent, there = self._outlook(job, targets), job["push_state"] == "unknown", None
-        proof = None if at["commit"] is None else self._proof(job, at["checkout"], at["branch"], at["commit"])
+        proof = None if at["commit"] is None else self._proof(job, at)
         owed = proof is not None and not sent and proof != job["landed"] and self._ended_with(job, at["commit"])
         if not (sent or at["calm"] or owed):
             return
         if at["commit"] is not None:
             seen["read_at"] = now
-            there = remote.contains(at["checkout"], at["branch"], at["commit"], timeout=_WATCH_TIMEOUT)
-            if there is None:
-                self._resting[at["checkout"]] = now + _WATCH_REST
+            there = self._watch_there(at, now)
             if self._arrived(job, at, there):
                 self._settle(job, lambda db, row: self._landed(db, row, at["commit"], at))
                 return

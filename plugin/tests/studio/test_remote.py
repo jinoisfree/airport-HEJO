@@ -78,6 +78,69 @@ def test_contains_after_the_remote_went_further(anywhere):
     assert untouched(anywhere, remote.contains, "main", head) is True
 
 
+# ---- 정한 주소에서만 읽기 ----
+
+def elsewhere(repo, head):  # noqa: F811
+    """기록이 같고 head도 있는 다른 저장소."""
+    other = repo.tmp / "elsewhere.git"
+    git(repo.tmp, "clone", "-q", "--bare", str(repo.remote), str(other))
+    git(repo.work, "push", "-q", str(other), f"{head}:refs/heads/main")
+    return other
+
+
+def test_contains_reads_only_the_given_address(anywhere):
+    """origin이 지금 어디를 가리키든 준 주소를 읽는다. 설정과 원격 참조에 아무것도 남기지 않는다."""
+    head = commit(anywhere.other, {"app.py": "mine\n"})
+    git(anywhere.work, "fetch", "-q", str(anywhere.other), "main")
+    other = elsewhere(anywhere, head)
+    before = (anywhere.work / ".git/config").read_bytes(), git(anywhere.work, "remote")
+    assert untouched(anywhere, remote.contains, "main", head, address=str(other)) is True
+    assert untouched(anywhere, remote.contains, "main", head, address=str(anywhere.remote)) is False
+    git(anywhere.work, "remote", "set-url", "origin", str(other))
+    assert untouched(anywhere, remote.contains, "main", head, address=str(anywhere.remote)) is False
+    assert untouched(anywhere, remote.contains, "main", head, address=str(anywhere.tmp / "gone.git")) is None
+    git(anywhere.work, "remote", "set-url", "origin", str(anywhere.remote))
+    assert ((anywhere.work / ".git/config").read_bytes(), git(anywhere.work, "remote")) == before
+    assert {line.split("\t")[1] for line in git(anywhere.work, "for-each-ref", "refs/remotes").splitlines()} <= {
+        TRACKING, "refs/remotes/origin/HEAD"}
+
+
+@pytest.mark.parametrize("rule", ["{remote}", "{tmp}/", "hejo", "/"])
+def test_the_given_address_is_not_rewritten_again(repo, rule):  # noqa: F811
+    """확인한 주소에 다시 걸릴 바꾸기 규칙이 있어도(주소 전체를 바꾸는 것까지) 그 주소를 읽는다."""
+    head = commit(repo.work, {"app.py": "mine\n"})
+    other = elsewhere(repo, head)
+    prefix = rule.format(remote=repo.remote, tmp=repo.tmp)
+    git(repo.work, "config", f"url.{other}{'/' if prefix.endswith('/') else ''}.insteadOf", prefix)
+    assert untouched(repo, remote.contains, "main", head, address=str(repo.remote)) is False
+    assert untouched(repo, remote.contains, "main", repo.base, address=str(repo.remote)) is True
+
+
+def test_the_given_address_is_read_with_the_other_settings_of_origin(repo):  # noqa: F811
+    """프록시나 전송 도우미처럼 origin에 붙인 설정으로만 읽을 수 있는 원격도 그대로 읽는다."""
+    used = repo.tmp / "used"
+    helper = script(repo.tmp / "helper.sh", f"touch '{used}'\nexec git-upload-pack \"$@\"\n")
+    git(repo.work, "config", "remote.origin.uploadpack", str(helper))
+    with (repo.work / ".git/config").open("a") as config:
+        config.write('[remote "origin"]\n\tskipFetchAll\n')               # 값이 없는 설정
+    head = repo.advance()
+    assert remote.contains(str(repo.work), "main", head, address=str(repo.remote)) is True
+    assert used.exists()
+
+
+def test_source_is_where_git_reads(repo):  # noqa: F811
+    other = str(repo.tmp / "elsewhere.git")
+    assert remote.source(str(repo.work)) == str(repo.remote)
+    git(repo.work, "config", "remote.origin.pushurl", other)
+    git(repo.work, "config", "--add", "remote.origin.url", other)
+    assert remote.source(str(repo.work)) == str(repo.remote)               # 보내는 곳이 달라도 읽는 곳은 하나다
+    git(repo.work, "config", f"url.{other}.insteadOf", str(repo.remote))
+    assert remote.source(str(repo.work)) == other
+    git(repo.work, "remote", "rename", "origin", "upstream")
+    for checkout in (str(repo.work), str(repo.tmp / "gone"), "relative"):
+        assert remote.source(checkout) is None
+
+
 def test_does_not_contain_an_unpushed_commit(repo):  # noqa: F811
     head = commit(repo.work, {"app.py": "mine\n"})
     assert untouched(repo, remote.contains, "main", head) is False
