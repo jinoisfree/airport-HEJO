@@ -1113,9 +1113,17 @@ flow 명령은 request_id, job_id, revision, action, input(객체, 32 KiB 이하
 
 job.mode lead는 개발팀장 대화 작업이다. readiness가 ready이고 create의 developer가 지정된 팀장이면 create는 lead 작업을 만든다. 서버는 서버 관리 프로젝트 "AI 개발실 대화"에 팀장과의 주제를 만들고(topic_id) prompt를 팀장에게 보낸다. 첫 전달 앞에는 팀장 역할 안내(요청서 작성·발주·진행 설명, 시작 선택·질문 답·검토 선택·부여는 사용자가 카드로만 하고, 푸시는 사용자만 승인한다)를 붙인다. Paseo 세션은 팀장이 hejo_devroom의 order로 발주할 때 이 작업의 paseo 세션으로 한 번 만들어진다(그 전 session·flow는 null). 이 세션도 위 **Paseo 개발 흐름**의 create처럼 이 작업의 새 Paseo 작업 공간 안에 만든다. 보관된 lead 작업에는 hejo_devroom과 서버의 진행 알림(relay)이 작용하지 않는다. lead 작업의 runtime은 paseo, job.lead는 팀장, 다른 작업은 null이다. message의 선택 필드 to는 lead(기본, 팀장에게) 또는 paseo(세션이 있을 때 Paseo에 직접)다. 세션이 없는데 paseo면 409다.
 
-attention은 사용자 결정이 필요한 것 하나(start 시작 선택, question 대기 질문, review 계획·후속 검토 선택, push 푸시 준비됨) 또는 null이다. 앱은 값이 바뀔 때만 알린다. 시작 카드의 처음 값은 **개발 기본값**이고 사용자가 카드에서 바꿔 누를 수 있다. proposals는 팀장 제안 목록이며 항목은 id, kind(grant 등록·부여, trial 시험 과제), state(open, accepted, dismissed), title, data다. grant data는 beneficiary, target, summary이고 trial data는 beneficiary, task다. proposal 명령(request_id, job_id, revision, proposal_id, action accept·dismiss)은 open 제안만 바꾼다(아니면 409). trial accept는 서버가 수혜 직원과의 주제("AI 개발실 대화" 프로젝트)로 task를 보내고 그 답을 팀장 대화에 relay로 넘긴다. grant accept는 state만 accepted로 바꾸며 실제 등록·부여는 앱이 기존 라이브러리 등록과 부여(일회 동의) 화면으로 한다.
+attention은 사용자 결정이 필요한 것 하나(start 시작 선택, question 대기 질문, review 계획·후속 검토 선택, push 푸시 준비됨) 또는 null이다. 앱은 값이 바뀔 때만 알린다. 시작 카드의 처음 값은 **개발 기본값**이고 사용자가 카드에서 바꿔 누를 수 있다. proposals는 팀장 제안 목록이며 항목은 id, kind(grant 등록·부여, trial 시험 과제), state(open, accepted, dismissed), title, data다. grant data는 beneficiary, target, summary이고 trial data는 beneficiary, task다. proposal 명령(request_id, job_id, revision, proposal_id, action accept·dismiss)은 open 제안만 바꾼다(아니면 409). trial accept는 서버가 수혜 직원과의 주제("AI 개발실 대화" 프로젝트)로 task를 보내고 그 글에 이어진 답만 팀장 대화에 relay로 넘긴다(아래 **시험 과제의 답**). grant accept는 state만 accepted로 바꾸며 실제 등록·부여는 앱이 기존 라이브러리 등록과 부여(일회 동의) 화면으로 한다.
 
 lead 작업의 status timeline은 항목마다 at(시각 문자열 또는 null)을 가지며 서버가 처음 본 순서로 매긴 seq순이다(대개 시각순이고, 늦게 관측된 과거 항목은 뒤에 붙을 수 있다). 같은 원본 항목의 seq는 조회마다 같다. 팀장 대화의 메시지는 kind lead_message(actor user 또는 lead, text 전문), 서버가 팀장에게 보낸 진행 알림은 kind relay(actor system, summary 한 줄), 팀장 제안은 kind card의 card.kind proposal(data proposal_id)이고 Paseo 항목은 위 문단 그대로다. 다른 작업의 timeline 항목도 at을 가진다(모르면 null). 서버는 런타임 주기마다 lead 작업의 사건(시작 카드, 새 질문, 새 보고, 검토 대기, 푸시 준비됨, 실패·완료·푸시됨, 끝남, 시험 과제 답)을 사건마다 한 번 팀장 대화에 relay로 보낸다.
+
+**시험 과제의 답(사용자 결정 2026-12-29).** 팀장에게 가는 것은 trial accept가 보낸 그 글에 이어진 수혜 직원의 끝난 답뿐이고, 답마다 한 번이다. 같은 주제에 쌓인 다른 직원의 답과, 수혜 직원이 다른 글에 한 답은 가지 않는다.
+
+- 이어짐은 순번이나 시각이 아니라 전달(10절 `deliveries`)로 본다. 그 글의 전달에 붙은 답(다시 시도한 것과 실패로 끝난 것 포함)이 이어진 답이다. 답하는 중에 끼워 넣은 글이 있으면 그 글까지 합쳐진 답이 간다. 그 글을 빌려 쓰는 보고·깨우기 전달의 답은 아니다.
+- 후속 전달의 답(이 절의 **후속 답**)에는 어느 글에서 시작한 일인지 적혀 있지 않다. 그 직원이 그 주제에서 그때까지 시험 과제 말고 받은 글이 없을 때만 이어진 답으로 본다.
+- 보낸 글은 accept할 때 적은 글 id(10절)로 안다. 적혀 있지 않은 이전 판의 제안은 보낸 쪽 id의 기록(24시간)으로 찾는다.
+- 보낸 글을 모르거나, 이어진 답인지 알 수 없거나, 대화나 헤드 기억을 읽지 못하면 보내지 않는다. 주제의 글 전체로 대신하지 않는다.
+- 답한 세션이 개인 자료를 읽었으면 보내지 않는다(1.9.1절 **팀장 대화에 있는 다른 직원의 글**의 개인 자료와 같은 판정). 수혜 직원의 헤드 관리가 꺼져 있는 것만으로는 막지 않는다(전과 같다. 사용자가 그 직원의 과제를 승인했다). 보내지 않은 것은 따로 알리지 않는다.
 
 **끝남(사용자 결정 2026-12-26).** 푸시할 것 없이 할 일을 다 한 lead 작업이다. state는 바꾸지 않는다(다시 움직일 수 있다). 판정은 끝남·아님·모름 셋이다.
 
@@ -2093,6 +2101,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | --- | --- |
 | `landed` | `TEXT`. 원격에서 확인한 푸시의 기록 JSON `{target, repository, remote, branch, commit}`(6절 **확인한 기록**). `target`은 작업의 대상 정책 이름, `repository`는 작업 사본의 실제 경로의 SHA-256(경로는 적지 않는다), `remote`는 원격 이름, `branch`는 대상 브랜치, `commit`은 커밋 전체 해시다. 원격을 읽어 확인했을 때만 적고, 다시 열어도 남으며, 새로 확인하면 덮어쓴다. 없으면 `NULL` |
 
+**시험 과제로 보낸 글(사용자 결정 2026-12-29).** 새 표와 열은 없다. 받아들인 trial 제안에는 `studio_jobs.proposals` JSON의 그 항목에 보낸 주제의 id `topic`과 함께 보낸 글의 id `message`를 적는다(6절 **시험 과제의 답**). `JobService`만 쓰고 응답에는 싣지 않는다. 이전 판이 적은 항목에는 `message`가 없고, 이전 판 코드는 이 칸을 읽지 않는다.
+
 **스키마 4 안의 추가(아티팩트, 번호는 올리지 않는다).** 시작할 때마다 없는 표·열·색인·트리거만 더한다. 이 표에 닿는 모듈은 `artifacts/repo.py`와 표를 만드는 `store.py`뿐이다. 옛 플러그인으로 되돌려도 표는 남고 삭제 규칙은 트리거가 지킨다.
 
 | 표 | 열 | 뜻 |
@@ -2965,6 +2975,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **원격에서 확인한 푸시의 기록(2026-12-29 승인).** 보내려 한 푸시와 원격에서 확인한 푸시를 나눠 적고, 푸시 완료를 말하는 자리가 모두 확인한 기록 하나를 쓰게 했다. 6절 **푸시 완료**에 **확인한 기록**·**옛 완료**와 다시 연 작업의 대상 전체 비교, 주기 확인의 순서를, 5절 DevLink의 `null`인 때와 **반영 판정**에 같은 조건을, 10절에 `studio_jobs`의 열 `landed` 하나(스키마 번호 그대로)를 더했다. 필드 `pushed`의 이름과 뜻, 경로·이벤트·오류 코드·예시는 그대로다.
 - **경로 안의 base64 값과 확인하지 못한 커밋(2026-12-29 승인).** 1.9.1절 **읽기의 가림**과 material의 **열지 않는 것**의 조건을 분명히 했다: `/`가 든 값은 경로를 칸으로 나누기 전에 이어진 채로 보고, 긴 이름 뒤에 적은 값도 가린다. 읽을 커밋이나 작업 사본의 HEAD를 확인하지 못했으면 커밋 전 계획을 디스크에서 읽지 않고 `unavailable`로 답한다. 헤드 기억의 가림(`mask`)은 끝이 `=`인 base64 값 뒤에 `/`가 이어져도 그 값을 가린다. 경로·리소스·이벤트·오류 코드·예시와 답의 모양은 그대로다.
 - **자동 서명의 '보였음'(2026-12-29 승인).** 6절 **말로 한 푸시**에서 맥이 사본에 두는 기록의 조건을 안내 글이 조금이라도 보인 것에서 커밋과 대상 브랜치를 적은 두 줄이 함께 온전히 보인 것으로 좁히고, 읽음과 따로 센다. **보여 주기**에 그 두 줄의 모양을 적었다(서버가 쓰던 글 그대로다). 경로·리소스·이벤트·오류 코드·예시·저장은 그대로다. 이 조건은 맥 앱이 지키므로 앱을 업데이트해야 적용된다.
+- **시험 과제의 답(2026-12-29 승인).** 시험 과제의 주제에 쌓인 다른 대화의 답이 팀장에게 가지 않게 했다. 6절 **개발팀장과 외주**에 **시험 과제의 답**을 더했다: 보낸 그 글에 이어진 수혜 직원의 답만 보내고, 이어짐을 알 수 없거나 답한 세션이 개인 자료를 읽었으면 보내지 않는다. 10절에 `studio_jobs.proposals` JSON의 칸 `message` 하나를 더했다(스키마 번호 그대로). 경로·리소스·이벤트·오류 코드·예시와 진행 알림의 모양은 그대로다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 
