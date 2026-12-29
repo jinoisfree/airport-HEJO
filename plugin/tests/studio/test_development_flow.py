@@ -1113,15 +1113,35 @@ def sets(name, value):
     return change
 
 
+def beside(**tab):
+    """같은 작업 공간에 탭이 하나 더 있다."""
+    def change(env):
+        main = env.connector.tabs
+
+        def tabs(workspace, *, include_archived=False):
+            found = [*main(workspace, include_archived=True),
+                     dict(dict(id="ses_side", title="확인", created_at="2026-01-01T00:00:01Z", state="waiting", pending=0), **tab)]
+            return [t for t in found if include_archived or not t.get("archived")]
+
+        return sets("tabs", tabs)(env)
+    return change
+
+
+tabs_unread = sets("tabs", lambda workspace, *, include_archived=False: None)
+
+
 @pytest.mark.parametrize("change", [
     disconnect, sets("status", "running"), sets("status", "initializing"),
     sets("pending", [dict(id="q1", kind="question", title="질문", questions=[dict(question="어느 시트?")], actions=[])]),
     waits(startChoice=None, phase="plan"),
     waits(followUp=dict(lead_flow.FOLLOW, stage="scope", hash="h1")),
     sets("fail_state", True), sets("fail_pending", True), sets("plugin", "missing"),
-], ids=["remote_unread", "running", "starting", "question", "start", "review", "flow_down", "questions_down", "no_plugin"])
+    beside(state="running"), beside(state="queued"), beside(state="failed"), beside(state="unknown"), beside(pending=1),
+    beside(state="running", archived=True), tabs_unread,
+], ids=["remote_unread", "running", "starting", "question", "start", "review", "flow_down", "questions_down", "no_plugin",
+        "tab_running", "tab_starting", "tab_failed", "tab_unknown", "tab_question", "archived_tab_running", "tabs_unread"])
 def test_a_landed_commit_waits_until_the_work_is_at_rest(env, change):
-    """원격에 있어도 읽지 못했거나 세션이 일하는 중이거나 사용자의 결정을 기다리면 완료가 아니다. 풀리면 끝난다."""
+    """원격에 있어도 읽지 못했거나 어느 탭이든 일하는 중이거나 사용자의 결정을 기다리면 완료가 아니다. 풀리면 끝난다."""
     job = create(env)
     built(env)
     send_commit(*env.connector.raw["pushTargets"])
@@ -1131,6 +1151,43 @@ def test_a_landed_commit_waits_until_the_work_is_at_rest(env, change):
     back()
     env.clock[0] += 300
     env.service.tick()
+    assert stored(env, job)["state"] == "completed"
+
+
+@pytest.mark.parametrize("change", [beside(state="running"), tabs_unread], ids=["tab_running", "tabs_unread"])
+def test_an_approved_push_is_unsettled_until_every_tab_rests(env, change):
+    """승인해 보낸 푸시도 같은 판정이다. 다시 보내지 않고, 탭이 쉬는 것을 확인하면 끝난다."""
+    job, head, record = shown_push(env)
+    back = change(env)
+    assert approve(env, record)["push"] == {"state": "unknown", "commit": head} and landed(env.bare) == head
+    watch(env, 2)
+    assert (stored(env, job)["state"], stored(env, job)["push_state"]) == ("active", "unknown")
+    back()
+    watch(env)
+    assert stored(env, job)["state"] == "completed" and executions(env) == 1
+
+
+def main_failed(env, job):
+    env.connector.status = "error"
+    env.connector.tabs = lambda workspace, *, include_archived=False: [dict(id=job["session"], state="failed", pending=0)]
+
+
+def paused(env, job):
+    env.connector.status = "running"
+    run(env, status(env, job)["job"], "pause", "req_pause")
+    env.connector.status = "idle"
+
+
+@pytest.mark.parametrize("change", [
+    lambda env, job: beside()(env), lambda env, job: beside(state="closed")(env),
+    lambda env, job: beside(state="failed", archived=True)(env), main_failed, paused,
+], ids=["resting_tab", "closed_tab", "archived_tab", "main_failed", "paused"])
+def test_tabs_put_away_and_a_stopped_session_do_not_hold_a_landed_commit(env, change):
+    job = create(env)
+    built(env)
+    change(env, job)
+    send_commit(*env.connector.raw["pushTargets"])
+    watch(env)
     assert stored(env, job)["state"] == "completed"
 
 
@@ -1156,13 +1213,83 @@ def two_targets(env):
     env.connector.raw["pushTargets"] *= 2
 
 
-@pytest.mark.parametrize("change", [said_pushed, other_commit_landed, nothing_new, two_targets])
+def merged_from_elsewhere(env):
+    """기준에서 이어지지 않은 커밋이 병합으로 원격에 들어갔다."""
+    tree = git(env.repo, "rev-parse", f"{env.base}^{{tree}}")
+    side = git(env.repo, "commit-tree", "-m", "side", tree)
+    merge = git(env.repo, "commit-tree", "-m", "merge", "-p", env.base, "-p", side, tree)
+    send_commit(*reported(env.repo, merge))
+    env.connector.raw.update(startChoice=CHOICE, phase="execute", pushTargets=reported(env.repo, side))
+
+
+def base_is_gone(env):
+    """작업 사본에 기준 커밋이 없어 이어진 커밋인지 확인할 수 없다."""
+    built(env)
+    send_commit(*env.connector.raw["pushTargets"])
+    with sqlite3.connect(env.service.db_path) as db:
+        db.execute("UPDATE studio_jobs SET base=?", ("f" * 40,))
+
+
+@pytest.mark.parametrize("change", [said_pushed, other_commit_landed, nothing_new, two_targets, merged_from_elsewhere,
+                                    base_is_gone])
 def test_job_is_not_complete_without_its_new_commit_on_the_remote(env, change):
     job = create(env)
     change(env)
     watch(env, 3)
     assert (stored(env, job)["state"], stored(env, job)["push_state"], stored(env, job)["revision"]) == (
         "active", None, job["revision"])
+    assert "pushed" not in status(env, job)["job"]
+
+
+def pushed(env, job):
+    """응답이 말하는 푸시 완료. 상태 조회와 목록이 같고, 아니면 키가 없다."""
+    [listed] = env.service.command(DEV, dict(command="list", developer="dev"))["items"]
+    found = status(env, job)["job"].get("pushed", "없음")
+    assert listed.get("pushed", "없음") == found
+    return found
+
+
+@pytest.mark.parametrize("push", [by_hejo, by_paseo_app, by_terminal])
+def test_pushed_is_said_only_after_the_server_saw_the_commit_on_the_remote(env, push):
+    """누가 올렸든 원격에서 확인한 뒤에만 pushed다. 다시 연 작업은 그때 확인한 커밋에 머무는 동안만 그렇다."""
+    job, _, record = shown_push(env)
+    assert pushed(env, job) == "없음"
+    push(env, record)
+    if push is not by_hejo:
+        assert pushed(env, job) == "없음"                              # 올라갔어도 아직 원격을 읽지 않았다
+        watch(env)
+    assert pushed(env, job) is True
+    reopened = run(env, status(env, job)["job"], "reopen", "r1")["job"]
+    assert reopened.get("pushed") is True and pushed(env, job) is True
+    built(env, "print('more')\n")
+    assert pushed(env, job) == "없음"                                  # 새 커밋은 아직 올라가지 않았다
+    send_commit(*env.connector.raw["pushTargets"])
+    watch(env)
+    assert pushed(env, job) is True
+
+
+def test_an_unconfirmed_push_is_not_pushed(env):
+    job, head, record = shown_push(env)
+    env.connector.replies["workflow.push-execute"] = PaseoUnavailable("lost", code="timeout")
+    assert approve(env, record)["push"] == {"state": "unknown", "commit": head}
+    env.connector.raw.update(managedPush=managed(env.connector.raw, "pushed"), progress="pushed")
+    assert pushed(env, job) == "없음"
+
+
+@pytest.mark.parametrize("change", [built, said_pushed])
+def test_a_job_finished_by_hand_is_completed_but_not_pushed(env, change):
+    """수동 완료는 완료일 뿐이다. 흐름이 올렸다고 해도, 전에 확인한 커밋이 있어도 푸시 완료로 보이지 않는다."""
+    job = create(env)
+    change(env)
+    done = run(env, job, "complete", "c1")["job"]
+    assert done["completed"] is True and "pushed" not in done and pushed(env, job) == "없음"
+    again = run(env, done, "reopen", "r1")["job"]
+    assert "pushed" not in again
+    send_commit(*env.connector.raw["pushTargets"])
+    watch(env)
+    landed_job = run(env, status(env, job)["job"], "reopen", "r2")["job"]
+    assert landed_job["pushed"] is True
+    assert "pushed" not in run(env, landed_job, "complete", "c2")["job"]
 
 
 def counted(monkeypatch):

@@ -485,6 +485,39 @@ def test_a_session_that_read_private_material_closes_its_answers(world):
     assert w.why(asked) is None and w.why(answered) == w.why(answered, by="put") == "private"
 
 
+@pytest.mark.parametrize("outside", ["answer", "asked"])
+def test_a_message_outside_management_closes_the_item(world, outside):
+    """정리 담당은 관리 밖의 글을 빼고 읽지만, 출처는 처음 글부터 끝 글까지이고 관련 직원에도 그 직원이 없다. 판정은 범위 안의 글을 본다."""
+    w = world
+    w.scope.set_managed("mira", False)
+    w.seed.agent(w.t1, "mira", "미라의 답") if outside == "answer" else w.seed.user(w.t1, "미라에게만", ["mira"])  # 7
+    w.seed.agent(w.t1, "lead", "답")                                                                             # 8
+    w.seed.user(w.t1, "둘에게", ["lead", "mira"])                                                                 # 9: 범위 안이다
+    source = w.src(w.t1, 5, 8)
+    assert source == MemorySource(w.t1, 5, 8, ("lead",))
+    mid = w.add("사이에 낀 결정", source, route="auto")
+    assert w.why(mid) == w.why(mid, by="put") == w.why(mid, by="auto", marked=True) == "unmanaged"
+    assert w.why(w.add("관제실이 낀 결정", source, w.src(w.t3, 1, 1), route="note"), by="note", marked=True) == "unmanaged"
+    assert w.why(w.add("앞의 결정", w.src(w.t1, 5, 6), route="auto")) is None
+    assert w.why(w.add("뒤의 결정", w.src(w.t1, 8, 9), route="auto")) is None
+    assert w.scope.visible(w.mem.get(mid), (source,))  # 본문은 관리 중인 글에서만 나왔다. 헤드에게는 그대로 보인다
+
+
+def test_the_zone_taken_from_an_unlisted_author_does_not_come_back(world):
+    """관련 직원 목록에 없던 직원도 그 범위에서 답했으면 출처에 낀 직원이다. 켰다가 끄면 거두고, 다시 켜도 돌아오지 않는다."""
+    w = world
+    w.scope.set_managed("mira", False)
+    w.seed.agent(w.t1, "mira", "미라의 답")
+    w.seed.agent(w.t1, "lead", "답")
+    mid, other = w.add("사이에 낀 결정", w.src(w.t1, 5, 8), route="auto"), w.add("앞의 결정", w.src(w.t1, 5, 6), route="auto")
+    w.scope.set_managed("mira", True)
+    assert w.why(mid) is None  # 이제는 모두 관리 중인 직원의 글이다
+    w.scope.set_managed("mira", False)
+    assert w.zone(mid) == "" and w.why(mid) == "unmanaged" and w.why(other) is None
+    w.scope.set_managed("mira", True)
+    assert w.why(mid) == "not_marked" and w.why(other) is None
+
+
 # -- 거둔 소속은 되살아나지 않는다 ---------------------------------------------------------------------------------------
 def test_turning_management_off_takes_the_zone_away_at_once(world):
     """K-5의 판정 부분: 정리 작업이 돌기 전에 다시 켜도 옛 소속은 없다."""

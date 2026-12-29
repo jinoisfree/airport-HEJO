@@ -107,11 +107,11 @@ async def test_failing_or_malformed_dev_links_do_not_break_topics(tmp_path):
 
 # -- 말로 한 푸시의 키 -------------------------------------------------------------------------------------------------
 OFFER = {"approval_id": "apr_example_1", "kind": "push"}
+SHOWN = {"offers": [OFFER], "offer_messages": {"apr_example_1": "msg_0"}}
 WAITING = {"message_id": "msg_1", "approval_id": "apr_example_1"}
 
 
-@pytest.mark.parametrize("extra", [{}, {"offers": [OFFER]}, {"offers": [OFFER], "sign_request": WAITING}],
-                         ids=["none", "offers", "both"])
+@pytest.mark.parametrize("extra", [{}, SHOWN, {**SHOWN, "sign_request": WAITING}], ids=["none", "offers", "both"])
 @async_test
 async def test_offers_and_sign_request_are_carried_only_when_present(tmp_path, extra):
     async with make_env(tmp_path / "h") as env:
@@ -122,7 +122,7 @@ async def test_offers_and_sign_request_are_carried_only_when_present(tmp_path, e
         got = await topic_of(env, head)
         assert got == {**plain, **extra} and set(got["dev_link"]) == LINK_KEYS
         listed = {t["id"]: t for t in (await env.ok(await env.get(f"/projects/{pid}/topics")))["items"]}
-        assert listed[head] == got and not {"offers", "sign_request"} & set(listed[lead])
+        assert listed[head] == got and not {"offers", "offer_messages", "sign_request"} & set(listed[lead])
         seq = env.runtime.bus.last_seq
         emit_dev(env.runtime.bus, env.runtime.views, head)
         [event] = [e for e in events_after(env, seq) if e.type == "topic.updated"]

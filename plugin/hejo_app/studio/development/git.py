@@ -111,12 +111,14 @@ class Entry(NamedTuple):
 
 
 class Change(NamedTuple):
-    """두 커밋 사이에 바뀐 파일 하나. status는 A·M·D·R·T이고 old는 이름이 바뀌었을 때만 path와 다르다."""
+    """두 커밋 사이에 바뀐 파일 하나. status는 A·M·D·R·T이고 old는 이름이 바뀌었을 때만 path와 다르다.
+    objs는 (기준, 커밋)의 파일 개체이고 그쪽에 파일이 없으면 None이다."""
     status: str
     old: str
     path: str
     modes: tuple[str, str]
     text: str
+    objs: tuple[str | None, str | None]
 
 
 def _read(checkout: str, *args: str, data: bytes | None = None, commit: str | None = None) -> tuple[int, bytes] | None:
@@ -207,24 +209,24 @@ def diff(checkout: str, base: str, commit: str) -> list[Change] | None:
         return None
     common = ("-c", "core.quotePath=false", "diff", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
               "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", "--ignore-submodules=none")
-    raw = _read(checkout, *common, "--raw", "-z", base, commit, "--", commit=commit)
+    raw = _read(checkout, *common, "--raw", "--no-abbrev", "-z", base, commit, "--", commit=commit)
     patch = _read(checkout, *common, "--patch", base, commit, "--", commit=commit)
     if raw is None or patch is None or raw[0] != 0 or patch[0] != 0:
         return None
     fields, rows = [f.decode("utf-8", "replace") for f in raw[1].split(b"\0")], []
     at = 0
     while at < len(fields) and fields[at].startswith(":"):
-        old_mode, new_mode, _, _, status = fields[at][1:].split(" ")
+        old_mode, new_mode, *objs, status = fields[at][1:].split(" ")
         two = status[0] in "RC"
         old, new = fields[at + 1], fields[at + 2 if two else at + 1]
-        rows.append((status[0], old, new, (old_mode, new_mode)))
+        rows.append((status[0], old, new, (old_mode, new_mode), tuple(o if o.strip("0") else None for o in objs)))
         at += 3 if two else 2
     # 덩이 안의 줄은 늘 빈칸·+·-·\로 시작하므로 줄 머리의 "diff --git "은 파일의 시작뿐이다.
     starts = [m.start() for m in re.finditer(rb"^diff --git ", patch[1], re.M)]
     parts = [patch[1][a:b].decode("utf-8", "replace") for a, b in zip(starts, [*starts[1:], len(patch[1])])]
     found, at = [], 0
-    for status, old, new, modes in rows:
+    for status, old, new, modes, objs in rows:
         count = 2 if status == "T" else 1                            # 종류가 바뀐 파일은 지움과 만듦 두 덩이로 나온다
-        found.append(Change(status, old, new, modes, "".join(parts[at:at + count])))
+        found.append(Change(status, old, new, modes, "".join(parts[at:at + count]), objs))
         at += count
     return found if at == len(parts) else None

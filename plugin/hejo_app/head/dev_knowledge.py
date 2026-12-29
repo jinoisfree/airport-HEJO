@@ -16,7 +16,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from .search import find, rank
+from .screen import MASK
+from .search import find, rank, recount
 from .types import (
     CURRENT_STATUSES,
     KIND_CONFLICT,
@@ -100,19 +101,20 @@ class DevKnowledge:
     def index(self, *, cursor: str | None = None) -> Answer:
         """현재 항목의 목차."""
         with self._open() as zone:
-            rows = [e for e in zone.entries if e.item.status in CURRENT_STATUSES]
-            page = self._page(zone, rows, ["index"], cursor)
+            page = self._page(zone, [e for e in zone.entries if e.item.status in CURRENT_STATUSES], ["index"], cursor)
+            page["rows"] = [self._row(e, zone) for e in page["rows"]]
         return self._listed(page)
 
     def search(self, query: str, *, old: bool = False, cursor: str | None = None) -> Answer:
-        """낱말이 맞는 항목을 순위대로. `old`면 지난 항목도."""
+        """팀장이 받는 글(가린 줄과 본문)에 낱말이 남은 항목을 순위대로. `old`면 지난 항목도. DB의 찾기는 후보만 좁힌다: 가리기 전
+        글과 키워드로 센 건수와 순위는 가려진 값이 있는지를 알려 준다."""
         with self._open() as zone:
-            hits = find(self._mem, query)
+            near = find(self._mem, query).words
             wanted = CURRENT_STATUSES + (OLD_STATUSES if old else ())
-            found = {e.item.id: e for e in zone.entries if e.item.status in wanted and e.item.id in hits.words}
-            ranked = rank([e.item for e in found.values()], hits, steady=True)
-            page = self._page(zone, [found[i.id] for i in ranked], ["search", query, bool(old)], cursor)
-        return self._listed(page)
+            found = {e.item.id: (e.item, self._row(e, zone)) for e in zone.entries if e.item.status in wanted and e.item.id in near}
+        hits = recount(query, {i: self._shown(item) for i, (item, _) in found.items()})
+        ranked = rank([item for i, (item, _) in found.items() if i in hits.words], hits, steady=True)
+        return self._listed(self._page(zone, [found[i.id][1] for i in ranked], ["search", query, bool(old)], cursor))
 
     def read(self, ref: str, *, start: int = 0) -> Answer:
         """항목 하나의 본문과 대체 관계, 어긋난 상대. `masked`는 본문 전체에서 가린 수다."""
@@ -184,14 +186,15 @@ class DevKnowledge:
             entries.sort(key=lambda e: _KIND_ORDER.index(e.item.kind) if e.item.kind in _KIND_ORDER else len(_KIND_ORDER))
             yield _Zone(tuple(entries), links)
 
-    def _page(self, zone: _Zone, rows: list[_Entry], question: list[Any], cursor: str | None) -> dict[str, Any]:
-        """목록의 한 쪽(가리기 전). 이어 읽기 값은 풀지 않고, 지금 목록에서 나올 수 있는 값과 맞는지만 본다."""
+    def _page(self, zone: _Zone, rows: list[Any], question: list[Any], cursor: str | None) -> dict[str, Any]:
+        """목록의 한 쪽(가리기 전). `rows`에서 그 쪽의 것만 남긴다. 이어 읽기 값은 풀지 않고, 지금 목록에서 나올 수 있는 값과 맞는지만
+        본다."""
         basis = _digest(question, sorted([e.item.id, e.tag, e.item.version] for e in zone.entries))
         cursors = {at: f"{at}.{_digest('next', basis, at)}" for at in range(PAGE, len(rows), PAGE)}
         at = 0 if cursor is None else next((n for n, value in cursors.items() if value == cursor), None)
         if at is None:
             raise Refused(RESTART)
-        page: dict[str, Any] = {"total": len(rows), "rows": [self._row(e, zone) for e in rows[at:at + PAGE]]}
+        page: dict[str, Any] = {"total": len(rows), "rows": rows[at:at + PAGE]}
         if at + PAGE in cursors:
             page["next"] = cursors[at + PAGE]
         return page
@@ -259,6 +262,10 @@ class DevKnowledge:
         if not done:
             raise RuntimeError("글을 가리지 못했습니다.")
         return covered, count
+
+    def _shown(self, item: MemoryItem) -> str:
+        """찾기에 쓸 글: 팀장이 받는 줄과 본문에서 가린 표시를 뺀 것."""
+        return "\n".join(self._cover(text)[0].replace(MASK, "\n") for text in (item.line, item.body))
 
     def _hide(self, row: dict[str, Any]) -> int:
         """항목의 줄과 개발 제목을 가리고 가린 수를 돌려준다."""

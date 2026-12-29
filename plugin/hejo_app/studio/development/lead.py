@@ -193,12 +193,13 @@ def at_rest(facts: dict) -> bool:
             and flow.get("push_state") not in PUSHING and facts["push_state"] not in PUSHING)
 
 
-def _tabs_at_rest(tabs: list, session: str) -> bool:
-    """주 세션이 있고 셀 탭이 모두 쉬는지. 닫혔거나 보관된 탭은 돌고 있을 때만 센다."""
+def tabs_at_rest(tabs: list, session: str, *, main: tuple = ("waiting",)) -> bool:
+    """주 세션이 있고 셀 탭이 모두 쉬는지. 닫혔거나 보관된 탭은 돌고 있을 때만 센다. main은 쉬는 것으로 볼 주 세션의 상태다."""
     counted = [t for t in tabs if t.get("state") in ("queued", "running")
                or not (t.get("state") == "closed" or t.get("archived") is True)]
     return (any(t.get("id") == session for t in tabs)
-            and all(t.get("state") == "waiting" and t.get("pending") == 0 for t in counted))
+            and all(t.get("state") in (main if t.get("id") == session else ("waiting",)) and t.get("pending") == 0
+                    for t in counted))
 
 
 def ending(facts: dict) -> str:
@@ -217,7 +218,7 @@ def ending(facts: dict) -> str:
     # 명령을 보낸 직후에는 Paseo가 아직 옛 대기 상태를 보여 준다. 새 답이 오거나 시간이 지나야 믿는다.
     settled = resumed is None or facts["now"] - resumed >= SETTLE_SECONDS or (
         answer.get("at") is not None and answer["at"] > resumed)
-    return "yes" if answer and settled and _tabs_at_rest(tabs, facts["session"]) else "no"
+    return "yes" if answer and settled and tabs_at_rest(tabs, facts["session"]) else "no"
 
 
 def ended_relay(kind: str, detail: str | None = None) -> str:

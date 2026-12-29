@@ -1,5 +1,5 @@
 """헤드 기억 글자 검색. 낱말로 나눠 `mem.match`로 찾고, 상태·종류·범위로 거른 뒤 순위를 매긴다(SQL 없음).
-찾기(`find`)와 순위(`rank`)는 팀장의 읽기(`dev_knowledge`)도 함께 쓴다."""
+찾기(`find`)와 순위(`rank`)는 팀장의 읽기(`dev_knowledge`)도 함께 쓴다. 팀장에게는 가린 글로 다시 센 것(`recount`)만 준다."""
 
 from __future__ import annotations
 
@@ -76,6 +76,13 @@ def find(mem: MemoryStoreP, query: str) -> Hits:
             words[mid] = words.get(mid, 0) + 1
             scores[mid] = scores.get(mid, 0.0) + group_scores.get(mid, 0.0)
     return Hits(words, scores, any(len(term) < 3 for group in groups for term in group))
+
+
+def recount(query: str, texts: dict[str, str]) -> Hits:
+    """`find`가 찾은 기억을 주어진 글({기억 id: 글})에 남은 낱말로 다시 센 것. 낱말이 하나도 남지 않은 기억은 빠지고 BM25 값은 없다."""
+    groups, low = _groups(query), {mid: text.lower() for mid, text in texts.items()}
+    words = {mid: sum(any(term in text for term in forms) for forms in groups) for mid, text in low.items()}
+    return Hits({mid: n for mid, n in words.items() if n}, {}, False)
 
 
 def rank(items: list[MemoryItem], hits: Hits, *, near: TopicInfo | None = None, steady: bool = False) -> list[MemoryItem]:

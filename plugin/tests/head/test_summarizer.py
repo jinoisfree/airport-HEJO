@@ -19,6 +19,7 @@ from hejo_app.head.types import (
     MemoryOp,
     MemorySource,
     TopicInfo,
+    zone_new,
 )
 from hejo_app.head.worker import Worker
 
@@ -495,6 +496,69 @@ async def test_k18_new_messages_widen_the_sources_of_the_summary(office):  # noq
         await o.summarize(o.t1, op("upsert_summary", f"{last}까지의 요약"))
         assert o.mem.sources(s1) == (o.src(o.t1, 1, last),) and o.mem.get(s1).line == f"{last}까지의 요약"
         assert o.why(s1) is None and o.tag(s1) == tag
+
+
+@async_test
+async def test_messages_outside_management_are_left_out_of_the_sources(office):  # noqa: F811
+    """팀장 대화에 관리를 끈 직원의 답이 끼면 그 글을 뺀 조각으로 나눠 적는다. 읽지 않은 글이 출처에 들지 않아 항목은 구역에 남는다."""
+    o = office
+    o.scope.set_managed("mira", False)
+
+    def aside():
+        o.seed.agent(o.t1, "mira", "미라의 답")
+
+    aside()                 # 7
+    o.say(o.t1, "새 물음")  # 8, 9
+    await o.summarize(o.t1, op("upsert_summary", "요약"), op("add_decision", "결정"))
+    s1, d1 = (o.mem.items(topic_id=o.t1, kinds=(kind,))[0].id for kind in (KIND_TOPIC_SUMMARY, "decision"))
+    first, second = o.src(o.t1, 1, 6), o.src(o.t1, 8, 9)
+    assert o.mem.sources(s1) == o.mem.sources(d1) == (first, second)
+    tag = o.tag(s1)
+    assert tag and o.why(s1) is None and o.why(d1) is None
+
+    # 다음 글이 와도 합치면서 사이의 글을 다시 넣지 않는다
+    aside()                 # 10
+    o.say(o.t1, "또 물음")  # 11, 12
+    await o.summarize(o.t1, op("upsert_summary", "고친 요약"))
+    assert o.mem.sources(s1) == (first, second, o.src(o.t1, 11, 12)) and o.why(s1) is None and o.tag(s1) == tag
+    o.say(o.t1, "더 물음")  # 13, 14
+    await o.summarize(o.t1, op("upsert_summary", "또 고친 요약"))
+    assert o.mem.sources(s1) == (first, second, o.src(o.t1, 11, 14)) and o.tag(s1) == tag
+
+    # 전에 한 범위로 저장된 요약은 막혀 있다가, 다시 정리되면 나뉘고 새 표로 들어온다
+    o.raw("DELETE FROM head_memory_sources WHERE memory_id = ? AND seq_from > 1", s1)
+    o.raw("UPDATE head_memory_sources SET seq_to = 14 WHERE memory_id = ?", s1)
+    o.mem.set_zone(s1, zone_new("auto", o.mem.get(s1), o.mem.sources(s1)))
+    old = o.tag(s1)
+    assert o.why(s1) == "unmanaged"
+    o.say(o.t1, "끝 물음")  # 15, 16
+    await o.summarize(o.t1, op("upsert_summary", "나뉜 요약"))
+    assert o.mem.sources(s1) == (first, second, o.src(o.t1, 11, 16)) and o.why(s1) is None and o.tag(s1) not in (None, old)
+
+
+def test_splitting_the_sources_keeps_what_the_other_judgements_see(office):  # noqa: F811
+    """관련 직원은 나눠도 그대로다(관리를 끈 직원에게서 나온 본문은 계속 가려진다). 팀장 대화가 아니면 전처럼 한 범위다."""
+    o = office
+    s1, = write(o, o.t1, MemorySource(o.t1, 1, 6, ("lead", "mira")), op("upsert_summary", "미라의 말이 든 요약"))
+    o.scope.set_managed("mira", False)
+    o.seed.agent(o.t1, "mira", "미라의 답")  # 7
+    o.say(o.t1, "새 물음")                   # 8, 9
+    write(o, o.t1, MemorySource(o.t1, 8, 9, ("lead",)), op("upsert_summary", "고친 요약"))
+    assert o.mem.sources(s1) == (MemorySource(o.t1, 1, 6, ("lead", "mira")), MemorySource(o.t1, 8, 9, ("lead", "mira")))
+    assert o.scope.visible(o.mem.get(s1), o.mem.sources(s1)) is False and o.why(s1) == "unmanaged"
+
+    o.seed.agent(o.t3, "mira", "미라의 답")  # 6
+    o.say(o.t3, "헤드에게", "hera")          # 7, 8
+    ids = write(o, o.t3, MemorySource(o.t3, 1, 8, ("hera",)), op("upsert_summary", "관제실 요약"), op("add_decision", "관제실 결정"))
+    assert [o.mem.sources(i) for i in ids] == [(MemorySource(o.t3, 1, 8, ("hera",)),)] * 2
+
+
+def test_a_private_answer_still_closes_the_item(office):  # noqa: F811
+    """개인 자료를 읽은 세션의 답은 나누는 까닭이 아니다. 전처럼 항목이 구역 밖이다."""
+    o = office
+    o.mem.protect_session(o.mem.session_flags(o.seed.session(o.t1, "lead")))
+    mid, = write(o, o.t1, MemorySource(o.t1, 1, 5, ("lead",)), op("add_decision", "결정"))
+    assert o.mem.sources(mid) == (MemorySource(o.t1, 1, 5, ("lead",)),) and (o.zone(mid), o.why(mid)) == ("", "private")
 
 
 def test_rewriting_without_the_mark_takes_the_summary_out(office):  # noqa: F811

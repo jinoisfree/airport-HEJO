@@ -386,7 +386,9 @@ class MemoryStore:
             ids = [r["id"] for r in self.store.all(f"SELECT id FROM head_memory WHERE {where}", params)]
             if profile is not None:
                 sources = self.sources_of(ids)
-                ids = [i for i in ids if any(profile in s.profiles for s in sources[i])]
+                # 관리 밖이던 때 답한 직원은 관련 직원 목록에 없다. 범위의 글을 쓴 이도 본다
+                ids = [i for i in ids if any(profile in s.profiles or any(
+                    m.author_profile == profile for m in self.source_messages(s, text=False) or ()) for s in sources[i])]
             for i in ids:
                 self.store.run("UPDATE head_memory SET zone = '' WHERE id = ?", (i,))
             return len(ids)
@@ -818,13 +820,16 @@ class MemoryStore:
                              relay_id=turn.relay_id, wake_id=turn.wake_id, written_by=msg["written_by"])
 
     def bound_message(self, delivery_id: str) -> tuple[str, int, str | None] | None:
+        # Hermes가 받은 끼워 넣은 글에만 `started_at`이 있다(`Engine._run_steer`). Hermes가 거절한 글은 그 턴에 들어오지 않았으므로 세지
+        # 않고, 답을 듣지 못한 글(`hermes_unavailable`)은 받았을 수도 있으므로 모르는 글로 남긴다.
         row = self.store.one(
-            "SELECT m.id, m.seq, m.written_by FROM deliveries d JOIN messages m ON m.id = d.message_id "
-            "WHERE d.id = ? OR (d.steer_of = ? AND d.state != 'failed') "  # 끼워 넣기에 실패한 글은 그 턴에 들어오지 않았다
-            "ORDER BY d.steer_of IS NULL, m.seq DESC LIMIT 1",
+            "SELECT m.id, m.seq, m.written_by, d.steer_of IS NOT NULL AND d.started_at IS NULL AS unknown "
+            "FROM deliveries d JOIN messages m ON m.id = d.message_id "
+            "WHERE d.id = ? OR (d.steer_of = ? AND (d.state != 'failed' OR d.error_code = 'hermes_unavailable')) "
+            "ORDER BY unknown DESC, d.steer_of IS NULL, m.seq DESC LIMIT 1",
             (delivery_id, delivery_id),
         )
-        return (row["id"], row["seq"], row["written_by"]) if row is not None else None
+        return (row["id"], row["seq"], row["written_by"]) if row is not None and not row["unknown"] else None
 
     # -- 헤드 저장소(`head_files`) ---------------------------------------------------------------------
     @staticmethod

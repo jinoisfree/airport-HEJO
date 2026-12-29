@@ -7,13 +7,17 @@ enum PushFixtures {
     static let commit = String(repeating: "a", count: 40)
     static let checks = String(repeating: "b", count: 64)
 
-    static func job(completed: Bool = false, capabilities: [String] = ["status", "prepare_push", "archive"]) -> StudioDevJob {
-        decode(StudioDevJob.self, [
+    /// pushed는 서버가 원격에서 확인한 푸시 완료다. completed만 참이면 손으로 완료 처리한 작업이다.
+    static func job(completed: Bool = false, pushed: Bool = false,
+                    capabilities: [String] = ["status", "prepare_push", "archive"]) -> StudioDevJob {
+        var fields: [String: Any] = [
             "job_id": "job_1", "request_id": "req-0", "revision": 3, "developer": "atlas", "beneficiary": "helper",
             "target": "tool", "title": "도구", "preview": "", "state": completed ? "completed" : "waiting", "busy": false,
             "completed": completed, "capabilities": capabilities, "model": NSNull(), "reasoning": NSNull(), "models": [String](),
             "usage": NSNull(), "session": NSNull(), "workflow": NSNull(), "archived": false, "updated_at": "2026-12-15T00:00:00Z"
-        ])
+        ]
+        if pushed { fields["pushed"] = true }
+        return decode(StudioDevJob.self, fields)
     }
 
     /// approval이 nil이면 승인 기록이 없는 막힌 검토다.
@@ -70,8 +74,8 @@ actor FakePushServer {
     enum Lost: Error { case response }
     /// 승인 요청의 결말. refused는 승인을 쓰지 않은 거절, stale은 승인을 쓴 뒤의 거절이다. 셋 다 실행 0회다.
     enum Answer: Sendable { case pushed, unknown, lost, refused(any Error), stale([StudioDevPushReason]), dropped }
-    /// 결과를 모르는 푸시의 상태: 원격에서 확인됨, 확인하는 중, 반영되지 않은 것이 확인됨.
-    enum Outcome: Sendable { case pushed, checking, open }
+    /// 작업의 지금 상태: 원격에서 확인됨, 확인하는 중, 반영되지 않은 것이 확인됨, 다른 기기에서 손으로 완료 처리함.
+    enum Outcome: Sendable { case pushed, checking, open, finished }
 
     private(set) var prepares = 0, statuses = 0, executions = 0
     /// 승인 요청으로 받은 번호.
@@ -141,7 +145,8 @@ actor FakePushServer {
 
     private var job: StudioDevJob {
         switch outcome {
-        case .pushed: PushFixtures.job(completed: true, capabilities: ["status", "reopen", "archive"])
+        case .pushed: PushFixtures.job(completed: true, pushed: true, capabilities: ["status", "reopen", "archive"])
+        case .finished: PushFixtures.job(completed: true, capabilities: ["status", "reopen", "archive"])
         case .checking: PushFixtures.job(capabilities: ["status"])
         case .open: PushFixtures.job()
         }

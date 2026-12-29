@@ -180,18 +180,23 @@ struct StudioQuestionForm: View {
 /// 채팅 상단에 한 줄로 보이는 흐름 상태(방식·단계·상태). flow가 nil이면 그리지 않는다.
 struct StudioFlowStatusLine: View {
     let flow: StudioDevFlow
+    let push: StudioPushProgress
     @Environment(\.palette) private var palette
 
-    init(flow: StudioDevFlow) { self.flow = flow }
+    init(flow: StudioDevFlow, push: StudioPushProgress) {
+        self.flow = flow
+        self.push = push
+    }
 
     var body: some View {
+        let line = StudioFlowNames.statusLine(flow, push: push)
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(verbatim: StudioFlowNames.statusLine(flow)).lineLimit(1).truncationMode(.tail)
+            Text(verbatim: line).lineLimit(1).truncationMode(.tail)
         }
         .font(.caption)
         .foregroundStyle(palette.cardSubtle)
-        .help(StudioFlowNames.statusLine(flow))
+        .help(line)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("studio.flow.status")
     }
@@ -200,7 +205,7 @@ struct StudioFlowStatusLine: View {
         switch flow.status {
         case "needs_input", "paused": return palette.accent
         case "error": return TerminalPalette.error
-        case "completed": return palette.ok
+        case "completed" where push != .checking: return palette.ok
         default: return palette.dim
         }
     }
@@ -469,11 +474,12 @@ struct StudioPushApprovalCard: View {
     var body: some View {
         StudioFlowBox(identifier: "studio.flow.push") {
             Text("푸시 승인 대기").font(.caption.bold())
-            if job.isCheckingPush {
+            switch job.pushProgress {
+            case .checking:
                 StudioFlowNote(text: StudioPushReviewModel.checkingNote)
-            } else if job.flow?.progress == "pushed" || job.flow?.pushState == "pushed" {
+            case .pushed:
                 Text("이 대상의 푸시를 마쳤습니다.").accessibilityIdentifier("studio.flow.push.result")
-            } else {
+            case .none:
                 StudioFlowNote(text: "확인을 누르면 대상을 준비하고 승인 화면을 엽니다. 푸시는 승인 화면에서 승인해야 실행됩니다.")
                 StudioFlowChip(label: "푸시 검토", identifier: "studio.flow.push.review") {
                     StudioFlowCommands.openPush(actions); opened = true

@@ -693,6 +693,42 @@ def test_bound_message_is_the_last_text_that_entered_the_turn(ms, seed, store):
     assert ms.bound_message("d_none") is None
 
 
+def test_no_text_is_bound_while_a_steered_text_is_not_known_to_be_taken(ms, seed, store):
+    """계약 1.9.1절 **푸시 요청** 조건 1: Hermes가 받았는지 모르는 끼워 넣은 글이 하나라도 있으면 다른 글로 대신 묶지 않는다."""
+    tid = seed.topic(seed.project("앱"))
+    sid = seed.session(tid, "mira")
+    first = seed.user(tid, "첫 질문", ["mira"])
+    main = seed.delivery(first, sid)
+
+    def steer(text, *, of=main):
+        message = seed.user(tid, text, ["mira"])
+        delivery = seed.delivery(message, sid)
+        store.run("UPDATE deliveries SET steer_of = ?, started_at = NULL WHERE id = ?", (of, delivery))
+        return message, delivery
+
+    def put(delivery, **values):
+        store.run(f"UPDATE deliveries SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?", (*values.values(), delivery))
+
+    def bound():
+        found = ms.bound_message(main)
+        return found and found[0]
+
+    steer("다른 차례에 보내는 중인 글", of="d_other")
+    assert bound() == first
+    early, early_delivery = steer("먼저 보낸 글")
+    assert bound() is None                                       # 저장만 됐다
+    late, late_delivery = steer("나중에 보낸 글")
+    put(late_delivery, started_at="2026-01-01T00:00:00Z")
+    assert bound() is None                                       # 나중 글을 받았어도 앞 글은 아직 모른다
+    put(early_delivery, started_at="2026-01-01T00:00:00Z")
+    assert bound() == late
+    lost, lost_delivery = steer("보냈지만 답을 듣지 못한 글")
+    put(lost_delivery, state="failed", error_code="hermes_unavailable")
+    assert bound() is None                                       # 받았을 수도 있다
+    put(lost_delivery, error_code="hermes_error")
+    assert bound() == late                                       # Hermes가 거절했으니 그 턴에 들어오지 않았다
+
+
 @pytest.mark.parametrize("writer", ["user", "head", "system", None])
 def test_the_running_turn_tells_who_wrote_the_text(ms, seed, store, writer):
     """보안 입력은 사용자가 직접 쓴 글의 원문만 근거로 쓴다. 다른 이의 글이면 주제만 알려 준다."""

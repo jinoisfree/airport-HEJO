@@ -199,6 +199,9 @@ class Admin:
             raise TimeoutError("down")
         return self.names.get(profile)
 
+    def check_lead(self, profile):
+        pass                                             # 헤드와의 겹침은 test_head_lead_apart.py가 실제 조립으로 본다
+
     def set_toolset(self, profile, name, enabled):
         if self.fail:
             raise TimeoutError("down")
@@ -1344,6 +1347,19 @@ def test_commit_changed_while_waiting_is_told_again_and_ends_the_old_approval(en
     assert env.connector.invokes.count("workflow.push-execute") == 1
 
 
+def test_push_is_told_after_the_other_tabs_rest(env):
+    """다른 탭이 일하는 동안에는 커밋이 더 바뀔 수 있으니 푸시 준비를 알리지 않는다. 쉬면 한 번 알린다."""
+    pushing(env)
+    built(env)
+    side, main = dict(id="ses_side", state="running", pending=0), env.connector.tabs
+    env.connector.tabs = lambda workspace, *, include_archived=False: [*main(workspace, include_archived=True), side]
+    watched(env, 2)
+    assert titled(env, READY) == titled(env, BLOCKED) == []
+    side["state"] = "waiting"
+    watched(env, 2)
+    assert len(titled(env, READY)) == 1
+
+
 def test_blocked_push_is_told_once_for_each_reason(env):
     pushing(env)
     built(env)
@@ -1853,6 +1869,25 @@ def test_one_commit_is_read_for_the_whole_turn(hejo):
     write(hejo, "UPDATE deliveries SET state='done'")                         # 도는 차례가 없으면 부를 때마다 지금 것이다
     third = commit(hejo, "src/a.py", "a = 1\n")
     assert material(hejo)["basis"] == third
+
+
+def test_a_plan_committed_on_another_branch_is_not_read_in_the_same_turn(hejo):
+    """차례의 커밋을 정한 뒤 작업 사본의 브랜치가 바뀌면 그 브랜치의 계획은 커밋 전 계획이 아니다. 커밋 전 계획은 그 전까지 읽힌다."""
+    job, name = develop(hejo), "docs/changes/now/handoff.md"
+    hejo.connector.works["ses_example_1"].items = [said_plan(name)]
+    turn(hejo, job, "dlv_1")
+    (hejo.repo / name).parent.mkdir(parents=True)
+    (hejo.repo / name).write_text("# 계획\n커밋전표식\n")
+    assert material(hejo, find="커밋전표식", kind="plan")["total"] == 1
+    number = next(r.split(" | ")[0] for r in material(hejo)["text"].split("\n") if f"이 개발의 계획 {name}" in r)
+    assert material(hejo, document=number)["text"] == "# 계획\n커밋전표식\n"
+    git(hejo.repo, "switch", "-q", "-c", "elsewhere")
+    commit(hejo, name, "# 딴 계획\n딴곳표식\n")
+    body = material(hejo, find="딴곳표식", kind="plan")
+    assert body["total"] == 0 and "찾은 곳이 없습니다" not in body["text"]
+    assert material(hejo, document=number)["code"] == "unavailable"
+    turn(hejo, job, "dlv_2")                                                  # 다음 차례에는 지금 HEAD의 글이다
+    assert material(hejo, document=number)["text"] == "# 딴 계획\n딴곳표식\n"
 
 
 def test_before_a_push_the_commit_to_push_is_read(hejo):

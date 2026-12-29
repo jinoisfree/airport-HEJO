@@ -51,9 +51,9 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
 # 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개, 말로 한 푸시 3개를 더했다.
 EXPECTED_HTTP_EXAMPLES = 478  # 기존 탭 연결 대기와 표시 전용 예시 포함
-# 개발 작업과 짝인 헤드 주제 예시와, 그 작업이 채우는 키(뒤의 둘은 있을 때만 있다).
+# 개발 작업과 짝인 헤드 주제 예시와, 그 작업이 채우는 키(뒤의 셋은 있을 때만 있다).
 DEV_TOPIC_EXAMPLES = ("topics-get-dev.json", "topics-get-push-offer.json")
-DEV_TOPIC_KEYS = ("dev_link", "offers", "sign_request")
+DEV_TOPIC_KEYS = ("dev_link", "offers", "offer_messages", "sign_request")
 VOICE_ARTIFACT_EXAMPLE = "messages-send-voice-artifact-invalid.json"
 # 스킬 장터 예시의 공개 원문 대역이 준 글과, 예시마다 기대하는 (공개 원문 받기, AI) 호출 수(계약 6절: 저장된 설명·공개가 아닌 식별자·
 # 형식 오류는 둘 다 0번, 준비물 읽기는 언제나 0번).

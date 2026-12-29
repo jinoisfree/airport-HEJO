@@ -366,7 +366,8 @@ class JobService:
         # 개발 준비 상태(없으면 항상 ready)와 대화 모드 연결(ChatPort, 없으면 대화 모드 생성은 503).
         self._readiness = readiness
         self.chat = chat
-        # 직원 관리 연결(개발팀장 지정): display_name(profile) -> str | None(없는 직원), set_toolset(profile, name, enabled).
+        # 직원 관리 연결(개발팀장 지정): display_name(profile) -> str | None(없는 직원), check_lead(profile)(헤드이면 409),
+        # set_toolset(profile, name, enabled).
         # library()는 팀장 도구 library op에 싣는 라이브러리·부여 현황(dict)이다. 둘 다 없으면 그 기능만 빠진다.
         self.admin = admin
         self.library = library
@@ -907,7 +908,8 @@ class JobService:
         return view
 
     def _render(self, view: dict, models: list[dict]) -> dict:
-        """view → 계약 job. 읽은 사정과 끝남 판정은 view에 남는다(_observe). finished는 작업이 끝났을 때만 싣는다."""
+        """view → 계약 job. 읽은 사정과 끝남 판정은 view에 남는다(_observe). finished는 작업이 끝났을 때만, pushed는 푸시 완료를
+        확인했을 때만 싣는다."""
         shown, note, raw, questions = self._observe(view)
         archived = bool(view.get("archived"))
         if view["mode"] == "chat":
@@ -968,7 +970,20 @@ class JobService:
             updated_at=view["updated_at"])
         if view["over"] == "yes":
             result["finished"] = True
+        if self._confirmed(view, raw):
+            result["pushed"] = True
         return result
+
+    @staticmethod
+    def _confirmed(view: dict, raw: dict | None) -> bool:
+        """작업의 최종 커밋이 원격에 있는 것을 확인했는지(계약 6절 **푸시 완료**). 화면이 푸시 완료를 말하는 근거는 이것 하나다.
+        흐름이 올렸다고 보고한 것(progress, managedPush)은 보지 않는다. 다시 연 작업은 흐름이 보고하는 커밋이 그때 확인한 커밋(last_push)
+        그대로인 동안만 참이다."""
+        if headlink.landed(view):
+            return True
+        commit = (view["last_push"] or {}).get("commit") if view["push_state"] is None else None
+        found = leads.push_targets(raw)
+        return commit is not None and len(found) == 1 and isinstance(found[0], dict) and found[0].get("commit") == commit
 
     # ---- 끝남(계약 6절 **끝남**) ----
     # 두 가지를 가른다. view["ending"]은 Paseo의 일이 끝났는지이고 알림·발주·푸시 준비가 쓴다. view["over"]는 작업이 끝났는지이고
@@ -1020,8 +1035,7 @@ class JobService:
         if leads.at_rest(facts):
             # 기록을 먼저 읽는다: 그 사이 다시 돌기 시작했으면 뒤에 읽는 탭 상태에 드러난다.
             facts["answer"] = view["answer"] = self._answer(view)
-            facts["tabs"] = self._all_tabs(view) if view["workspace"] else [
-                dict(id=view["session"], state=view["state"], pending=0)]        # 이전 작업은 주 세션만 본다
+            facts["tabs"] = self._all_tabs(view)
         view["ending"] = leads.ending(facts)
         view["over"] = self._over(view)
 
@@ -1063,7 +1077,10 @@ class JobService:
         return cards[-1] if cards else None
 
     def _all_tabs(self, view: dict) -> list | None:
-        """작업 공간의 탭 전체(표시 한도 밖과 보관한 탭 포함). 한 조회에서 한 번만 읽는다. 읽지 못하거나 불완전하면 None이다."""
+        """작업 공간의 탭 전체(표시 한도 밖과 보관한 탭 포함). 한 조회에서 한 번만 읽는다. 읽지 못하거나 불완전하면 None이다.
+        작업 공간이 없는 이전 작업은 주 세션만 본다."""
+        if not view["workspace"]:
+            return [dict(id=view["session"], state=view["state"], pending=0)]
         if "all_tabs" not in view:
             try:
                 found = self.connector.tabs(view["workspace"], include_archived=True)
@@ -2869,7 +2886,11 @@ class JobService:
             found = _call(self.inspect, checkout, branch, job["base"], list(paths), remote=remote.REMOTE,
                           others=self._others(job, checkout, targets), **only)
             require(isinstance(found, list) and all(isinstance(c, str) for c in found), 503)
-            codes = set(found) | (set() if readable else {"remote_unknown"})
+            codes = set(found)
+            if not readable:
+                codes.add("remote_unknown")
+            elif remote.destination(checkout) is None:  # 읽어서 검사한 저장소가 아닌 곳으로 가거나 다른 곳에도 간다
+                codes.add("remote_mismatch")
         changes = self.read_changes(checkout, job["base"], commit) if commit else dict(files=[], commits=[], ok=False)
         if changes["ok"] and not changes["commits"]:
             codes.add("no_changes")
@@ -3033,8 +3054,8 @@ class JobService:
 
     @_reading
     def _outlook(self, job: dict, targets) -> dict:
-        """푸시를 판정할 지금의 작업: 최종 커밋(정해지지 않았으면 None)과 그 브랜치, 원본 흐름(raw), 사용자 결정 대기(asks), 세션이
-        쉬고 있는지(calm. 읽지 못했으면 거짓)."""
+        """푸시를 판정할 지금의 작업: 최종 커밋(정해지지 않았으면 None)과 그 브랜치, 원본 흐름(raw), 사용자 결정 대기(asks), 작업
+        공간의 모든 탭이 쉬고 있는지(calm. 읽지 못했으면 거짓). 주 세션은 실패했거나 사용자가 멈춘 것도 쉬는 것이다."""
         view = self._live(job)
         flow, _, raw, questions = self._observe(view)
         asking = questions or [t for t in self._tabs(view, len(questions)) if t["pending"] > 0]
@@ -3045,8 +3066,10 @@ class JobService:
         else:
             commit, _ = self._flow_target(leads.push_targets(raw), checkout, branch)
         read = job["runtime"] != "paseo" or all(view["read_ok"].values())
-        return dict(commit=commit, branch=branch, checkout=checkout, raw=raw, asks=asks,
-                    calm=read and view["state"] in ("waiting", "failed", "paused") and asks in (None, "push"))
+        resting = ("waiting", "failed", "paused")
+        calm = (read and view["state"] in resting and asks in (None, "push")
+                and leads.tabs_at_rest(self._all_tabs(view) or [], view["session"], main=resting))
+        return dict(commit=commit, branch=branch, checkout=checkout, raw=raw, asks=asks, calm=calm)
 
     def _arrived(self, job: dict, at: dict, there: bool | None) -> bool:
         """푸시 완료의 판정(계약 6절 **푸시 완료**). 누가 올렸든, 보낸 뒤든 감시든 이것 하나다. at은 _outlook, there는 그 커밋이 원격
@@ -3058,7 +3081,11 @@ class JobService:
             return False                               # 이미 이 커밋으로 끝낸 작업을 다시 열었다
         if job["base"] is None:
             return sent                                # 새 커밋인지 알 수 없으니 HEJO가 승인받아 보낸 것만 믿는다
-        return bool(self.read_changes(at["checkout"], job["base"], at["commit"])["commits"])
+        try:
+            # 푸시 검사의 no_changes·base_moved와 같은 조건이다. 기준에서 갈라진 커밋은 이 작업이 만든 것이 아니다.
+            return at["commit"] != job["base"] and remote.ancestor(at["checkout"], job["base"], at["commit"])
+        except Exception:
+            return False                               # 이어진 커밋인지 확인하지 못했다
 
     def _unsent(self, job: dict) -> bool:
         """결과를 모르는 푸시가 올라가지 않은 채 끝났는지. 원격에 없는 것을 확인한 뒤에 부른다. 플러그인이 아직 실행·확인 중이거나
@@ -3215,6 +3242,7 @@ class JobService:
             name = self._admin("display_name", profile)
             require(name is not None, 404)
             name = name.strip() if isinstance(name, str) and name.strip() else profile
+            self._admin("check_lead", profile)
             previous = self._designated(caller.server_id)
             self._admin("set_toolset", profile, leads.DEVROOM_TOOLSET, True)
             if previous is not None and previous != profile:
@@ -3235,13 +3263,15 @@ class JobService:
     def adopt_hired_lead(self, server_id: str, profile: str) -> dict | None:
         """고용 템플릿 dev_lead로 새 직원을 만든 뒤 부른다. 지정된 팀장이 없을 때만 그 직원이 팀장이 된다.
 
-        툴셋은 고용 템플릿이 이미 켰으므로 여기서는 지정만 한다. 지정했으면 lead, 아니면 None.
+        툴셋은 고용 템플릿이 이미 켰으므로 여기서는 지정만 한다. 지정했으면 lead, 아니면 None. 팀장이 될 수 없는 직원(헤드로 지정된
+        이름으로 다시 고용한 직원)이면 lead_set과 같은 409이고, 부르는 쪽은 고용을 그대로 둔다.
         """
         if not (isinstance(server_id, str) and server_id and leads.profile_name(profile)):
             return None
         with self._lock("lead", server_id):
             if self._designated(server_id) is not None:
                 return None
+            self._admin("check_lead", profile)
             name = profile
             if self.admin is not None:
                 try:
@@ -3615,6 +3645,13 @@ class JobService:
         """서버가 확인한 개발과 대화의 연결. 헤드의 구역 판정이 쓴다(조립부가 Scope.dev_links에 넣는다)."""
         return self.reads.zone_links()
 
+    def lead_talk(self, topic_id: str, profile: str) -> bool:
+        """그 주제가 그 직원의 개발팀장 대화인지. 취소·보관했거나 그 뒤 팀장이 바뀐 작업의 대화도 그렇다. 헤드로 답하는지의 판정이
+        쓴다(조립부가 Scope.lead_talk에 넣는다)."""
+        with self._reader() as db:
+            return db.execute("SELECT 1 FROM studio_jobs WHERE mode='lead' AND topic_id=? AND lead=?",
+                              (topic_id, profile)).fetchone() is not None
+
     def _job_summary(self, row) -> dict:
         if row["push_state"] == "pushed":
             outcome = "pushed"
@@ -3687,24 +3724,32 @@ class JobService:
             return None
         return found
 
+    @staticmethod
+    def _startable(job) -> dict | None:
+        """이 행에서 지금 저절로 시작하거나 그 결과를 확인할 허락(_starting). 멈췄거나 보관됐거나 세션이 없는 작업에는 없다."""
+        moving = job["state"] == "active" and not job["archived"] and job["session"] is not None
+        return JobService._starting(job) if moving else None
+
     def _mark_start(self, job, **values) -> dict:
-        """허락에 값을 더하고 새 행을 돌려준다. updated_at·revision은 그대로다."""
+        """허락에 값을 더하고 새 행을 돌려준다. updated_at·revision은 그대로다. 보낼 요청(request)은 지금 행에서도 시작할 수 있을
+        때만 적는다. 판정한 뒤 짝이 풀렸거나 작업이 멈췄으면 적지 않고 지금 행을 돌려준다."""
         with self._txn() as db:
             current = self._row(db, job["server_id"], job_id=job["job_id"])
             require(current is not None, 404)
+            if "request" in values and self._startable(current) is None:
+                return current
             found = {k: v for k, v in dict(current["decisions"]["autostart"], **values).items() if v is not None}
             self._update(db, current, updated_at=current["updated_at"], decisions=dict(current["decisions"], autostart=found))
             return self._row(db, job["server_id"], job_id=job["job_id"])
 
     def _autostart(self, job) -> dict:
         """허락받은 개발을 시작하고 그 결과를 헤드 주제에 한 번 알린다. 지금 행을 돌려준다."""
-        if job["state"] == "active" and job["session"] is not None:
-            allowed = self._starting(job)
-            if allowed is not None and "request" not in allowed:
-                job = self._prepare_start(job, allowed["values"])
-                allowed = self._starting(job)
-            if allowed is not None and "request" in allowed:
-                job = self._send_start(job, allowed)
+        allowed = self._startable(job)
+        if allowed is not None and "request" not in allowed:
+            job = self._prepare_start(job, allowed["values"])
+            allowed = self._startable(job)
+        if allowed is not None and "request" in allowed:
+            job = self._send_start(job, allowed)
         notice = (job["decisions"].get("autostart") or {}).get("notice")
         if notice is None:
             return job

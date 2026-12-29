@@ -134,6 +134,9 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let busy, completed: Bool
     /// 푸시할 것 없이 끝난 lead 작업인지(`state`는 그대로다). 서버는 끝났을 때만 싣고, 없으면 거짓이다.
     public let finished: Bool
+    /// 작업의 최종 커밋이 원격에 있는 것을 서버가 확인했는지(계약 6절 **푸시 완료**). 화면이 푸시 완료를 말하는 근거는 이것 하나다.
+    /// 서버는 확인했을 때만 싣고, 없으면 거짓이다.
+    public let pushed: Bool
     public let capabilities: [String]
     public let model, reasoning: String?
     public let models: [StudioDevModel]
@@ -174,7 +177,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public func can(_ command: String) -> Bool { capabilities.contains(command) }
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
-        case busy, completed, finished, capabilities, model, reasoning, models, usage, session, workflow, mode
+        case busy, completed, finished, pushed, capabilities, model, reasoning, models, usage, session, workflow, mode
         case topicID = "topic_id", access, scope, runtime, flow, flowNote = "flow_note", questions, lead, attention, proposals
         case archived, tabs
         case updatedAt = "updated_at"
@@ -188,6 +191,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         preview = try v.decode(String.self, forKey: .preview); state = try v.decode(String.self, forKey: .state)
         busy = try v.decode(Bool.self, forKey: .busy); completed = try v.decode(Bool.self, forKey: .completed)
         finished = try v.decodeIfPresent(Bool.self, forKey: .finished) ?? false
+        pushed = try v.decodeIfPresent(Bool.self, forKey: .pushed) ?? false
         capabilities = try v.decode([String].self, forKey: .capabilities)
         model = try v.decodeIfPresent(String.self, forKey: .model); reasoning = try v.decodeIfPresent(String.self, forKey: .reasoning)
         models = try v.decode([StudioDevModel].self, forKey: .models)
@@ -226,6 +230,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         // 이전 서버 응답에는 없는 칸이라 값이 있을 때만 싣는다.
         try v.encodeIfPresent(archived, forKey: .archived); try v.encodeIfPresent(tabs, forKey: .tabs)
         if finished { try v.encode(true, forKey: .finished) }
+        if pushed { try v.encode(true, forKey: .pushed) }
         try v.encode(updatedAt, forKey: .updatedAt)
     }
 }

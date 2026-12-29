@@ -310,6 +310,21 @@ async def test_a_ready_push_is_shown_once_in_the_head_conversation_only(hermes_h
 
 
 @async_test
+async def test_an_offer_names_the_message_that_showed_it(hermes_home, tmp_path):
+    """글을 보낸 기기는 이 글이 화면에 보였는지로 서명할지 정한다. 새 커밋의 승인은 새 글을 가리킨다."""
+    async with room(hermes_home, tmp_path) as r:
+        assert "offer_messages" not in await r.topic()
+        first = await r.ready()
+        shown = (await r.topic()).get("offer_messages")
+        second = await r.ready("print('다시')\n")
+        again = (await r.topic()).get("offer_messages")
+        written = [row["id"] for row in r.rows("""SELECT id FROM messages WHERE topic_id = ? AND author_kind = 'agent'
+            AND delivery_id IS NULL ORDER BY seq""", r.head)]
+        assert [shown, again] == [{first["approval_id"]: written[0]}, {second["approval_id"]: written[1]}]
+        assert "offer_messages" not in await r.topic(r.lead)
+
+
+@async_test
 async def test_a_report_without_checks_is_not_shown_as_tested(hermes_home, tmp_path):
     async with room(hermes_home, tmp_path) as r:
         r.finish(summary="", checks=())
@@ -955,7 +970,10 @@ class Works:
                     workspace=f"ws_{session}")
 
     def tabs(self, workspace, **options):
-        return self.works[workspace.removeprefix("ws_")].tabs(workspace, **options)
+        # 세션 이름을 여기서 바꿔 주었으므로(ensure_workspace_session) 탭의 주 세션도 같은 이름으로 답한다
+        session = workspace.removeprefix("ws_")
+        found = self.works[session].tabs(workspace, **options)
+        return found and [dict(tab, id=session) for tab in found]
 
     def flow_invoke(self, method, payload):
         [work] = [w for w in self.works.values() if w.raw["id"] == payload["id"]]

@@ -584,6 +584,7 @@ final class TerminalModel {
                 self.startVaultPolling(plugin, head)
             }
         }
+        dependencies.pushSigning?.onUnseen = { [weak self] in self?.notice = ApprovalSigning.unseenText }
         // 설정 > 금고 탭을 직접 열 때 지금의 연결과 헤드를 쓴다.
         vault.currentClient = { [weak self] in self?.pluginClient }
         vault.currentHead = { [weak self] in self?.head?.profile }
@@ -738,6 +739,7 @@ final class TerminalModel {
         guard message.topicID == selectedTopicID, overlay == nil,
               message.authorKind == .agent, message.state == .completed else { return }
         readReporter.shown(topicID: message.topicID, seq: message.seq)
+        dependencies.pushSigning?.displayed(messageID: message.id)
         // 고객 채널에서 가져온 글과 예약 결과에는 전달이 없다. 이 앱의 새 글 표시는 이들을 세지 않는다.
         if message.deliveryID != nil { replyReads.markRead(topicID: message.topicID, through: message.seq) }
     }
@@ -2444,7 +2446,8 @@ final class TerminalModel {
         let local = OutgoingMessage(
             id: clientID, topicID: topicID, snapshot: snapshot, message: message, before: steers ? streamingReplies(of: targets) : [])
         outgoing.add(local)
-        dependencies.pushSigning?.sending(clientID: clientID, offers: selectedTopic?.offers ?? [])
+        dependencies.pushSigning?.sending(
+            clientID: clientID, offers: selectedTopic?.offers ?? [], notices: selectedTopic?.offerMessages ?? [:])
         mutateDraft(topicID) { $0.didSend(snapshot) }
         financeContextSent(finance)
         let quote = artifact == nil ? nil : artifacts.takeQuote()

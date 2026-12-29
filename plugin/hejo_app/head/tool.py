@@ -361,6 +361,8 @@ DEV_MARKED = {"no_lead": DEV_NO_LEAD, "no_target": DEV_NO_TARGET, "lead_chat": D
               "lead_topic": DEV_LEAD_TOPIC}  # lead_topic: 헤드 주제가 팀장 대화 주제 자신이다
 DEV_SHIP_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 푸시를 요청할 수 없습니다. 푸시하려면 사용자가 이 대화에 직접 써야 합니다."
 DEV_SHIP_RELAY_TURN = "직원 보고에 답하는 턴에서는 푸시를 요청할 수 없습니다. 사용자의 글을 받은 뒤에 하세요."
+DEV_SHIP_STEERING = ("사용자가 방금 끼워 넣은 글이 전해졌는지 확인되지 않아 푸시를 요청하지 않았습니다. 그 글까지 읽고도 푸시 지시가 맞으면 "
+                     "다시 부르고, 계속 거절되면 사용자에게 다시 말해 달라고 하세요.")
 DEV_NO_RELEASE = "릴리스는 아직 말로 할 수 없습니다. 지금처럼 터미널의 `release.sh`로 합니다."
 DEV_SHIP_NOTE = ("아직 푸시하지 않았습니다. 그 글을 보낸 기기의 서명을 기다리는 요청입니다. 완료가 확인되기 전에는 푸시했다고 말하지 "
                  "마세요.")
@@ -587,9 +589,8 @@ class HeadOps:
         """호출 프로필이 지금의 헤드이고 그 Hermes 세션이 헤드의 HEJO 주제 세션이면 그 세션 표시."""
         if not (isinstance(profile, str) and profile and isinstance(session, str) and session.strip()):
             return None
-        if profile != self.scope.head():
-            return None
-        return self.mem.head_session(profile, session)
+        flags = self.mem.head_session(profile, session)
+        return flags if flags is not None and self.scope.is_head(profile, flags.topic_id) else None
 
     def handle(self, profile: Any, session: Any, args: Any) -> str:
         try:
@@ -913,8 +914,9 @@ class HeadOps:
         return [{"file_id": file_id, "status": "deleted"}]
 
     # -- 쓰기의 턴 조건 --------------------------------------------------------------------------------------------------
-    def _user_turn(self, flags: SessionFlags, no_origin: str, relay_turn: str) -> AnsweringTurn:
-        """헤드가 사용자가 직접 쓴 글에 답하고 있는 전달을 돌려준다. 예약은 이 조건만 본다(깨우기 턴은 `handle`이 막는다)."""
+    def _direct_turn(self, flags: SessionFlags, session: str, no_origin: str, relay_turn: str) -> AnsweringTurn:
+        """예약·개발·설정·문자·개발 구역 쓰기의 조건: 헤드가 사용자가 직접 쓴 글에 답하고 있는 전달을 돌려준다(깨우기 턴은 `handle`이
+        막는다). 후속 답 차례와 어느 글에 답하는지 분명하지 않은 차례는 보안 입력과 같은 판정으로 거절한다."""
         if self.external is not None and self.external.is_private(flags):
             raise Refused(PRIVATE_SESSION)
         turn = self.mem.answering_turn(flags.topic_session_id)
@@ -924,12 +926,6 @@ class HeadOps:
             raise Refused(relay_turn)
         if turn.written_by != "user":
             raise Refused(no_origin)
-        return turn
-
-    def _direct_turn(self, flags: SessionFlags, session: str, no_origin: str, relay_turn: str) -> AnsweringTurn:
-        """개발·설정·문자 쓰기의 조건. `_user_turn`에 더해, 후속 답 차례와 어느 글에 답하는지 분명하지 않은 차례를 보안 입력과 같은
-        판정으로 거절한다."""
-        turn = self._user_turn(flags, no_origin, relay_turn)
         found = self.mem.secure_input_origin(flags.profile, session, turn.delivery_id)
         if found is None or found[1] is None:
             raise Refused(no_origin)
@@ -989,7 +985,9 @@ class HeadOps:
         if do == "release":
             raise Refused(DEV_NO_RELEASE)
         bound = self.mem.bound_message(turn.delivery_id)
-        if bound is None or bound[2] != "user":
+        if bound is None:  # 받았는지 모르는 끼워 넣은 글이 있다: 다른 글로 대신 묶지 않는다
+            raise Refused(DEV_SHIP_STEERING)
+        if bound[2] != "user":
             raise Refused(DEV_SHIP_NO_ORIGIN)
         asked = ShipTurn(head_profile=flags.profile, topic_id=flags.topic_id, message_id=bound[0], seq=bound[1])
         try:
@@ -1080,7 +1078,8 @@ class HeadOps:
 
     def _schedule_write(self, flags: SessionFlags, profile: str | None, *texts: str | None) -> tuple[ScheduleP, str, str]:
         """예약을 만들거나 바꿔도 되는 턴인지 보고 (창구, 직원, 답하고 있는 사용자 글의 id)를 준다. `texts`는 받은 글이다."""
-        origin = self._user_turn(flags, SCHEDULE_NO_ORIGIN, SCHEDULE_RELAY_TURN).message.id
+        session = self.mem.hermes_session(flags.topic_id, flags.profile) or ""
+        origin = self._direct_turn(flags, session, SCHEDULE_NO_ORIGIN, SCHEDULE_RELAY_TURN).message.id
         if any(text is not None and _UNSAFE.search(text) for text in texts):
             raise _BadArgs
         desk = self._schedule_desk()

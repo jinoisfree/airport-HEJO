@@ -15,14 +15,15 @@ TELL = ["remote_moved", "base_moved", "head_moved", "uncommitted_changes", "outs
 DO = {
     "shared_checkout": ["끝날 때까지 기다"],
     "remote_unknown": ["서버", "네트워크", "git 로그인"],
+    "remote_mismatch": ["서버", "작업 폴더", "푸시 주소"],
     "not_a_repository": ["서버", "폴더"],
     "wrong_branch": ["서버", "main 브랜치"],
     "no_device": ["설정", "AI 개발실", "등록"],
     "too_many_devices": ["설정", "AI 개발실", "해제"],
 }
 CONTRACT = ["head_moved", "wrong_branch", "uncommitted_changes", "outside_paths", "no_changes", "shared_checkout",
-            "base_moved", "remote_moved", "remote_unknown", "not_a_repository", "multiple_targets", "outside_target",
-            "no_device", "too_many_devices"]
+            "base_moved", "remote_moved", "remote_unknown", "remote_mismatch", "not_a_repository", "multiple_targets",
+            "outside_target", "no_device", "too_many_devices"]
 
 
 def one(code, branch="main"):

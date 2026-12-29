@@ -353,8 +353,8 @@ class Views:
             return {}
 
     def _dev_link(self, head_topic_id: str) -> dict[str, Any]:
-        """이 헤드 주제와 짝인 개발 작업이 채우는 키(계약 5절): 늘 있는 `dev_link`와, 있을 때만 있는 `offers`·`sign_request`. 짝이 없거나
-        팀장 대화 주제가 지워졌으면 `dev_link`는 null이고 나머지는 없다. 읽기 실패도 짝 없음으로 본다."""
+        """이 헤드 주제와 짝인 개발 작업이 채우는 키(계약 5절): 늘 있는 `dev_link`와, 있을 때만 있는 `offers`·`offer_messages`·
+        `sign_request`. 짝이 없거나 팀장 대화 주제가 지워졌으면 `dev_link`는 null이고 나머지는 없다. 읽기 실패도 짝 없음으로 본다."""
         if self.dev_links is None:
             return {"dev_link": None}
         try:
@@ -368,7 +368,7 @@ class Views:
                 "job_id": link["job_id"], "topic_id": link["topic_id"], "flight": topic_flight_code(lead_topic), "title": link["title"],
                 "lead": link["lead"], "attention": link["attention"], "stage": link["stage"], "status": link["status"], "hold": link["hold"],
             }
-            return {"dev_link": shown, **{key: link[key] for key in ("offers", "sign_request") if key in link}}
+            return {"dev_link": shown, **{key: link[key] for key in ("offers", "offer_messages", "sign_request") if key in link}}
         except Exception:  # 짝은 덧붙임이다. 실패해도 주제 자체는 그대로 낸다
             return {"dev_link": None}
 

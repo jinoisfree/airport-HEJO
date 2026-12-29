@@ -71,11 +71,14 @@ enum FlowFixture {
         """)
     }
 
-    static func job(_ flow: StudioDevFlow?, proposals: String = "[]", attention: String = "null") -> StudioDevJob {
+    /// checking은 보관할 수 없는 작업(푸시 결과를 확인하는 중), pushed는 서버가 원격에서 확인한 작업이다.
+    static func job(_ flow: StudioDevFlow?, proposals: String = "[]", attention: String = "null", checking: Bool = false,
+                    pushed: Bool = false, completed: Bool = false) -> StudioDevJob {
         let flowJSON = flow.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
         return decode(StudioDevJob.self, """
         {"job_id":"job_example_1","request_id":"req_example_1","revision":1,"developer":"dev","beneficiary":"helper",
-         "target":"tool","title":"엑셀 분석 도구","preview":"미리보기","state":"waiting","busy":false,"completed":false,
+         "target":"tool","title":"엑셀 분석 도구","preview":"미리보기","state":"\(completed ? "completed" : "waiting")",
+         "busy":false,"completed":\(completed),\(checking ? #""archived":false,"# : "")\(pushed ? #""pushed":true,"# : "")
          "capabilities":["status","flow","flow_options","question"],"model":"claude-model-example","reasoning":null,"models":[],
          "usage":null,"session":"ses_example_1","workflow":"wf_example_1","mode":"develop","topic_id":null,
          "access":"approve","runtime":"paseo","flow":\(flowJSON),"flow_note":null,"questions":[],
@@ -215,12 +218,29 @@ enum FlowFixture {
         #expect(StudioFlowNames.methodLabel(F.flow()) == "방식 미정")
         #expect(StudioFlowNames.methodLabel(F.flow(brainstorm: true)) == "브레인스토밍")
         #expect(StudioFlowNames.methodLabel(F.flow(mode: "federated", method: "parallel")) == "병렬개발")
-        #expect(StudioFlowNames.statusLine(F.flow()) == "방식 미정 · 방식 선택 전 · 첫 작업을 기다리고 있습니다.")
-        #expect(StudioFlowNames.stateLabel(F.flow(mode: "federated", status: "needs_input")) == "답변 필요")
-        #expect(StudioFlowNames.stateLabel(F.flow(mode: "federated", progress: "pushed")) == "푸시 완료")
-        #expect(StudioFlowNames.stateLabel(F.flow(mode: "federated")) == "기획·설계")
+        #expect(StudioFlowNames.statusLine(F.flow(), push: .none) == "방식 미정 · 방식 선택 전 · 첫 작업을 기다리고 있습니다.")
+        #expect(StudioFlowNames.stateLabel(F.flow(mode: "federated", status: "needs_input"), push: .none) == "답변 필요")
+        #expect(StudioFlowNames.stateLabel(F.flow(mode: "federated", progress: "pushed"), push: .pushed) == "푸시 완료")
+        #expect(StudioFlowNames.stateLabel(F.flow(mode: "federated"), push: .none) == "기획·설계")
         #expect(StudioStartDraft.guessProvider(model: "claude-model-example") == "claude")
         #expect(StudioStartDraft.guessProvider(model: "unknown") == nil)
+    }
+
+    /// '푸시 완료'는 서버가 원격에서 확인한 값(`pushed`)으로만 말한다. 흐름이 올렸다고 보고한 것과 결과를 기다리는 것은 확인 중이다.
+    @Test func pushedIsSaidOnlyFromTheServersCheck() {
+        func line(_ job: StudioDevJob) -> String { job.flow.map { StudioFlowNames.statusLine($0, push: job.pushProgress) } ?? "" }
+        let detail = " · 첫 작업을 기다리고 있습니다."
+        let said = F.flow(mode: "general", status: "completed", progress: "pushed", pushState: "pushed")
+        #expect(line(F.job(said)) == "일반개발 · 푸시 결과 확인 중", "흐름의 설명도 완료를 말하므로 붙이지 않는다")
+        #expect(line(F.job(said, pushed: true)) == "일반개발 · 푸시 완료" + detail)
+        let done = F.flow(mode: "general", progress: "done")
+        #expect(line(F.job(done)) == "일반개발 · 구현 완료 · 미푸시" + detail)
+        #expect(line(F.job(done, checking: true)) == "일반개발 · 푸시 결과 확인 중")
+        // 서버 터미널에서 올린 커밋을 확인한 뒤 다시 연 작업: 흐름은 모르고 서버만 안다.
+        #expect(line(F.job(done, pushed: true)) == "일반개발 · 푸시 완료" + detail)
+        // 다시 열고 새 일을 시작했다: 옛 푸시 기록이 남아 있어도 지금 하는 일을 말한다.
+        let again = F.flow(mode: "general", pushState: "pushed")
+        for pushed in [false, true] { #expect(line(F.job(again, pushed: pushed)) == "일반개발 · 진행 중" + detail) }
     }
 
     @Test func planReviewDecisionsAndProgress() {
@@ -416,7 +436,7 @@ enum FlowFixture {
         for flow in flows {
             let job = F.job(flow)
             for card in cards { render(StudioFlowCardView(card: card, job: job, actions: fake)) }
-            if let flow { render(StudioFlowStatusLine(flow: flow)) }
+            if let flow { render(StudioFlowStatusLine(flow: flow, push: job.pushProgress)) }
         }
         let request = F.decode(StudioDevQuestionRequest.self, """
         {"id":"q1","kind":"plan","title":null,"questions":[],"actions":[{"id":"allow","label":"승인","behavior":"allow"}]}
@@ -579,6 +599,32 @@ enum FlowFixture {
             #expect(RowInteraction.find(window, identifier: "studio.flow.push.review").isEmpty == checking)
             let texts = RowInteraction.nodes(window).compactMap(\.text)
             #expect(texts.contains("푸시 결과를 확인하고 있어요. 1분마다 확인해 알려 드려요") == checking, "\(texts)")
+        }
+    }
+
+    /// 카드와 채팅 상단의 상태 줄은 같은 근거를 쓴다: 서버가 확인하기 전에는 흐름이 뭐라 하든 마쳤다고 하지 않는다.
+    @Test func cardAndStatusLineWaitForTheServersCheck() async throws {
+        typealias F = FlowFixture
+        let said = F.flow(mode: "general", status: "completed", progress: "pushed", pushState: "pushed")
+        let again = F.flow(mode: "general", progress: "done", pushState: "pushed")
+        let checking = "푸시 결과를 확인하고 있어요. 1분마다 확인해 알려 드려요", pushed = "이 대상의 푸시를 마쳤습니다."
+        let cases: [(name: String, job: StudioDevJob, card: String?, line: String?)] = [
+            ("흐름만 올렸다고 함", F.job(said), checking, "푸시 결과 확인 중"),
+            ("서버가 확인한 뒤 다시 엶", F.job(said, pushed: true), pushed, "푸시 완료"),
+            ("다시 열고 새 커밋을 만듦", F.job(again), nil, "미푸시"),
+            ("푸시가 확인되어 완료", F.job(nil, pushed: true, completed: true), pushed, nil),
+            ("손으로 완료 처리", F.job(nil, completed: true), nil, nil),
+        ]
+        for (name, job, card, line) in cases {
+            let view = VStack { StudioPaseoFlowHeader(job: job); StudioPushApprovalCard(job: job, actions: FakeFlowActions()) }
+            let window = RowInteraction.show(view.frame(width: 420), size: CGSize(width: 440, height: 300))
+            defer { RowInteraction.close(window) }
+            try #require(await waitUntil(timeout: .seconds(10)) { !RowInteraction.find(window, identifier: "studio.flow.push").isEmpty })
+            let texts = RowInteraction.nodes(window).compactMap(\.text)
+            #expect([checking, pushed].filter(texts.contains) == [card].compactMap { $0 }, "\(name): \(texts)")
+            #expect(RowInteraction.find(window, identifier: "studio.flow.push.review").isEmpty == (card != nil), "\(name)")
+            let status = RowInteraction.find(window, identifier: "studio.flow.status").compactMap(\.text)
+            #expect(status.contains { $0.contains(line ?? "") } == (line != nil), "\(name): \(status)")
         }
     }
 }

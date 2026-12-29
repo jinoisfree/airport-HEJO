@@ -232,6 +232,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     /// 이 헤드 대화에 보여 준, 지금 유효한 푸시 승인 기록. 없으면 빈 목록이고, 다시 내보낼 때 키를 생략한다.
     /// 모르는 키가 든 기록은 서버와 같은 지문을 낼 수 없어 싣지 않는다(서명할 수 없다).
     public var offers: [StudioApproval]
+    /// 승인 번호마다 그 기록을 보여 준 안내 글의 id. 없거나 읽지 못하면 빈 값이고, 다시 내보낼 때 키를 생략한다.
+    public var offerMessages: [String: String]
     /// 이 주제의 글로 지시한 푸시가 서명을 기다린다. 없거나 읽지 못하면 `nil`.
     public var signRequest: StudioSignRequest?
 
@@ -242,7 +244,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         createdAt: String, updatedAt: String, lastMessageAt: String? = nil,
         origin: TopicOrigin? = nil, devLink: DevLink? = nil, waitingOn: [WaitingOn] = [],
         settingWaiting: Bool = false, appRequest: Bool = false,
-        offers: [StudioApproval] = [], signRequest: StudioSignRequest? = nil
+        offers: [StudioApproval] = [], offerMessages: [String: String] = [:], signRequest: StudioSignRequest? = nil
     ) {
         self.id = id
         self.projectID = projectID
@@ -263,6 +265,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         self.settingWaiting = settingWaiting
         self.appRequest = appRequest
         self.offers = offers
+        self.offerMessages = offerMessages
         self.signRequest = signRequest
     }
 
@@ -287,6 +290,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         case settingWaiting = "setting_waiting"
         case appRequest = "app_request"
         case offers
+        case offerMessages = "offer_messages"
         case signRequest = "sign_request"
     }
 
@@ -313,6 +317,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         settingWaiting = try c.decodeIfPresent(Bool.self, forKey: .settingWaiting) ?? false
         appRequest = try c.decodeIfPresent(Bool.self, forKey: .appRequest) ?? false
         offers = (try? c.decodeIfPresent([Lenient<StudioApproval>].self, forKey: .offers))?.compactMap(\.value) ?? []
+        offerMessages = (try? c.decodeIfPresent([String: String].self, forKey: .offerMessages)).flatMap { $0 } ?? [:]
         signRequest = (try? c.decodeIfPresent(StudioSignRequest.self, forKey: .signRequest)).flatMap { $0 }
     }
 
@@ -337,6 +342,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         if settingWaiting { try c.encode(true, forKey: .settingWaiting) }
         if appRequest { try c.encode(true, forKey: .appRequest) }
         if !offers.isEmpty { try c.encode(offers, forKey: .offers) }
+        if !offerMessages.isEmpty { try c.encode(offerMessages, forKey: .offerMessages) }
         try c.encodeIfPresent(signRequest, forKey: .signRequest)
     }
 }

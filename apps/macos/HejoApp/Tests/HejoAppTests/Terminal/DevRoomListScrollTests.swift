@@ -122,9 +122,10 @@ private struct SeededRandom: RandomNumberGenerator {
         if setup.streaming { expected.insert(.flowing) }
     }
 
-    static func run(_ setup: Setup, calls: Bool = false, _ body: (ListScene) async throws -> Void) async throws {
+    /// `signing`을 주면 앱이 앞에 있는 것으로 치고, 보인 글을 거기에 적는다.
+    static func run(_ setup: Setup, calls: Bool = false, signing: ApprovalSigning? = nil, _ body: (ListScene) async throws -> Void) async throws {
         let engines = Engines()
-        let h = await TerminalHarness.make { server in
+        let h = await TerminalHarness.make(pushSigning: signing) { server in
             if calls { installCall(server) }
             server.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page(
                 [topic(devRoom: setup.devRoom), Fixture.topic("topic_b", title: "견적 정리", no: 2)], counts: Fixture.counts)))
@@ -142,7 +143,7 @@ private struct SeededRandom: RandomNumberGenerator {
         _ = h.model.devRooms.session(topicID: "topic_a", jobID: "L") { session }
         let window = RowInteraction.show(
             ChatView(model: h.model).environment(\.palette, TerminalPalette.make(isDark: true))
-                .environment(\.hejoReduceMotion, true).memoryPhotos(),
+                .environment(\.hejoReduceMotion, true).transformEnvironment(\.appearsActive) { if signing != nil { $0 = true } }.memoryPhotos(),
             size: CGSize(width: 520, height: setup.height))
         defer {
             RowInteraction.close(window)
@@ -237,6 +238,17 @@ private struct SeededRandom: RandomNumberGenerator {
             try? await Task.sleep(for: .milliseconds(20))
             let now = place
             if now == nil || now != last { (last, since) = (now, .now) }
+        }
+    }
+
+    /// 목록이 멈춘 뒤 그 글이 보이는 영역에 있는가. 앱 안의 판정값은 쓰지 않는다.
+    func shows(_ text: String) async throws -> Bool {
+        await rest(.milliseconds(700))
+        _ = RowInteraction.nodes(window)
+        await rest(.milliseconds(150))
+        let list = try #require(list, "장면 불성립: 목록이 없다"), area = window.convertToScreen(list.convert(list.bounds, to: nil))
+        return RowInteraction.nodes(window).contains { node in
+            [node.value, node.label, node.title].contains { $0?.contains(text) == true } && node.frame.intersection(area).height > 1
         }
     }
 
@@ -518,6 +530,48 @@ private struct SeededRandom: RandomNumberGenerator {
                 print("DevRoomListScroll | \(setup.testDescription) | 읽는 중 \(Int(width))×\(Int(height)) | 가장 가까운 거리 \(Int(nearest))pt, 끝 거리 \(Int(distances.last ?? 0))pt")
                 #expect(nearest > 100, "위로 올려 읽는데 맨 아래로 끌려갔다(\(Int(width))×\(Int(height))): 거리 \(distances.map { Int($0) })")
             }
+        }
+    }
+
+    // 말로 한 푸시(계약 6절): 빈 화면을 되살리는 동안 온 안내 글도 되살아난 화면에 실제로 보였을 때만 본 것이다.
+    // 맨 아래를 보고 있었으면 되살아나며 보인다. 위로 올려 읽고 있었으면 내려가 보기 전까지 본 것이 아니다.
+    @Test(arguments: [false, true]) func aNoticeArrivingWhileFillingTheBlankCountsOnlyWhenItIsOnScreen(readingAbove: Bool) async throws {
+        let signing = ApprovalSigning(signer: StudioConsentSigner(keys: SoftwareConsentKeys(registered: true)))
+        let response = try ConsentFixtures.text(ConsentFixtures.example("topics-get-push-offer").response)
+        let offer = try #require(try JSONDecoder().decode(Topic.self, from: Data(response.utf8)).offers.first)
+        try await ListScene.run(.init(seed: readingAbove ? 11 : 1, height: readingAbove ? 700 : 560), signing: signing) { scene in
+            /// 지금 이 맥에서 푸시하라고 말하면 서명하는가.
+            @MainActor func signs(_ id: String) -> Bool {
+                signing.sending(clientID: "cmid_\(id)", offers: [offer], notices: [offer.approvalID: "n1"])
+                signing.accepted(clientID: "cmid_\(id)", messageID: "msg_\(id)")
+                let request = StudioSignRequest(messageID: "msg_\(id)", approvalID: offer.approvalID)
+                let task = signing.handle(request, server: scene.h.model.pluginClient)
+                task?.cancel()
+                return task != nil
+            }
+            if readingAbove {
+                try #require(await waitUntil(timeout: .seconds(5)) {
+                    scene.place.map { scene.distance($0) <= MessageFollowScrollTests.tolerance } == true
+                }, "장면 불성립: 맨 아래에 닿지 않았다")
+                try await Task.sleep(for: .milliseconds(700))
+                try scene.scrollUp(by: 1500)
+                try await Task.sleep(for: .milliseconds(300))
+                scene.resize(420, 700)
+            }
+            try await scene.addReply(1)
+            let shown = try await scene.shows("새로 온 짧은 답 1")
+            try #require(shown == !readingAbove, "장면 불성립: 안내가 보이는 자리가 다르다")
+            #expect(signs("1") == shown)
+            guard readingAbove else { return }
+            // 내려가는 동안 목록이 높이를 다시 어림하므로 닿을 때까지 되풀이한다.
+            for _ in 0..<10 {
+                let left = scene.distance(try #require(scene.place))
+                guard left > MessageFollowScrollTests.tolerance else { break }
+                try scene.scrollUp(by: -left)
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            try #require(try await scene.shows("새로 온 짧은 답 1"), "장면 불성립: 내려가도 안내가 보이지 않는다")
+            #expect(signs("2"))
         }
     }
 

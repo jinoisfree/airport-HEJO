@@ -62,7 +62,7 @@ struct PushRaceTests {
     }
 
     @Test func lostAnswerIsSettledByStatusOnly() async {
-        for outcome in [FakePushServer.Outcome.pushed, .checking, .open] {
+        for outcome in [FakePushServer.Outcome.pushed, .checking, .open, .finished] {
             let server = FakePushServer()
             await server.configure { $0.answer = .lost }
             let model = model(server)
@@ -86,6 +86,9 @@ struct PushRaceTests {
                 await model.confirm()
                 #expect(model.phase == .pushed)
                 #expect(await server.confirms == ["ap_1", "ap_2"])
+            case .finished:
+                #expect(model.phase == .failed(StudioPushReviewTests.finishedByHand))
+                #expect(await server.prepares == 1)
             }
         }
     }

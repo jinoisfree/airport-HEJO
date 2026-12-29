@@ -57,6 +57,9 @@
         "shown_at": 1767225600
       }
     ],
+    "offer_messages": {
+      "apr_example_1": "msg_example_shown"
+    },
     "sign_request": {
       "message_id": "msg_example_40",
       "approval_id": "apr_example_1"

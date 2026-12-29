@@ -329,14 +329,21 @@ class Service:
             return None
         return role if role != skip else None
 
+    def refuse_head_and_lead(self, profile: str, role: str) -> None:
+        """헤드(`head`)와 개발팀장(`dev_lead`)은 한 직원이 함께 맡지 못한다. 헤드는 대화 전체의 기억을, 팀장은 그 가운데 개발 구역의
+        것만 받는다. 둘 가운데 `role`로 지정하려는 직원이 다른 하나를 맡고 있으면 409다. 두 역할을 지정하는 길은 모두 여기에 묻는다."""
+        other = {"head": "dev_lead", "dev_lead": "head"}[role]
+        if profile and self._assigned_roles()[other] == profile:
+            raise errors.role_conflict(profile, other)
+
     def _now_epoch(self) -> int:
         return int(self.clock.now().timestamp())
 
     async def _web(self, profile: str):
         return next((t for t in await self._toolsets(profile) if t.name == "web"), None)
 
-    def _is_head(self, profile: str) -> bool:
-        return self.head is not None and bool(profile) and self.head.scope.head() == profile
+    def _is_head(self, profile: str, topic_id: str) -> bool:
+        return self.head is not None and self.head.scope.is_head(profile, topic_id)
 
     async def natural(self, topic, profile, message):
         """(직원 턴 대신 할 답, 턴에 붙일 안내). 사용자가 직접 쓴 글만 관리 입력으로 해석한다(계약 1.12절). 헤드의 글, 개발 알림, 글쓴이를
@@ -359,9 +366,9 @@ class Service:
         result = await self.control.handle(self, topic["id"], profile, text)
         if result is None and re.search(r"검색|뉴스|기사|예약|도구", text):
             try:
-                return None, capability_guide(await self._toolsets(profile), head=self._is_head(profile))
+                return None, capability_guide(await self._toolsets(profile), head=self._is_head(profile, topic["id"]))
             except errors.ApiError:
-                return None, capability_guide(None, head=self._is_head(profile))
+                return None, capability_guide(None, head=self._is_head(profile, topic["id"]))
         return result, ""
 
     async def tick_daily(self):
@@ -1196,11 +1203,11 @@ class Service:
             # 진행 중인 답이 있으면 그 답에 끼워 넣는다(수신자마다 따로 판단). 실행 중인 차례에 답이 아직 없으면 대기열로 간다
             running = self.store.executing_turn(session["id"]) if mode == "steer" else None
             if running is not None and running.reply_message_id is not None:
-                self.store.run(
+                self.store.run(  # `started_at`은 비워 둔다. Hermes가 글을 받은 뒤에 엔진이 적는다(`Engine._run_steer`)
                     "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
-                    "reply_message_id, steer_of, created_at, started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
+                    "reply_message_id, steer_of, created_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
                     (delivery_id, message_id, topic_id, project_id, profile, session["id"],
-                     running.reply_message_id, running.id, now, now),
+                     running.reply_message_id, running.id, now),
                 )
             else:
                 self.store.run(
