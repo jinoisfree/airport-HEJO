@@ -19,6 +19,7 @@ from hejo_app.hermes_gateway import SessionState
 from hejo_app.head.vault_relay import UnlockCall, VaultRelay
 from hejo_app.head.vault_request_tool import register_staff
 from hejo_app.head.vault_wait import serve_wait
+from hejo_app.runner import SessionRef, TurnRequest
 from test_vault_requests import env, staff, _signed
 from test_vault_resume import _decide
 
@@ -168,9 +169,9 @@ def test_worker_gets_one_result_within_the_original_turn(
     runner = GatewayRunner(pool)
     runner.vault_relay = VaultRelay()
     runner.vault_requests = env.requests
-    request = SimpleNamespace(session=SimpleNamespace(profile="staff", hermes_session_id=session),
-                              delivery_id="d", attachments=(), context_block="", text="test", voice_turn=False,
-                              resumed=False)
+    request = TurnRequest(session=SessionRef(profile="staff", hermes_session_id=session),
+                          delivery_id="d", attachments=(), context_block="", text="test", voice_turn=False,
+                          resumed=False)
 
     pending = dict(env.pending, action="approval.pending.v2") if unlock else env.pending
 

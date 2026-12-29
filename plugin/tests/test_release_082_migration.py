@@ -37,7 +37,7 @@ def test_schema_3_and_4_backups_restore_conversation_memory_and_ratings(hermes_h
         with monkeypatch.context() as patch:
             patch.setattr(store, "SCHEMA_VERSION", 3)
             patch.setattr(store, "MIGRATIONS", [(n, sql) for n, sql in store.MIGRATIONS if n <= 3])
-            rt = build_runtime(hermes_home, fake, fake, clock=clock)
+            rt = build_runtime(hermes_home, fake, fake, clock=clock, recover=False)  # 실제로는 4판으로 올린 뒤에만 복구가 돈다
             with closing(rt.store) as db:
                 seed = Seeder(rt)
                 seed.project("p", "출시", lead="mira", next_flight_no=2, members=[("mira", "Mira", "writer")],

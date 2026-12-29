@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from harness import async_test
 from hejo_app import api, vault_gateway
 from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError, unavailable
+from hejo_app.runner import SessionRef, TurnRequest
 
 
 @pytest.mark.parametrize("scenario", ["live", "unlock_live", "disconnect", "replay", "wrong_session", "wrong_receipt",
@@ -62,8 +63,8 @@ async def test_staff_live_turn_only(scenario):
     accepted = []
     runner.vault_requests = Mock()
     runner.vault_requests.staff_turn.return_value = lambda name, live, **kwargs: accepted.append((name, live))
-    request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
-                              delivery_id="delivery", attachments=(), context_block="", text="test", voice_turn=False, resumed=False)
+    request = TurnRequest(session=SessionRef(profile="mira", hermes_session_id="worker"),
+                          delivery_id="delivery", attachments=(), context_block="", text="test", voice_turn=False, resumed=False)
     events = [event async for event in runner.run_turn(request)]
     assert events[-1]["type"] == "completed"
     if scenario == "wrong_receipt":
@@ -176,8 +177,8 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
                 return await GatewayPool.recover(gateway, profile, stored, state)
 
     runner = GatewayRunner(Pool())
-    request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
-                              delivery_id="dlv_current", attachments=(), context_block="", text="test", voice_turn=False, resumed=False)
+    request = TurnRequest(session=SessionRef(profile="mira", hermes_session_id="worker"),
+                          delivery_id="dlv_current", attachments=(), context_block="", text="test", voice_turn=False, resumed=False)
     async with asyncio.timeout(2):
         events = [event async for event in runner.run_turn(request)]
     end, = [event for event in events if event["type"] == "completed"]
