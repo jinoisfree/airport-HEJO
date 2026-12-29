@@ -1,26 +1,26 @@
 import Foundation
 import HejoCore
 
-/// 안내 글에서 서명할 대상을 적은 두 줄(계약 6절 **말로 한 푸시**의 보여 주기). 화면이 그리는 목록 줄 그대로 견주므로,
-/// 모양이 다르거나 아직 덜 나타난 줄은 찾지 못한 것이다.
+/// 안내 글에서 서명할 대상을 적은 두 줄(계약 6절 **말로 한 푸시**의 보여 주기). 화면에 그려진 글자를 승인 기록의 원문과 견준다.
+/// 기록의 값은 서식으로 풀지 않는다. 풀면 화면에서 사라진 글자가 양쪽에서 함께 사라져 다른 이름이 같아 보인다.
 struct PushNoticeTarget: Equatable {
     private static let commitLabel = "커밋: ", branchLabel = "대상 브랜치: "
-    private let commit, branch: MarkdownListItem
+    private let commit, branch: String
 
-    /// 이 승인의 안내 글에 있어야 하는 두 줄.
-    init?(of approval: StudioApproval) {
-        let text = "- \(Self.commitLabel)\(approval.commit.prefix(7))\n- \(Self.branchLabel)\(approval.branch)"
-        guard case .list(let items)? = MarkdownParser.parse(text).first else { return nil }
-        self.init(Set(items))
+    /// 이 승인의 안내 글에서 화면에 보여야 하는 글자.
+    init(of approval: StudioApproval) {
+        commit = Self.commitLabel + approval.commit.prefix(7)
+        branch = Self.branchLabel + approval.branch
     }
 
-    /// 함께 보인 줄들. 두 줄이 하나씩이 아니면 대상을 알 수 없다.
+    /// 함께 보인 줄들에 그려진 글자. 두 줄이 하나씩이 아니거나 아직 덜 나타났으면 대상을 알 수 없다.
     init?(_ lines: Set<MarkdownListItem>) {
         let commits = lines.filter { Self.starts($0, with: Self.commitLabel) }
         let branches = lines.filter { Self.starts($0, with: Self.branchLabel) }
-        guard commits.count == 1, branches.count == 1, let commit = commits.first, let branch = branches.first else { return nil }
-        self.commit = commit
-        self.branch = branch
+        guard commits.count == 1, branches.count == 1, let commit = commits.first?.content, let branch = branches.first?.content,
+              (commit + branch).allSatisfy({ $0.alpha >= 1 }) else { return nil }
+        self.commit = commit.map(\.drawn).joined()
+        self.branch = branch.map(\.drawn).joined()
     }
 
     static func isLine(_ item: MarkdownListItem) -> Bool { starts(item, with: commitLabel) || starts(item, with: branchLabel) }
@@ -66,8 +66,8 @@ final class ApprovalSigning {
     func sending(clientID: String, offers: [StudioApproval], notices: [String: String]) {
         guard !texts.contains(where: { $0.clientID == clientID }) else { return }
         let shown = offers.filter { offer in
-            guard let notice = notices[offer.approvalID], let target = PushNoticeTarget(of: offer) else { return false }
-            return seen[notice] == target
+            guard let notice = notices[offer.approvalID] else { return false }
+            return seen[notice] == PushNoticeTarget(of: offer)
         }
         texts.append(SentText(clientID: clientID, offers: shown))
         if texts.count > Self.limit { texts.removeFirst() }
