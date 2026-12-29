@@ -48,6 +48,10 @@ CLOSED_AT_START = "플러그인이 다시 시작되어 중단되었습니다."
 _HERMES_TURN = f"COALESCE(head_wake, '') NOT GLOB '{PREFIXES['note']}*'"
 
 
+class _WakeScopeChanged(HermesError):
+    """접수 전에 관리 범위가 바뀌어 준비한 알림을 보낼 수 없다."""
+
+
 def _turn_tokens(value: Any) -> int | None:
     """완료 이벤트의 `tokens`: 0 이상의 정수만 받고 나머지는 모름(`None`)으로 본다."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
@@ -280,7 +284,8 @@ class Engine:
                          error_message=str(exc) or "Hermes에 연결할 수 없습니다.", text=None)
         except HermesError as exc:
             self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_error",
-                         error_message=str(exc) or "Hermes가 오류로 응답했습니다.", text=None)
+                         error_message=str(exc) or "Hermes가 오류로 응답했습니다.", text=None,
+                         release_wake=isinstance(exc, _WakeScopeChanged))
         except Exception as exc:
             log.exception("전달 실행 중 예기치 못한 오류")
             self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_error",
@@ -386,7 +391,7 @@ class Engine:
             lost = await self._call(self.lead.withdrawn, topic_id, profile)
         return _Unfit(lost, merged) if lost or merged else None
 
-    def _head_text(self, profile: str, relay_id: str | None, wake_id: str | None) -> str:
+    def _head_text(self, profile: str, relay_id: str | None, wake_id: str | None, *, wake_epoch: int | None = None) -> str:
         """보고는 위임의 건너뛰기 조건도 적용한다. 깨우기는 지금 보이는 출처만 쓴다."""
         text = None
         if self.head is not None:
@@ -394,6 +399,10 @@ class Engine:
                 text = self.head.relay_text(relay_id)
             elif wake_id and self.head.scope.head() == profile:
                 text = self.head.wake_text(wake_id)
+            # 제출 직전에는 본문이 같아도 목차가 달라질 수 있다. 설정 적용 중이나 재시작 뒤에는 이미 모두 가려졌을 수 있다.
+            changed = wake_epoch is not None and self.head.scope.approval_epoch != wake_epoch
+            if changed or (wake_id and text is None and self.head.reminders.all_hidden(wake_id)):
+                raise _WakeScopeChanged("헤드 관리 범위가 바뀌어 알림을 보내지 않았습니다.")
         if text is None:
             raise HermesError("보고 글을 만들 수 없습니다." if relay_id else "알릴 글을 만들 수 없습니다.")
         return text
@@ -609,10 +618,8 @@ class Engine:
                 block = block + "\n\n" + tail.text if block else tail.text
         def check_head() -> None:
             # 재접속 뒤에도 이미 만든 맥락에 옛 내용이 남을 수 있어 본문만 바꿔 보내지 않는다.
-            if not self._is_open(d["id"]) or self._head_text(profile, relay_id, wake_id) != relay_text:
+            if not self._is_open(d["id"]) or self._head_text(profile, relay_id, wake_id, wake_epoch=wake_epoch) != relay_text:
                 raise HermesError("보고나 알림의 내용이 바뀌어 보내지 않았습니다.")
-            if wake_epoch is not None and self.head.scope.approval_epoch != wake_epoch:
-                raise HermesError("헤드 관리 범위가 바뀌어 알림을 보내지 않았습니다.")
 
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=relay_text if special else user_msg["text"],
@@ -1457,6 +1464,7 @@ class Engine:
         close_pending_steers: bool = False,
         tokens: int | None = None,
         notify_head: bool = True,
+        release_wake: bool = False,
         photo: Photo | None = None,
         at: str | None = None,
         artifacts: dict[str, FileBlob | FileRejected] | None = None,
@@ -1501,6 +1509,9 @@ class Engine:
             photo, photo_name = result_photo, "결과 화면.jpg"  # 부탁한 사진이 검색 결과 사진보다 먼저다
         image, allowed = photo or (None, None)
         with attachments.reply_transaction(self.store, d["topic_id"], reply["id"], image, photo_name):
+            if release_wake:
+                # 전달 종료와 함께 묶음을 풀어 완료 통지 전에 꺼져도 실패 정산에 들어가지 않게 한다.
+                self.head.reminders.release(d["head_wake"])
             ordinal = self.store.next_ord()
             final_text = reply["text"] if text is None else text
             self.store.run(
