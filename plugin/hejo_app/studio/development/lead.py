@@ -91,6 +91,14 @@ def relay_text(headline: str, detail: str | None = None) -> str:
     return text
 
 
+def trial_relay(beneficiary: str, title: str, answer: str | None) -> str:
+    """시험 과제의 답을 팀장에게 전하는 글. answer가 None이면 다른 글과 합쳐진 답이고, 내용 없이 보내지 않았다는 것만 알린다."""
+    if answer is None:
+        return relay_text(f"시험 과제 답을 보내지 않았어요({beneficiary})",
+                          f"과제: {title}\n답이 다른 글과 합쳐져 내용을 보내지 않았어요.")
+    return relay_text(f"시험 과제 답이 왔어요({beneficiary})", f"과제: {title}\n답:\n{answer}")
+
+
 def relay_summary(text) -> str | None:
     """진행 알림이면 한 줄 제목, 아니면 None."""
     if not isinstance(text, str) or not text.startswith(RELAY_PREFIX):

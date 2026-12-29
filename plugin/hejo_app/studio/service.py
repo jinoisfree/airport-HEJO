@@ -361,17 +361,22 @@ class ServiceChat:
             message_id = self._sent(topic_id, client_message_id)  # 이것도 모르면 맞는 전달이 없다
         # 보고·깨우기 전달은 그 글을 빌려 쓸 뿐 그 글의 답이 아니다. 후속 답의 전달에는 어느 글에서 시작한 일인지가 없으므로, 그 세션이
         # 그때까지 이 글 말고 받은 것이 없을 때만 이 글의 답으로 본다.
+        # 답에 끼워 넣은 글이 있으면 그 글의 답까지 합쳐진 것이다. Hermes가 거절한 글만 아니다: 그 전달은 자기 오류로 따로 끝난다
+        # (`Engine._run_steer`). 받았는지 모르는 글은 `hermes_unavailable`로 끝나거나, 답과 함께 닫히며 답의 오류를 그대로 물려받는다.
         rows = self.service.store.all(
-            "SELECT m.seq, m.text FROM deliveries d JOIN messages m ON m.id = d.reply_message_id WHERE d.message_id = ? "
+            "SELECT m.seq, m.text, EXISTS (SELECT 1 FROM deliveries s WHERE s.steer_of = d.id AND NOT (s.error_code IS 'hermes_error' "
+            "AND s.error_message IS NOT d.error_message)) AS merged "
+            "FROM deliveries d JOIN messages m ON m.id = d.reply_message_id WHERE d.message_id = ? "
             "AND d.recipient_profile = ? AND d.state IN ('done','failed') AND d.head_relay IS NULL AND d.head_wake IS NULL "
             "AND (d.follow_up_of IS NULL OR NOT EXISTS (SELECT 1 FROM deliveries o WHERE o.topic_session = d.topic_session "
             "AND o.seq < d.seq AND (o.message_id <> d.message_id OR o.head_relay IS NOT NULL OR o.head_wake IS NOT NULL))) "
             "ORDER BY m.seq", (message_id, developer))
-        return [dict(seq=int(r["seq"]), text=r["text"] or "") for r in rows]
+        return [dict(seq=int(r["seq"]), text=None if r["merged"] else r["text"] or "") for r in rows]
 
     def answers(self, topic_id: str, developer: str, message_id: str | None, client_message_id: str) -> list[dict]:
         """보낸 글 하나에 이어진 그 직원의 끝난 답 [{seq, text}]. 다시 시도한 답과 뒤이은 후속 답도 든다. 글 id를 모르면(None) 보낸 쪽 id로
-        찾고, 어느 글인지·어느 글의 답인지 알 수 없는 것은 넣지 않는다. 읽지 못하면 예외다."""
+        찾고, 어느 글인지·어느 글의 답인지 알 수 없는 것은 넣지 않는다. 끼워 넣은 글과 합쳐진 답(합쳐졌는지 모르는 답 포함)은 text가
+        None이다. 읽지 못하면 예외다."""
         return self._run(self._answers, topic_id, developer, message_id, client_message_id)
 
     def _send_ended(self, topic_id, developer, text, client_message_id, head_topic_id, head_message_id):

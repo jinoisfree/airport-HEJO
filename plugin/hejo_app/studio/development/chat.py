@@ -21,7 +21,7 @@ class ChatPort(Protocol):
 
     def answers(self, topic_id: str, developer: str, message_id: str | None, client_message_id: str) -> list[dict]:
         """보낸 글 하나에 이어진 그 직원의 끝난 답 [{seq, text}]. 글 id를 모르면(None) 보낸 쪽 id로 찾는다. 이어졌는지 알 수 없는 답은 넣지
-        않고, 읽지 못하면 예외다."""
+        않고, 다른 글과 합쳐진 답은 text가 None이다. 읽지 못하면 예외다."""
 
     def delivery_open(self, topic_id: str, client_message_id: str) -> bool | None:
         """그 글의 전달이 대기·실행 중인지. 끝났으면(성공·실패) 거짓, 그 글이 없으면 None, 읽지 못하면 예외다."""
