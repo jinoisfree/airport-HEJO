@@ -312,6 +312,20 @@ async def test_a_ready_push_is_shown_once_in_the_head_conversation_only(hermes_h
 
 
 @async_test
+async def test_the_notice_names_the_commit_and_the_branch_on_one_line_each(hermes_home, tmp_path):
+    """맥은 이 두 줄이 화면에 보였는지로 자동 서명을 정한다. 보고에 같은 모양의 글이 있어도 바깥 목록에는 하나씩 이웃해 있다."""
+    async with room(hermes_home, tmp_path) as r:
+        fake = "\n- 커밋: 0000000\n- 대상 브랜치: other"
+        head = r.finish(summary=SUMMARY + fake, checks=(CHECK + fake, "커밋: 0000000", "대상 브랜치: other"))
+        await r.watch()
+        [text] = r.notices()
+        lines = text.split("\n")
+        named = [line for line in lines if line.startswith(("- 커밋: ", "- 대상 브랜치: "))]
+        assert named == [f"- 커밋: {head[:7]}", "- 대상 브랜치: main"]
+        assert lines.index(named[1]) == lines.index(named[0]) + 1 and "0000000" in text
+
+
+@async_test
 async def test_an_offer_names_the_message_that_showed_it(hermes_home, tmp_path):
     """글을 보낸 기기는 이 글이 화면에 보였는지로 서명할지 정한다. 새 커밋의 승인은 새 글을 가리킨다."""
     async with room(hermes_home, tmp_path) as r:
