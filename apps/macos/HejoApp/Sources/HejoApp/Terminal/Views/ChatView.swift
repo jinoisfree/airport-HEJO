@@ -98,7 +98,7 @@ struct ChatView: View {
             .overlay(alignment: .bottom) { copiedToast(topic) }
         if let notice = dropNotice ?? model.notice {
             noticeLine(notice)
-        } else if !topic.archived, let hint = model.draft.attachmentTextHint {
+        } else if !model.writingNewTopic, !topic.archived, let hint = model.draft.attachmentTextHint {
             Text(hint)
                 .font(.system(size: 12)).foregroundStyle(palette.cardSubtle)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
@@ -122,7 +122,7 @@ struct ChatView: View {
             DeviceApprovalView()
         }
         voiceBar(topic.id)
-        ComposerView(model: model, topic: topic)
+        ChatComposer(model: model, topic: topic)
             .disabled(composerSlot.lock != nil)
     }
 
@@ -240,7 +240,7 @@ struct ChatView: View {
         dropNotice = ChatDropFiles.folderNotice(split.folders)
         dropProbe?.record(files: split.files, notice: dropNotice)
         guard !split.files.isEmpty else { return }
-        model.submit(.attachURLs(split.files))
+        model.submit(model.writingNewTopic ? .attachURLsToTopicStart(split.files) : .attachURLs(split.files))
     }
 
     /// 통화 줄. 통화 중에는 음성대화 주제에만, 준비할 일과 실패는 버튼을 누른 자리의 채팅에 보인다.

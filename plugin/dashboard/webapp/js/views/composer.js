@@ -3,10 +3,12 @@
 import { parseCommand } from '../commands.js';
 import { LIMITS, errorText } from '../contract.js';
 import { h, icon, setText } from '../dom.js';
-import { countChars } from '../newtopic.js';
+import { countChars, draftKey, hasContent } from '../newtopic.js';
 import { canRetry } from '../outbox.js';
+import { bindComposerSwipe } from '../swipe.js';
 import { mountStrip } from './attachments.js';
 import { createMenu } from './menu.js';
+import { mountTopicStart } from './newtopic.js';
 import { mountSettingChips } from './settings.js';
 
 const LONG_PRESS_MS = 450;
@@ -69,6 +71,14 @@ export function recipientsOf(state, topic, { text, to: picked }) {
 
 /** 헤드를 해제해 남은 관제실. 지난 대화만 읽는다. */
 const isHeadless = (topic, head) => head.state === 'missing' && topic?.project_id === head.projectId;
+
+// 서랍에서 둘러보는 프로젝트가 아니라 열린 대화의 프로젝트에만 새 주제를 만든다.
+export function startProject(state, topic) {
+  if (!topic || topic.id !== state.topicId || topic.archived || topic.origin?.kind === 'customer') return null;
+  const project = state.projects.find((item) => item.id === topic.project_id);
+  if (!project || isHeadless(topic, state.head) || (project.kind === 'head' && state.head.state !== 'ready')) return null;
+  return project.id;
+}
 
 export function placeholderFor(topic, { known, missing, title }, head) {
   if (topic?.archived) return '보관된 주제예요';
@@ -151,6 +161,7 @@ export function createTyping(field) {
   return {
     write,
     commit,
+    get composing() { return composing; },
     start() {
       composing = true;
       settled = null;
@@ -249,13 +260,150 @@ export function mountComposer(root, deps) {
     class: 'composer-round composer-stop press tap', type: 'button', testid: 'composer-stop', 'aria-label': '정지', on: { click: stop },
   }, icon('stop'));
   const actions = h('div', { class: 'composer-actions' }, steerButton, sendButton, stopButton);
-  const card = h('div', { class: 'composer-card' }, notice, only, pill, picker, h('div', {}, stripRoot, field),
-    h('div', { class: 'composer-row' }, plusButton, plusList, settingsRoot, actions));
-  const panel = h('div', { class: 'composer', hidden: true }, list, card);
+  const people = h('div', { class: 'composer-chat-people' }, pill);
+  const slot = h('div', { class: 'composer-side-slot' });
+  const card = h('div', { class: 'composer-face' }, notice, only, people, picker, h('div', {}, stripRoot, field),
+    h('div', { class: 'composer-row' }, plusButton, plusList, settingsRoot, slot, actions));
+  const sideButton = (side, title) => h('button', {
+    type: 'button', data: { side }, on: { click: () => switchTo(side) },
+  }, title);
+  const fresh = sideButton('new', 'New topic');
+  const chat = sideButton('chat', 'Chat');
+  const sides = h('div', { class: 'composer-sides', role: 'group', 'aria-label': '입력창 전환' }, fresh, chat);
+  const phone = globalThis.matchMedia?.('(max-width: 560px), (pointer: coarse) and (orientation: landscape) and (max-height: 520px)');
+  const mode = h('span');
+  const flip = h('button', { type: 'button', class: 'composer-mobile', testid: 'composer-switch',
+    on: { click: () => switchTo(flip.dataset.next) } }, mode);
+  const start = h('div', { hidden: true });
+  const frame = h('div', { class: 'composer-card' }, sides, card, start);
+  const announcement = h('span', { class: 'sr-only', role: 'status' });
+  const panel = h('div', { class: 'composer', hidden: true }, list, frame, announcement);
   root.replaceChildren(panel);
 
   const typing = createTyping(input);
   const draftOf = (state) => state.drafts[topicId] || EMPTY_DRAFT;
+  const positions = new WeakMap();
+  let inline = null;
+  let swipe = null;
+
+  function swipeState() {
+    const state = store.get();
+    const project = startProject(state, topic);
+    return {
+      key: inline ?? topicId,
+      blocked: state.epoch !== epoch || state.topicId !== topicId || state.sheet || state.drawer || state.confirm ||
+        state.artifact || state.secureScreen || typing.composing || inline?.isComposing(),
+      locked: !project || state.starts[project]?.state === 'sending' ||
+        state.sends.some((item) => item.topicId === topicId && item.state === 'sending'),
+    };
+  }
+
+  function leaveStart() {
+    if (!inline) return;
+    inline.destroy();
+    inline = null;
+    start.replaceChildren();
+    start.hidden = true;
+    card.hidden = false;
+  }
+
+  function switchTo(side, from = 0) {
+    const state = store.get();
+    const projectId = startProject(state, topic);
+    if (!projectId || state.sheet || state.epoch !== epoch || typing.composing || inline?.isComposing()) return;
+    const compact = phone?.matches;
+    if (compact && swipeState().locked) {
+      swipe.slide(8, true);
+      setText(announcement, '전송 중에는 입력창을 바꿀 수 없어요.');
+      return;
+    }
+    const previous = inline ? start.querySelector('textarea') : input;
+    const focusEditor = !compact || document.activeElement === previous;
+    const focusButton = document.activeElement === flip;
+    if ((side === 'new') === Boolean(inline)) {
+      previous.focus({ preventScroll: true });
+      return;
+    }
+    const draft = state.drafts[inline ? draftKey(projectId) : topicId];
+    if (compact && draft) positions.set(draft, [previous.selectionStart, previous.selectionEnd, previous.scrollTop]);
+    if (side === 'chat') {
+      leaveStart();
+      if (focusEditor) input.focus({ preventScroll: true });
+    } else {
+      popup = null;
+      release();
+      menu.close();
+      card.hidden = true;
+      start.hidden = false;
+      const face = {
+        anchor: frame,
+        focusEditor,
+        current: () => {
+          const now = store.get();
+          const open = now.topics.items.find((item) => item.id === topicId) || session.currentTopic() || topic;
+          return inline === face && now.epoch === epoch && !now.sheet && startProject(now, open) === projectId;
+        },
+        close: () => switchTo('chat'),
+      };
+      inline = face;
+      face.destroy = mountTopicStart(start, { projectId, inline: face }, deps);
+    }
+    render();
+    if (compact) {
+      const editor = inline ? start.querySelector('textarea') : input;
+      const saved = positions.get(state.drafts[inline ? draftKey(projectId) : topicId]);
+      if (saved) {
+        editor.setSelectionRange(saved[0], saved[1]);
+        editor.scrollTop = saved[2];
+      }
+      if (focusButton) flip.focus({ preventScroll: true });
+      setText(announcement, inline ? 'New topic, 새 주제 시작' : 'Chat, 현재 주제에 이어 쓰기');
+      swipe.slide(from || (inline ? -24 : 24));
+    } else if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const target = inline ? start.firstChild : card;
+      target.animate?.([{ transform: `perspective(1050px) rotateX(${inline ? -85 : 85}deg)`, opacity: 0.3 },
+        { transform: 'none', opacity: 1 }], { duration: 160, easing: 'ease-out' });
+    }
+  }
+
+  function renderSides(state) {
+    const projectId = startProject(state, topic);
+    if (!projectId || state.sheet?.name === 'newtopic') leaveStart();
+    const compact = projectId && phone?.matches;
+    if (phone?.matches) frame.dataset.swipe = 'off';
+    else delete frame.dataset.swipe;
+    sides.hidden = !projectId || compact;
+    panel.dataset.side = !projectId ? '' : inline ? 'new' : 'chat';
+    const many = state.projects.find((item) => item.id === projectId)?.members?.length > 1;
+    panel.classList.toggle('composer-compact', Boolean(compact));
+    panel.classList.toggle('composer-solo', Boolean(compact && !many));
+    const rows = inline?.rows ?? { people, slot };
+    // 직원이 한 명이면 받는 직원 줄이 없다. 시크릿도 아래 도구 줄에 둔다.
+    if (rows.secret) {
+      const place = compact && !many ? rows.slot : rows.people;
+      if (rows.secret.parentNode !== place) place.append(rows.secret);
+    }
+    if (!compact) flip.remove();
+    if (!projectId) return;
+    const hasNew = hasContent(state, projectId);
+    const hasChat = draftOf(state).text || state.uploads[topicId]?.length;
+    if (compact) {
+      const place = many ? rows.people : rows.slot;
+      if (flip.parentNode !== place) place.append(flip);
+      const name = inline ? 'New topic' : 'Chat';
+      setText(mode, name);
+      flip.dataset.next = inline ? 'chat' : 'new';
+      setAttr(flip, 'aria-label', name);
+      const description = inline ? '새 주제 시작, Chat으로 전환' : '현재 주제에 이어 쓰기, New topic으로 전환';
+      setAttr(flip, 'aria-description', description + ((inline ? hasChat : hasNew) ? ', 초안 있음' : ''));
+    }
+    const mark = (button, selected, saved, label) => {
+      setAttr(button, 'aria-pressed', String(selected));
+      setAttr(button, 'aria-label', label + (!selected && saved ? ', 초안 있음' : ''));
+    };
+    mark(fresh, Boolean(inline), hasNew, 'New topic, 새 주제 시작');
+    mark(chat, !inline, hasChat, 'Chat, 현재 주제에 이어 쓰기');
+  }
 
   function noteOwner(state) {
     if (!draftOf(state).text && !state.uploads[topicId]?.length) owners.delete(topicId);
@@ -298,7 +446,7 @@ export function mountComposer(root, deps) {
   const runCommand = (name, arg) => commands.run(name, arg, { topicId, profile: view.recipients.profile });
 
   function submit(mode) {
-    if (follow()) return; // 알림은 한 프레임 늦다. 그 사이 주제나 사용자가 바뀌었으면 보던 글이 아니다.
+    if (inline || follow()) return; // 알림은 한 프레임 늦다. 그 사이 주제나 사용자가 바뀌었으면 보던 글이 아니다.
     typing.commit();
     render();
     if (topicId === null || !view.canSend) return;
@@ -315,6 +463,7 @@ export function mountComposer(root, deps) {
   }
 
   async function stop() {
+    if (inline || follow()) return;
     const target = topicId;
     stopping = target;
     render();
@@ -365,7 +514,7 @@ export function mountComposer(root, deps) {
   /** 목록이 화면 위로 넘치지 않게 딛고 선 자리를 알린다. 크기가 바뀔 때만, 배치가 끝난 뒤 그리기 전에 불린다. */
   function placePlus() {
     const { top } = document.getElementById('app').getBoundingClientRect();
-    const box = card.getBoundingClientRect();
+    const box = frame.getBoundingClientRect();
     const stand = (edge) => plusList.style.setProperty('--plus-edge', `${edge - top}px`);
     stand(box.top);
     const isLow = parseFloat(getComputedStyle(plusList).maxHeight) < PLUS_MIN_PX;
@@ -440,7 +589,7 @@ export function mountComposer(root, deps) {
     if (isOpen) {
       beforePlus = document.activeElement;
       menu.close();
-      plusSize.observe(card);
+      plusSize.observe(frame);
       plusSize.observe(document.getElementById('app'));
     } else {
       plusSize.disconnect();
@@ -454,6 +603,8 @@ export function mountComposer(root, deps) {
   function follow() {
     const state = store.get();
     if (state.epoch === epoch && state.topicId === topicId) return false;
+    swipe?.cancel();
+    leaveStart();
     if (state.epoch !== epoch) {
       topicId = null; // 이전 사용자의 조합 중 글자가 새 초안에 저장되지 않게 먼저 끊는다.
       owners.clear();
@@ -503,6 +654,7 @@ export function mountComposer(root, deps) {
       return;
     }
     topic = state.topics.items.find((item) => item.id === topicId) || session.currentTopic() || topic;
+    renderSides(state);
     noteOwner(state);
     view = look(state);
     if (popup === 'steer' && !(view.mode === 'queue' && view.canSend)) popup = null;
@@ -523,13 +675,15 @@ export function mountComposer(root, deps) {
     stopButton.hidden = !view.showsStop;
     stopButton.disabled = stopping === topicId;
     steerButton.hidden = popup !== 'steer';
-    if (menu) renderMenu(state);
+    if (menu && !inline) renderMenu(state);
   }
 
   /** 쓰는 가지가 바뀌었을 때만 그린다. 답이 써지는 동안에는 알림이 프레임마다 온다. */
   function refresh() {
-    const { epoch: age, topicId: open, topics, projects, head, drafts, sends, chat, uploads, skills } = store.get();
-    const now = [age, open, topics.items, projects, head, drafts[topicId], sends, chat.items, uploads[topicId], skills];
+    const { epoch: age, topicId: open, topics, projects, head, drafts, sends, chat, uploads, skills, sheet } = store.get();
+    const key = draftKey(topic?.project_id);
+    const now = [age, open, topics.items, projects, head, drafts[topicId], sends, chat.items, uploads[topicId], skills,
+      drafts[key], uploads[key], sheet];
     if (now.every((value, index) => value === seen[index])) return;
     seen = now;
     render();
@@ -542,7 +696,7 @@ export function mountComposer(root, deps) {
     edit(() => typing.input(event.inputType));
   });
   input.addEventListener('keydown', (event) => {
-    if (event.isComposing || event.keyCode === 229) return; // 조합 중에는 어떤 키도 가로채지 않는다.
+    if (typing.composing || event.isComposing || event.keyCode === 229) return; // 조합 중에는 어떤 키도 가로채지 않는다.
     if (menu.handleKey(event) || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
     event.preventDefault();
     if (!event.repeat) submit('queue');
@@ -592,20 +746,24 @@ export function mountComposer(root, deps) {
 
   // 버튼을 눌러도 입력칸의 초점과 키보드를 유지한다. 대기 글의 본문은 골라 복사할 수 있게 둔다.
   const keepFocus = (event) => {
-    if (event.target !== input && !event.target.closest?.('.composer-item-text')) event.preventDefault();
+    if (!event.target.closest?.('textarea, .composer-item-text') && event.target !== input) event.preventDefault();
   };
   panel.addEventListener('pointerdown', keepFocus);
   panel.addEventListener('mousedown', keepFocus);
 
   let menu = null;
+  if (phone) swipe = bindComposerSwipe(frame, {
+    phone, read: swipeState, flip: (from) => switchTo(inline ? 'chat' : 'new', from), releaseHold: release,
+  });
   render();
   const unsubscribe = store.subscribe(refresh); // 아래 부품들보다 먼저 그려 그들이 새 view를 읽게 한다.
+  phone?.addEventListener('change', render);
   const strip = mountStrip(stripRoot, deps, () => topicId);
   const chosenSettings = mountSettingChips(settingsRoot, deps, () => {
     const profile = topicId === null ? null : view.recipients.profile;
     return profile === null ? null : { topicId, profile };
   });
-  menu = createMenu(card, {
+  menu = createMenu(frame, {
     read: () => ({
       text: input.value, caret: input.selectionStart, members: view?.recipients.members ?? [],
       skills: store.get().skills[view?.recipients.profile]?.items ?? [], topicId, profile: view?.recipients.profile ?? null, commands: true,
@@ -620,6 +778,9 @@ export function mountComposer(root, deps) {
     setText: (text) => setInput(text),
     text: () => input.value,
     destroy() {
+      swipe?.destroy();
+      leaveStart();
+      phone?.removeEventListener('change', render);
       unsubscribe();
       release();
       menu.destroy();

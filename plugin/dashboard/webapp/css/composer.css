@@ -1,9 +1,42 @@
 /* 입력 카드. 여백·크기·색은 맥 SharedComposer와 같다. 위로 뜨는 목록이 대화보다 앞에 온다. 아래는 홈 막대에 닿지 않을 만큼 띄운다 */
 .composer { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding: 0 12px max(8px, calc(var(--safe-bottom) - 8px)); }
+.composer-card { --side-height: 30px; --side-gap: 8px; }
+.composer-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(202px, calc(100% - 8px)); height: var(--side-height); margin: 0 0 var(--side-gap) 4px;
+  overflow: hidden; border: 1px solid var(--field-border); border-radius: 8px; background: var(--card); }
+.composer-sides button { padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--field-ink); font: 500 13px var(--font); }
+.composer-sides button:focus-visible { outline: 1px solid currentColor; outline-offset: -4px; }
+.composer-sides button[aria-pressed="true"] { background: var(--key); color: var(--key-ink); }
+.composer-chat-people, .composer-side-slot { display: contents; }
+.composer-start .newtopic-secret > [data-icon] { display: none; }
+.composer[data-side="new"] { --key: #fff; --key-ink: #0a0d12; --rim: #d4d6dc; --stroke: 1px; }
+.composer[data-side="chat"] { --key: #ffc53d; --key-ink: #1a1400; --rim: var(--key); --stroke: 2px; }
+.composer:is([data-side="chat"], [data-side="new"]) .composer-face { outline: var(--stroke) solid var(--rim); outline-offset: calc(-1 * var(--stroke)); }
+.composer[data-side="new"] .composer-start .newtopic-secret { gap: 8px; min-height: 36px; padding-inline: 6px; font-size: 13px; }
+.composer-start .composer-row { flex-wrap: wrap; }
+.composer-recipients { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.composer-recipients .composer-pill { align-self: center; }
+.composer-recipients > div { flex: none; }
+.composer-default { display: inline-flex; align-items: center; height: 36px; margin-right: auto; gap: 5px; color: var(--field-dim); font-size: 13px; }
+.composer-start .newtopic-guide:empty { display: none; }
+.composer-start .composer-field { position: relative; }
+@media (prefers-reduced-motion: reduce) {
+  .composer .composer-face { transition: none !important; animation: none !important; }
+}
+.composer[data-side] .composer-input { caret-color: var(--key, auto); }
+.composer[data-side] .composer-send:enabled { background: var(--key, #f2a900); color: var(--key-ink, #1a1400); }
+.composer:is([data-side="chat"], [data-side="new"]) .composer-send:disabled { color: var(--key); box-shadow: inset 0 0 0 1px var(--rim); }
+@media (prefers-color-scheme: light) {
+  /* 흰 커서가 흰 카드 위에서 사라지지 않도록 새 주제 쪽만 바탕을 낮춘다. */
+  .composer[data-side="new"] .composer-face { background: #bdc5d1; --field-dim: #394150; }
+  .composer[data-side="new"] .composer-face, .composer[data-side="new"] .composer-send:enabled { box-shadow: 0 0 0 1px #24324a55; }
+  .composer:is([data-side="chat"], [data-side="new"]) .composer-send:disabled { background: #596273; }
+}
 .composer-card { --glass-border: rgb(255 255 255 / .16); --glass-shadow: 0 8px 30px rgb(0 0 0 / .32), inset 0 1px 0 rgb(255 255 255 / .08);
-  position: relative; z-index: 0; display: flex; flex-direction: column; gap: 6px; padding: 13px 10px 9px 18px; border: 1px solid transparent; border-radius: 28px; color: var(--field-ink); }
+  position: relative; z-index: 0; border-radius: 28px; color: var(--field-ink); }
+.composer-face { display: flex; flex-direction: column; gap: 6px; padding: 13px 10px 9px 18px; border: 1px solid transparent; border-radius: 28px; }
 /* 뒤의 대화가 은은하게 비치는 유리. 카드에 직접 걸면 안쪽의 화면 고정 목록(.menu)이 카드를 기준으로 놓이므로 뒤에 한 장 깐다 */
-.composer-card::before { content: ""; position: absolute; z-index: -1; inset: -1px; border: 1px solid var(--glass-border); border-radius: inherit; background: var(--field); box-shadow: var(--glass-shadow); pointer-events: none; }
+.composer-card::before { content: ""; position: absolute; z-index: -1; inset: 0; border: 1px solid var(--glass-border); border-radius: inherit; background: var(--field); box-shadow: var(--glass-shadow); pointer-events: none; }
+.composer-card:has(.composer-sides:not([hidden]))::before { top: calc(var(--side-height) + var(--side-gap)); }
 @media (prefers-color-scheme: light) {
   .composer-card { --glass-border: rgb(23 23 23 / .1); --glass-shadow: 0 8px 28px rgb(36 50 74 / .16), inset 0 1px 0 rgb(255 255 255 / .7); }
 }
@@ -16,7 +49,7 @@
   }
 }
 /* 빨간 오류 글은 비치는 바탕에서 읽기 어렵다 */
-.composer-card:has(.setting-error, .composer-notice:not(:empty, .composer-hint), .attach-notice:not([hidden]), .attach-item[data-state="failed"])::before { background: var(--field); }
+.composer-card:has(.composer-face:not([hidden]) :is(.setting-error, .composer-notice:not(:empty, .composer-hint), .attach-notice:not([hidden]), .attach-item[data-state="failed"], .newtopic-line.error-text:not([hidden])))::before { background: var(--field); }
 
 /* 보내는 중이거나 실패한 글. 많아도 입력칸과 대화를 밀어내지 않는다 */
 .composer-outbox { display: grid; gap: 6px; max-height: min(200px, calc(var(--app-height) * .28)); padding: 0; list-style: none;
@@ -84,6 +117,55 @@
 .composer-send:has(+ .composer-stop:not([hidden]))::after { left: calc(50% - 1px); }
 /* 막힌 버튼을 눌러도 이벤트가 바깥으로 가서 키보드가 닫히지 않는다 */
 .composer-card button:disabled { pointer-events: none; }
+
+/* 폰은 원래 26px인 직원 줄 또는 36px인 도구 줄 안에서만 전환한다. */
+.composer-card[data-swipe="off"] { touch-action: pan-y pinch-zoom; }
+.composer-card[data-swipe="off"] .composer-input { -webkit-user-select: text; user-select: text; }
+.composer-mobile {
+  flex: none; display: grid; place-items: center; min-width: 46px; height: var(--tap);
+  padding: 0; margin-block: -4px; border: 0; background: transparent; color: var(--key-ink);
+  white-space: nowrap; font: 500 12px/1 var(--font);
+}
+.composer-mobile span { display: flex; align-items: center; justify-content: center; height: 22px;
+  min-width: 100%; border-radius: 7px; padding: 0 7px; background: var(--key); }
+.composer-compact:not(.composer-solo) :is(.composer-chat-people, .composer-recipients) {
+  display: flex; align-items: center; gap: 6px; height: 26px; min-width: 0; margin-right: 3px;
+}
+.composer-compact .composer-pill { align-self: center; min-width: var(--tap); margin-right: auto; }
+.composer-compact .composer-pill::after { top: calc(50% - 4px); }
+.composer-compact:not(.composer-solo) .composer-mobile { position: relative; top: -4px; padding-top: 8px; min-width: 50px; }
+.composer-compact .composer-recipients .newtopic-secret { position: relative; top: -4px; }
+.composer-compact[data-side="new"] .composer-start .newtopic-secret {
+  justify-content: center; height: var(--tap); min-width: var(--tap); min-height: var(--tap);
+  margin: -4px 0; padding: 0; gap: 4px; font-size: 12px; color: var(--field-dim);
+}
+.composer-compact .composer-start .newtopic-secret > [data-icon] { display: inline-flex; font-size: 15px; }
+.composer-compact .newtopic-secret .notify-switch, .composer-solo .composer-recipients,
+.composer-solo .secret-label { display: none; }
+.composer-compact .newtopic-secret[aria-checked="true"] { background: var(--ticket); color: var(--key-ink); }
+@media (max-width: 374px) {
+  .composer-compact .secret-label { display: none; }
+}
+.composer-solo .composer-row { gap: 0; margin-inline: -12px -4px; align-items: center; }
+.composer-solo :is(.composer-plus, .composer-actions, .composer-start .composer-send) { margin-inline: 4px; }
+.composer-solo .composer-actions { gap: 8px; }
+.composer-solo .composer-actions .composer-round::after { left: 50%; }
+.composer-solo .composer-default { min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; }
+.composer-solo .composer-default > [data-icon] { display: none; }
+.composer-solo .setting-bar { gap: 0; }
+.composer-solo .setting-context { flex: none; width: var(--tap); margin: 0; }
+.composer-solo .setting-context::after { left: 50%; }
+.composer-solo .setting-chip { max-width: calc(100% - var(--tap)); min-width: var(--tap); padding-inline: 3px; }
+.composer-compact .composer-settings { container: composer-settings / inline-size; }
+@container composer-settings (max-width: 176px) {
+  .setting-chip > :first-child { display: none; }
+}
+@container composer-settings (max-width: 150px) {
+  .setting-chip .setting-level { display: none; }
+}
+@container composer-settings (max-width: 119px) {
+  .setting-chip > [data-icon="chevron-down"] { display: none; }
+}
 
 .composer-steer { position: absolute; right: 0; bottom: calc(100% + 10px); display: grid; gap: 1px; min-height: var(--tap); padding: 9px 14px; border: 1px solid var(--field-border);
   border-radius: 12px; background: var(--field); color: var(--field-ink); font-size: 14px; font-weight: 600; text-align: left; white-space: nowrap;

@@ -25,6 +25,7 @@ struct ComposerTextView: NSViewRepresentable {
     var focusRevision = 0
     var font: NSFont = .systemFont(ofSize: 14)
     var textColor: NSColor = .labelColor
+    var caretColor: NSColor?
     var maxLines = 5
     var expandsFromSingleLine = false
     var onTextChange: (_ text: String, _ caret: Int) -> Void
@@ -82,7 +83,7 @@ struct ComposerTextView: NSViewRepresentable {
         context.coordinator.parent = self
         textView.font = font
         textView.textColor = textColor
-        textView.insertionPointColor = textColor
+        textView.insertionPointColor = caretColor ?? textColor
         textView.isEditable = isEditable
         textView.keyContext = keyContext
         textView.preferences = preferences
