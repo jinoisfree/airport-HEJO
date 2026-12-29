@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import secrets
 import signal
 import subprocess
 import tempfile
@@ -39,16 +40,16 @@ def read(checkout: str, branch: str, *, timeout: float = 20.0) -> str | None:
         return None
 
 
-def contains(checkout: str, branch: str, commit: str, *, timeout: float = 20.0) -> bool | None:
+def contains(checkout: str, branch: str, commit: str, *, address: str | None = None, timeout: float = 20.0) -> bool | None:
     """원격을 새로 읽어 그 커밋이 원격 브랜치에 들어 있는지 본다. 못 읽거나 판정하지 못하면 None.
 
-    timeout은 판정까지 모두 합친 한도다.
+    address(source의 값)를 주면 그 뒤에 바뀐 설정을 따르지 않고 그 주소에서 읽는다. timeout은 판정까지 모두 합친 한도다.
     """
     until = time.monotonic() + timeout
     try:
         if not _OBJECT.fullmatch(commit):
             return None
-        tip = _tip(checkout, branch, timeout, until)
+        tip = _tip(checkout, branch, timeout, until, address)
         if not tip:
             return False
         code = run(checkout, "cat-file", "-e", commit, until=until)[0]
@@ -64,15 +65,23 @@ def contains(checkout: str, branch: str, commit: str, *, timeout: float = 20.0) 
         return None
 
 
-def destination(checkout: str) -> str | None:
-    """원격에서 읽는 곳과 보내는 곳이 같은 저장소 하나면 그 주소. 다르거나 여럿이거나 판정하지 못하면 None.
+def source(checkout: str) -> str | None:
+    """원격에서 읽는 곳의 지금 주소. 여럿이면 git이 읽는 첫 주소이고, 모르면 None. 원격은 읽지 않는다.
 
-    git이 주소 바꾸기 규칙까지 적용한 주소를 글자 그대로 견준다. 원격은 읽지 않는다. 주소에는 인증 정보가 들어 있을 수
-    있으니 응답·DB·로그에 넣지 않는다. 남기거나 견줄 때는 fingerprint를 쓴다.
+    git이 주소 바꾸기 규칙까지 적용한 글자 그대로다. 주소에는 인증 정보가 들어 있을 수 있으니 응답·DB·로그에 넣지 않는다.
+    남기거나 견줄 때는 fingerprint를 쓴다.
     """
     try:
-        source = line(checkout, "remote", "get-url", REMOTE)      # 여럿이면 git이 읽는 첫 주소
-        return source if source and line(checkout, "remote", "get-url", "--push", "--all", REMOTE) == source else None
+        return line(checkout, "remote", "get-url", REMOTE) or None
+    except Exception:
+        return None
+
+
+def destination(checkout: str) -> str | None:
+    """원격에서 읽는 곳과 보내는 곳이 같은 저장소 하나면 그 주소(source). 다르거나 여럿이거나 판정하지 못하면 None."""
+    address = source(checkout)
+    try:
+        return address if address and line(checkout, "remote", "get-url", "--push", "--all", REMOTE) == address else None
     except Exception:
         return None
 
@@ -84,19 +93,42 @@ def fingerprint(address) -> str | None:
     return hashlib.sha256(address.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _tip(checkout: str, branch: str, timeout: float, until: float | None = None) -> str:
-    """원격 브랜치를 읽어 추적 참조를 맞추고 그 커밋을 준다. 원격에 브랜치가 없으면 빈 문자열이다."""
+def _only(checkout: str, address: str, until: float | None) -> tuple[str, dict[str, str]]:
+    """그 주소만 읽는, 명령 하나만의 원격 (이름, 더할 환경). origin의 주소만 바꾸고 나머지 설정(프록시, 부분 복제 등)은 따른다.
+
+    주소 자리에는 임의로 지은 이름을 적고 그 이름을 주소로 바꾸는 규칙을 둔다. git은 바꾸기 규칙을 한 번만 적용하므로 사용자의
+    규칙이 확인한 주소에 다시 걸리지 않는다. 주소는 명령의 인자(다른 프로그램이 볼 수 있다)에 넣지 않는다.
+    """
+    name = f"hejo-read-{secrets.token_hex(16)}"
+    code, found, _ = run(checkout, "config", "-z", "--get-regexp", rf"^remote\.{REMOTE}\.[^.]+$", until=until)
+    if code not in (0, 1):                             # 1은 맞는 설정이 없음
+        raise Failed
+    settings = [(f"url.{address}.insteadOf", name), (f"remote.{name}.url", name)]
+    for entry in os.fsdecode(found).split("\0")[:-1]:
+        key, given, value = entry.partition("\n")
+        option = key.rpartition(".")[2]
+        if option not in ("url", "pushurl"):
+            settings.append((f"remote.{name}.{option}", value if given else "true"))      # 값이 없는 설정은 참이다
+    env = {"GIT_CONFIG_COUNT": str(len(settings))}
+    for i, (key, value) in enumerate(settings):
+        env.update({f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value})
+    return name, env
+
+
+def _tip(checkout: str, branch: str, timeout: float, until: float | None = None, address: str | None = None) -> str:
+    """원격 브랜치를 읽어 추적 참조를 맞추고 그 커밋을 준다. 원격에 브랜치가 없으면 빈 문자열이다. address를 주면 그 주소만 읽는다."""
     if not os.path.isabs(checkout) or not _BRANCH.fullmatch(branch) or ".." in branch:
         raise Failed
     # 사본이 저장소가 아니면 git은 상위 폴더의 저장소를 찾는다. 그 저장소를 건드리지 않게 최상위인지 본다.
     if not os.path.samefile(line(checkout, "rev-parse", "--show-toplevel", until=until), checkout):
         raise Failed
     source, tracking = f"refs/heads/{branch}", f"refs/remotes/{REMOTE}/{branch}"
+    name, env = (REMOTE, {}) if address is None else _only(checkout, address, until)
     # 앞의 +는 원격 추적 참조에만 걸린다(원격 기록이 다시 쓰였으면 갈라짐으로 판정하려고). 빈 refmap은
     # 사본의 fetch 설정이 다른 참조(로컬 브랜치 포함)를 함께 고치지 못하게 한다.
     code, _, err = run(checkout, "fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules",
-                       "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", REMOTE,
-                       f"+{source}:{tracking}", timeout=timeout, until=until)
+                       "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", name,
+                       f"+{source}:{tracking}", timeout=timeout, until=until, env=env)
     if code == 0:
         return commit_of(checkout, tracking, until=until)
     if f"fatal: couldn't find remote ref {source}".encode() not in err.splitlines():
@@ -139,8 +171,9 @@ def _env() -> dict[str, str]:
 
 
 def run(checkout: str, *args: str, timeout: float = LOCAL_TIMEOUT, until: float | None = None,
-        stop: bool = True) -> tuple[int, bytes, bytes]:
+        stop: bool = True, env: dict[str, str] | None = None) -> tuple[int, bytes, bytes]:
     """git 하나를 돌려 (종료 코드, 출력, 오류 출력)을 준다. 한도(timeout, 또는 시각 until)를 넘으면 TimeoutExpired.
+    env는 이 명령의 환경에만 더할 값이다.
 
     새 세션에서 돌려 ssh가 터미널에 암호를 묻지 못하게 하고, 한도를 넘기면 전송 도우미까지 함께 멈춘다.
     `stop=False`(fast-forward)는 한도를 넘겨도 죽이지 않는다. 파일을 쓰는 도중에 죽이면 사본이 반쯤 바뀐 채
@@ -149,8 +182,8 @@ def run(checkout: str, *args: str, timeout: float = LOCAL_TIMEOUT, until: float 
     if until is not None:
         timeout = min(timeout, max(0.0, until - time.monotonic()))
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as err:
-        process = subprocess.Popen(["git", *_CONFIG, "-C", checkout, *args], env=_env(), stdin=subprocess.DEVNULL,
-                                   stdout=output, stderr=err, start_new_session=True)
+        process = subprocess.Popen(["git", *_CONFIG, "-C", checkout, *args], env={**_env(), **(env or {})},
+                                   stdin=subprocess.DEVNULL, stdout=output, stderr=err, start_new_session=True)
         try:
             code = process.wait(timeout)
         except BaseException:

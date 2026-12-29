@@ -621,7 +621,8 @@ def test_head_methods_cannot_decide_for_the_user(dev):
 
 # 원격에서 확인하고 푸시 완료로 적은 작업 행의 값.
 LANDED = dict(state="completed", push_state="pushed", last_push=dict(commit="a" * 40),
-              landed=dict(target="public", repository="0" * 64, remote="origin", branch="main", commit="a" * 40))
+              landed=dict(target="public", repository="0" * 64, remote="origin", address_sha256="0" * 64, branch="main",
+                          commit="a" * 40))
 
 
 def mark_landed(env, where="1=1", *params):
@@ -646,6 +647,7 @@ def saved(attention=None, stage="build", failed=False, **row):
     (saved("push", "push", **{k: json.dumps(v) if isinstance(v, dict) else v for k, v in LANDED.items()}),
      (None, "landed", "departed", None)),                                                   # 풀지 않은 행도 같다
     (saved(**dict(LANDED, landed=None)), None),                                             # 원격에서 확인한 기록이 없다
+    (saved(**dict(LANDED, landed={k: v for k, v in LANDED["landed"].items() if k != "address_sha256"})), None),  # 어디서 봤는지 모른다
     (saved(**dict(LANDED, last_push=dict(commit="b" * 40))), None),                         # 다른 커밋을 확인한 기록이다
     (saved(**dict(LANDED, push_state=None)), None),                                         # 다시 열고 손으로 완료했다
     (saved(**dict(LANDED, state="active")), (None, "build", "boarding", None)),             # completed가 아니면 반영이 아니다

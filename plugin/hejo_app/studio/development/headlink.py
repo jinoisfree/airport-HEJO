@@ -36,11 +36,13 @@ def stored(row: dict) -> dict:
 
 def landed(row: dict) -> bool:
     """푸시로 끝났고 끝낸 커밋(last_push)을 원격에서 확인한 기록(landed 열)이 있는 작업인지. 손으로 완료 처리한 작업은 아니다.
-    push_state만으로는 모른다. 옛 판은 원격을 읽지 않고도 pushed를 적었다."""
+    push_state만으로는 모른다. 옛 판은 원격을 읽지 않고도 pushed를 적었다. 읽은 주소의 지문이 없는 기록은 없는 것과 같다."""
     if row["state"] != "completed" or row["push_state"] != "pushed":
         return False
-    commit = _object(row.get("landed")).get("commit")
-    return commit is not None and commit == _object(row.get("last_push")).get("commit")
+    seen = _object(row.get("landed"))
+    commit = seen.get("commit")
+    return (commit is not None and seen.get("address_sha256") is not None
+            and commit == _object(row.get("last_push")).get("commit"))
 
 
 def values(row: dict) -> dict:

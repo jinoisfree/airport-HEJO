@@ -16,7 +16,7 @@ from test_development import create as create_direct
 from test_development import env as direct  # noqa: F401
 from test_development import prepared
 from test_development_flow import DEV, approve, built, create, denied, env, executions, landed, review  # noqa: F401
-from test_development_flow import shown_push, status, stored
+from test_development_flow import run, send_commit, shown_push, status, stored, watch
 
 
 def bare(folder):
@@ -491,6 +491,34 @@ def test_the_address_is_not_answered_stored_or_logged(env, caplog, capfd):  # no
     done = approve(env, last["push"]["approval"])
     assert done["push"] == {"state": "pushed", "commit": head} and landed(where) == head
     assert offered == leaks(env, caplog, capfd, done=done, status=status(env, job)) == []
+
+
+def test_confirming_a_push_keeps_the_address_out_of_arguments_and_records(env, monkeypatch, caplog, capfd):  # noqa: F811
+    """확인한 주소를 정해 원격을 읽을 때도(실패, 성공, 다시 연 뒤 주소가 바뀜) 주소는 메모리와 그 명령의 환경에만 있다."""
+    caplog.set_level(0)
+    where, seen, real = with_account(env), [], remote.run
+
+    def recorded(checkout, *args, **options):
+        seen.append(args)
+        return real(checkout, *args, **options)
+
+    monkeypatch.setattr(remote, "run", recorded)
+    job = create(env)
+    built(env)
+    gone = where.rename(where.with_name("gone.git"))                  # git의 오류 출력에는 주소가 나온다
+    watch(env)
+    unread = status(env, job)
+    gone.rename(where)
+    send_commit(*env.connector.raw["pushTargets"])
+    env.clock[0] += 300
+    env.service.tick()
+    done = status(env, job)
+    again = run(env, done["job"], "reopen", "r1")
+    move(env.repo, env.bare)
+    watch(env)
+    assert "pushed" not in unread["job"] and done["job"]["pushed"] is again["job"]["pushed"] is True
+    assert "pushed" not in status(env, job)["job"] and sum("fetch" in args for args in seen) == 3
+    assert leaks(env, caplog, capfd, unread=unread, done=done, again=again, arguments=seen) == []
 
 
 def test_direct_push_keeps_the_address_out_of_errors_and_arguments(direct, pushes, caplog, capfd):  # noqa: F811

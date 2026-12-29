@@ -88,7 +88,7 @@ def job_row(env, head):
 
 def mark_landed(env, head):
     """원격에서 확인하고 푸시 완료로 적은 작업 행."""
-    seen = dict(target="public", repository="0" * 64, remote="origin", branch="main", commit="a" * 40)
+    seen = dict(target="public", repository="0" * 64, remote="origin", address_sha256="0" * 64, branch="main", commit="a" * 40)
     env.runtime.store.run("""UPDATE studio_jobs SET state = 'completed', push_state = 'pushed', last_push = ?, landed = ?
         WHERE head_topic_id = ?""", (json.dumps({"commit": seen["commit"]}), json.dumps(seen), head))
 
