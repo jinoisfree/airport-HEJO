@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -13,7 +14,7 @@ import pytest
 from fake_hermes import Complete, Delta, Gate, Raise, Wait
 from harness import send, wait_for
 from head.test_acceptance_delegation import HEAD, rows
-from hejo_app.runner import HermesError
+from hejo_app.runner import HermesError, HermesUnavailable
 from stage6_util import ok_message, wait_running
 from test_devroom_finish import LEAD, world
 from test_lead_talk_reads import Talk
@@ -65,6 +66,16 @@ class Trial:
         await wait_for(lambda: rows(self.env, "SELECT 1 FROM messages WHERE topic_id = ? AND state = 'completed' AND instr(text, ?) > 0",
                                     (self.topic, answer)))
         await self.env.idle()
+
+    async def steer(self, asked):
+        """수혜 직원이 답하는 중에 사용자가 글을 끼워 넣고, Hermes가 받았는지(거절·모름 포함)가 정해졌다. 그 글의 전달을 준다."""
+        sent = await ok_message(self.env, self.topic, text=f"{asked} 물어요", to=[self.who], mode="steer")
+        await wait_for(lambda: not self.env.runtime.engine._steer_pending)
+        return rows(self.env, "SELECT * FROM deliveries WHERE id = ?", (sent["deliveries"][0]["id"],))[0]
+
+    def notices(self):
+        """합쳐진 답을 보내지 않았다고 팀장에게 간 글."""
+        return [row["text"] for row in self.w.told(self.job, "보내지 않았어요")]
 
     def deliveries(self):
         """시험 과제로 보낸 글의 전달(온 순서)."""
@@ -185,19 +196,147 @@ async def test_a_later_answer_is_not_sent_when_another_question_came_between(w):
     assert await t.reached(*expected) == expected
 
 
+# -- 끼워 넣은 글과 합쳐진 답 ----------------------------------------------------------------------------------------------
+MERGED = "과제대답 시트는 둘입니다. 끼운대답 고객은 셋이고 고객표식 입니다"
+NOTICE = "[개발 진행 알림] 시험 과제 답을 보내지 않았어요(mira)\n과제: 시트 읽기\n답이 다른 글과 합쳐져 내용을 보내지 않았어요."
+
+
+@world
+async def test_an_answer_merged_with_a_steered_question_is_not_sent(w):
+    """검증자가 재현한 순서 그대로다: 관리 밖 수혜 직원이 과제에 답하는 중 → 사용자가 무관한 질문을 끼워 넣음(접수됨) → 두 답을 한 글로 냄 →
+    주기 감시. 팀장은 내용 없는 안내만 한 번 받는다."""
+    gate = Gate()
+    t = await Trial(w).open(Wait(gate), Complete(text=MERGED))
+    await t.lead.managed("mira", False)
+    [running] = t.deliveries()
+    await wait_running(t.env, running["id"])
+    steered = await t.steer("끼운물음")
+    assert (steered["steer_of"], steered["state"]) == (running["id"], "running") and steered["started_at"]      # Hermes가 받았다
+    gate.open()
+    await t.env.idle()
+    expected = only(out=("과제대답", "끼운대답", "고객표식", "끼운물음"))
+    assert await t.reached(*expected) == expected
+    assert t.notices() == [NOTICE]
+    assert await t.reached(*expected, "합쳐져") == dict(expected, 합쳐져=GIVEN)      # 다시 돌아도 한 번이고, 팀장이 찾는 것도 안내뿐이다
+    w.attach()
+    await t.watch()
+    assert t.notices() == [NOTICE]
+
+
+OK, FAILED, STOPPED = (Complete(text="과제대답 시트는 둘입니다"), Complete(text="과제대답 시트는 둘", status="error", error="대역 오류"),
+                       Complete(text="멈춰서 나오지 않는 답"))
+REFUSED, UNHEARD, UNKNOWN = HermesError("거부됨"), HermesUnavailable("끊김"), TimeoutError()
+
+
+@pytest.mark.parametrize("steered, answer, merged", [
+    (None, FAILED, True), (None, STOPPED, True),                 # 받은 뒤 답이 실패하거나 사용자가 멈췄다
+    (UNHEARD, OK, True), (UNKNOWN, OK, True),                    # 받았는지 모른다
+    (UNKNOWN, FAILED, True),                                     # 모르는 채로 답의 오류를 물려받았다
+    (REFUSED, OK, False), (REFUSED, FAILED, False)])             # 받지 않았다. 그 답에는 과제의 답만 있다
+def test_only_a_refused_question_leaves_the_answer_as_it_was(isolated_home, tmp_path, steered, answer, merged):
+    """끼워 넣기가 실패한 것이 확인된 답만 전처럼 가고, 합쳐졌는지 모르는 답은 합쳐진 것으로 본다."""
+    @world
+    async def body(w):
+        gate = Gate()
+        t = await Trial(w).open(Delta("과제대답 시트는"), Wait(gate), answer)
+        await wait_running(t.env, t.deliveries()[0]["id"])
+        t.env.fake.steer_error = steered
+        await t.steer("끼운물음")
+        if answer is STOPPED:
+            await t.env.ok(await t.env.post(f"/topics/{t.topic}/interrupt", {}))
+        gate.open()
+        await t.env.idle()
+        assert "과제대답" in rows(t.env, "SELECT text FROM messages WHERE id = ?", (t.deliveries()[0]["reply_message_id"],))[0]["text"]
+        assert await t.reached("과제대답") == {"과제대답": KEPT_OUT if merged else GIVEN}
+        assert t.notices() == ([NOTICE] if merged else [])
+
+    body(isolated_home, tmp_path)
+
+
+@world
+async def test_a_protected_merged_answer_is_not_even_mentioned(w):
+    """개인 자료를 읽은 세션의 답은 합쳐진 답이어도 전처럼 알리지 않는다."""
+    gate = Gate()
+    t = await Trial(w).open(Wait(gate), Complete(text=MERGED))
+    await wait_running(t.env, t.deliveries()[0]["id"])
+    await t.steer("끼운물음")
+    gate.open()
+    await t.env.idle()
+    t.protect("mira")
+    assert await t.reached("과제대답") == only(out=("과제대답",)) and t.notices() == []
+
+
+@world
+async def test_a_question_that_came_too_late_to_be_steered_in_does_not_hold_the_answer(w):
+    """끼워 넣기 전에 답이 끝나면 그 글은 자기 차례로 돈다. 과제의 답은 전처럼 가고 그 글의 답은 가지 않는다."""
+    gate, late = Gate(), asyncio.Event()
+    t = await Trial(w).open(Wait(gate), Complete(text="과제대답 시트는 둘입니다"))
+    [running] = t.deliveries()
+    await wait_running(t.env, running["id"])
+    engine, t.env.fake.steer_error = t.env.runtime.engine, AssertionError("끼워 넣지 않아야 한다")
+    steer = engine._run_steer
+
+    async def delayed(delivery_id):
+        await late.wait()
+        await steer(delivery_id)
+
+    engine._run_steer = delayed
+    t.env.fake.script("mira", Complete(text="끼운대답 입니다"))
+    await ok_message(t.env, t.topic, text="끼운물음", to=["mira"], mode="steer")
+    gate.open()
+    await wait_for(lambda: t.deliveries()[0]["state"] == "done")
+    late.set()
+    await t.env.idle()
+    expected = only("과제대답", out=("끼운대답",))
+    assert await t.reached(*expected) == expected and t.notices() == []
+
+
 @world
 async def test_a_later_answer_is_not_sent_when_a_question_was_steered_in(w):
-    """과제에 답하는 중에 끼워 넣은 글이 있으면 그 답은 가고(그 답에 합쳐졌다), 뒤이은 답은 어느 글의 것인지 몰라 가지 않는다."""
+    """합쳐진 답 뒤에 이어진 답은 어느 글의 것인지 몰라 가지 않는다. 안내도 다시 가지 않는다."""
     gate = Gate()
     t = await Trial(w).open(Wait(gate), Complete(text="과제대답 시트는 둘입니다"))
     [running] = t.deliveries()
     await wait_running(t.env, running["id"])
-    await ok_message(t.env, t.topic, text="끼운물음", to=["mira"], mode="steer")
+    await t.steer("끼운물음")
     gate.open()
     await t.env.idle()
     await t.background("모를대답")
-    expected = only("과제대답", out=("모를대답",))
-    assert await t.reached(*expected) == expected
+    expected = only(out=("과제대답", "모를대답"))
+    assert await t.reached(*expected) == expected and t.notices() == [NOTICE]
+
+
+@world
+async def test_a_later_answer_merged_with_a_steered_question_is_not_sent(w):
+    """과제의 답은 이미 갔고, 뒤이은 답을 하는 중에 글이 끼워 넣어졌다. 그 뒤이은 답에도 같은 판정을 쓴다."""
+    t = await Trial(w).open()
+    assert await t.reached("과제대답") == only("과제대답")
+    gate = Gate()
+    [row] = rows(t.env, "SELECT hermes_session_id FROM topic_sessions WHERE topic_id = ? AND profile = 'mira'", (t.topic,))
+    t.env.fake.auto_turn(row["hermes_session_id"], Delta("뒤이은대답 입니다. "), Wait(gate), Delta("끼운대답 입니다"), Complete())
+    await wait_for(lambda: t.deliveries()[-1]["follow_up_of"] and t.deliveries()[-1]["reply_message_id"])
+    assert (await t.steer("끼운물음"))["steer_of"] == t.deliveries()[-1]["id"]
+    gate.open()
+    await t.env.idle()
+    expected = only("과제대답", out=("뒤이은대답", "끼운대답"))
+    assert await t.reached(*expected) == expected and t.notices() == [NOTICE]
+
+
+@world
+async def test_a_merged_answer_sent_before_the_update_is_not_followed_by_a_notice(w):
+    """이전 판이 합쳐진 답을 이미 보냈으면 같은 열쇠라서 안내를 더 보내지 않는다. 이전 판의 읽기는 대역이다."""
+    gate = Gate()
+    t = await Trial(w).open(Wait(gate), Complete(text=MERGED))
+    [running] = t.deliveries()
+    await wait_running(t.env, running["id"])
+    await t.steer("끼운물음")
+    gate.open()
+    await t.env.idle()
+    [answer] = rows(t.env, "SELECT seq, text FROM messages WHERE topic_id = ? AND author_kind = 'agent'", (t.topic,))
+    w.service.studio_chat.answers = lambda *args, **kwargs: [dict(answer)]
+    assert await t.reached("끼운대답") == only("끼운대답")
+    w.attach()
+    assert await t.reached("끼운대답") == only("끼운대답") and t.notices() == []
 
 
 # -- 이전 판이 남긴 행 ----------------------------------------------------------------------------------------------------

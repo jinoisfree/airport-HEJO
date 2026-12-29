@@ -4375,7 +4375,7 @@ class JobService:
 
     def _trial_events(self, job) -> list[tuple[str, str]]:
         """받아들인 시험 과제의 답(계약 6절 **시험 과제의 답**). 그 과제로 보낸 글에 이어진 수혜 직원의 답만이고, 그 주제의 다른 글은
-        읽지 않는다. 어느 글의 답인지나 개인 자료 보호를 확인하지 못하면 보내지 않는다."""
+        읽지 않는다. 어느 글의 답인지나 개인 자료 보호를 확인하지 못하면 보내지 않는다. 끼워 넣은 글과 합쳐진 답은 내용 대신 안내가 간다."""
         events, knowledge = [], self.reads.knowledge
         for p in job["proposals"]:
             if p.get("kind") != "trial" or p.get("state") != "accepted" or not p.get("topic"):
@@ -4387,7 +4387,6 @@ class JobService:
             answers = self._chat("answers", p["topic"], beneficiary, p.get("message"), self._trial_message(job, p))
             if not answers or knowledge is None or knowledge.private(p["topic"], beneficiary):
                 continue
-            events += [(f"trial:{p['id']}:{answer['seq']}",
-                        leads.relay_text(f"시험 과제 답이 왔어요({beneficiary})", f"과제: {p['title']}\n답:\n{answer['text']}"))
+            events += [(f"trial:{p['id']}:{answer['seq']}", leads.trial_relay(beneficiary, p["title"], answer["text"]))
                        for answer in answers]
         return events
