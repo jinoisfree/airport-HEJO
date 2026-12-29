@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from app_release_util import releases_dir
+from app_release_util import releases_dir, write_manifest
 from harness import REPO_ROOT, async_test, make_env
 from hejo_app.running_record import write_running_record
 
@@ -135,8 +135,9 @@ async def test_same_build_republished_with_force_gets_a_new_name_and_the_plugin_
         assert r.status_code == 200 and r.content == second.read_bytes()
 
 
+@pytest.mark.parametrize("damage", ["content", "size", "size_force", "size_type", "size_missing"])
 @async_test
-async def test_republishing_the_same_archive_repairs_a_damaged_file_on_the_server(tmp_path):
+async def test_republishing_the_same_archive_repairs_a_damaged_file_on_the_server(tmp_path, damage):
     build = "202601010000"
     async with make_env(tmp_path / "h") as env:
         repo, commit = _same_commit(tmp_path, env.home)
@@ -146,7 +147,18 @@ async def test_republishing_the_same_archive_repairs_a_damaged_file_on_the_serve
         publish_env = _publish_env(env.home, repo, archive)
         subprocess.run(command, check=True, capture_output=True, timeout=60, env=publish_env)
         (served,) = releases_dir(env.home).glob("*.zip")
-        served.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))  # 크기는 같고 내용만 다르다
+        if damage == "content":
+            served.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))  # 크기는 같고 내용만 다르다
+        else:
+            manifest = json.loads((served.parent / "latest.json").read_text())
+            if damage == "size_missing":
+                del manifest["size"]
+            else:
+                manifest["size"] = float(len(good)) if damage == "size_type" else len(good) + 1
+            write_manifest(env.home, manifest)
+            assert (await env.get("/app/release")).status_code == 404
+            if damage == "size_force":
+                command.append("--force")
         result = subprocess.run(command, capture_output=True, text=True, timeout=60, env=publish_env)
         assert result.returncode == 0, result.stderr
         r = await env.get("/app/release/archive", build=build)

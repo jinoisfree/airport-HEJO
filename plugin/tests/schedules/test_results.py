@@ -134,6 +134,66 @@ async def test_a_failed_write_leaves_nothing_and_is_tried_again(hermes_home, cap
 
 
 @async_test
+async def test_oldest_failed_result_survives_a_full_page_of_later_runs_and_restart(hermes_home, caplog):
+    clock = TestClock()
+    cron = FakeCron(clock)
+    async with make_env(hermes_home, clock=clock, cron=cron) as env:
+        desk = Desk(env)
+        _, topic = await new_topic(env)
+        job, other = desk.job(topic), desk.job(topic, name="다른 예약")
+        keys = [desk.finish(job, f"결과 {n}") for n in range(21)]
+        desk.finish(other, "다른 결과")
+        desk.store.run("CREATE TRIGGER broken BEFORE INSERT ON messages WHEN NEW.text = '결과 0' "
+                       "BEGIN SELECT RAISE(ABORT, 'x'); END")
+        await desk.tick()
+        assert "IntegrityError" in caplog.text
+        assert await desk.texts(topic) == ["다른 결과"]
+        desk.store.run("DROP TRIGGER broken")
+    async with make_env(hermes_home, clock=clock, cron=cron) as env:
+        desk = Desk(env)
+        await desk.tick()
+        await desk.tick()
+        assert sorted(key for key, _, _ in desk.rows() if key in keys) == sorted(keys)
+        assert await desk.texts(topic) == ["다른 결과", *[f"결과 {n}" for n in range(21)]]
+
+
+@async_test
+async def test_an_unfinished_run_is_checked_again_behind_twenty_newer_results(hermes_home):
+    async with make_env(hermes_home) as env:
+        desk = Desk(env)
+        _, topic = await new_topic(env)
+        job = desk.job(topic)
+        key = desk.cron.start("mira", job)
+        for _ in range(20):
+            desk.finish(job, "[SILENT]")
+        await desk.tick()
+        assert len(desk.rows()) == 20
+        desk.finish(job, "늦게 끝난 결과", key=key)
+        await desk.tick()
+        assert await desk.texts(topic) == ["늦게 끝난 결과"]
+
+
+@async_test
+async def test_cancel_keeps_a_gap_behind_twenty_recorded_results(hermes_home):
+    """옛 판에서 앞 한 건만 빠진 채 뒤의 20건이 이미 저장됐다."""
+    async with make_env(hermes_home) as env:
+        desk = Desk(env)
+        _, topic = await new_topic(env)
+        job = desk.job(topic)
+        missing = desk.finish(job, "빠진 결과")
+        for _ in range(20):
+            key = desk.finish(job, "[SILENT]")
+            desk.book.record(profile="mira", run_key=key, job_id=job, topic_id=topic, message_id=None, name="아침 정리", ok=True)
+        desk.schedules.cancel(desk.book.get("mira", job))
+        assert desk.book.get("mira", job) is not None
+        await desk.tick()
+        desk.clock.advance(600)  # 목록에서 두 번 연속 사라져야 연결을 정리한다
+        await desk.tick()
+        assert await desk.texts(topic) == ["빠진 결과"]
+        assert desk.book.seen_run("mira", missing) and desk.book.get("mira", job) is None
+
+
+@async_test
 async def test_results_come_in_the_order_they_finished_even_after_a_long_break(hermes_home):
     """웹앱이 꺼져 있던 동안 한 번에 읽는 수보다 많이 끝났어도 빠뜨리지 않는다."""
     async with make_env(hermes_home) as env:
@@ -445,6 +505,23 @@ async def test_results_unread_for_over_thirty_minutes_are_told_once(hermes_home)
         desk.cron.fail("runs", HermesError("x"))
         await desk.tick()
         assert results.unread_since("mira", job) is None and len(await desk.texts(topic)) == 2
+
+
+@async_test
+async def test_unread_notices_are_once_per_job_even_in_the_same_topic_and_minute(hermes_home):
+    async with make_env(hermes_home) as env:
+        desk = Desk(env)
+        _, topic = await new_topic(env)
+        jobs = [desk.job(topic), desk.job(topic)]
+        desk.cron.fail("runs", HermesError("x"), times=6)
+        await desk.tick()
+        desk.clock.advance(31 * 60)
+        await desk.tick()
+        await desk.tick()
+        assert all(desk.schedules.results.unread_since("mira", job) for job in jobs)
+        notice = "2026-01-01 09:02 (한국)부터 이 예약의 결과를 대화로 가져오지 못하고 있어요."
+        assert await desk.texts(topic) == [notice, notice]
+        assert desk.rows() == []
 
 
 @async_test

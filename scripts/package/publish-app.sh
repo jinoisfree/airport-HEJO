@@ -369,7 +369,7 @@ def take_lock(folder_fd):
 
 
 def previous(folder_fd):
-    """지금 게시 기록 {build, sha256, file}. 없거나 읽지 못하면 None."""
+    """지금 게시 기록 {build, sha256, file, size}. 없거나 읽지 못하면 None."""
     try:
         fd = os.open(MANIFEST_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder_fd)
         with os.fdopen(fd, "rb") as fh:
@@ -383,17 +383,22 @@ def previous(folder_fd):
     if not isinstance(build, str) or not re.fullmatch(r"[0-9]{1,12}", build):
         print("주의: 이전 게시 기록의 빌드 번호가 올바르지 않아 비교하지 않았다")
         return None
-    return {k: data.get(k) for k in ("build", "sha256", "file")}
+    return {k: data.get(k) for k in ("build", "sha256", "file", "size")}
 
 
 def serves(folder_fd, prev):
-    """이전 기록이 가리키는 파일이 폴더 바로 안에 있고(링크는 따라가지 않는다) 내용의 SHA-256이 기록과 같은가."""
-    name = prev.get("file")
+    """이전 기록이 가리키는 일반 파일의 크기와 SHA-256이 모두 기록과 같은가."""
+    name, size = prev.get("file"), prev.get("size")
     if not isinstance(name, str) or not rules.is_archive_name(name):
+        return False
+    if type(size) is not int or not 1 <= size <= MAX_BYTES:
         return False
     digest = hashlib.sha256()
     try:
         with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder_fd), "rb") as fh:
+            info = os.fstat(fh.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                return False
             for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                 digest.update(chunk)
     except OSError:

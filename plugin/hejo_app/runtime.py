@@ -221,6 +221,7 @@ def build_runtime(
     hermes_status: Callable[[], dict[str, Any]] | None = None,
     studio_bridge=None,
     cron: HermesCron | None = None,
+    local: bool = False,
 ) -> Runtime:
     """`home`(시작 프로필의 `$HERMES_HOME`) 아래 DB를 열어(없으면 만들고, 있으면 이행) 실행 환경을 만든다.
 
@@ -269,19 +270,32 @@ def build_runtime(
     engine.vault_payment_finished = service.vault_requests.payment_finished
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
     attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)
-    if recover:
-        engine.recover()
     runtime = Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, customers=sync,
                       keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None, head=head,
                       push=create_push(store, bus, views, clock))
+    # 개발실의 별도 DB 연결까지 성공해야 복구할 전달을 꺼내고 세션 감시를 시작할 수 있다.
+    # 조립 중에는 아직 배경 작업과 수신기가 없으므로 실패하면 열린 저장소만 닫는다.
+    try:
+        if local:
+            _attach_local_studio(runtime)
+            _attach_staff(runtime)
+        if recover:
+            engine.recover()
+        sessions = _recent_sessions(store, clock) if hasattr(runner, "watch_sessions") else None
+        if local:
+            _attach_tools(runtime, Path(home))
+    except BaseException:
+        head.external.store.close()
+        store.close()
+        raise
     if hasattr(runner, "secure_input_listener"):
         runtime.secure_listener = _SecureInputListener(runtime, Path(home))
         runner.secure_input_listener = runtime.secure_listener
     if hasattr(runner, "auto_turn_listener"):  # 러너가 자동 차례를 내기 시작하기(`watch_sessions`) 전에 연결한다
         engine.bind_loop()
         runner.auto_turn_listener = engine.accept_auto_turn
-    if hasattr(runner, "watch_sessions"):
-        runner.watch_sessions(_recent_sessions(store, clock))
+    if sessions is not None:
+        runner.watch_sessions(sessions)
     if studio_bridge is not None:
         from .errors import ApiError
         try:
@@ -548,10 +562,7 @@ def get_runtime() -> Runtime:
             pool = GatewayPool(compat=compat)
             _current = build_runtime(process_hermes_home(), GatewayRunner(pool), HermesAdminAdapter(pool),
                                      customers=PersistenceCustomerSessions(compat), poll=True, hermes_status=compat.report,
-                                     cron=HermesCron(pool))
-            _attach_local_studio(_current)
-            _attach_staff(_current)
-            _attach_tools(_current, process_hermes_home())
+                                     cron=HermesCron(pool), local=True)
         current = _current
     current.ensure_background()  # 처음 부를 때(= 플러그인 시작) 배경 작업을 시작한다
     return current

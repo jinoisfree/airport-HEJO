@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from unittest.mock import Mock, patch
 
+import httpx
 import pytest
 import yaml
 
@@ -219,6 +222,50 @@ def test_a_failed_start_keeps_the_web_service_up_and_the_next_request_starts_the
     assert (out["status"], out["before"]) == (200, [False] * 3)
     assert (out["health"], out["after"]) == (200, [True] * 3)
     assert "RuntimeError" in log and "secret" not in log and "/private/place" not in log
+
+
+@async_test
+async def test_studio_lock_at_start_is_retried_on_the_first_request(hermes_home, monkeypatch, caplog):
+    """기본 DB는 열리고 개발실의 별도 쓰기 연결만 잠겼다가 첫 요청 전에 풀린다."""
+    from hejo_app import api, runtime
+    from hejo_app.adapter import GatewayRunner
+
+    monkeypatch.setenv("XPC_SERVICE_NAME", WEB_SERVICE)
+    monkeypatch.setattr(runtime.Runtime, "ensure_background", lambda rt: rt.engine.bind_loop())
+    watch, tools = Mock(), Mock()
+    monkeypatch.setattr(GatewayRunner, "watch_sessions", watch)
+    monkeypatch.setattr(runtime, "_attach_tools", tools)
+    attach, connect = runtime._attach_local_studio, sqlite3.connect
+    attempts = []
+
+    def locked_once(rt):
+        attempts.append(rt)
+        if len(attempts) == 1:
+            def no_wait(path, **kwargs):
+                return connect(path, **dict(kwargs, timeout=0))
+
+            with rt.store.txn(), patch.object(sqlite3, "connect", no_wait):
+                attach(rt)
+        else:
+            attach(rt)
+
+    monkeypatch.setattr(runtime, "_attach_local_studio", locked_once)
+    app = FastAPI()
+    app.include_router(api.router)
+    try:
+        async with app.router.lifespan_context(app):
+            assert "OperationalError" in caplog.text
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+                assert [(await client.get("/studio/defaults")).status_code for _ in range(2)] == [200, 200]
+            failed, ready = attempts
+            with pytest.raises(sqlite3.ProgrammingError):
+                failed.store.scalar("SELECT 1")
+            assert ready.engine.lead is ready.service.studio_jobs.reads
+            tools.assert_called_once_with(ready, hermes_home)
+            watch.assert_called_once()
+    finally:
+        if runtime._current is not None:
+            await runtime._current.shutdown()
 
 
 def test_dependencies_are_declared_for_hermes_compatible_versions():

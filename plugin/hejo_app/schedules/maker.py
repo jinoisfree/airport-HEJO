@@ -22,7 +22,7 @@ from typing import Any
 
 from ..clock import Clock, format_ts, in_zone, normalize_ts, parse_ts
 from ..constants import FINANCE_PROJECT_KIND, HEAD_TIMEZONE, SCHEDULE_MOVE_GUARD_MINUTES
-from ..hermes_cron import CronConflict, CronDraft, CronJob, CronNotFound, HermesCron
+from ..hermes_cron import CronConflict, CronDraft, CronJob, CronNotFound, CronRun, HermesCron
 from ..runner import HermesError, HermesUnavailable, HermesUnsupported
 from ..store import Store
 from .book import Book, Row
@@ -34,6 +34,7 @@ _DAY = timedelta(days=1)
 _GUARD = timedelta(minutes=SCHEDULE_MOVE_GUARD_MINUTES)
 _LOST = timedelta(minutes=5)              # 만들어졌는지 모르는 예약을 목록에서 찾아보는 시간. 그동안은 다시 만들지 않는다
 _SWEEP = timedelta(minutes=10)            # 사라진 예약을 찾는 간격, Hermes가 거절한 옮기기를 다시 해 보는 간격
+_FIRST_RUNS = 20                         # 예약 하나에서 처음 읽는 실행 수
 _FAILURES = (HermesError, HermesUnavailable, CronNotFound, CronConflict)
 _DAILY = re.compile(r"(\d{1,2}) (\d{1,2}) \* \* \*")
 _SOURCE_LINE = "웹 검색으로 확인하고 출처 링크를 함께 적어 줘"
@@ -86,6 +87,16 @@ def _daily(row: Row) -> bool:
 
 def _when(ts: str) -> str:
     return f"{in_zone(parse_ts(ts), HEAD_TIMEZONE):%Y-%m-%d %H:%M} (한국)"
+
+
+def linked_runs(cron: HermesCron, row: Row, through: str | None = None) -> list[CronRun]:
+    """연결 뒤의 실행을 최근 것부터 읽는다. 예전에 처리한 한 건만으로 그 앞까지 모두 처리했다고 볼 수 없다."""
+    limit = _FIRST_RUNS
+    while True:
+        runs = cron.runs(row.profile, row.job_id, limit)
+        if len(runs) < limit or any(run.started_at < row.since or run.key == through for run in runs):
+            return [run for run in runs if run.started_at >= row.since]
+        limit *= 5
 
 
 def _untouched(row: Row, job: CronJob) -> bool:
@@ -443,9 +454,9 @@ class Maker:
         if row.topic_id is None or row.job_id is None:
             return False
         try:
-            runs = self.cron.runs(row.profile, row.job_id)
+            runs = linked_runs(self.cron, row)
         except (CronNotFound, HermesUnsupported):
             return False
         recent = format_ts(self.clock.now() - _DAY)
-        return any(run.started_at >= row.since and (run.started_at > recent if run.ended_at is None
-                                                    else not self.book.seen_run(row.profile, run.key)) for run in runs)
+        return any(run.started_at > recent if run.ended_at is None else not self.book.seen_run(row.profile, run.key)
+                   for run in runs)

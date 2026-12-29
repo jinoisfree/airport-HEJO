@@ -8,7 +8,7 @@ import asyncio
 import logging
 import re
 import unicodedata
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 
 from ..announce import Announcer
@@ -21,45 +21,61 @@ from ..ids import new_id
 from ..store import Store
 from ..views import Views
 from .book import Book, Row
-from .maker import Notice, _when
+from .maker import Notice, _when, linked_runs
 
 log = logging.getLogger("hejo_app")
 
 _UNREAD_LIMIT = timedelta(minutes=30)  # 이보다 오래 결과를 읽지 못하면 대화와 예약 화면에 알린다
-FIRST_RUNS = 20                       # 예약 하나에서 처음 읽는 실행 수. 모두 처음 보는 것이면 더 읽는다
 FAILURE_MARKER = "[CRON_FAILURE]"     # Hermes `cron/scheduler_turn_verdict.py`
 FAILED_TEXT = "예약한 일을 마치지 못했어요."
 NO_ANSWER_TEXT = f"{FAILED_TEXT} 남긴 답이 없어요."
+
+
+@dataclass
+class _Unread:
+    reason: str
+    since: str
+    told: set[str] = field(default_factory=set)  # 같은 장애 동안 안내를 남긴 대화
 
 
 class Results:
     def __init__(self, store: Store, book: Book, cron: HermesCron, clock: Clock, bus: EventBus, views: Views, announcer: Announcer) -> None:
         self.store, self.book, self.cron, self.clock = store, book, cron, clock
         self.bus, self.views, self.announcer = bus, views, announcer
-        # (직원, 예약) → (읽기 실패 사유, 처음 못 읽은 시각). 사유가 그대로면 점검마다 같은 경고를 되풀이하지 않는다
-        self._unread: dict[tuple[str, str | None], tuple[str, str]] = {}
+        self._unread: dict[tuple[str, str | None], _Unread] = {}
+        # (예약, 연결 시각) → 이 실행보다 오래된 것은 모두 처리했다. 다시 켜면 옛 판에서 빠진 결과까지 확인한다.
+        self._through: dict[tuple[str, str], str] = {}
 
     def unread_since(self, profile: str, job_id: str | None) -> str | None:
         """결과를 30분 넘게 읽지 못했으면 처음 못 읽은 시각. 아니면 `None`."""
-        _, since = self._unread.get((profile, job_id), (None, None))
-        return since if since and self.clock.now() - parse_ts(since) > _UNREAD_LIMIT else None
+        unread = self._unread.get((profile, job_id))
+        return unread.since if unread and self.clock.now() - parse_ts(unread.since) > _UNREAD_LIMIT else None
 
     async def tick(self) -> None:
         """연결된 예약의 끝난 실행을 읽어 넣고, 오래 읽지 못한 예약은 대화에 알린다. 한 예약의 실패가 다른 예약을 막지 않는다."""
         staff: dict[str, list[Row]] = {}
+        through: dict[tuple[str, str], str] = {}
         for row in self.book.linked():
             staff.setdefault(row.profile, []).append(row)
         for profile, rows in staff.items():
-            for job_id, run in await asyncio.to_thread(self._read, rows):
+            runs, checked = await asyncio.to_thread(self._read, rows)
+            failed: set[str] = set()
+            for job_id, run in runs:
+                if job_id in failed:
+                    continue
                 try:
                     self._take(profile, job_id, run)
                 except Exception as exc:  # noqa: BLE001 - 다음 점검 때 다시 한다
+                    failed.add(job_id)
                     log.warning("예약 결과를 넣지 못함(예약 %s, 실행 %s): %s", job_id, run.key, type(exc).__name__)
             for row in rows:
+                if row.job_id in checked and row.job_id not in failed:
+                    through[row.key, row.since] = checked[row.job_id]
                 try:
                     self._tell_unread(profile, row.job_id)
                 except Exception as exc:  # noqa: BLE001 - 다음 점검 때 다시 한다
                     log.warning("예약 결과를 못 읽는다는 안내를 넣지 못함(예약 %s): %s", row.job_id, type(exc).__name__)
+        self._through = through
 
     def say(self, notice: Notice) -> None:
         """예약 결과가 아닌 안내 글(그 직원의 글)을 대화에 한 번만 넣는다. 보관했거나 없는 대화에는 넣지 않고 지나간다."""
@@ -75,32 +91,40 @@ class Results:
         self._announce(message_id, topic_id, project_id, profile)
 
     # -- 읽기(작업 스레드) ----------------------------------------------------------------------------------------
-    def _read(self, rows: list[Row]) -> list[tuple[str, CronRun]]:
-        """한 직원의 예약들에서 아직 처리하지 않은 끝난 실행. 먼저 끝난 것부터."""
+    def _read(self, rows: list[Row]) -> tuple[list[tuple[str, CronRun]], dict[str, str]]:
+        """먼저 끝난 실행부터 돌려준다. 다음에 어디까지 읽을지는 저장까지 성공한 예약에만 쓴다."""
         found: list[tuple[str, CronRun]] = []
+        checked: dict[str, str] = {}
         for row in rows:
             key = (row.profile, row.job_id)
             try:
-                found += [(row.job_id, run) for run in self._new_runs(row)]
+                runs, through = self._new_runs(row)
+                found.extend((row.job_id, run) for run in runs)
+                if through is not None:
+                    checked[row.job_id] = through
                 self._unread.pop(key, None)
             except Exception as exc:  # noqa: BLE001
                 reason = type(exc).__name__
-                before, since = self._unread.get(key, (None, self.store.now_ts()))
-                self._unread[key] = (reason, since)
-                if reason != before:
+                unread = self._unread.setdefault(key, _Unread("", self.store.now_ts()))
+                if reason != unread.reason:
+                    unread.reason = reason
                     log.warning("예약 실행을 읽지 못함(예약 %s): %s", row.job_id, reason)
-        return sorted(found, key=lambda item: item[1].ended_at)
+        return sorted(found, key=lambda item: item[1].ended_at), checked
 
-    def _new_runs(self, row: Row) -> list[CronRun]:
-        limit = FIRST_RUNS
-        while True:
-            runs = self.cron.runs(row.profile, row.job_id, limit)
-            fresh = [run for run in runs if run.started_at >= row.since and not self.book.seen_run(row.profile, run.key)]
-            if len(runs) < limit or len(fresh) < len(runs):  # 전부 읽었거나 이미 아는 실행까지 거슬러 갔다
-                # 압축으로 닫힌 세션은 실행이 이어지는 중이다. 처리한 것으로 적으면 진짜 답을 잃는다
-                ended = [run for run in fresh if run.ended_at and run.end_reason != "compression"]
-                return [settled for run in ended if (settled := self._settled(row, run))]
-            limit *= 5
+    def _new_runs(self, row: Row) -> tuple[list[CronRun], str | None]:
+        runs = linked_runs(self.cron, row, self._through.get((row.key, row.since)))
+        through = runs[0].key if runs else None
+        found = []
+        for run in runs:
+            if self.book.seen_run(row.profile, run.key):
+                continue
+            # 세션 압축 뒤의 답이나 장부를 기다리는 실행 중 가장 오래된 것까지 다음에도 읽는다.
+            settled = self._settled(row, run) if run.ended_at and run.end_reason != "compression" else None
+            if settled is None:
+                through = run.key
+            else:
+                found.append(settled)
+        return found, through
 
     def _settled(self, row: Row, run: CronRun) -> CronRun | None:
         """답 없이 끝난 실행은 사용자가 중지한 것인지 장부에서 본다. 장부가 아직 끝나지 않았으면 다음 점검에서 본다."""
@@ -133,18 +157,20 @@ class Results:
             log.info("예약 결과를 대화에 넣지 않음(예약 %s, 실행 %s): %s", job_id, run.key, reason)
 
     def _tell_unread(self, profile: str, job_id: str | None) -> None:
-        """결과를 오래 읽지 못한 예약의 대화에 안내를 남긴다. 그 대화에 같은 글이 있으면 이미 남긴 것이다."""
+        """같은 대화에 같은 시각부터 읽지 못한 예약이 여럿이어도 예약마다 한 번씩 알린다."""
         since = self.unread_since(profile, job_id)
         row = self.book.get(profile, job_id) if since else None  # 읽는 사이에 연결이 바뀌었을 수 있다
-        if row is None or row.topic_id is None:
+        unread = self._unread.get((profile, job_id))
+        if row is None or row.topic_id is None or unread is None or row.topic_id in unread.told:
             return
         text = f"{_when(since)}부터 이 예약의 결과를 대화로 가져오지 못하고 있어요."
         with self.store.txn():
             project_id = self._open_project(row.topic_id, profile)
-            if project_id is None or self.store.one("SELECT 1 FROM messages WHERE topic_id = ? AND text = ?", (row.topic_id, text)):
+            if project_id is None:
                 return
             message_id = new_id("message")
             self._write(message_id, row.topic_id, profile, text, self.store.now_ts())
+        unread.told.add(row.topic_id)
         self._announce(message_id, row.topic_id, project_id, profile)
 
     def _open_project(self, topic_id: str, profile: str) -> str | None:
