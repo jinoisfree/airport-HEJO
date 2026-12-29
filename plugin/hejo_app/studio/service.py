@@ -197,33 +197,46 @@ class StudioService(Dispatcher):
 
 
 def git_push(request: dict) -> dict:
-    """기기 서명을 확인하고 승인을 쓴 뒤에만 불린다. 강제 옵션 없이 정확한 커밋 하나를, 원격을 읽는 그 저장소 하나에 한 번 보낸다.
+    """기기 서명을 확인하고 승인을 쓴 뒤에만 불린다. 강제 옵션 없이 정확한 커밋 하나를, 승인과 맞춰 본 주소(address) 하나에 한 번 보낸다.
 
-    성공을 확인하지 못하면 예외를 낸다. 호출자는 그 경우 결과 불명으로 두고 다시 부르지 않는다.
+    주소는 다시 조회하지 않는다. 인증 정보가 들어 있을 수 있어 예외와 명령의 인자에 넣지 않는다. 성공을 확인하지 못하면 예외를 낸다.
+    호출자는 그 경우 결과 불명으로 두고 다시 부르지 않는다.
     """
     import os
     import re
+    import secrets
     import subprocess
 
     from .development import remote
 
-    commit, branch, checkout = request["commit"], request["branch"], request["checkout"]
+    commit, branch, checkout, address = request["commit"], request["branch"], request["checkout"], request["address"]
     if not (re.fullmatch(r"[0-9a-f]{40}", commit) and re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch)
             and ".." not in branch and not branch.startswith(("-", "/")) and request["remote"] == remote.REMOTE
-            and os.path.isabs(checkout)):
-        raise ValueError("invalid push target")
-    address = remote.destination(checkout)
-    if address is None:
+            and os.path.isabs(checkout) and isinstance(address, str) and address):
         raise ValueError("invalid push target")
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_COUNT="3")
-    # 확인한 주소만 가진 이 명령만의 원격으로 보내므로 그 뒤에 바뀐 origin 설정을 따르지 않는다. pushurl을 적으면 pushInsteadOf가,
-    # 주소 전체를 자신으로 바꾸는 규칙을 두면 더 짧은 insteadOf가 이미 바꾼 주소에 다시 걸리지 않는다.
-    for i, key in enumerate(("remote.hejo-push.url", "remote.hejo-push.pushurl", f"url.{address}.insteadOf")):
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+
+    def git(*args, timeout=remote.LOCAL_TIMEOUT):
+        return subprocess.run(["git", "-C", checkout, *args], env=env, capture_output=True, timeout=timeout, check=False)
+
+    # 그 주소만 가진 이 명령만의 원격으로 보내므로 그 뒤에 바뀐 origin 설정을 따르지 않는다. git은 같은 이름의 설정을 모두 합치므로
+    # 사용자의 설정 어디에도 없는 이름이어야 한다.
+    name = f"hejo-push-{secrets.token_hex(16)}"
+    settings = git("config", "--list")
+    if settings.returncode != 0 or name.encode() in settings.stdout:
+        raise ValueError("invalid push target")
+    # pushurl을 적으면 pushInsteadOf가, 주소 전체를 자신으로 바꾸는 규칙을 두면 더 짧은 insteadOf가 이미 바꾼 주소에 다시 걸리지 않는다.
+    env["GIT_CONFIG_COUNT"] = "3"
+    for i, key in enumerate((f"remote.{name}.url", f"remote.{name}.pushurl", f"url.{address}.insteadOf")):
         env.update({f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": address})
-    done = subprocess.run(["git", "-C", checkout, "push", "--porcelain", "--no-verify", "--no-follow-tags",
-                           "--no-recurse-submodules", "hejo-push", f"{commit}:refs/heads/{branch}"],
-                          env=env, capture_output=True, timeout=120, check=False)
+    # 보낼 때와 같은 환경에서 git이 실제로 보낼 곳을 확인한다. `git remote get-url`은 작업 사본의 설정에 없는 원격을 모른다고 한다.
+    shown = git("remote", "-v")
+    sent_to = [line for line in shown.stdout.split(b"\n") if line.startswith(f"{name}\t".encode()) and line.endswith(b" (push)")]
+    if shown.returncode != 0 or sent_to != [os.fsencode(f"{name}\t{address} (push)")]:
+        raise ValueError("invalid push target")
+    done = git("push", "--porcelain", "--no-verify", "--no-follow-tags", "--no-recurse-submodules", name,
+               f"{commit}:refs/heads/{branch}", timeout=120)
     if done.returncode != 0:
         raise RuntimeError("push not confirmed")
     return {"state": "pushed", "commit": commit}

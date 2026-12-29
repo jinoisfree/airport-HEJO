@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import signal
@@ -67,13 +68,20 @@ def destination(checkout: str) -> str | None:
     """원격에서 읽는 곳과 보내는 곳이 같은 저장소 하나면 그 주소. 다르거나 여럿이거나 판정하지 못하면 None.
 
     git이 주소 바꾸기 규칙까지 적용한 주소를 글자 그대로 견준다. 원격은 읽지 않는다. 주소에는 인증 정보가 들어 있을 수
-    있으니 응답·DB·로그에 넣지 않는다.
+    있으니 응답·DB·로그에 넣지 않는다. 남기거나 견줄 때는 fingerprint를 쓴다.
     """
     try:
         source = line(checkout, "remote", "get-url", REMOTE)      # 여럿이면 git이 읽는 첫 주소
         return source if source and line(checkout, "remote", "get-url", "--push", "--all", REMOTE) == source else None
     except Exception:
         return None
+
+
+def fingerprint(address) -> str | None:
+    """주소의 지문. 글자 그대로의 SHA-256이라 같은 저장소라도 표기가 다르면 다르다. 주소가 없거나 글이 아니면 None."""
+    if not isinstance(address, str) or not address:
+        return None
+    return hashlib.sha256(address.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _tip(checkout: str, branch: str, timeout: float, until: float | None = None) -> str:

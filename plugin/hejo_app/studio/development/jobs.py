@@ -2866,11 +2866,13 @@ class JobService:
         require(raw is not None or state.get("workflow") is None, 503)
         return raw
 
-    def _review(self, job, raw, targets, *, readable: bool | None = None) -> dict:
+    def _review(self, job, raw, targets, *, readable: bool | None = None, address: str | None = None) -> dict:
         """지금 다시 읽은 푸시 검사(계약 6절 **푸시 검토**의 push 객체에서 승인과 문장을 뺀 것). 저장하지도 보내지도 않는다.
 
         raw는 원본 흐름이다(없으면 작업이 만든 커밋을 본다). readable은 방금 원격을 새로 읽은 쪽이 주는 결과이고, 없으면 여기서
-        새로 읽는다. git과 연결부를 읽으므로 쓰기 트랜잭션 밖에서 부른다.
+        새로 읽는다. address는 보낼 쪽이 방금 읽은 보내는 곳(remote.destination, 정해지지 않았으면 빈 문자열)이고, 없으면 여기서 읽는다.
+        주소는 싣지 않고 지문만 checks_sha256에 넣는다. 그래서 다른 것이 모두 같아도 보내는 저장소가 바뀌면 보여 준 승인은 무효다.
+        git과 연결부를 읽으므로 쓰기 트랜잭션 밖에서 부른다.
         """
         checkout, branch, paths = self._target(targets, job["target"])
         if raw is not None:
@@ -2887,9 +2889,11 @@ class JobService:
                           others=self._others(job, checkout, targets), **only)
             require(isinstance(found, list) and all(isinstance(c, str) for c in found), 503)
             codes = set(found)
+            if readable and address is None:
+                address = remote.destination(checkout)
             if not readable:
                 codes.add("remote_unknown")
-            elif remote.destination(checkout) is None:  # 읽어서 검사한 저장소가 아닌 곳으로 가거나 다른 곳에도 간다
+            elif not address:                          # 읽어서 검사한 저장소가 아닌 곳으로 가거나 다른 곳에도 간다
                 codes.add("remote_mismatch")
         changes = self.read_changes(checkout, job["base"], commit) if commit else dict(files=[], commits=[], ok=False)
         if changes["ok"] and not changes["commits"]:
@@ -2901,7 +2905,8 @@ class JobService:
         review = dict(target=job["target"], remote=remote.REMOTE, branch=branch, commit=commit, base=job["base"],
                       files=changes["files"], summary=f"커밋 {len(changes['commits'])}개, 파일 {len(changes['files'])}개",
                       checks=checks, conflicts=sorted(codes))
-        return dict(review, checks_sha256=_sha({k: review[k] for k in review if k != "summary"}))
+        return dict(review, checks_sha256=_sha(dict({k: review[k] for k in review if k != "summary"},
+                                                    address_sha256=remote.fingerprint(address))))
 
     def _reasons(self, review, **device) -> list[dict]:
         """지금 푸시하지 못하는 이유의 문장들. 서명할 기기가 없는 것도 이유지만 검사(conflicts)는 아니다. device는 어느 기기를 셀지다
@@ -3005,15 +3010,19 @@ class JobService:
         기록하기 전의 실패는 보내지 않은 것이라 오류이고, 그 뒤의 실패는 모두 결과 불명이다(감시가 이어서 확인한다).
         """
         raw = self._push_flow(job)
-        review = self._review(job, raw, targets)
+        checkout, _, _ = self._target(targets, job["target"])
+        # 보낼 주소는 여기서 한 번만 읽는다. 승인과 맞춰 본 이 값으로만 보내고 메모리에만 둔다.
+        address = remote.destination(checkout) or ""
+        review = self._review(job, raw, targets, address=address)
         if review["conflicts"]:
             raise _stale(push_reasons.reasons(review["conflicts"], review["branch"]))
-        if any(review[k] != record[k] for k in approvals.CHECKED):
-            raise _stale()
-        checkout, _, _ = self._target(targets, job["target"])
+        changed = [k for k in approvals.CHECKED if review[k] != record[k]]
+        if changed:
+            # 커밋과 기준이 같고 막힌 것도 없으면 검사값에서 달라질 것은 보내는 주소뿐이다. 주소를 넣지 않던 이전 판의 승인도 여기서 걸린다.
+            raise _stale(push_reasons.reasons(["remote_changed"], review["branch"]) if changed == ["checks_sha256"] else ())
         last = {k: record[k] for k in ("approval_id", "remote", "branch", "commit", "base")}
         if raw is not None:
-            last["managed"] = self._managed(raw["id"], record, checkout)
+            last["managed"] = self._managed(raw["id"], record, checkout, address)
         with self._txn() as db:
             current = self._row(db, job["server_id"], job_id=job["job_id"])
             if current is None or current["revision"] != job["revision"] or current["push_state"] is not None:
@@ -3028,7 +3037,7 @@ class JobService:
             else:
                 self.pusher(dict(job_id=job["job_id"], approval_id=record["approval_id"], target=record["target"],
                                  remote=record["remote"], branch=record["branch"], commit=record["commit"],
-                                 base=record["base"], checkout=checkout))
+                                 base=record["base"], checkout=checkout, address=address))
         except Exception:
             pass                                       # 보냈는지는 답이 아니라 원격으로 정한다
         try:
@@ -3040,8 +3049,9 @@ class JobService:
             pass
         return job
 
-    def _managed(self, workflow_id: str, record: dict, checkout: str) -> dict:
-        """플러그인의 푸시 준비를 만들고 그 대상이 승인과 같은지 본다. 실행에 쓸 기록 id를 돌려준다(플러그인은 이 id만 받는다)."""
+    def _managed(self, workflow_id: str, record: dict, checkout: str, address: str) -> dict:
+        """플러그인의 푸시 준비를 만들고 그 대상과 보낼 주소가 승인과 같은지 본다(address는 승인과 맞춰 본 주소다). 실행에 쓸 기록 id를
+        돌려준다(플러그인은 이 id만 받는다)."""
         output = self._invoke("workflow.push-prepare", {"id": workflow_id})
         if output is _REJECTED:
             raise _stale()
@@ -3050,6 +3060,9 @@ class JobService:
         commit, _ = self._flow_target(managed["targets"], checkout, record["branch"])
         if managed["state"] != "prepared" or commit != record["commit"]:
             raise _stale()
+        told = managed["targets"][0]["address_sha256"]     # 플러그인은 주소를 스스로 읽고, 준비한 그 주소로 보낸다
+        if told != remote.fingerprint(address):
+            raise _stale(push_reasons.reasons(["remote_changed" if told else "remote_unreported"], record["branch"]))
         return dict(workflow_id=workflow_id, id=managed["id"], epoch=managed["epoch"])
 
     @_reading
