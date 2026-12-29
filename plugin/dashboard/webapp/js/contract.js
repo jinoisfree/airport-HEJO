@@ -78,6 +78,7 @@ const CODE_TEXT = Object.freeze({
   already_resolved: '이미 처리됐어요.',
   no_recipient: '받을 직원이 없어요. @직원으로 지정하거나 프로젝트 담당을 정해 주세요.',
   topic_archived: '보관된 주제예요.',
+  topic_pin_limit: '프로젝트마다 주제를 3개까지 고정할 수 있어요.',
   not_a_member: '이 프로젝트에 없는 직원이에요.',
   expired_send: '보낸 지 오래돼 다시 보내지 않았어요. 대화에서 전달됐는지 확인해 주세요.',
   attachment_too_large: '파일이 너무 커요. 16MB까지 보낼 수 있어요.',
@@ -111,7 +112,7 @@ export function errorText(error) {
  * @typedef {{id: string, name: string, kind: string, lead_profile: string|null, status: string, members: Member[]}} Project
  * @typedef {{id: string, project_id: string, title: string, flight_code: string, status: string, archived: boolean,
  *   default_recipient: {profile: string, reason: string}|null, pending_count: number, created_at: string, updated_at: string,
- *   last_message_at: string|null, origin: {kind: string}|null, secret?: true, offers?: PushRecord[],
+ *   last_message_at: string|null, origin: {kind: string}|null, pin_order?: number, secret?: true, offers?: PushRecord[],
  *   sign_request?: {message_id: string, approval_id: string}}} Topic
  *   offers는 이 대화에 보여 준 유효한 푸시 승인 기록, sign_request는 그 글로 지시한 푸시가 서명을 기다린다는 뜻이다.
  * @typedef {{approval_id: string, kind: 'push', job_id: string, developer: string, flight: string|null, topic_id: string|null, title: string,
@@ -158,7 +159,7 @@ export function errorText(error) {
  * @property {string|null} topicId
  * @property {{items: Topic[], after: string|null, loading: boolean, error: ErrorInfo|null, complete: boolean}} topics  complete는 끝까지 읽음
  * @property {{items: Topic[], truncated: boolean, loaded: boolean, loading: boolean, error: ErrorInfo|null}} recents
- *   모든 프로젝트의 최근 대화. 마지막 글의 최근순. loaded는 한 번이라도 읽음이고, 다시 읽는 동안과 실패한 뒤에도 줄은 남는다
+ *   모든 프로젝트의 최근 대화. 표시 순서는 서랍이 정한다. loaded는 한 번이라도 읽음이고, 다시 읽는 동안과 실패한 뒤에도 줄은 남는다
  * @property {{projectId: string|null, q: string, items: Topic[], truncated: boolean, loading: boolean, error: ErrorInfo|null}|null} found
  *   프로젝트 안 목록이나 검색 결과. 순서는 recents와 같다
  * @property {{topicId: string|null, items: Message[], before: string|null, loading: boolean, loadingOlder: boolean, error: ErrorInfo|null}} chat

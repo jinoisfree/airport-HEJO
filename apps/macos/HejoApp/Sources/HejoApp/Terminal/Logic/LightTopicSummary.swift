@@ -48,8 +48,10 @@ struct LightTopicSummary {
 
 extension TerminalModel {
     var lightTopicSummary: LightTopicSummary {
-        LightTopicSummary(
-            projectID: lightReady && topicFilter == .all ? selectedProjectID : nil, page: topics,
+        var page = topics
+        page.items = displayedTopics
+        return LightTopicSummary(
+            projectID: lightReady && topicFilter == .all ? selectedProjectID : nil, page: page,
             pending: pendingLoaded ? pending : nil, stream: eventStream)
     }
 

@@ -1,4 +1,28 @@
 import SwiftUI
+import HejoCore
+
+struct TopicPinMenuItem: View {
+    let model: TerminalModel
+    let topic: Topic
+
+    var body: some View {
+        Button(topic.pinOrder == nil ? "고정" : "고정 해제") {
+            Task { await model.setTopicPinned(topic, pinned: topic.pinOrder == nil) }
+        }
+        .disabled(topic.archived)
+    }
+}
+
+/// 고정한 줄의 작은 핀.
+struct TopicPinMark: View {
+    static let label = "고정됨"
+    var color = TerminalPalette.boardAmber
+
+    var body: some View {
+        Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(color)
+            .rotationEffect(.degrees(28)).accessibilityLabel(Self.label)
+    }
+}
 
 struct TopicRowData: Identifiable, Equatable {
     let id: String
@@ -8,6 +32,7 @@ struct TopicRowData: Identifiable, Equatable {
     let busy: Bool
     /// 보관된 주제(개발실만 쓴다). 보관 탭에만 보이고 진행 표시가 없다.
     var archived: Bool = false
+    var pinned: Bool = false
 }
 
 enum TopicListFilter: String, CaseIterable {
@@ -46,6 +71,7 @@ struct TopicSelection {
     /// 목록 아래 만들기 단추 문구(금융 창만 "＋ New Topic"으로 바꾼다).
     var createTitle = "＋ New Project"
     var deletionTarget: (@MainActor (String) -> TopicDeletionTarget?)? = nil
+    var pinModel: TerminalModel? = nil
 }
 
 struct TopicSplit<Content: View, Chat: View>: View {

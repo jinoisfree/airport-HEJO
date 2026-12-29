@@ -267,6 +267,26 @@ public struct PluginClient: Sendable {
             Topic.self, method: "POST", path: "/topics/\(pathSegment(id))/unarchive")
     }
 
+    public func setTopicPinned(id: String, pinned: Bool) async throws -> Topic {
+        try await core.sendJSON(
+            Topic.self, method: "PUT", path: "/topics/\(pathSegment(id))/pin", body: ["pinned": pinned])
+    }
+
+    /// 고정·진행 중·새 글 주제와 최근 대화를 이 순서로 한 번에 읽는다. 서버가 주는 최대 개수(100)까지이고 고정한 주제는 늘 온다.
+    public func priorityTopics(projectID: String) async throws -> [Topic] {
+        struct List: Decodable { let items: [Topic] }
+        return try await core.getJSON(List.self, path: "/recent-topics",
+                                      query: [("project_id", projectID), ("priority", "true"), ("limit", "100")]).items
+    }
+
+    /// 주제별 마지막 새 글 순번(계약 6절).
+    public func unreadTopics() async throws -> [String: (projectID: String, seq: Int)] {
+        struct Row: Decodable { let topic_id, project_id: String; let seq: Int }
+        struct List: Decodable { let items: [Row] }
+        let list = try await core.getJSON(List.self, path: "/unread-topics")
+        return Dictionary(list.items.map { ($0.topic_id, ($0.project_id, $0.seq)) }, uniquingKeysWith: { _, last in last })
+    }
+
     /// 그 순번까지 읽었다고 적는다(멱등, 서버의 읽은 자리는 앞으로만 간다). 이벤트는 없다.
     public func markTopicRead(id: String, through seq: Int) async throws {
         _ = try await core.execute(

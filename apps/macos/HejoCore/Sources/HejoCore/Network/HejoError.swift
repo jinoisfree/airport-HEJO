@@ -44,6 +44,7 @@ public enum ConflictReason: Sendable, Equatable {
     /// 이미 응답된 허락·질문. 처음 응답의 `resolved_by`·`resolved_at`은 `ServerMessage.details`에 있다.
     case alreadyResolved
     case memberBusy, projectBusy, topicBusy
+    case topicPinLimit
     case profileExists
     /// 실패(`failed`)가 아닌 전달을 다시 시도하려 했다(`delivery_not_retryable`).
     case deliveryNotRetryable
@@ -214,6 +215,7 @@ extension HejoError {
         case "member_busy": return .conflict(.memberBusy, m)
         case "project_busy": return .conflict(.projectBusy, m)
         case "topic_busy": return .conflict(.topicBusy, m)
+        case "topic_pin_limit": return .conflict(.topicPinLimit, m)
         case "profile_exists": return .conflict(.profileExists, m)
         case "no_recipient": return .noRecipient(m)
         case "not_a_member":

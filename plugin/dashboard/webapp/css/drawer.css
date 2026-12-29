@@ -60,6 +60,7 @@
 .drawer-name { overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 /* 제목이 길면 제목만 줄고 '시크릿'은 남는다 */
 .drawer-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.drawer-pin { display: flex; flex: none; color: var(--accent); font-size: 12px; transform: rotate(28deg); }
 .drawer-secret { flex: none; padding: 0 5px; border-radius: 5px; background: var(--hover); color: var(--dim); font-size: 11px; font-weight: 700; white-space: nowrap; }
 /* 프로젝트 이름이 길어도 때('2025. 12. 31.'까지)는 남는다 */
 .drawer-detail { overflow: hidden; color: var(--dim); font-size: 12px; white-space: pre; }

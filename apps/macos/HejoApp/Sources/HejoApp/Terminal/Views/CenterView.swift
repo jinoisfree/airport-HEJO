@@ -205,6 +205,7 @@ private struct BoardColumns<Flight: View, Subject: View, Status: View>: View {
 /// 검은 출발 안내판: DEPARTURES, ALL·ACTIVE·DONE 필터, 편명(일반 글자)·상태 8칸 글자판, 일하는 줄의 비행기, 스크롤.
 struct DeparturesBoard: View {
     let model: TerminalModel
+    @Local private var rowOrder = TopicRowOrder()
     @Environment(\.isEnabled) private var isEnabled
     @Local private var pendingDeletion: TopicDeleteConfirmation? = nil
     @Local private var windowVisible = false
@@ -349,11 +350,11 @@ struct DeparturesBoard: View {
 
     private var list: some View {
         let state = model.topics
-        let topics = model.displayedTopics
+        let topics = rowOrder.arranged(model.displayedTopics)
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 0) {
-                    ForEach(topics) { topic in
+                    ForEach(Array(topics.enumerated()), id: \.element.id) { index, topic in
                         let target = model.deletionTarget(for: topic)
                         // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 DepartureRow가 단다.
                         let bulk = model.topicBulk
@@ -377,19 +378,28 @@ struct DeparturesBoard: View {
                         }
                         .buttonStyle(.hejo(.row))
                         .contextMenu {
+                            if bulk == nil { TopicPinMenuItem(model: model, topic: topic) }
                             TopicDeleteMenuItem(target: target, pending: $pendingDeletion)
                             if bulk == nil {
                                 Button(TopicBulkText.startMenuTitle) { model.submit(.startTopicBulk(checking: topic.id)) }
                             }
                         }
-                        .onAppear { model.submit(.topicRowAppeared(topic.id)) }
+                        .onAppear {
+                            if let anchor = TopicOrder.anchor(at: index, count: topics.count, page: state.items) {
+                                model.submit(.topicRowAppeared(anchor))
+                            }
+                        }
                     }
                     footer(state)
                 }
                 .padding(.bottom, 16)
             }
+            .protectTopicOrder(rowOrder, rows: topics)
+            .onDisappear { rowOrder = TopicRowOrder() }
+            .onChange(of: model.selectedProjectID) { _, _ in rowOrder = TopicRowOrder() }
+            .onChange(of: model.topicFilter) { _, _ in rowOrder = TopicRowOrder() }
             .onChange(of: model.instagramArrivalRevision) { _, _ in
-                if let first = topics.first { proxy.scrollTo(first.id, anchor: .top) }
+                if !rowOrder.held, let first = topics.first { proxy.scrollTo(first.id, anchor: .top) }
             }
         }
         // 줄 가장자리를 나는 비행기의 바깥 날개가 목록 끝에서 잘리지 않게 스크롤 영역만 넓힌다. 줄의 자리는 그대로다.
@@ -470,6 +480,7 @@ struct DepartureRow: View {
         let waiting = topic.isDelegating && !crew.isEmpty
             ? ", " + crew.map(\.name).joined(separator: ", ") + "에게 맡기고 기다리는 중" : ""
         return label + ", " + display.alert + waiting + (hasUnreadReply || isInstagramUnread ? ", 읽지 않음" : "")
+            + (topic.pinOrder == nil ? "" : ", " + TopicPinMark.label)
     }
 
     var body: some View {
@@ -481,6 +492,8 @@ struct DepartureRow: View {
                 .font(.mono(12, .medium))
                 .lineLimit(1)
                 .foregroundStyle(past ? TerminalPalette.boardDim : TerminalPalette.boardFlightInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .trailing) { if topic.pinOrder != nil { TopicPinMark() } }
         } subject: {
             HStack(spacing: 6) {
                 Text(topic.title).font(.system(size: 13)).lineLimit(1)

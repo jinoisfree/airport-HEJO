@@ -1,9 +1,10 @@
-// 이 Mac에서 읽은 순번을 서버에 알려 다른 기기의 새 글 점을 지운다. 이 앱의 새 글 표시(`ReplyReadTracker`)와는 무관하다.
+// 기기 사이의 읽은 순번을 맞춰 목록 순서와 새 글 점에 반영한다.
 import CoreGraphics
 import Foundation
+import Observation
 
 /// 주제별로 알린 순번과 아직 알리지 못한 순번을 메모리에만 둔다. 실패는 알리지 않는다.
-@MainActor
+@Observable @MainActor
 final class ReadReporter {
     /// 입력이 이보다 오래 없으면 화면에 보여도 읽은 것으로 치지 않는다.
     static let awayAfter: TimeInterval = 120
@@ -27,6 +28,29 @@ final class ReadReporter {
     private let send: @MainActor (_ topicID: String, _ seq: Int) async throws -> Void
     private var entries: [String: Entry] = [:]
     private var returnCheck: Task<Void, Never>?
+    /// 목록 순서에 쓰는 서버의 새 글 순번. 전달이 없는 고객 글·예약 결과도 포함한다.
+    /// `projectID`는 서버의 새 글 목록이 알려 준 값이다. 이벤트로만 온 답은 nil이다.
+    private(set) var unread: [String: (projectID: String?, seq: Int)] = [:]
+
+    func arrived(topicID: String, seq: Int, projectID: String? = nil) {
+        guard seq > (entries[topicID]?.read ?? 0), seq > (unread[topicID]?.seq ?? 0) else { return }
+        unread[topicID] = (projectID ?? unread[topicID]?.projectID, seq)
+    }
+
+    /// 조회 중에 도착하거나 읽은 답은 이전 응답으로 되돌리지 않는다.
+    func refresh(_ snapshot: [String: (projectID: String, seq: Int)], replacing previous: [String: (projectID: String?, seq: Int)]) {
+        for (id, old) in previous where snapshot[id] == nil && unread[id]?.seq == old.seq {
+            let record = entry(id)
+            record.read = max(record.read, old.seq)
+            record.reported = max(record.reported, old.seq)
+            unread[id] = nil
+        }
+        for (id, row) in snapshot {
+            arrived(topicID: id, seq: row.seq, projectID: row.projectID)
+            // 이벤트로 먼저 온 답은 프로젝트를 모른다. 순번이 같아도 서버가 알려 준 프로젝트는 적는다.
+            if let entry = unread[id], entry.projectID == nil { unread[id] = (row.projectID, entry.seq) }
+        }
+    }
 
     init(
         isOpen: @escaping @MainActor (String) -> Bool, send: @escaping @MainActor (String, Int) async throws -> Void
@@ -56,10 +80,12 @@ final class ReadReporter {
 
     func remove(topicID: String) {
         entries[topicID] = nil
+        unread[topicID] = nil
     }
 
     func reset() {
         entries.removeAll()
+        unread.removeAll()
         returnCheck?.cancel()
         returnCheck = nil
     }
@@ -74,6 +100,7 @@ final class ReadReporter {
     /// 한 번에 하나만 보내고, 그 사이 읽은 것은 끝난 뒤 가장 큰 순번으로 보낸다. 실패한 순번은 다음에 글이 보일 때 다시 보낸다.
     private func report(_ topicID: String, _ entry: Entry, through seq: Int) {
         entry.read = max(entry.read, seq)
+        if let latest = unread[topicID], entry.read >= latest.seq { unread[topicID] = nil }
         guard entry.read > entry.reported, !entry.isSending else { return }
         entry.isSending = true
         Task {

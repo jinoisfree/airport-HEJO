@@ -496,7 +496,8 @@ extension WaitingFlightStore {
         }
         defer { h.model.shutdown(); h.cleanup() }
         let model = h.model
-        try #require(model.displayedTopics.last?.isDelegating == true && model.selectedTopicID == "topic_a")
+        try #require(model.displayedTopics.map(\.id) == ["topic_b", "topic_a"])
+        try #require(model.displayedTopics.first?.isDelegating == true && model.selectedTopicID == "topic_a")
         let window = RowInteraction.show(DeparturesBoard(model: model).memoryPhotos(), size: CGSize(width: 480, height: 300))
         defer { RowInteraction.close(window) }
         func row() -> AXNode? { RowInteraction.nodes(window).first { $0.label?.hasPrefix("HJ002 견적 정리 BOARDING") == true } }

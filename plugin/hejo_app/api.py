@@ -257,6 +257,11 @@ async def rename_topic(request: Request) -> Response:
     return _ok(_svc().rename_topic(_p(request, "topic_id"), await _body(request)))
 
 
+@router.put("/topics/{topic_id}/pin", include_in_schema=False)
+async def pin_topic(request: Request) -> Response:
+    return _ok(_svc().pin_topic(_p(request, "topic_id"), await _body(request)))
+
+
 @router.post("/topics/{topic_id}/archive", include_in_schema=False)
 async def archive_topic(request: Request) -> Response:
     return _ok(_svc().archive_topic(_p(request, "topic_id")))

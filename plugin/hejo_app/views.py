@@ -334,6 +334,8 @@ class Views:
             "origin": json.loads(row["origin"]) if row["origin"] else None,
             **self._dev_link(row["id"]),
         }
+        if row["pin_order"] is not None:
+            view["pin_order"] = row["pin_order"]
         if row["secret"]:  # 시크릿 대화에만 키가 있다(계약 5절)
             view["secret"] = True
         if waiting:  # 기다리는 직원이 있을 때만 키가 있다(계약 5절)

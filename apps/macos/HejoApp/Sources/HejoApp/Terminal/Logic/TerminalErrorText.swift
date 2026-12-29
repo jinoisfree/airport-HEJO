@@ -11,6 +11,7 @@ enum TerminalErrorText {
         case .conflict(.projectBusy, _): return "이 프로젝트에 진행 중이거나 대기 중인 일이 있어 지금은 삭제할 수 없어요."
         case .conflict(.topicBusy, _): return "이 주제에 진행 중이거나 대기 중인 일이 있어 지금은 보관할 수 없어요."
         case .conflict(.topicArchived, _): return "보관된 주제예요."
+        case .conflict(.topicPinLimit, _): return "프로젝트마다 주제를 3개까지 고정할 수 있어요."
         case .conflict(.alreadyResolved, _): return "이미 응답된 요청이에요."
         case .conflict(.customerChannelInUse, _): return CustomerChannelText.inUse
         case .invalidValue(let message) where message.details["field"]?.stringValue == "sources": return CustomerChannelText.sourcesRequired

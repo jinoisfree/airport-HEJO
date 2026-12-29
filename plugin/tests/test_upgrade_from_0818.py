@@ -38,7 +38,7 @@ REPO = TESTS.parents[1]
 DEV = Caller("local", frozenset({"dev"}))
 # 0.8.18 뒤에 두 갈래가 DB에 더한 것. 표는 열까지, 옛 표는 더한 열만 적는다.
 ADDED = {
-    "topics": {"secret"}, "messages": {"written_by"}, "head_memory": {"zone"}, "studio_jobs": {"landed"},
+    "topics": {"secret", "pin_order"}, "messages": {"written_by"}, "head_memory": {"zone"}, "studio_jobs": {"landed"},
     "secret_sessions": {"profile", "hermes_session_id", "deleted_at"},
 }
 JOB = "state, completed, push_state, last_push, landed, approval, decisions, revision"

@@ -1,6 +1,31 @@
 import HejoCore
 import SwiftUI
 
+struct LightTopicFocus {
+    var id: String?
+    private var hovered: String?
+
+    /// 줄이 포인터 밑으로 옮겨 온 것은 고른 것이 아니다. 포인터가 움직이는 동안(`moving`)에만 강조를 옮긴다.
+    /// 목록에 처음 들어올 때는 줄의 알림이 움직임보다 먼저 올 수 있어 가리킨 줄을 기억해 둔다.
+    mutating func hover(_ id: String, inside: Bool, moving: Bool) {
+        if inside { hovered = id } else if hovered == id { hovered = nil }
+        if moving { pointerMoved() }
+    }
+
+    mutating func pointerMoved() {
+        if let hovered { id = hovered }
+    }
+
+    func index(in rows: [Topic]) -> Int {
+        id.flatMap { key in rows.firstIndex { $0.id == key } } ?? rows.startIndex
+    }
+
+    mutating func update(_ ids: [String]) {
+        if let id, ids.contains(id) { return }
+        id = ids.first
+    }
+}
+
 struct LightTopicList: View {
     let model: TerminalModel
     let kind: LightTopicSummary.ListKind
@@ -10,18 +35,19 @@ struct LightTopicList: View {
     @Environment(\.palette) private var palette
     @FocusState private var searchFocused: Bool
     @FocusState private var listFocused: Bool
-    @Local private var highlighted: String?
+    @Local private var highlight = LightTopicFocus()
+    @Local private var rowOrder = TopicRowOrder()
 
     var body: some View {
         let summary = model.lightTopicSummary
-        let rows = summary.rows(kind, query: query)
-        let current = highlighted.flatMap { key in rows.firstIndex { $0.id == key } } ?? rows.startIndex
+        let rows = rowOrder.arranged(summary.rows(kind, query: query))
+        let current = highlight.index(in: rows)
         VStack(alignment: .leading, spacing: 8) {
             Text(kind.rawValue).font(.headline)
             if kind == .topics {
                 TextField("주제 제목 또는 편명 검색", text: $query)
                     .focused($searchFocused)
-                    .onChange(of: query) { _, _ in highlighted = nil }
+                    .onChange(of: query) { _, _ in highlight.id = rows.first?.id }
                     .onSubmit { if !rows.isEmpty { select(rows[current]) } }
             }
             if !rows.isEmpty {
@@ -34,7 +60,11 @@ struct LightTopicList: View {
                         }
                     }
                     .frame(height: min(264, CGFloat(rows.count) * 44))
+                    .protectTopicOrder(rowOrder, rows: rows)
+                    .onDisappear { rowOrder = TopicRowOrder() }
+                    .onChange(of: rowOrder.held) { _, held in if held { highlight.pointerMoved() } }
                     .onChange(of: rows[current].id) { _, id in proxy.scrollTo(id) }
+                    .onChange(of: current) { _, _ in proxy.scrollTo(rows[current].id) }
                 }
             }
             footer(summary: summary, empty: rows.isEmpty)
@@ -46,11 +76,12 @@ struct LightTopicList: View {
             if kind == .topics { searchFocused = true } else { listFocused = true }
         }
         .onExitCommand(perform: close)
+        .onChange(of: rows.map(\.id), initial: true) { _, ids in highlight.update(ids) }
         .onKeyPress(keys: [.upArrow, .downArrow, .return]) { press in
             guard !rows.isEmpty, searchFocused || listFocused else { return .ignored }
             switch press.key {
-            case .upArrow: highlighted = rows[max(0, current - 1)].id
-            case .downArrow: highlighted = rows[min(current + 1, rows.count - 1)].id
+            case .upArrow: highlight.id = rows[max(0, current - 1)].id
+            case .downArrow: highlight.id = rows[min(current + 1, rows.count - 1)].id
             default: select(rows[current])
             }
             return .handled
@@ -65,7 +96,10 @@ struct LightTopicList: View {
             HStack(spacing: 7) {
                 Circle().fill(unread ? palette.accent : .clear).frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(topic.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    HStack(spacing: 4) {
+                        if topic.pinOrder != nil { TopicPinMark(color: palette.accent) }
+                        Text(topic.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    }
                     Text(CustomerOriginText.line("\(topic.flightCode) · \(status.rawValue)", topic: topic))
                         .font(.mono(11)).foregroundStyle(palette.dim)
                 }
@@ -76,10 +110,12 @@ struct LightTopicList: View {
             .background(focused ? palette.line2 : .clear, in: RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(.hejo(.row))
-        .onHover { if $0 { highlighted = topic.id } }
+        .contextMenu { TopicPinMenuItem(model: model, topic: topic) }
+        .onHover { highlight.hover(topic.id, inside: $0, moving: rowOrder.held) }
         .accessibilityLabel(
             CustomerOriginText.accessibilityLabel("\(topic.title), \(topic.flightCode), \(status.rawValue)", topic: topic)
-                + (unread ? ", 읽지 않은 답" : ""))
+                + (unread ? ", 읽지 않은 답" : "")
+                + (topic.pinOrder == nil ? "" : ", " + TopicPinMark.label))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .help(topic.title)
     }
