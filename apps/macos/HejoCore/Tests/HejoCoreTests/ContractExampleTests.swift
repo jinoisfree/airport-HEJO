@@ -2145,6 +2145,8 @@ let schedulePluginExamples: Set<String> = [
     "schedules-rearm-conflict.json",
     "schedules-rearm-ok.json",
 ]
+/// 묶음 개발실 예시(2개). 서버만 있고 앱이 아직 부르지 않는다. 요청과 응답은 플러그인의 계약 예시 재생 시험이 대조한다.
+let devHubPluginExamples: Set<String> = ["studio-jobs-post-hub-list.json", "studio-jobs-post-hub-message.json"]
 let scheduleHermesExamples: Set<String> = [
     "cron-blueprints-ok.json",
     "cron-cancel-ok.json",
@@ -2411,16 +2413,18 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 483 + 이벤트 19 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 485 + 이벤트 19 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
-        #expect(onDisk.count == 503)
+            .union(devHubPluginExamples)
+        #expect(onDisk.count == 505)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 19)
         #expect(pluginCases.count == 456)
         #expect(vaultCases.count == 8)
-        #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count == onDisk.count)
+        #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count
+            + devHubPluginExamples.count == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }

@@ -17,7 +17,7 @@ from .constants import (
     REASONING_VALUES,
     UNSUPPORTED_REASON,
 )
-from .runner import AppliedSettings, ModelRef, RunnerSettings
+from .runner import AppliedSettings, ModelRef, RunnerSettings, SessionRef
 from .store import Store
 
 FIELDS = ("model", "reasoning", "permission")
@@ -70,6 +70,10 @@ def save(store: Store, topic_id: str, profile: str, update: dict[str, Any]) -> N
             row = store.one("SELECT * FROM agent_settings WHERE topic_id = ? AND profile = ?", (topic_id, profile))
         report = json.loads(row["apply_report"]) if row["apply_report"] else {}
         if "model" in update:
+            # 0.8.19는 성공 여부만 기록했다. 선택을 지워도 세션에 적용된 모델은 남는다.
+            if "model_session" not in report and report.get("model", {}).get("applied") is True:
+                report["model_session"] = store.scalar(
+                    "SELECT hermes_session_id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
             model = update["model"]
             store.run(
                 "UPDATE agent_settings SET model_provider = ?, model_id = ? WHERE topic_id = ? AND profile = ?",
@@ -132,26 +136,36 @@ def _drop_reason_if_applied(entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def runner_settings(store: Store, topic_id: str, profile: str) -> RunnerSettings:
+def runner_settings(store: Store, topic_id: str, session: SessionRef) -> RunnerSettings:
     """다음 턴 전에 Hermes로 전달할 값. 지원하지 않는 허용 정도(`Accept edits`·`Plan`)는 전달하지 않는다(`yolo=None`)."""
-    row = store.one("SELECT * FROM agent_settings WHERE topic_id = ? AND profile = ?", (topic_id, profile))
+    row = store.one("SELECT * FROM agent_settings WHERE topic_id = ? AND profile = ?", (topic_id, session.profile))
     if row is None:
         return RunnerSettings()
     model = ModelRef(row["model_provider"], row["model_id"]) if row["model_id"] is not None else None
+    report = json.loads(row["apply_report"] or "{}")
+    inherited = model is None and report.get("model_session") == session.hermes_session_id
     reasoning = row["reasoning"].lower() if row["reasoning"] else None
     yolo = {"Ask": False, "Bypass": True}.get(row["permission"])
-    return RunnerSettings(model=model, reasoning=reasoning, yolo=yolo)  # type: ignore[arg-type]
+    return RunnerSettings(model=model, reasoning=reasoning, yolo=yolo, inherited_model=inherited)  # type: ignore[arg-type]
 
 
-def record_apply_result(store: Store, topic_id: str, profile: str, applied: AppliedSettings) -> None:
+def record_apply_result(store: Store, topic_id: str, session: SessionRef, applied: AppliedSettings) -> None:
     """`apply_settings`가 항목을 적용하지 못했다고 하면(`applied: false`) 그 사실을 응답에 반영하려고 기록한다."""
-    report: dict[str, Any] = {}
+    # 실패로 적용하지 못한 항목과 세션 이력은 다음 시도까지 유지한다.
+    previous = store.scalar("SELECT apply_report FROM agent_settings WHERE topic_id = ? AND profile = ?",
+                            (topic_id, session.profile))
+    report = json.loads(previous or "{}")
+    if applied.model is not None and applied.model.applied:
+        report["model_session"] = session.hermes_session_id
+    elif report.get("model_session") != session.hermes_session_id:
+        report.pop("model_session", None)
+        report.pop("model", None)
     for field_name, item in (("model", applied.model), ("reasoning", applied.reasoning), ("permission", applied.yolo)):
         if item is not None:
             report[field_name] = {"applied": item.applied, "reason": item.reason}
     store.run(
         "UPDATE agent_settings SET apply_report = ? WHERE topic_id = ? AND profile = ?",
-        (json.dumps(report), topic_id, profile),
+        (json.dumps(report), topic_id, session.profile),
     )
 
 

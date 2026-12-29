@@ -4,7 +4,7 @@ HEJO. 터미널 앱이 부르는 Hermes 대시보드 플러그인이다. 프로�
 고용, 이벤트(SSE)를 `/api/plugins/hejo_app/…` 아래에 노출한다. 계약 원본은 저장소의 `docs/api-contract.md` 하나이고
 `docs/api-examples/`는 그 일부다. 이 폴더는 그 계약의 구현(갈래 B)이다.
 
-- 플러그인 id는 `hejo_app`이다(기존 `hejo`·`conduit_push`와 겹치지 않는다).
+- 플러그인 id는 `hejo_app`이다. 이 이름으로만 API를 등록한다.
 - Hermes 본체와 이 호스트의 기존 플러그인은 수정하지 않는다. Hermes는 문서화된 공개 표면(공개 플러그인 API, `hermes gateway attach --json`과 `/api/ws`
   `hermes-gateway-v1`)으로만 만난다. 목록 원본은 `hejo_app/hermes_surface.json`이고 기준 Hermes는 공식 `v1.0.2` 이상이다(계약 1.7절).
 - 개인 데이터는 이 폴더에 없다. 대화 원본은 `$HERMES_HOME/hejo_app/hejo.db`(SQLite, 플러그인 소유, 시작 프로필 기준 고정)에만 생긴다.

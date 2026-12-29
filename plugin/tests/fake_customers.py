@@ -11,6 +11,7 @@ import json
 import threading
 from typing import Any
 
+from hejo_app.constants import CUSTOMER_TOOL_NAME
 from hejo_app.runner import CustomerRow, CustomerSession, CustomerSessionsUnavailable
 
 DELIVERY_KEY = "customer_delivery_id"
@@ -58,14 +59,14 @@ class FakeCustomerSessions:
 
     def add_card(self, profile: str, root: str, board: dict[str, Any] | str | None = None, *, uid: str | None = "auto",
                  delivery_id: str | None = "dlv-1", ts: float = 1767225630.0, arguments: Any = None) -> CustomerRow:
-        """`append_card`가 붙이는 행(assistant, `content: null`, `conduit_show` 도구 호출)을 더한다. `arguments`를 주면 보드 대신 그 값을 쓴다
+        """`append_card`가 붙이는 행(assistant, `content: null`, 고객 카드 도구 호출)을 더한다. `arguments`를 주면 보드 대신 그 값을 쓴다
         (JSON이 아닌 문자열 같은 망가진 인자 시험). 바로 뒤에 `append_card`처럼 `role: "tool"` 행도 붙인다."""
         n = next(self._rows)
         message_uid = f"uid-{n}" if uid == "auto" else uid
         args = arguments if arguments is not None else json.dumps(board or card_board(), ensure_ascii=False)
         row = CustomerRow(
             id=n, role="assistant", message_uid=message_uid, content=None,
-            tool_calls=({"id": f"call_{n}", "type": "function", "function": {"name": "conduit_show", "arguments": args}},),
+            tool_calls=({"id": f"call_{n}", "type": "function", "function": {"name": CUSTOMER_TOOL_NAME, "arguments": args}},),
             display_metadata={DELIVERY_KEY: delivery_id} if delivery_id else None, timestamp=ts,
         )
         self._append(profile, root, row)

@@ -393,13 +393,13 @@ bash scripts/hermes/check-projects-db.sh --self-test  # 임시 폴더의 가짜 
 
 ## 고객 채널(10단계 G) — `customer-channel.sh`
 
-흑우의 고객 DM(인스타그램·네이버 톡톡)이 HEJO 프로젝트의 고객 주제로 들어오게 하는 **Conduit 전환**의 운영 도구다. **실제 호스트에서는 `status`만 쓴다.** 실제 전환(`enable`에 해당하는 일)은 이 도구가 하지 않으며 계획 담당이 사용자 승인 뒤 별도 절차로 한다(이 도구의 `enable`·`disable`은 실제 호스트 홈이면 우회 옵션 없이 거부한다).
+흑우의 고객 DM(인스타그램·네이버 톡톡)이 HEJO 프로젝트의 고객 주제로 들어오게 하는 **고객 세션 전환**의 운영 도구다. **실제 호스트에서는 `status`만 쓴다.** 옛 team-kit은 새 값을 거부한다. 임시 홈의 설정을 운영에 복사하지 않는다. 실제 전환(`enable`에 해당하는 일)은 이 도구가 하지 않으며 계획 담당이 사용자 승인 뒤 별도 절차로 한다(이 도구의 `enable`·`disable`은 실제 호스트 홈이면 우회 옵션 없이 거부한다).
 
-**키 위치(team-kit 소스 `conduit_chat.destination`·`project_settings`로 확인, 파일 종류·키 이름만).** 둘 다 프로필 폴더가 아니라 **루트 홈(`$HERMES_HOME`)** 아래라 흑우 프로필만이 아니라 같은 루트 홈을 쓰는 모든 프로필에 적용된다(team-kit이 프로필 홈에서 불러도 두 단계 위 루트 홈을 쓴다).
+**키 위치(team-kit 소스의 `destination`·`project_settings`로 확인, 파일 종류·키 이름만).** 둘 다 프로필 폴더가 아니라 **루트 홈(`$HERMES_HOME`)** 아래라 흑우 프로필만이 아니라 같은 루트 홈을 쓰는 모든 프로필에 적용된다(team-kit이 프로필 홈에서 불러도 두 단계 위 루트 홈을 쓴다).
 
 | 무엇 | 파일(YAML, JSON도 읽힘) | 키 |
 | --- | --- | --- |
-| 흑우 전환 값 | `$HERMES_HOME/owner/policy.yaml`(소유자 결정 정책) | 최상위 `customer_chat:` 아래 `delivery` — `conduit`이면 Conduit 방식, `hejo`·없음은 기존 방식. 허용 값은 `hejo`·`conduit` |
+| 흑우 전환 값 | `$HERMES_HOME/owner/policy.yaml`(소유자 결정 정책) | 최상위 `customer_chat:` 아래 `delivery` — 임시 홈에 쓰는 고객 세션 값은 `customer_chat`. 상태 조회는 옛 값도 인식한다. `hejo`·없음은 기존 방식 |
 | 소유자 설정의 고객 채널 | `$HERMES_HOME/owner/vault.yaml`(소유자 금고) | 최상위 `customer_chat:` 아래 `project`(HEJO·Hermes 프로젝트 이름 문자열)·`folder`(고객 세션 `cwd`가 되는 절대 경로, Hermes 홈 밖) |
 
 고객 세션은 흑우 프로필의 `$HERMES_HOME/profiles/<프로필>/state.db`(`sessions.source`가 `instagram`·`naver_talk`)에 있다.
@@ -411,8 +411,8 @@ bash scripts/hermes/customer-channel.sh disable --home <임시 HERMES_HOME> [--p
 bash scripts/hermes/customer-channel.sh --self-test
 ```
 
-- **`status`**(환경 변수 `HERMES_HOME`·`HEJO_CUSTOMER_PROFILE`(기본 `black-cow`) 또는 `--home`·`--profile`): 출력은 예/아니오/키 없음/있음/없음/읽기 실패와 숫자뿐이다. 전환 값이 `conduit`인가(예·아니오·키 없음), 소유자 설정에 프로젝트·폴더 키가 있는가(**존재 여부만**), 그 프로필 `state.db`의 고객 세션 수(전체·뿌리·출처별). 값·고객 이름·경로·세션 id는 출력하지 않는다. 아무 파일에도 쓰지 않는다: `state.db`는 `mode=ro`로 읽고, WAL 모드인데 `-wal`·`-shm`이 없으면(읽기 전용 연결도 `-shm`을 만들 수 있다) 처음부터 `mode=ro&immutable=1`로 읽는다(`check-projects-db.sh`와 같은 폴백).
-- **`enable`**(임시 홈 전용): `--home`을 명시하지 않으면 거부(환경 변수 `HERMES_HOME`은 쓰지 않는다). `$HOME/.hermes`와 그 안·밖(윗 폴더·그곳을 가리키는 링크)이면 무조건 거부(종료 코드 4, `--i-know-this-is-real` 같은 우회 옵션 없음). 통과하면 백업(임시 홈 안 `.customer-channel-backup/`, 폴더 700·파일 600, 원래 파일이 없었다는 사실과 sha256 포함) → 두 설정 쓰기(`customer_chat.delivery=conduit`, 소유자 금고의 `project`·`folder`; 다른 키·주석·파일 권한은 그대로) → 다시 읽어 단정 → 값 없이 성공 출력. 단정이 틀리면 백업으로 되돌린다. 고칠 수 없는 파일 모양이면 아무것도 쓰지 않고 거부한다. 백업이 이미 있으면 두 번째 `enable`을 거부한다.
+- **`status`**(환경 변수 `HERMES_HOME`·`HEJO_CUSTOMER_PROFILE`(기본 `black-cow`) 또는 `--home`·`--profile`): 출력은 예/아니오/키 없음/있음/없음/읽기 실패와 숫자뿐이다. 고객 세션 전송을 선택했는가(예·아니오·키 없음), 소유자 설정에 프로젝트·폴더 키가 있는가(**존재 여부만**), 그 프로필 `state.db`의 고객 세션 수(전체·뿌리·출처별). 값·고객 이름·경로·세션 id는 출력하지 않는다. 아무 파일에도 쓰지 않는다: `state.db`는 `mode=ro`로 읽고, WAL 모드인데 `-wal`·`-shm`이 없으면(읽기 전용 연결도 `-shm`을 만들 수 있다) 처음부터 `mode=ro&immutable=1`로 읽는다(`check-projects-db.sh`와 같은 폴백).
+- **`enable`**(임시 홈 전용): `--home`을 명시하지 않으면 거부(환경 변수 `HERMES_HOME`은 쓰지 않는다). `$HOME/.hermes`와 그 안·밖(윗 폴더·그곳을 가리키는 링크)이면 무조건 거부(종료 코드 4, `--i-know-this-is-real` 같은 우회 옵션 없음). 통과하면 백업(임시 홈 안 `.customer-channel-backup/`, 폴더 700·파일 600, 원래 파일이 없었다는 사실과 sha256 포함) → 두 설정 쓰기(`customer_chat.delivery=customer_chat`, 소유자 금고의 `project`·`folder`; 다른 키·주석·파일 권한은 그대로) → 다시 읽어 단정 → 값 없이 성공 출력. 단정이 틀리면 백업으로 되돌린다. 고칠 수 없는 파일 모양이면 아무것도 쓰지 않고 거부한다. 백업이 이미 있으면 두 번째 `enable`을 거부한다.
 - **`disable`**(같은 거부 규칙): 백업으로 두 파일을 복원하고 복원 해시가 같음(원래 없던 파일은 다시 없음)을 단정한 뒤 백업을 지운다. 해시는 앞 12자리만 출력한다.
 - **`--self-test`**: 임시 홈의 가짜 정책·금고·`state.db`(일반·WAL)로 `status` 출력(값 없음·파일 불변·새 파일 없음), `enable`→`status`→`disable` 왕복(복원 sha256 일치·권한), 원래 없던 파일·JSON 모양 파일, 실제 호스트 거부(HOME을 임시 폴더로 바꿔 그 안의 `.hermes`를 '실제 홈'으로 보는 방식 — 실제 `~/.hermes`는 열지 않는다)를 단정한다.
   - 한계: 사용자 행(`role=user`)은 임시 `state.db`에 쓰지 않는다(Hermes `SessionDB`가 user 행을 읽으면 에이전트 모듈 부트스트랩이 따라와 이 별개 프로세스에서 실제 홈을 열려 한다 — 가드가 막는다). 그래서 사용자 턴은 가짜 게이트웨이가 받은 `prompt.submit` 글·세션으로 단정한다. 어댑터의 프로필·모델 목록처럼 Hermes 웹앱(fastapi)을 거치는 읽기는 가짜 관리자가 한다.

@@ -6,9 +6,10 @@ import Testing
 @testable import HejoApp
 
 /// 모델 목록만 바꿔 주는 모의 서버. 나머지는 `FakeSettingsAPI`에 넘겨 요청 기록을 그대로 쓴다.
-private final class ModelListAPI: SettingsServerAPI, @unchecked Sendable {
+@MainActor
+private final class ModelListAPI: SettingsServerAPI {
     let base: FakeSettingsAPI
-    let options: ModelOptions
+    var options: ModelOptions
     init(base: FakeSettingsAPI, options: ModelOptions) { self.base = base; self.options = options }
 
     func agents() async throws -> [SettingsAgentSummary] { try await base.agents() }
@@ -107,6 +108,35 @@ struct ModelChoiceTests {
         let after = AgentModelChoice(options: model.modelOptions, current: model.config?.model)
         #expect(after.selection == .model(AgentModelRef(provider: "anthropic", id: "claude-opus-7-9")))
         #expect(after.outsideLine == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func delayedSubscriptionAppearsAfterSwitchOrReopen(onReopen: Bool, fromCodex: Bool) async throws {
+        let claude = AgentModelRef(provider: "anthropic", id: "claude-opus-8-1")
+        let codex = AgentModelRef(provider: "openai-codex", id: "gpt-7.2-codex")
+        let (start, other) = fromCodex ? (codex, claude) : (claude, codex)
+        var config = FakeSettingsAPI.sampleConfig()
+        config.model = start
+        let fake = FakeSettingsAPI(configs: ["writer": config])
+        let api = ModelListAPI(base: fake, options: ModelOptions(current: start, models: [
+            Self.unconfirmed(start.provider, start.id), Self.option(other.provider, other.id),
+        ]))
+        let model = AgentSettingsModel(api: api, confirmation: MockConfirmation())
+        await model.loadAgents()
+        if !onReopen { api.options = Self.mixed }
+        await model.setModel(other)
+        #expect(model.config?.model == other)
+        if onReopen {
+            let hidden = AgentModelChoice(options: model.modelOptions, current: model.config?.model)
+            #expect(hidden.reference(for: .model(start)) == nil)
+            api.options = Self.mixed
+            await model.refreshOnOpen()
+        }
+        let choice = AgentModelChoice(options: model.modelOptions, current: model.config?.model)
+        let back = try #require(choice.reference(for: .model(start)))
+        await model.setModel(back)
+        #expect(model.config?.model == start)
+        #expect(fake.requests(containing: "PUT /agents/writer/config").count == 2)
     }
 
     @Test func currentOutsideTwoProvidersShowsDisabledCurrentLine() {

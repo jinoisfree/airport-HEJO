@@ -18,12 +18,14 @@ enum ComposerPickerKey: Equatable, Sendable {
 /// 선택 창에서 고른 값. 고르면 그 항목만 담은 부분 저장(`updateSettings`)이 한 번 나간다.
 enum ComposerPickerChoice: Hashable, Sendable {
     case model(ModelRef)
+    case defaultModel
     case reasoning(ReasoningLevel)
     case permission(PermissionMode)
 
     var update: SettingsUpdate {
         switch self {
         case .model(let ref): return SettingsUpdate(model: ref)
+        case .defaultModel: return SettingsUpdate(clearModel: true)
         case .reasoning(let level): return SettingsUpdate(reasoning: level)
         case .permission(let mode): return SettingsUpdate(permission: mode)
         }
@@ -82,29 +84,33 @@ enum ComposerPickerRows {
 
     /// 추천 밖의 현재 모델을 먼저 보이고, 구역마다 이름·최신 모델·`이전 모델 (N)`을 보인다.
     /// 검색어가 있으면 이전 모델도 바로 결과에 나오고 접힌 줄은 없다. 결과가 없으면 `맞는 모델이 없습니다`.
-    static func model(catalog: ModelCatalog?, query: String, expanded: Set<ModelCatalog.Provider>) -> [ComposerPickerRow] {
-        guard let catalog else { return [ComposerPickerRow(id: "notice", kind: .notice(loading))] }
+    static func model(catalog: ModelCatalog?, composer: ComposerState, query: String, expanded: Set<ModelCatalog.Provider>) -> [ComposerPickerRow] {
         var rows: [ComposerPickerRow] = []
-        if let line = catalog.outsideCurrentLine {
+        if let line = catalog?.outsideCurrentLine {
             rows.append(ComposerPickerRow(id: "outside", kind: .outsideCurrent(line)))
         }
         let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let sections = catalog.search(query)
+        let sections = catalog?.search(query) ?? []
         if sections.isEmpty {
-            let message = catalog.isEmpty ? noSubscription : noMatch
+            let message = catalog.map { $0.isEmpty ? noSubscription : noMatch } ?? loading
             rows.append(ComposerPickerRow(id: "notice", kind: .notice(message)))
-            return rows
         }
         for section in sections {
             rows.append(ComposerPickerRow(id: "section:" + section.id, kind: .section(section.title)))
-            rows += section.latest.map { modelRow($0, current: catalog.current) }
+            rows += section.latest.map { modelRow($0, current: catalog?.current) }
             if searching {
-                rows += section.previous.map { modelRow($0, current: catalog.current) }
+                rows += section.previous.map { modelRow($0, current: catalog?.current) }
             } else if let title = section.previousToggleTitle {
                 let open = expanded.contains(section.provider)
                 rows.append(ComposerPickerRow(id: "previous:" + section.id, kind: .previousToggle(section.provider, title: title, expanded: open)))
-                if open { rows += section.previous.map { modelRow($0, current: catalog.current) } }
+                if open { rows += section.previous.map { modelRow($0, current: catalog?.current) } }
             }
+        }
+        // 다른 제공자로 옮겼을 때 미확인 제공자를 추천에 넣지 않고 주제 지정만 해제한다.
+        let base = composer.profileConfig?.model ?? composer.models?.current
+        if !searching, let picked = composer.settings?.model.value, picked.provider != base?.provider {
+            rows.append(ComposerPickerRow(id: "model:default", kind: .option(.init(
+                choice: .defaultModel, glyph: .otherModel, title: "직원 기본값으로", subtitle: "", isCurrent: false))))
         }
         return rows
     }
@@ -226,7 +232,7 @@ final class ComposerPickerSession {
 
     func rows(for kind: ComposerPickerKind) -> [ComposerPickerRow] {
         switch kind {
-        case .model: return ComposerPickerRows.model(catalog: catalog, query: query, expanded: expanded)
+        case .model: return ComposerPickerRows.model(catalog: catalog, composer: model.composer, query: query, expanded: expanded)
         case .reasoning: return ComposerPickerRows.reasoning(current: model.composer.settings?.reasoning.value)
         case .permission: return ComposerPickerRows.permission(current: model.composer.settings?.permission.value)
         }

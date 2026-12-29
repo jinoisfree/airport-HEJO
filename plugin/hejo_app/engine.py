@@ -14,7 +14,7 @@ import logging
 import sqlite3
 import threading
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -28,7 +28,10 @@ from .clock import format_ts
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, FOLLOW_UP_WATCH_HOURS, is_browser_tool
 from .events import EventBus
 from .ids import PREFIXES, new_id
-from .runner import AutoTurn, HermesError, HermesRunner, HermesUnavailable, NotSubmitted, RunnerAttachment, RunnerSettings, SessionRef, SteerRef, TurnRequest
+from .runner import (
+    AgentConfigSnapshot, AppliedItem, AppliedSettings, AutoTurn, HermesError, HermesRunner, HermesUnavailable,
+    ModelRef, NotSubmitted, RunnerAttachment, RunnerSettings, SessionRef, SteerRef, TurnRequest,
+)
 from .store import Store
 from .views import Views, topic_grant_offered
 
@@ -46,6 +49,10 @@ STOPPED_ON_SCREEN = "Hermes에 연결되지 않아 화면에서만 멈췄습니�
 CLOSED_AT_START = "플러그인이 다시 시작되어 중단되었습니다."
 # 정해진 글(`Engine.say`)의 전달을 뺀다. Hermes 차례가 아니므로 후속 답의 기준이 될 수 없다
 _HERMES_TURN = f"COALESCE(head_wake, '') NOT GLOB '{PREFIXES['note']}*'"
+
+
+class _WakeScopeChanged(HermesError):
+    """접수 전에 관리 범위가 바뀌어 준비한 알림을 보낼 수 없다."""
 
 
 def _turn_tokens(value: Any) -> int | None:
@@ -119,10 +126,12 @@ class _Unfit:
 
 
 class Engine:
-    def __init__(self, store: Store, bus: EventBus, views: Views, runner: HermesRunner, announcer: Announcer):
+    def __init__(self, store: Store, bus: EventBus, views: Views, runner: HermesRunner, announcer: Announcer,
+                 get_agent_config: Callable[[str], AgentConfigSnapshot]):
         from .device import DeviceBroker
         self.devices = DeviceBroker()
         self.store, self.bus, self.views, self.runner, self.announcer = store, bus, views, runner, announcer
+        self.get_agent_config = get_agent_config
         self._tasks: set[asyncio.Task] = set()
         self._locks: dict[str, asyncio.Lock] = {}
         self._live: dict[str, asyncio.Event] = {}  # 전달 id → Hermes 턴이 시작되어 끼워 넣을 수 있게 됨(또는 끝남)
@@ -288,7 +297,8 @@ class Engine:
                          error_message=str(exc) or "Hermes에 연결할 수 없습니다.", text=None)
         except HermesError as exc:
             self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_error",
-                         error_message=str(exc) or "Hermes가 오류로 응답했습니다.", text=None)
+                         error_message=str(exc) or "Hermes가 오류로 응답했습니다.", text=None,
+                         release_wake=isinstance(exc, _WakeScopeChanged))
         except Exception as exc:
             log.exception("전달 실행 중 예기치 못한 오류")
             self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_error",
@@ -394,7 +404,7 @@ class Engine:
             lost = await self._call(self.lead.withdrawn, topic_id, profile)
         return _Unfit(lost, merged) if lost or merged else None
 
-    def _head_text(self, profile: str, relay_id: str | None, wake_id: str | None) -> str:
+    def _head_text(self, profile: str, relay_id: str | None, wake_id: str | None, *, wake_epoch: int | None = None) -> str:
         """보고는 위임의 건너뛰기 조건도 적용한다. 깨우기는 지금 보이는 출처만 쓴다."""
         text = None
         if self.head is not None:
@@ -402,9 +412,51 @@ class Engine:
                 text = self.head.relay_text(relay_id)
             elif wake_id and self.head.scope.head() == profile:
                 text = self.head.wake_text(wake_id)
+            # 제출 직전에는 본문이 같아도 목차가 달라질 수 있다. 설정 적용 중이나 재시작 뒤에는 이미 모두 가려졌을 수 있다.
+            changed = wake_epoch is not None and self.head.scope.approval_epoch != wake_epoch
+            if changed or (wake_id and text is None and self.head.reminders.all_hidden(wake_id)):
+                raise _WakeScopeChanged("헤드 관리 범위가 바뀌어 알림을 보내지 않았습니다.")
         if text is None:
             raise HermesError("보고 글을 만들 수 없습니다." if relay_id else "알릴 글을 만들 수 없습니다.")
         return text
+
+    def _default_model(self, profile: str, secret: bool) -> ModelRef:
+        """입력창과 같이 직원 설정을 우선하고, 지정이 없으면 모델 목록의 현재 선택을 쓴다."""
+        model = self.get_agent_config(profile).model
+        if model and model.provider not in ("", "auto") and not secret:
+            return model
+        options = self.runner.list_models(profile)
+        if model is None or model.provider in ("", "auto"):
+            current = next((m for m in options if m.current), None)
+            if not current or (model and model.id != current.id):
+                raise HermesError("직원 기본 모델을 확인하지 못했습니다.")
+            model = ModelRef(current.provider, current.id)
+        if secret:
+            matches = [m for m in options if m.provider == model.provider]
+            if not matches or any(m.external for m in matches):
+                raise HermesError("이 직원의 기본 모델로 시크릿 대화를 이어갈 수 없습니다.")
+        return model
+
+    async def _apply_settings(self, topic_id: str, ref: SessionRef, secret: bool) -> None:
+        wanted = settings_mod.runner_settings(self.store, topic_id, ref)
+        if not wanted.inherited_model and wanted.model is None and wanted.reasoning is None and wanted.yolo is None:
+            return
+        try:
+            if wanted.inherited_model:
+                model = await self._call(self._default_model, ref.profile, secret)
+                wanted = replace(wanted, model=model)
+            applied = await self._call(self.runner.apply_settings, ref, wanted)
+        except (HermesError, HermesUnavailable):
+            if wanted.inherited_model:
+                failed = AppliedSettings(model=AppliedItem(False, "직원 기본 모델을 적용하지 못했습니다."))
+                settings_mod.record_apply_result(self.store, topic_id, ref, failed)
+            raise
+        # 세션에 앞 모델이 남아 있으므로 기본값 적용을 확인하기 전에는 글을 보내지 않는다.
+        if wanted.inherited_model and applied.model is None:
+            applied = replace(applied, model=AppliedItem(False, "직원 기본 모델 적용을 확인하지 못했습니다."))
+        settings_mod.record_apply_result(self.store, topic_id, ref, applied)
+        if wanted.inherited_model and applied.model and not applied.model.applied:
+            raise HermesError("직원 기본 모델을 적용하지 못해 메시지를 보내지 않았습니다.")
 
     async def _execute(self, d: Any, reply: Any, resumed: bool) -> None:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
@@ -496,10 +548,7 @@ class Engine:
             plan = context_attach.plan_context(self.store, topic_id, profile, session["last_seen_seq"], user_msg["id"])
         if self.head is not None and self.head.mem.protected("topic." + topic_id):
             plan.block = None
-        wanted = settings_mod.runner_settings(self.store, topic_id, profile)
-        if wanted.model is not None or wanted.reasoning is not None or wanted.yolo is not None:
-            applied = await self._call(self.runner.apply_settings, ref, wanted)
-            settings_mod.record_apply_result(self.store, topic_id, profile, applied)
+        await self._apply_settings(topic_id, ref, topic["secret"])
         # 깨우기 턴 직전 확인(6절 **먼저 말 걸기**의 턴): 도구 관문이 준비됐고 이 세션의 자동 허락 끄기가 적용됐을 때만 턴을 시작한다.
         # 사용자 설정을 적용한 뒤에 끄므로 마지막 값이 꺼짐이다. 저장된 사용자 설정(`agent_settings`)은 바꾸지 않는다.
         if wake_id and not await self._wake_ready(ref):
@@ -617,10 +666,8 @@ class Engine:
                 block = block + "\n\n" + tail.text if block else tail.text
         def check_head() -> None:
             # 재접속 뒤에도 이미 만든 맥락에 옛 내용이 남을 수 있어 본문만 바꿔 보내지 않는다.
-            if not self._is_open(d["id"]) or self._head_text(profile, relay_id, wake_id) != relay_text:
+            if not self._is_open(d["id"]) or self._head_text(profile, relay_id, wake_id, wake_epoch=wake_epoch) != relay_text:
                 raise HermesError("보고나 알림의 내용이 바뀌어 보내지 않았습니다.")
-            if wake_epoch is not None and self.head.scope.approval_epoch != wake_epoch:
-                raise HermesError("헤드 관리 범위가 바뀌어 알림을 보내지 않았습니다.")
 
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=relay_text if special else user_msg["text"],
@@ -1465,6 +1512,7 @@ class Engine:
         close_pending_steers: bool = False,
         tokens: int | None = None,
         notify_head: bool = True,
+        release_wake: bool = False,
         photo: Photo | None = None,
         at: str | None = None,
         artifacts: dict[str, FileBlob | FileRejected] | None = None,
@@ -1509,6 +1557,9 @@ class Engine:
             photo, photo_name = result_photo, "결과 화면.jpg"  # 부탁한 사진이 검색 결과 사진보다 먼저다
         image, allowed = photo or (None, None)
         with attachments.reply_transaction(self.store, d["topic_id"], reply["id"], image, photo_name):
+            if release_wake:
+                # 전달 종료와 함께 묶음을 풀어 완료 통지 전에 꺼져도 실패 정산에 들어가지 않게 한다.
+                self.head.reminders.release(d["head_wake"])
             ordinal = self.store.next_ord()
             final_text = reply["text"] if text is None else text
             self.store.run(

@@ -11,11 +11,14 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import pytest
+
 from fake_hermes import Complete, Wait
 from harness import REPO_ROOT, async_test, make_env, new_topic, wait_for
 from hejo_app import runtime as rt_mod
 from hejo_app.clock import format_ts
 from hejo_app.head_settings.desk import all_rows
+from hejo_app.head_settings.row import At
 from hejo_app.head_settings.rows_app import SCREENS
 
 from head.test_acceptance_delegation import ask_head, turns
@@ -110,6 +113,103 @@ async def test_list_tells_which_settings_may_ask(hermes_home):
 
 
 # -- 확인 카드 ------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("template,source", [("", "hejo-hire"), ("base", "base")])
+@async_test
+async def test_head_hire_shows_the_profile_it_will_clone(hermes_home, template, source):
+    async with office(hermes_home) as o:
+        if template:
+            o.env.fake.add_profile(template, template)
+            await o.env.ok(await o.env.put("/hire-template", {"profile": template}))
+        offered = await o.set("agent.hire/newbie", {"template": "writer"})
+        change, = await o.finish()
+        assert offered["state"] == change["state"] == "waiting"
+        assert offered["target"] == change["target_label"] == ""
+        assert offered["note"] == change["note"]
+        assert f"{source} 프로필을 복제" in change["note"] and "되돌릴 수 없" in change["note"]
+        assert o.desk.changes.get(change["id"])["after"]["clone_from"] == source
+        assert not o.env.fake.calls_of("create_profile")
+        result, = (await o.answer(change["card_id"]))["changes"]
+        assert result["state"] == "applied" and not result["can_undo"]
+        assert result["target_label"] == "" and result["note"] == change["note"]
+        assert o.env.fake.calls_of("create_profile")[-1]["clone_from"] == source
+
+
+@async_test
+async def test_head_hire_cannot_override_the_source_in_tool_arguments(hermes_home):
+    async with office(hermes_home) as o:
+        result = await o.call(action="settings_set", key="agent.hire/newbie",
+                              value={"template": "writer", "clone_from": "atlas"})
+        assert not result["ok"]
+        assert await o.finish() == []
+        assert not o.env.fake.calls_of("create_profile")
+
+
+@async_test
+async def test_head_places_a_new_hire_only_after_hiring_is_confirmed(hermes_home):
+    async with office(hermes_home, "작가 newbie를 고용해 줘") as o:
+        project, _ = await new_topic(o.env, name="편집")
+        await o.set("agent.hire/newbie", {"template": "writer"})
+        change, = await o.finish()
+        assert (await o.answer(change["card_id"]))["changes"][0]["state"] == "applied"
+
+        def members():
+            return {m["profile"] for m in o.env.runtime.service.get_project(project)["members"]}
+
+        before = members()
+        assert "newbie" not in before
+        _, session, gate = await ask_head(o.env, o.topic, "편집 프로젝트에 newbie를 배치해 줘")
+        try:
+            second = Office(o.env, o.topic, session, gate)
+            assert (await second.set("project.member/newbie", True, project_id=project))["state"] == "applied"
+        finally:
+            gate.open()
+        assert members() == before | {"newbie"}
+
+
+@async_test
+async def test_head_hire_stops_when_clone_source_changed(hermes_home):
+    async with office(hermes_home) as o:
+        o.env.fake.add_profile("base", "base")
+        await o.set("agent.hire/newbie", {"template": "writer"})
+        change, = await o.finish()
+        await o.env.ok(await o.env.put("/hire-template", {"profile": "base"}))
+        result, = (await o.answer(change["card_id"]))["changes"]
+        assert result["state"] == "stale"
+        assert not o.env.fake.calls_of("create_profile")
+
+
+@async_test
+async def test_head_hire_rechecks_the_source_after_card_validation(hermes_home, monkeypatch):
+    async with office(hermes_home) as o:
+        o.env.fake.add_profile("base", "base")
+        await o.set("agent.hire/newbie", {"template": "writer"})
+        change, = await o.finish()
+        hire = o.env.runtime.service.hire
+
+        async def change_before_hire(body, **kwargs):
+            await o.env.ok(await o.env.put("/hire-template", {"profile": "base"}))
+            return await hire(body, **kwargs)
+
+        monkeypatch.setattr(o.env.runtime.service, "hire", change_before_hire)
+        result, = (await o.answer(change["card_id"]))["changes"]
+        assert result["state"] == "failed" and "다시 요청" in result["note"]
+        assert not o.env.fake.calls_of("create_profile")
+
+
+@async_test
+async def test_hire_card_without_a_source_from_older_server_is_stale(hermes_home):
+    async with office(hermes_home) as o:
+        # 0.8.19의 고용 카드에는 복제 원본이 없다. 원본을 알 수 없으므로 그대로 고용하지 않는다.
+        old = o.desk.changes.add(
+            head_profile=HEAD, topic_id=o.topic, delivery_id="old", origin_key="old", digest="old",
+            key="agent.hire/newbie", area="agent", at=At(item="newbie"), label="새 직원 고용: newbie", target_label="",
+            before=None, after={"template": "writer", "display_name": "newbie"}, before_label="없음",
+            after_label="newbie (작가)", note="고용은 되돌릴 수 없어요.", mac_only=False, undoable=False, state="waiting")
+        result, = (await o.answer(old["card_id"]))["changes"]
+        assert result["state"] == "stale"
+        assert not o.env.fake.calls_of("create_profile")
+
+
 @async_test
 async def test_risky_settings_wait_for_one_card(hermes_home):
     """AC-3·5·10·11: 카드 항목은 말만으로 바뀌지 않고, 한 답의 카드는 하나이며, 고른 줄만 한 번 적용된다."""

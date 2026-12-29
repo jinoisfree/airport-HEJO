@@ -14,7 +14,7 @@ enum ControlRoomSettingsText {
     static let hiddenRolesNote = "정리 담당과 고용 템플릿으로 정한 프로필은 직원 목록과 구성원 후보에 나오지 않아요."
     static let revisionConflict = "다른 곳(채팅 등)에서 헤드 지정이 먼저 바뀌었어요. 지금 값을 다시 불러왔으니 확인하고 다시 골라 주세요."
     static let scopeExplain = "켬 = 관제탑이 이 직원의 대화를 기억하고 이 직원에게 일을 연결해요. 기본은 켬이에요."
-    static let scopeChatHint = "채팅으로도 바꿀 수 있어요. 예) “흑우는 헤드 관리 꺼줘” → 확인 카드 뒤 실행"
+    static let scopeChatHint = "헤드가 지정돼 있으면 헤드에게 직원 이름을 말하고 관리를 켜거나 꺼 달라고 할 수 있어요. 변경은 바로 적용돼요."
     static let managedOffMessage = "이 직원에게서만 나온 기억이 지워지고 섞인 주제는 다시 정리돼요. 관제탑이 이 직원에게 연결하지 않아요."
     static func managedOffTitle(_ name: String) -> String { "\(name)의 헤드 관리를 끌까요?" }
     static let headSelfLocked = "헤드 자신은 관리를 끌 수 없어요."

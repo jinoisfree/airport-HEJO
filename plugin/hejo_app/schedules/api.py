@@ -62,12 +62,15 @@ def _moment(value: Any) -> datetime | None:
     return moment if moment.tzinfo is not None else None
 
 
-def _target(request: Request) -> tuple[str, str]:
-    """경로의 (직원, 예약 번호). Hermes 명령은 이름도 받으므로 번호 모양이 아니면 여기서 없는 예약으로 끝낸다."""
-    job_id = request.path_params["job_id"]
+def _job_id(job_id: str) -> str:
+    """Hermes 명령은 이름도 받으므로 번호 모양이 아니면 여기서 없는 예약으로 끝낸다."""
     if not _JOB_ID.fullmatch(job_id):
         raise errors.not_found("예약을 찾을 수 없습니다.")
-    return request.path_params["agent_profile"], job_id
+    return job_id
+
+
+def _target(request: Request) -> tuple[str, str]:
+    return request.path_params["agent_profile"], _job_id(request.path_params["job_id"])
 
 
 def _plain_only(service: Any, profile: str, job_id: str, refused: str) -> None:
@@ -156,9 +159,12 @@ def _validate_link(service: Any, profile: str, changes: dict[str, Any]) -> None:
 
 
 # -- 메모장 ------------------------------------------------------------------------------------------------------------
+async def read_notes(service: Any, profile: str, job_id: str) -> list[Any]:
+    return await _hermes(service, profile, service.schedules.cron.notes, _job_id(job_id))
+
+
 async def get_notepad(request: Request, service: Any) -> Response:
-    profile, job_id = _target(request)
-    notes = await _hermes(service, profile, service.schedules.cron.notes, job_id)
+    notes = await read_notes(service, request.path_params["agent_profile"], request.path_params["job_id"])
     return JSONResponse({"notes": [asdict(note) for note in notes]})
 
 

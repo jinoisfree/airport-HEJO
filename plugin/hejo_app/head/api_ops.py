@@ -254,7 +254,7 @@ class HeadApi:
         if not body:
             raise errors.invalid_memory("line, body, keywords, remind_at 중 하나 이상이 필요합니다.", "")
         # 검증을 모두 끝낸 뒤 한 트랜잭션으로 적용한다(어느 필드가 틀려도 아무것도 바뀌지 않는다)
-        edit = self._content_edit(item, body) if any(k in body for k in _PATCH_FIELDS) else None
+        edit = self.content_edit(item, body) if any(k in body for k in _PATCH_FIELDS) else None
         due = self._remind_value(item, body["remind_at"]) if "remind_at" in body else None
         with self.mem.txn():
             if edit is not None:
@@ -286,9 +286,9 @@ class HeadApi:
             raise errors.invalid_memory("이 종류의 항목에는 다시 볼 날짜를 붙일 수 없습니다.", "remind_at")
         return due
 
-    def _content_edit(self, item: MemoryItem, body: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
+    def content_edit(self, item: MemoryItem | None, body: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
         """`line`·`body`·`keywords` 검증과 정리. 틀리면 `422 invalid_memory`."""
-        line, text, keywords = item.line, item.body, list(item.keywords)
+        line, text, keywords = (item.line, item.body, list(item.keywords)) if item else ("", "", [])
         if "line" in body:
             line = body["line"]
             if not isinstance(line, str) or not line.strip():

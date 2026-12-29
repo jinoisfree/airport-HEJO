@@ -78,6 +78,7 @@ from .types import (
 )
 
 MEMORY_ID_PREFIX = "mem_"
+_MANUAL_LINK = "relation='derived_from' AND note='user_note'"
 JOB_ID_PREFIX = "hjob_"
 RUN_ID_PREFIX = "c_"  # 정리 시간 실행 id의 접두
 
@@ -364,10 +365,11 @@ class MemoryStore:
 
     def add(self, *, kind: str, line: str, body: str = "", keywords: tuple[str, ...] = (), project_id: str | None = None,
             topic_id: str | None = None, sensitive: bool = False, user_confirmed: bool = False, valid_from: str | None = None,
-            gen: int = 1, sources: tuple[MemorySource, ...] = (), run_id: str | None = None, reason: str = "") -> MemoryItem:
+            gen: int = 1, sources: tuple[MemorySource, ...] = (), run_id: str | None = None, reason: str = "",
+            memory_id: str | None = None) -> MemoryItem:
         if kind not in KINDS:
             raise ValueError(f"알 수 없는 기억 종류: {kind}")
-        mid, now = _new_id(MEMORY_ID_PREFIX), self.now()
+        mid, now = memory_id or _new_id(MEMORY_ID_PREFIX), self.now()
         with self.store.txn():
             self.store.run(
                 "INSERT INTO head_memory(id, kind, project_id, topic_id, line, body, keywords, sensitive, status, valid_from, "
@@ -470,6 +472,46 @@ class MemoryStore:
     def has_version(self, memory_id: str, version: int) -> bool:
         return self.store.one("SELECT 1 FROM head_memory WHERE id = ? AND version = ?", (memory_id, version)) is not None
 
+    def memo_links(self) -> dict[str, str]:
+        """입력창에서 직접 고른 한 건만. 정리 모델이 쓴 related는 근거로 쓰지 않는다."""
+        return {r["from_id"]: r["to_id"] for r in self.store.all(
+            f"SELECT from_id, to_id FROM head_memory_links WHERE {_MANUAL_LINK}")}
+
+    def undo_memo(self, mid: str) -> None:
+        with self.txn():
+            self.update(mid, status=STATUS_REMOVED, reason="user_undo")
+            self.store.run(f"DELETE FROM head_memory_links WHERE (from_id=? OR to_id=?) AND {_MANUAL_LINK}", (mid, mid))
+
+    def memo_places(self) -> tuple[dict[str, str], dict[str, str]]:
+        """메모월드의 프로젝트 이름과 주제 소속. 출처 주제도 같은 표에서 확인한다."""
+        projects = {r["id"]: r["name"] for r in self.store.all(
+            "SELECT id, name FROM projects WHERE kind != ? AND customer_channel IS NULL",
+            (constants.FINANCE_PROJECT_KIND,))}
+        topics = {r["id"]: r["project_id"] for r in self.store.all(
+            "SELECT id, project_id FROM topics t WHERE secret = 0 AND origin IS NULL AND origin_session_id IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'recall.topic.' || t.id)")
+            if r["project_id"] in projects}
+        return projects, topics
+
+    def memo_headers(self, memory_id: str | None = None) -> list[MemoryItem]:
+        """판과 소속을 한 번에 읽는다. 제목 이외의 글은 범위 확인 뒤에만 읽는다."""
+        where = "sensitive = 0 AND status != ?"
+        args = [STATUS_REMOVED]
+        if memory_id is not None:
+            where += " AND id = ?"
+            args.append(memory_id)
+        return [MemoryItem(**dict(row)) for row in self.store.all(
+            "SELECT id, kind, line, version, project_id, topic_id, status, superseded_by "
+            f"FROM head_memory WHERE {where} ORDER BY seq", args)]
+
+    def memo_texts(self, ids: list[str], *, search: bool) -> dict[str, tuple[str, str]]:
+        """평소에는 명시 참조 기호가 있는 본문만, 찾을 때는 색인 후보의 본문과 낱말만 가림에 쓴다."""
+        fields = "body, keywords" if search else "body"
+        condition = "" if search else " AND (instr(body, '[[') OR instr(body, '@mem_') OR instr(body, '](hejo://memory/'))"
+        rows = self.store.all(f"SELECT id, {fields} FROM head_memory WHERE id IN (SELECT value FROM json_each(?)){condition}",
+                              (json.dumps(ids),))
+        return {r["id"]: (r["body"], r["keywords"] if search else "") for r in rows}
+
     @staticmethod
     def _filters(kinds: tuple[str, ...] | None, statuses: tuple[str, ...], topic_id: str | None,
                  project_id: str | None) -> tuple[list[str], list[Any]]:
@@ -524,9 +566,10 @@ class MemoryStore:
         return {k: tuple(v) for k, v in out.items()}
 
     def links(self, memory_id: str) -> tuple[MemoryLink, ...]:
+        # 입력창의 연결은 양 끝의 현재 범위를 모두 검사하는 메모월드에서만 보여 준다.
         return tuple(MemoryLink(from_id=r["from_id"], to_id=r["to_id"], relation=r["relation"], note=r["note"])
-                     for r in self.store.all("SELECT * FROM head_memory_links WHERE from_id = ? OR to_id = ? ORDER BY rowid",
-                                             (memory_id, memory_id)))
+                     for r in self.store.all("SELECT * FROM head_memory_links WHERE (from_id = ? OR to_id = ?) "
+                                             f"AND NOT ({_MANUAL_LINK}) ORDER BY rowid", (memory_id, memory_id)))
 
     def link(self, from_id: str, to_id: str, relation: str, note: str = "") -> None:
         if relation not in RELATIONS:
@@ -1256,6 +1299,15 @@ class MemoryStore:
                 data = self._meta_json(constants.HEAD_WAKE_DAY_META_KEY)
                 count = int(data.get("count", 0)) + 1 if data.get("date") == day else 1
                 self._set_meta(constants.HEAD_WAKE_DAY_META_KEY, json.dumps({"date": day, "count": count}))
+
+    def wake_release(self, wake_id: str, now: str, retry_at: str) -> None:
+        """제출 전에 무효가 된 묶음만 풀어 다음에 새 범위로 고른다. 항목별 시도 횟수는 그대로 둔다."""
+        with self.store.txn():
+            released = self.store.run(
+                "UPDATE head_reminders SET state = ?, wake_id = NULL, updated_at = ? WHERE state = ? AND wake_id = ?",
+                (REMIND_PENDING, now, REMIND_SENDING, wake_id))
+            if released.rowcount:
+                self.set_wake_retry_at(retry_at)
 
     def wake_items(self, wake_id: str) -> list[Reminder]:
         rows = self.store.all(f"SELECT {_REMIND_COLS} FROM head_reminders r WHERE r.state = ? AND r.wake_id = ? "

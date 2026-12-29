@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 10단계(G): 흑우의 고객 채널(Conduit) 전환 상태를 읽고, 임시 홈에서만 켜고 끄는 운영 도구.
+# 10단계(G): 흑우의 고객 채널 전환 상태를 읽고, 임시 홈에서만 켜고 끄는 운영 도구.
 #   bash scripts/hermes/customer-channel.sh status [--home <HERMES_HOME>] [--profile <이름>]   읽기 전용(실제 호스트에서 쓰는 유일한 명령)
 #   bash scripts/hermes/customer-channel.sh enable  --home <임시 HERMES_HOME> --project <이름> --folder <절대 경로> [--profile <이름>]
 #   bash scripts/hermes/customer-channel.sh disable --home <임시 HERMES_HOME> [--profile <이름>]
 #   bash scripts/hermes/customer-channel.sh --self-test                                         임시 홈의 가짜 설정·DB로 이 도구 자체를 시험
 # 환경 변수: HERMES_HOME(status 기본 $HOME/.hermes), HEJO_CUSTOMER_PROFILE(기본 black-cow). enable·disable 은 환경 변수의 홈을 쓰지 않고 --home 을 요구한다.
 # 키 위치(team-kit 소스로 확인, 둘 다 루트 홈 아래라 프로필별이 아니다):
-#   $HERMES_HOME/owner/policy.yaml  customer_chat.delivery           (conduit 이면 Conduit 방식)
+#   $HERMES_HOME/owner/policy.yaml  customer_chat.delivery           (고객 세션 방식은 customer_chat)
 #   $HERMES_HOME/owner/vault.yaml   customer_chat.project, customer_chat.folder
 # 출력에는 값·고객 이름·경로·세션 id를 쓰지 않는다(예/아니오·있음/없음·숫자·sha256 앞 12자리만).
 # enable·disable 은 실제 호스트 홈($HOME/.hermes 와 그 안팎)이면 우회 옵션 없이 무조건 거부한다. 실제 전환은 이 도구가 하지 않는다.
@@ -72,7 +72,7 @@ EOF
   echo "== status =="
   run "$FAKE_HOME" status --home "$H"
   ok "$RC" "status: 종료 코드 0"
-  echo "$OUT" | grep -q '전환(customer_chat.delivery 가 conduit 인가): 아니오' && pass "status: 전환 아니오(값이 hejo)" || fail "status: 전환 줄"
+  echo "$OUT" | grep -q '전환(customer_chat.delivery 고객 세션 사용): 아니오' && pass "status: 전환 아니오(값이 hejo)" || fail "status: 전환 줄"
   echo "$OUT" | grep -q 'customer_chat.project): 없음' && echo "$OUT" | grep -q 'customer_chat.folder): 없음' && pass "status: 소유자 키 없음" || fail "status: 소유자 키 줄"
   echo "$OUT" | grep -q '고객 세션 수(instagram·naver_talk): 4' && echo "$OUT" | grep -q '그중 뿌리 세션(압축 이어짐 제외): 3' \
     && echo "$OUT" | grep -q '  instagram: 3' && echo "$OUT" | grep -q '  naver_talk: 1' && pass "status: 고객 세션 수(전체 4·뿌리 3, 다른 source 제외)" || fail "status: 세션 수 줄"
@@ -84,7 +84,7 @@ EOF
   # 키 없음·파일 없음·프로필 DB 없음
   mkdir -p "$TMP/empty/profiles/black-cow"
   run "$FAKE_HOME" status --home "$TMP/empty"
-  [ "$RC" = 0 ] && echo "$OUT" | grep -q '(customer_chat.delivery 가 conduit 인가): 키 없음' && echo "$OUT" | grep -q 'customer_chat.project): 없음' \
+  [ "$RC" = 0 ] && echo "$OUT" | grep -q '(customer_chat.delivery 고객 세션 사용): 키 없음' && echo "$OUT" | grep -q 'customer_chat.project): 없음' \
     && echo "$OUT" | grep -q '고객 세션 수(instagram·naver_talk): 0 (state.db 없음)' && pass "status: 파일·state.db 없음 → 키 없음·없음·0" || fail "status: 빈 홈"
   [ -z "$(find "$TMP/empty" -type f)" ] && pass "status: 빈 홈에 아무것도 만들지 않음" || fail "status: 빈 홈에 파일이 생겼다"
   # WAL 모드 DB(-wal/-shm 없음, 쓰기 가능한 폴더)도 새 파일 없이 읽는다
@@ -146,10 +146,12 @@ EOF
   grep -q '^  note: keep-me' "$H/owner/policy.yaml" && grep -q '^delivery:' "$H/owner/policy.yaml" && grep -q 'morning: "08:30"   # 아침 보고' "$H/owner/policy.yaml" \
     && grep -q '^business:' "$H/owner/vault.yaml" && pass "enable: 다른 키·주석은 그대로" || fail "enable: 다른 줄이 바뀌었다"
   [ "$(stat -f %Lp "$H/owner/policy.yaml")" = 640 ] && pass "enable: 원래 파일 권한 유지" || fail "enable: 파일 권한이 바뀌었다"
+  grep -Eq '^  delivery: "?customer_chat"?( +#.*)?$' "$H/owner/policy.yaml" \
+    && pass "enable: 새 고객 세션 경로 저장" || fail "enable: 고객 세션 경로"
   run "$FAKE_HOME" enable --home "$H" --project "$PROJ" --folder "$FOLDER"
   [ "$RC" = 2 ] && pass "enable: 백업이 있으면 두 번째 enable 거부" || fail "enable: 두 번 켜졌다(코드 $RC)"
   run "$FAKE_HOME" status --home "$H"
-  echo "$OUT" | grep -q '전환(customer_chat.delivery 가 conduit 인가): 예' && echo "$OUT" | grep -q 'customer_chat.project): 있음' && echo "$OUT" | grep -q 'customer_chat.folder): 있음' \
+  echo "$OUT" | grep -q '전환(customer_chat.delivery 고객 세션 사용): 예' && echo "$OUT" | grep -q 'customer_chat.project): 있음' && echo "$OUT" | grep -q 'customer_chat.folder): 있음' \
     && pass "status(켠 뒤): 예·있음·있음" || fail "status(켠 뒤)"
   if echo "$OUT" | grep -qE 'VALUE-|'"$TMP"; then fail "status(켠 뒤): 출력에 값·경로가 있다"; else pass "status(켠 뒤): 출력에 값·경로 없음"; fi
   run "$FAKE_HOME" disable --home "$H"
@@ -173,7 +175,7 @@ EOF
   local J0; J0=$(sha "$TMP/json/owner/policy.yaml")
   run "$FAKE_HOME" enable --home "$TMP/json" --project "$PROJ" --folder "$FOLDER"
   ok "$RC" "enable: JSON 모양 정책 파일(team-kit 은 JSON 먼저 읽는다)"
-  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["customer_chat"]["delivery"]=="conduit" and d["delivery"]["platform"]=="slack"' "$TMP/json/owner/policy.yaml" \
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["customer_chat"]["delivery"]=="customer_chat" and d["delivery"]["platform"]=="slack"' "$TMP/json/owner/policy.yaml" \
     && pass "enable: JSON 이 JSON 으로 남고 다른 키 보존" || fail "enable: JSON 결과"
   run "$FAKE_HOME" disable --home "$TMP/json"
   [ "$(sha "$TMP/json/owner/policy.yaml")" = "$J0" ] && pass "disable: JSON 파일 해시 복원" || fail "disable: JSON 복원"

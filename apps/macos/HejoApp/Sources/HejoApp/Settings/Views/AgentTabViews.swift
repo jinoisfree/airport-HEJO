@@ -429,6 +429,7 @@ struct AgentsTabView: View {
                 case .idle, .loading:
                     ProgressView("모델 목록을 불러오는 중이에요.").controlSize(.small)
                 case .failed(let reason):
+                    if model.modelOptions != nil { modelPicker(choice) }
                     Text(reason).foregroundStyle(.orange)
                     Button("모델 목록 다시 불러오기") {
                         activity.run { await model.select(model.profile) }
@@ -439,7 +440,7 @@ struct AgentsTabView: View {
             }
             .settingsAnchor(.model)
             Text(AgentSettingsText.modelNotClearableNotice).font(.caption).foregroundStyle(.secondary)
-            Text("새 세션부터 적용돼요.").font(.caption).foregroundStyle(.secondary)
+            Text("새 대화에 적용돼요. 직원 기본값으로 되돌린 대화는 다음 답부터 바뀌어요.").font(.caption).foregroundStyle(.secondary)
         }
         sessionDefaults(config)
     }
