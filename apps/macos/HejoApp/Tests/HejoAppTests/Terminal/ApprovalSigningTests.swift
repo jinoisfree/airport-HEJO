@@ -265,6 +265,25 @@ private final class OfferedTopic: @unchecked Sendable {
 }
 
 @Suite(.serialized) @MainActor struct ApprovalSigningTests {
+    @Test func lostResponseKeepsSigningNotice() async throws {
+        let room = try await Room.open()
+        defer { room.close() }
+        let offer = try Offers.make()
+        try await room.show([offer], seen: false)
+        room.rig.talk.script(.failure(.timedOut))
+        let gate = room.rig.holdPosts()
+        let send = try await room.rig.press("푸시해")
+        try #require(await waitUntil { room.rig.posts.count == 1 })
+        let stored = room.rig.talk.commit(room.rig.posts[0])
+        room.rig.emitCreated(stored)
+        try await room.ask(stored.messageID, offer.approvalID)
+        #expect(room.model.notice == ApprovalSigning.unseenText)
+        gate.open()
+        #expect(await send.value)
+        #expect(room.model.notice == ApprovalSigning.unseenText)
+        #expect(room.tickets == 0 && room.approvals.isEmpty)
+    }
+
     // MARK: 서명하는 경우
 
     /// 요청을 이벤트로 받든 주제를 다시 읽어 알든 같다. 서버가 같은 번호로 다른 내용을 다시 보내도 보낼 때의 사본에 서명한다.

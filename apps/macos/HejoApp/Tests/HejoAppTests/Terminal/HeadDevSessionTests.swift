@@ -34,7 +34,7 @@ struct HeadDevSessionTests {
         #expect(session.leadName == "개발자")
         #expect(session.workspace.runner == nil)
         #expect(session.workspace.notifier is StudioSilentAttentionNotifier)
-        #expect(session.workspace.inbox !== StudioDevRoomInbox.shared)
+        #expect(session.workspace.inbox !== StudioWorkspaceModel(client: FakeStudioSessionClient()).inbox)
     }
 
     @Test func leadNameWithoutRosterUsesServedNameOrProfile() async throws {
@@ -170,6 +170,41 @@ struct HeadDevSessionTests {
 
     // MARK: 앱에서 만들기
 
+    @Test func pendingQuoteIsClearedOnShutdown() async throws {
+        let h = await TerminalHarness.make()
+        let context = navigationFixture(h.settings)
+        defer { h.cleanup() }
+        h.model.navigation.context = context
+        let inbox = context.agents.studioInbox
+        await context.agents.loadAgents()
+        #expect(!context.agents.agents.isEmpty)
+        let reply = try #require(h.model.messages.items.last)
+        h.model.handOffToStudio(reply, from: "도우미", dbEpoch: "old-epoch")
+        #expect(inbox.draft == nil)
+        h.model.handOffToStudio(reply, from: "도우미", dbEpoch: h.server.epoch)
+        #expect(inbox.draft?.text.contains(reply.text) == true)
+        h.model.shutdown()
+        #expect(inbox.draft == nil)
+        #expect(context.agents.agents.isEmpty && context.agents.profile == nil && context.agents.config == nil)
+        #expect(context.agents.confirmedAgents.isEmpty && context.agents.studioAssignment.profile == nil)
+    }
+
+    @Test func secretReplyDoesNotEnterStudio() async throws {
+        let h = await TerminalHarness.make { server in
+            let secret = String(Fixture.topic("topic_a", title: "시크릿 대화", no: 1).dropLast()) + #","secret":true}"#
+            server.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page([secret], counts: Fixture.counts)))
+            server.plugin("GET", "/topics/topic_a", .ok(secret))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let context = navigationFixture(h.settings)
+        h.model.navigation.context = context
+        try #require(h.model.selectedTopic?.secret == true)
+        let reply = try #require(h.model.messages.items.last)
+        h.model.handOffToStudio(reply, from: "도우미", dbEpoch: h.server.epoch)
+        #expect(context.agents.studioInbox.draft == nil)
+        #expect(!h.model.navigation.showingSettings)
+    }
+
     @Test func makeUsesSettingsServerAndTerminalRoster() async throws {
         let agents = #"{"items":[{"profile":"atlas","display_name":"Atlas","role":"developer"}]}"#
         let harness = await TerminalHarness.make { $0.plugin("GET", "/agents", .ok(agents)) }
@@ -181,6 +216,7 @@ struct HeadDevSessionTests {
         let context = navigationFixture(defaults)
         harness.model.navigation.context = context
         let session = try #require(HeadDevSession.make(for: harness.model))
+        #expect(session.workspace.inbox !== context.agents.studioInbox)
         await session.attach(link(lead: "atlas"))
         #expect(session.workspace.server == context.agents.studioServerGeneration.uuidString)
         #expect(session.workspace.runner == nil)

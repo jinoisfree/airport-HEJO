@@ -35,7 +35,11 @@ final class AgentSettingsModel: ObservableObject {
     let confirmation: any ConfirmationPrompting
     private let center: NotificationCenter
 
-    @Published private(set) var agents: [SettingsAgentSummary] = []
+    /// 담당 배정의 기준은 이 서버에서 마지막으로 확인한 목록이다. 조회 실패는 직원 삭제가 아니다.
+    @Published private(set) var confirmedAgents: [SettingsAgentSummary] = []
+    @Published private var listFailed = false
+    /// 조회에 실패하면 직원 설정은 편집할 수 없고 목록을 다시 읽을 수 있다.
+    var agents: [SettingsAgentSummary] { listFailed ? [] : confirmedAgents }
     @Published private(set) var profile: String?
     @Published private(set) var config: SettingsAgentConfig?
     @Published private(set) var modelOptions: ModelOptions?
@@ -63,6 +67,34 @@ final class AgentSettingsModel: ObservableObject {
     var studioPreferences = ChatPreferences()
     @Published var studioAssignment = StudioAssignment()
     @Published var studioServerGeneration = UUID()
+    let studioInbox = StudioDevRoomInbox()
+    private var retainedWorkspace: StudioWorkspaceModel?
+
+    /// 설정 탭·채팅·창 너비가 바뀌어도 같은 개발실의 미전송 글과 사진을 유지한다.
+    func studioWorkspace(client: any StudioSessionClient, runner: StudioDevelopmentRunner?) -> StudioWorkspaceModel {
+        if let retainedWorkspace { return retainedWorkspace }
+        let workspace = StudioWorkspaceModel(client: client, runner: runner, notifier: StudioSystemAttentionNotifier(),
+                                             inbox: studioInbox)
+        workspace.windowSeen = { StudioSystemAttentionNotifier.windowSeen() }
+        retainedWorkspace = workspace
+        return workspace
+    }
+
+    func reconcileStudioAssignment(lead: StudioLeadCandidate) {
+        studioAssignment.reconcile(serverID: studioServerGeneration.uuidString,
+                                   profiles: confirmedAgents.map(\.profile), preferred: profile, lead: lead)
+    }
+
+    func dropStudioWork() {
+        confirmedAgents = []
+        listFailed = false
+        resetSelection(nil)
+        studioAssignment.reconcile(serverID: nil, profiles: [], preferred: nil)
+        retainedWorkspace?.agents = []
+        studioInbox.clear()
+        retainedWorkspace?.dropWork()
+    }
+
     private var pinnedServer: String?
     private var assignmentValid: () -> Bool = { true }
 
@@ -109,24 +141,29 @@ final class AgentSettingsModel: ObservableObject {
         do {
             let list = try await api.agents()
             guard request == listRequest, selection == selected, server == studioServerGeneration else { return }
-            agents = list
+            confirmedAgents = list
+            listFailed = false
             message = nil
             if profile == nil || !agents.contains(where: { $0.profile == profile }) { await select(agents.first?.profile) }
         } catch {
             guard request == listRequest, selection == selected, server == studioServerGeneration else { return }
-            agents = []
-            await select(nil)
+            listFailed = true
+            resetSelection(nil)
             message = SettingsAPIError.displayText(for: error)
         }
     }
 
-    func select(_ newProfile: String?) async {
+    private func resetSelection(_ newProfile: String?) {
         selection = UUID()
-        let token = selection
         profile = newProfile
         config = nil; modelOptions = nil; message = nil
         modelOptionsState = .idle
         grantsRequest = UUID(); grants = .loading; grantsMessage = nil
+    }
+
+    func select(_ newProfile: String?) async {
+        resetSelection(newProfile)
+        let token = selection
         guard let newProfile else { return }
         await reread(newProfile)
         guard token == selection, config != nil else { return }

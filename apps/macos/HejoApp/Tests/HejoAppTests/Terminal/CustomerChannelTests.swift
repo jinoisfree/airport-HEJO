@@ -367,6 +367,39 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
         #expect(m.notice == nil)
     }
 
+    @Test func newCardAfterLostResponseGetsItsOwnID() async throws {
+        let talk = SendConversation()
+        talk.addUser("처음 질문", id: "msg_u1")
+        talk.addReply("표로 정리했어요", id: "msg_a1")
+        talk.addReply("카드 A", id: "msg_card")
+        let lost = LockedFlag()
+        let h = await TerminalHarness.make {
+            cardScene($0)
+            $0.plugin("POST", talk.route) { request in
+                let stored = talk.commit(request)
+                return lost.value ? .failure(.timedOut) : .created(stored.response)
+            }
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        lost.value = true
+        #expect(await h.model.perform(.sendCardButton(messageID: "msg_card", label: "의견")) != nil)
+        try #require(talk.storedCount("의견") == 1)
+        lost.value = false
+        // 응답은 잃었지만 저장된 내 글(4번)과 새 카드(5번)는 차례로 수신한다.
+        let first = try #require(h.server.sent("POST", talk.route).first)
+        talk.emit("message.created", talk.commit(first).event, to: h.server)
+        talk.addReply("카드 B", id: "msg_next")
+        let next = Fixture.cardMessage("msg_next", seq: 5, card: draftCard.replacingOccurrences(of: "\n", with: ""))
+        h.server.emit("message.created", id: "e-next", data:
+            #"{"topic_id":"topic_a","message":\#(next),"deliveries":[]}"#)
+        try #require(await waitUntil { h.model.messages.items.last?.id == "msg_next" })
+        #expect(await h.model.perform(.sendCardButton(messageID: "msg_next", label: "의견")) == nil)
+        let ids = h.server.sent("POST", "/topics/topic_a/messages").compactMap { $0.json["client_message_id"] }
+        try #require(ids.count == 2)
+        #expect(ids[0] != ids[1])
+        #expect(talk.storedCount("의견") == 2)
+    }
+
     // 받는 직원이 없으면(422) 기존 안내 문구, 보관된 주제에서는 버튼이 꺼져 요청이 없다.
     @Test func cu1_pressingCardButtonNoRecipientAndArchivedTopic() async {
         let h = await TerminalHarness.make {

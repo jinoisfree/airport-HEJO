@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import HejoCore
+import SwiftUI
 import Testing
 @testable import HejoApp
 
@@ -44,6 +45,93 @@ struct StudioPhotoTests {
     }
 
     // MARK: 입력창
+
+    @Test func failedRosterRefreshPreservesDraftAndUnknownCreate() async throws {
+        let api = FakeSettingsAPI(configs: ["dev": FakeSettingsAPI.sampleConfig(), "helper": FakeSettingsAPI.sampleConfig()])
+        let settings = AgentSettingsModel(api: api, confirmation: MockConfirmation())
+        let fake = FakeStudioSessionClient()
+        await fake.setListModels([F.modelA])
+        let view = StudioWorkspace(model: settings, client: fake, push: FakePushReviewClient()) { EmptyView() }
+        let workspace = view.workspace
+        func refresh() async {
+            await settings.refreshOnOpen()
+            let server = settings.studioServerGeneration.uuidString
+            workspace.agents = settings.confirmedAgents
+            settings.reconcileStudioAssignment(lead: .none)
+            await workspace.configure(developer: settings.studioAssignment.profile, server: server, client: fake)
+        }
+        await refresh()
+        try #require(workspace.developer == "dev")
+        workspace.newProject()
+        workspace.setBeneficiary("helper")
+        workspace.text = "사진을 확인해 줘"
+        workspace.addPhotos([file()])
+        let photo = try #require(workspace.photos.first)
+        await fake.script("create", .failure(F.lost))
+        await workspace.send()
+        let id = try #require(await fake.calls.first { $0.command == "create" }?.requestID)
+
+        api.agentListOverride = { throw SettingsAPIError.failed(message: "목록 조회 실패") }
+        await refresh()
+        #expect(settings.message == "목록 조회 실패" && settings.agents.isEmpty && settings.profile == nil)
+        #expect(workspace.developer == "dev" && workspace.text == "사진을 확인해 줘" && workspace.photos == [photo])
+        api.agentListOverride = nil
+        await refresh()
+        #expect(workspace.developer == "dev" && workspace.text == "사진을 확인해 줘" && workspace.photos == [photo])
+        await fake.script("create", .success(F.paseo("j1")))
+        await workspace.send()
+        #expect(await fake.calls.filter { $0.command == "create" }.map(\.requestID) == [id, id])
+
+        workspace.newProject()
+        workspace.text = "담당 삭제 전"
+        workspace.addPhotos([file()])
+        api.agentListOverride = { [] }
+        await refresh()
+        #expect(settings.message == nil && workspace.developer == nil && !workspace.hasUnsentWork)
+    }
+
+    @Test func pollingPicksUpQuoteAfterEpochRecovery() async throws {
+        let settings = AgentSettingsModel(api: FakeSettingsAPI(), confirmation: MockConfirmation())
+        let fake = FakeStudioSessionClient()
+        let view = StudioWorkspace(model: settings, client: fake, push: FakePushReviewClient()) { EmptyView() }
+        let workspace = view.workspace
+        await fake.setEpoch(.failure(F.lost))
+        settings.studioInbox.put(quote: "맡긴 내용", from: "도우미", dbEpoch: "epoch-1")
+        await workspace.configure(developer: "dev", server: settings.studioServerGeneration.uuidString)
+        _ = workspace.receiveInbox()
+        try #require(workspace.dbEpoch == nil && workspace.inbox.draft != nil && workspace.drafts.isEmpty)
+        await fake.setEpoch(.success("epoch-1"))
+        await view.poll()
+        #expect(workspace.dbEpoch == "epoch-1")
+        #expect(workspace.inbox.draft == nil && workspace.text.contains("> 맡긴 내용"))
+        await view.poll()
+        #expect(workspace.drafts.count == 1)
+        #expect(await fake.count("create") == 0)
+    }
+
+    @Test func studioDraftSurvivesViewRecreation() async throws {
+        let settings = AgentSettingsModel(api: FakeSettingsAPI(), confirmation: MockConfirmation())
+        let fake = FakeStudioSessionClient()
+        func open() async -> StudioWorkspaceModel {
+            let view = StudioWorkspace(model: settings, client: fake, push: FakePushReviewClient()) { EmptyView() }
+            await view.workspace.configure(developer: "dev", server: settings.studioServerGeneration.uuidString, client: fake)
+            return view.workspace
+        }
+        do {
+            let first = await open()
+            first.newProject()
+            first.text = "보내지 않은 요청"
+            first.addPhotos([file()])
+            try #require(first.photos.count == 1)
+        }
+        await fake.setJobs([F.paseo("j1")])
+        let returned = await open()
+        #expect(returned.jobs.map(\.jobID) == ["j1"])
+        #expect(returned.text == "보내지 않은 요청")
+        #expect(returned.photos.count == 1)
+        await returned.configure(developer: "other", server: settings.studioServerGeneration.uuidString)
+        #expect(!returned.hasUnsentWork)
+    }
 
     @Test func photoOnlyDraftStaysSeparateFromNewProjects() async throws {
         let (model, _) = await make([F.paseo("j1")])

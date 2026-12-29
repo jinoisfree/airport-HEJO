@@ -9,7 +9,7 @@ struct StudioWorkspace<Content: View>: View {
     /// 기존 고용 시트의 모델. 있으면 팀장 안내의 "개발팀장 고용"이 그 시트를 템플릿 dev_lead로 연다.
     let hire: AgentHireModel?
     @ViewBuilder let content: () -> Content
-    @Local private var workspace: StudioWorkspaceModel
+    let workspace: StudioWorkspaceModel
     /// 이 서버의 팀장 조회 결과(첫 배정 후보). 서버가 바뀌면 다시 조회하고 그동안은 조회 중이다.
     @Local private var leadLookup: StudioLeadLookup? = nil
     @AppStorage("studio.chat.width") private var chatWidth = 0.0
@@ -18,8 +18,7 @@ struct StudioWorkspace<Content: View>: View {
     /// runner가 있으면 확정된 파일 범위의 작업을 격리 실행한다(없으면 격리 실행 없이 동작한다).
     init(model: AgentSettingsModel, client: any StudioSessionClient, push: any PushReviewClient,
          runner: StudioDevelopmentRunner? = nil, hire: AgentHireModel? = nil, content: @escaping () -> Content) {
-        let workspace = StudioWorkspaceModel(client: client, runner: runner, notifier: StudioSystemAttentionNotifier())
-        workspace.windowSeen = { StudioSystemAttentionNotifier.windowSeen() }
+        let workspace = model.studioWorkspace(client: client, runner: runner)
         self.init(model: model, client: client, push: push, workspace: workspace, hire: hire, content: content)
     }
 
@@ -31,7 +30,7 @@ struct StudioWorkspace<Content: View>: View {
         self.push = push
         self.hire = hire
         self.content = content
-        _workspace = Local(wrappedValue: workspace)
+        self.workspace = workspace
     }
 
     private var selection: TopicSelection {
@@ -73,19 +72,13 @@ struct StudioWorkspace<Content: View>: View {
 
     /// 직원 목록이 생긴 뒤에 서버마다 한 번 팀장을 조회한다.
     private var leadLookupKey: String {
-        model.studioServerGeneration.uuidString + (model.agents.isEmpty ? "|empty" : "|agents")
-    }
-
-    private func reconcileAssignment() {
-        model.studioAssignment.reconcile(serverID: model.studioServerGeneration.uuidString,
-                                         profiles: model.agents.map(\.profile), preferred: model.profile,
-                                         lead: leadCandidate)
+        model.studioServerGeneration.uuidString + (model.confirmedAgents.isEmpty ? "|empty" : "|agents")
     }
 
     /// 첫 배정 후보인 팀장 조회(기존 lead 명령). 실패·이전 서버는 팀장 없음으로 보고 지금 규칙을 따른다.
     private func lookUpLead() async {
         let server = model.studioServerGeneration
-        guard !model.agents.isEmpty, leadLookup?.server != server else { return }
+        guard !model.confirmedAgents.isEmpty, leadLookup?.server != server else { return }
         let candidate: StudioLeadCandidate
         do {
             candidate = try await client.lead().map { .profile($0.profile) } ?? .none
@@ -94,7 +87,7 @@ struct StudioWorkspace<Content: View>: View {
         }
         guard !Task.isCancelled, server == model.studioServerGeneration else { return }
         leadLookup = StudioLeadLookup(server: server, candidate: candidate)
-        reconcileAssignment()
+        model.reconcileStudioAssignment(lead: leadCandidate)
     }
 
     var body: some View {
@@ -109,11 +102,11 @@ struct StudioWorkspace<Content: View>: View {
         .onChange(of: workspace.inbox.draft) { _, draft in
             if draft != nil { receiveInbox() }
         }
-        .onChange(of: model.agents, initial: true) {
-            workspace.agents = model.agents
-            reconcileAssignment()
+        .onChange(of: model.confirmedAgents, initial: true) {
+            workspace.agents = model.confirmedAgents
+            model.reconcileStudioAssignment(lead: leadCandidate)
         }
-        .onChange(of: model.studioServerGeneration) { reconcileAssignment() }
+        .onChange(of: model.studioServerGeneration) { model.reconcileStudioAssignment(lead: leadCandidate) }
         .task(id: leadLookupKey) { await lookUpLead() }
         // 팀장을 바꾸면 조회 결과도 새 팀장이다(고정 표시가 옮겨 간다).
         .onChange(of: workspace.pinned) { _, pin in
@@ -128,9 +121,15 @@ struct StudioWorkspace<Content: View>: View {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3))
                 if Task.isCancelled { break }
-                await workspace.tick()
+                await poll()
             }
         }
+    }
+
+    /// 첫 조회에서 DB 번호를 확인하지 못해 남겨 둔 인용도 다시 받는다.
+    func poll() async {
+        await workspace.tick()
+        if !Task.isCancelled, workspace.inbox.draft != nil { receiveInbox() }
     }
 
     /// 팀장이 있으면 먼저 담당을 팀장으로 바꾸고(바뀐 뒤 다시 불림), 바꿀 수 없으면 지금 담당의 새 프로젝트에 넣는다.
@@ -230,7 +229,7 @@ struct StudioWorkspaceChat: View {
 
     private var developerName: String {
         let profile = model.studioAssignment.profile
-        return model.agents.first { $0.profile == profile }?.displayName ?? "개발 담당 선택"
+        return model.confirmedAgents.first { $0.profile == profile }?.displayName ?? "개발 담당 선택"
     }
 
     /// 담당이 이 서버의 개발팀장인가.

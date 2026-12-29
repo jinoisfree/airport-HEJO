@@ -151,14 +151,18 @@ extension StudioWorkspaceModel {
     /// 일반 채팅의 "개발실에 맡기기" 초안을 받는다. 보내지 않고 새 프로젝트 입력창에만 넣는다.
     /// 팀장이 있는데 담당이 아니고 보내지 않은 글이 없으면, 초안은 두고 바꿀 담당(팀장)을 돌려준다.
     func receiveInbox(allowSwitch: Bool = true) -> String? {
-        guard inbox.draft != nil, developer != nil else { return nil }
+        guard let draft = inbox.draft, developer != nil, let dbEpoch else { return nil }
+        guard draft.dbEpoch == dbEpoch else {
+            inbox.clear()
+            return nil
+        }
         if allowSwitch, let lead, lead.profile != developer, !hasUnsentWork,
            agents.contains(where: { $0.profile == lead.profile }) {
             return lead.profile
         }
-        guard let draft = inbox.take() else { return nil }
+        inbox.clear()
         newProject()
-        text = draft
+        text = draft.text
         return nil
     }
 }

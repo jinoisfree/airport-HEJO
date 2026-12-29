@@ -156,7 +156,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         self.now = now
         self.makeID = makeID
         self.notifier = notifier ?? StudioSilentAttentionNotifier()
-        self.inbox = inbox ?? .shared
+        self.inbox = inbox ?? StudioDevRoomInbox()
         TopicDeletionNotice.observe(self)
         runner?.refresh = { [weak self] in
             await self?.reload()
@@ -176,9 +176,10 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             self.developer = developer
             self.server = server
             dropWork()
-        } else if id == connectionID {
+        } else if client == nil, id == connectionID {
             return
         }
+        // 설정에서 다시 열면 같은 연결이어도 화면을 떠난 동안 바뀐 목록을 갱신한다.
         await reload()
     }
 

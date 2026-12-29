@@ -366,13 +366,48 @@ struct StudioWorkspaceLeadTests {
 
     // MARK: 일반 채팅 초안
 
+    @Test func changingAddressClearsHiddenWorkspaceAndPendingQuote() async {
+        let (defaults, cleanup) = makeDefaults()
+        defer { cleanup() }
+        let context = navigationFixture(defaults)
+        let agents = context.agents
+        await agents.loadAgents()
+        #expect(!agents.agents.isEmpty)
+        let model = agents.studioWorkspace(client: FakeStudioSessionClient(), runner: nil)
+        await model.configure(developer: "dev", server: agents.studioServerGeneration.uuidString)
+        model.newProject()
+        model.text = "아직 안 보낸 글"
+        model.visible = false
+        agents.studioInbox.put(quote: "이전 대화", from: "도우미", dbEpoch: "epoch-1")
+        #expect(model.hasUnsentWork && model.inbox.draft != nil)
+        await context.connection.switchTo("https://example.com")
+        #expect(!model.hasUnsentWork && model.inbox.draft == nil)
+        #expect(agents.agents.isEmpty && agents.profile == nil && agents.config == nil)
+        #expect(agents.confirmedAgents.isEmpty && model.agents.isEmpty && agents.studioAssignment.profile == nil)
+    }
+
+    @Test func pendingQuoteCannotCrossServers() async {
+        let fake = FakeStudioSessionClient()
+        let inbox = StudioDevRoomInbox()
+        let model = StudioWorkspaceModel(client: fake, inbox: inbox)
+        await model.configure(developer: nil, server: "server-1")
+        inbox.put(quote: "이전 대화", from: "도우미", dbEpoch: "epoch-1")
+        #expect(model.receiveInbox() == nil && inbox.draft != nil)
+        await fake.reconnect()
+        await fake.setEpoch(.success("epoch-2"))
+        await model.configure(developer: "dev", server: "server-2")
+        #expect(model.receiveInbox() == nil)
+        #expect(model.selectedDraft == nil && model.text.isEmpty)
+        #expect(inbox.draft == nil)
+    }
+
     @Test func inboxDraftFillsNewProjectWithoutSending() async {
         let fake = FakeStudioSessionClient()
         let inbox = StudioDevRoomInbox()
         let model = await make(fake, jobs: [F.leadJob("L")], inbox: inbox)
         #expect(model.receiveInbox() == nil)                                    // 초안이 없으면 아무것도 안 한다
         #expect(model.selectedID == "L")
-        inbox.put(quote: "엑셀 합계를 자주 내요", from: "도우미")
+        inbox.put(quote: "엑셀 합계를 자주 내요", from: "도우미", dbEpoch: "epoch-1")
         #expect(model.receiveInbox() == nil)
         #expect(inbox.draft == nil)
         #expect(model.selectedDraft != nil)
@@ -386,7 +421,7 @@ struct StudioWorkspaceLeadTests {
         let inbox = StudioDevRoomInbox()
         let other = StudioDevLead(profile: "other", displayName: "다른 직원")
         let model = await make(fake, jobs: [], lead: other, inbox: inbox)
-        inbox.put(quote: "메일 분류", from: "도우미")
+        inbox.put(quote: "메일 분류", from: "도우미", dbEpoch: "epoch-1")
         #expect(model.receiveInbox() == "other")                               // 담당을 팀장으로 바꾼 뒤 다시 받는다
         #expect(inbox.draft != nil && model.selectedDraft == nil)
         #expect(model.receiveInbox(allowSwitch: false) == nil)                  // 바꿀 수 없으면 지금 담당으로 받는다

@@ -945,6 +945,7 @@ final class TerminalModel {
     /// 쓰던 것과 보던 자리를 비운다. 같은 주제 ID라도 다른 서버에서는 다른 대화이므로,
     /// 연결한 서버의 `dbEpoch`가 전과 다를 때와 연결을 해제하거나 끝낼 때만 부른다.
     private func dropWork() {
+        navigation.context?.agents.dropStudioWork()
         if let workEpoch {
             for studio in TopicDeletionNotice.studios where studio.dbEpoch == workEpoch { studio.dropWork() }
         }
@@ -1813,6 +1814,15 @@ final class TerminalModel {
         }
     }
 
+    /// 메뉴를 연 뒤 주제나 서버가 바뀐 경우에도 이전 답을 새 개발실에 넣지 않는다.
+    func handOffToStudio(_ message: Message, from name: String, dbEpoch: String) {
+        guard let topic = selectedTopic, topic.id == message.topicID, !topic.secret,
+              clients?.health.dbEpoch == dbEpoch, let agents = navigation.context?.agents,
+              ensureFullMode() else { return }
+        agents.studioInbox.put(quote: message.text, from: name, dbEpoch: dbEpoch)
+        navigation.openStudioDevelopment()
+    }
+
     // MARK: 전송·응답
 
     /// 메시지를 보낸다(펫 말풍선·입력창 공용). 성공하면 `true`. 실패하면 `notice`에 이유가 남고 입력은 그대로 둔다.
@@ -1859,7 +1869,8 @@ final class TerminalModel {
             return result
         } catch {
             guard clients.health.dbEpoch == workEpoch, !deletedTopics.contains(topicID) else { return nil }
-            notice = Self.sendFailureText(error)
+            // 자기 글 이벤트가 먼저 왔으면 전송은 성공했다. 뒤이어 온 서명 안내 등은 그대로 둔다.
+            if earlyDeliveries[clientMessageID] == nil { notice = Self.sendFailureText(error) }
             return nil
         }
     }
@@ -2645,8 +2656,6 @@ final class TerminalModel {
         guard sendQueues[topicID]?.first?.id == item.id,
               let deliveries = early ?? result?.deliveries else { return false }
         // 이벤트로 받은 전달은 그 뒤의 소식까지 담고 있어 응답보다 새것이다.
-        // 응답은 놓쳤지만 새 글 이벤트로 서버가 받았음을 알았다.
-        if result == nil { notice = nil }
         if item.artifact != nil { artifacts.sent() }
         mutateDraft(topicID) { draft in
             draft.deliveries = deliveries
@@ -3823,7 +3832,8 @@ final class TerminalModel {
               active.messageID == messageID, active.labels.contains(label)
         else { return false }
         let mode: SendMode? = isRunning ? chatPreferences.defaultSendMode : nil
-        let fingerprint = SubmissionTracker.fingerprint(text: label, to: nil, attachments: nil)
+        // 같은 주제라도 새 카드의 같은 글자는 별도 전송이다.
+        let fingerprint = [messageID, label].joined(separator: "\u{1F}")
         var tracker = cardButtonTrackers[topicID] ?? SubmissionTracker()
         let clientID = tracker.id(for: fingerprint, make: makeClientMessageID)
         cardButtonTrackers[topicID] = tracker

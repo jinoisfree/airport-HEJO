@@ -108,6 +108,7 @@ final class SettingsContext {
         self.agents = agents
         agents.studioPreferences = store.chat
         connection.$activeAddress.removeDuplicates().dropFirst()
+            .handleEvents(receiveOutput: { [weak agents] _ in agents?.dropStudioWork() })
             .map { _ in UUID() }.assign(to: &agents.$studioServerGeneration)
         hire = AgentHireModel(api: environment.api, agents: agents)
         let projects = ProjectSettingsModel(api: environment.api, homeDirectory: { [connection] in
