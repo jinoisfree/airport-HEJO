@@ -248,6 +248,85 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
         _ = await expectPuts(h, 0)
     }
 
+    // 구독이 확인된 주제 지정 모델은 다른 계열로 바꾼 뒤에도 그대로 다시 고른다.
+    @Test(arguments: [false, true])
+    func switchBackToConfirmedTopicModel(fromCodex: Bool) async throws {
+        let claude = ("anthropic", "claude-sonnet-5-5")
+        let codex = ("openai-codex", "gpt-5.6-codex")
+        let (start, other) = fromCodex ? (codex, claude) : (claude, codex)
+        let h = await scene(current: other) {
+            $0.plugin("GET", settingsPath, .ok(settingsJSON(provider: start.0, model: start.1)))
+        }
+        defer { h.cleanup() }
+        let session = ComposerPickerSession(model: h.model)
+        for target in [other, start] {
+            await openModelPicker(h, session)
+            #expect(session.catalog?.sections.map(\.title) == ["Claude", "Codex"])
+            let row = try #require(session.rows.first { $0.id == "model:\(target.0)/\(target.1)" })
+            session.activate(row)
+            #expect(await waitUntil { h.model.composer.settings?.model.value?.id == target.1 })
+        }
+        let puts = await expectPuts(h, 2)
+        #expect(puts.last?.json == ["model": .object(["provider": .string(start.0), "id": .string(start.1)])])
+    }
+
+    // 직원 기본 제공자가 전환 뒤 추천에서 빠져도 주제 지정만 해제해 돌아갈 수 있다.
+    @Test(arguments: [false, true], [false, true])
+    func returnToUnconfirmedDefaultAfterProviderSwitch(fromCodex: Bool, hasConfig: Bool) async throws {
+        let claude = ("anthropic", "claude-sonnet-5-5")
+        let codex = ("openai-codex", "gpt-5.6-codex")
+        let (base, other) = fromCodex ? (codex, claude) : (claude, codex)
+        let models: [(String, String, Int?)] = [(claude.0, claude.1, nil), (codex.0, codex.1, nil)]
+        let inherited = #"{"topic_id":"topic_a","profile":"atlas","model":{"value":null,"applied":true},"reasoning":{"value":"High","applied":true},"permission":{"value":"Ask","applied":true},"updated_at":"2026-01-01T00:00:00Z"}"#
+        let h = await scene(current: base, models: models) {
+            $0.plugin("GET", settingsPath, .ok(inherited))
+            if hasConfig {
+                $0.plugin("GET", "/agents/atlas/config", .ok(#"{"profile":"atlas","model":{"provider":"\#(base.0)","id":"\#(base.1)"},"reasoning":"high","approvals":{"mode":"manual","timeout":60},"toolsets":[],"skills":[],"format_guide":true,"format_guide_set":false}"#))
+            }
+            $0.plugin("GET", "/models", .ok(modelsJSON(current: hasConfig ? other : base, models, unconfirmed: [base.1])))
+        }
+        defer { h.cleanup() }
+        let session = ComposerPickerSession(model: h.model)
+        await openModelPicker(h, session)
+        #expect(h.model.composer.profileConfig?.model?.id == (hasConfig ? base.1 : nil))
+        #expect(session.catalog?.sections.map(\.title) == ["Claude", "Codex"])
+        let pick = try #require(session.rows.first { $0.id == "model:\(other.0)/\(other.1)" })
+        session.activate(pick)
+        #expect(await waitUntil { h.model.composer.settings?.model.value?.id == other.1 })
+
+        await openModelPicker(h, session)
+        #expect(session.catalog?.sections.map(\.slug) == [other.0])
+        session.query = base.1
+        #expect(describe(session.rows) == ["! 맞는 모델이 없습니다"])
+        session.query = ""
+        let reset = try #require(session.rows.first { $0.option?.title == "직원 기본값으로" })
+        #expect(reset.option?.subtitle == "")
+        h.server.plugin("PUT", settingsPath, .ok(inherited))
+        session.activate(reset)
+        let puts = await expectPuts(h, 2)
+        #expect(puts.last?.json == ["model": .null])
+        #expect(await waitUntil { h.model.composer.settings?.model.value == nil })
+        await openModelPicker(h, session)
+        #expect(session.catalog?.current?.id == base.1)
+        #expect(session.catalog?.sections.map(\.title) == ["Claude", "Codex"])
+        #expect(!session.rows.contains { $0.id == reset.id })
+    }
+
+    @Test func resetWhenNoModelSectionIsVisible() async throws {
+        let h = await scene(current: ("openai-codex", "gpt-5.6-codex"), models: []) {
+            $0.plugin("GET", "/models", .ok(modelsJSON(current: ("anthropic", "sonnet"), [])))
+        }
+        defer { h.cleanup() }
+        let session = ComposerPickerSession(model: h.model)
+        await openModelPicker(h, session)
+        #expect(session.catalog?.sections.isEmpty == true)
+        #expect(describe(session.rows).contains("! " + ComposerPickerRows.noSubscription))
+        let reset = try #require(session.rows.first { $0.option?.title == "직원 기본값으로" })
+        session.activate(reset)
+        let puts = await expectPuts(h, 1)
+        #expect(puts.first?.json == ["model": .null])
+    }
+
     // 다른 제공자(Codex)의 거짓 모델은 줄·검색·⌘/ 순환에서 빠진다.
     @Test func filteredSearchAndCycle() async {
         let current = ("anthropic", "claude-haiku-5-5")

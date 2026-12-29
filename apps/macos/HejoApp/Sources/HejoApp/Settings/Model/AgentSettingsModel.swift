@@ -132,6 +132,7 @@ final class AgentSettingsModel: ObservableObject {
 
     @Published private(set) var selection = UUID()
     private var listRequest = UUID()
+    private var modelRequest = UUID()
 
     func loadAgents() async {
         let request = UUID()
@@ -163,18 +164,29 @@ final class AgentSettingsModel: ObservableObject {
 
     func select(_ newProfile: String?) async {
         resetSelection(newProfile)
-        let token = selection
         guard let newProfile else { return }
-        await reread(newProfile)
+        await reloadDefaults(newProfile)
+    }
+
+    private func reloadDefaults(_ profile: String) async {
+        let token = selection
+        await reread(profile)
         guard token == selection, config != nil else { return }
+        await reloadModelOptions(profile)
+    }
+
+    /// 구독 확인이 첫 조회보다 늦게 끝날 수 있다. 같은 직원의 이전 응답도 새 목록을 덮지 않게 한다.
+    private func reloadModelOptions(_ profile: String) async {
+        let token = selection, request = UUID()
+        modelRequest = request
         modelOptionsState = .loading
         do {
-            let options = try await api.modelOptions(profile: newProfile)
-            guard token == selection else { return }
+            let options = try await api.modelOptions(profile: profile)
+            guard token == selection, request == modelRequest else { return }
             modelOptions = options
             modelOptionsState = .loaded
         } catch {
-            guard token == selection else { return }
+            guard token == selection, request == modelRequest else { return }
             modelOptionsState = .failed(SettingsAPIError.displayText(for: error))
         }
     }
@@ -187,7 +199,7 @@ final class AgentSettingsModel: ObservableObject {
         if config == nil {
             await select(profile)
         } else if profile == shown {
-            await reread(profile)
+            await reloadDefaults(profile)
         }
     }
 
@@ -205,7 +217,10 @@ final class AgentSettingsModel: ObservableObject {
 
     // MARK: S18 모델 · S19 추론 · S21 승인 모드 · S22 시간 제한
 
-    func setModel(_ ref: AgentModelRef) async { _ = await apply(SettingsAgentConfigUpdate(model: ref)) { $0.model == ref } }
+    func setModel(_ ref: AgentModelRef) async {
+        let saved = await apply(SettingsAgentConfigUpdate(model: ref)) { $0.model == ref }
+        if saved, let profile { await reloadModelOptions(profile) }
+    }
 
     // 모델 '되돌리기'는 없다(B1): 모델은 프로필 설정 자체라 되돌릴 대상이 없고, 모델을 null로 보내는 경로도 타입에 없다.
 

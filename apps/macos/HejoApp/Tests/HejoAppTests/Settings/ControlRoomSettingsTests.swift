@@ -214,6 +214,13 @@ import Testing
 
     // MARK: 직원별 헤드 관리
 
+    @Test func scopeHintDoesNotPromiseACardForHeadSettings() {
+        let hint = ControlRoomSettingsText.scopeChatHint
+        #expect(hint.contains("헤드가 지정"))
+        #expect(hint.contains("헤드에게"))
+        #expect(!hint.contains("확인 카드"))
+    }
+
     @Test func turningManagementOffAsksFirstAndHeadCannotBeTurnedOff() async throws {
         let (api, confirmation, model) = fixture()
         api.headState.profile = "default"

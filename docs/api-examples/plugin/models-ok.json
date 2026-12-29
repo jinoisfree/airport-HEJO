@@ -33,6 +33,22 @@
         "label": "model-example-2",
         "context_window": null,
         "subscription_route": false
+      },
+      {
+        "provider": "anthropic",
+        "provider_name": "Anthropic",
+        "id": "claude-example",
+        "label": "claude-example",
+        "context_window": null,
+        "subscription_route": false
+      },
+      {
+        "provider": "openai-codex",
+        "provider_name": "OpenAI Codex",
+        "id": "codex-example",
+        "label": "codex-example",
+        "context_window": null,
+        "subscription_route": true
       }
     ]
   }

@@ -6,6 +6,7 @@ import asyncio
 from typing import Any, Callable
 from uuid import uuid4
 
+from .. import hire_template
 from ..constants import AGENT_REASONING_VALUES, APPROVAL_MODES, APPROVAL_TIMEOUT_MAX, APPROVAL_TIMEOUT_MIN
 from ..head.types import Refused
 from ..head_dev import LOCAL_SERVER
@@ -217,14 +218,25 @@ async def _parse_hire(ctx: Ctx, at: At, value: Any) -> dict[str, Any]:
     return {"template": value["template"], "display_name": display_name.strip()}
 
 
+def _hire_fields(value: dict[str, str]) -> dict[str, str]:
+    """복제 원본은 고용할 때만 확인한다. 고용 뒤 직원에게서 다시 읽을 값은 역할과 표시 이름이다."""
+    return {"template": value["template"], "display_name": value["display_name"]}
+
+
 async def _write_hire(ctx: Ctx, at: At, value: Any, _confirmed: bool) -> None:
-    await ctx.service.hire({"name": at.item, **value})
+    await ctx.service.hire({"name": at.item, **_hire_fields(value)}, expected_source=value.get("clone_from"))
+
+
+def _hire_note(_before: Any, after: dict[str, str]) -> str:
+    if source := after.get("clone_from"):
+        return f"{source} 프로필을 복제하며 고용은 되돌릴 수 없어요."
+    return "고용은 되돌릴 수 없어요."
 
 
 async def _hire_choices(_ctx: Ctx, _at: At) -> str:
     roles = ", ".join(f"{tid}({label})" for tid, label in _TEMPLATE_LABELS.items())
     return ("key를 agent.hire/새직원이름(영문 소문자·숫자·_·-)으로 적고 값은 {template: 역할, display_name?: 보이는 이름}이에요. "
-            f"역할: {roles}")
+            f"역할: {roles}. 프로젝트 배치도 부탁받았다면 고용이 적용된 뒤 project.member/새직원이름을 true로 바꾸세요.")
 
 
 def _show_hire(value: Any) -> str:
@@ -267,5 +279,6 @@ ROWS: tuple[Row, ...] = (
         write=_write_managed, choices=_bool_choices, show=on_off),
     Row(key="agent.hire", label="새 직원 고용", area="agent", items=_hired_names, read=_read_hire, parse=_parse_hire,
         write=_write_hire, choices=_hire_choices, show=_show_hire, card=lambda before, after: True,
-        undo=lambda before, after: False, note=lambda before, after: "고용은 되돌릴 수 없어요."),
+        snapshot=lambda ctx, value: {**value, "clone_from": hire_template.source(ctx.service.store)},
+        same=lambda now, after: now == _hire_fields(after), undo=lambda before, after: False, note=_hire_note),
 )

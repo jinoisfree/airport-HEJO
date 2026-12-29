@@ -70,8 +70,8 @@ struct MacPreviewMonitorTests {
         try JSONDecoder().decode(MacPreview.self, from: Data(#"{"state":"\#(state)","frame":null\#(more)}"#.utf8))
     }
 
-    private func until(_ condition: () async -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(4)
+    private func until(within limit: Duration = .seconds(4), _ condition: () async -> Bool) async throws {
+        let end = ContinuousClock.now + limit
         while !(await condition()) {
             try #require(ContinuousClock.now < end)
             try await Task.sleep(for: .milliseconds(10))
@@ -345,11 +345,10 @@ struct MacPreviewMonitorTests {
         #expect(monitor.state == .off && monitor.showing && monitor.image == nil)
         monitor.watch(target, active: false) { await feed.read() }
         #expect(monitor.held && monitor.showing, "도구가 바뀌어도 단추는 남는다")
-        try await Task.sleep(for: .milliseconds(1500))
-        #expect(await feed.times.count == 1)
-        try await Task.sleep(for: .milliseconds(3800))
-        #expect(await feed.times.count == 2)
-        #expect(!monitor.held && !monitor.showing)
+        try await until(within: .seconds(15)) { !monitor.held }
+        #expect(!monitor.showing)
+        let times = await feed.times
+        #expect(times[1] - times[0] >= .milliseconds(4990))
     }
 
     @Test("바로 끄기 뒤에도 풀 단추는 남고, 저장이 확인된 때만 상태를 다시 읽는다", arguments: [false, true])
@@ -371,9 +370,9 @@ struct MacPreviewMonitorTests {
         }
         #expect(!monitor.held && !monitor.showing)
         guard saved else { return }
-        try await Task.sleep(for: .milliseconds(3700))
-        #expect(await feed.times.count == 2)
-        #expect(monitor.state == .off && monitor.manual)
+        try await until(within: .seconds(15)) { monitor.state == .off && monitor.manual }
+        let times = await feed.times
+        #expect(times[1] - times[0] >= .milliseconds(4990))
     }
 
     @Test("도구 호출 사이의 빈틈에는 확대를 유지하되 그림은 지우고, 화면을 떠나면 닫는다")
@@ -404,10 +403,10 @@ struct MacPreviewMonitorTests {
         defer { monitor.clear() }
         try await until { monitor.image != nil }
         monitor.enlarged = true
+        let start = ContinuousClock.now
         monitor.watch(target, active: false) { idle }
-        try await Task.sleep(for: .milliseconds(4300))
-        #expect(monitor.enlarged)
-        try await Task.sleep(for: .milliseconds(1200))
-        #expect(!monitor.enlarged && !monitor.showing)
+        try await until(within: .seconds(15)) { !monitor.enlarged }
+        #expect(ContinuousClock.now - start >= .milliseconds(4990))
+        #expect(!monitor.showing)
     }
 }

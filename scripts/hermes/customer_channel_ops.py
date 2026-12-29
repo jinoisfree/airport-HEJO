@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """customer-channel.sh 의 실제 작업(표준 라이브러리만). 직접 부르지 않고 `customer-channel.sh`로 부른다.
 
-흑우의 Conduit 전환에 관여하는 두 파일(소스로 확인한 사실, README 참고):
-  $HERMES_HOME/owner/policy.yaml   최상위 `customer_chat:` 아래 `delivery`   (team-kit `conduit_chat.destination`)
-  $HERMES_HOME/owner/vault.yaml    최상위 `customer_chat:` 아래 `project`, `folder`  (team-kit `conduit_chat.project_settings`)
+고객 세션 전환에 관여하는 두 파일(소스로 확인한 사실, README 참고):
+  $HERMES_HOME/owner/policy.yaml   최상위 `customer_chat:` 아래 `delivery`
+  $HERMES_HOME/owner/vault.yaml    최상위 `customer_chat:` 아래 `project`, `folder`
 둘 다 프로필이 아니라 **루트 홈**(`$HERMES_HOME`, 프로필 홈이면 `profiles/<이름>`의 두 단계 위) 아래에 있다.
 
 - `status`: 읽기 전용. 값·이름·경로·세션 id는 출력하지 않고 예/아니오/있음/없음과 숫자만 낸다.
@@ -26,6 +26,8 @@ import tempfile
 from pathlib import Path
 
 SECTION = "customer_chat"
+CHAT_DELIVERY = "customer_chat"
+LEGACY_CHAT_DELIVERY = "conduit"  # 기존 정책은 읽기만 한다. disable은 백업 원문을 복원한다.
 POLICY_REL = Path("owner") / "policy.yaml"
 VAULT_REL = Path("owner") / "vault.yaml"
 BACKUP_DIRNAME = ".customer-channel-backup"
@@ -351,8 +353,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     elif policy is None or KEY_DELIVERY not in policy or policy[KEY_DELIVERY] is None:
         delivery = "키 없음"
     else:
-        delivery = "예" if policy[KEY_DELIVERY] == "conduit" else "아니오"
-    print(f"전환(customer_chat.delivery 가 conduit 인가): {delivery}")
+        delivery = "예" if policy[KEY_DELIVERY] in (CHAT_DELIVERY, LEGACY_CHAT_DELIVERY) else "아니오"
+    print(f"전환(customer_chat.delivery 고객 세션 사용): {delivery}")
 
     state, vault = section_of(VAULT_REL)
 
@@ -457,7 +459,7 @@ def cmd_enable(args: argparse.Namespace) -> int:
     targets = _targets(home)
     new_text: dict[str, str] = {}
     try:  # 아무것도 쓰기 전에 두 파일을 모두 고칠 수 있는지 확인한다
-        new_text["policy"] = set_keys(_read_text(targets["policy"]) or "", {KEY_DELIVERY: "conduit"})
+        new_text["policy"] = set_keys(_read_text(targets["policy"]) or "", {KEY_DELIVERY: CHAT_DELIVERY})
         new_text["vault"] = set_keys(_read_text(targets["vault"]) or "", {KEY_PROJECT: args.project, KEY_FOLDER: args.folder})
     except Unsupported:
         raise Refused("거부: 설정 파일 모양을 안전하게 고칠 수 없다(쓰지 않음)", EXIT_USAGE)
@@ -469,7 +471,7 @@ def cmd_enable(args: argparse.Namespace) -> int:
             atomic_write(path, new_text[name].encode("utf-8"), mode)
         policy = read_section(targets["policy"].read_text(encoding="utf-8")) or {}
         vault = read_section(targets["vault"].read_text(encoding="utf-8")) or {}
-        assert policy.get(KEY_DELIVERY) == "conduit", "customer_chat.delivery"
+        assert policy.get(KEY_DELIVERY) == CHAT_DELIVERY, "customer_chat.delivery"
         assert vault.get(KEY_PROJECT) == args.project, "customer_chat.project"
         assert vault.get(KEY_FOLDER) == args.folder, "customer_chat.folder"
     except BaseException as exc:

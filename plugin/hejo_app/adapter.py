@@ -69,22 +69,27 @@ def _valid_windows(windows: Any) -> bool:
 
 
 def _subscription_route(provider: dict[str, Any]) -> bool:
-    """계약 1.4절. 현재 창·과거 값(`last_known`)·복수 계정(`accounts`) 중 정확히 한 모양의 사용량 수치만 근거로 삼는다.
+    """계약 1.4절. 사용량 수치가 오기 전에는 명시된 구독 인증만 근거로 삼는다.
 
     `is_current`와 무관하게 판정하고, 계정 자료는 넘기지 않고 불리언 하나만 돌려준다.
     """
+    oauth = provider.get("auth_type") in ("oauth", "oauth_external")
     if (provider.get("slug") not in ("anthropic", "openai-codex")
             or provider.get("authenticated") is not True
             or provider.get("is_user_defined", False) is not False
-            or ("auth_type" in provider and provider["auth_type"] not in ("oauth", "oauth_external"))):
+            or ("auth_type" in provider and not oauth)):
         return False
     usage = provider.get("usage")
+    if usage is None:
+        usage = {}
     if not isinstance(usage, dict) or usage.get("provider", provider["slug"]) != provider["slug"]:
         return False
     if usage.get("unavailable", False) is not False:
         return False
     has_accounts, has_last_known = "accounts" in usage, "last_known" in usage
     if not has_accounts and not has_last_known:
+        if usage.get("windows", []) == []:
+            return oauth
         return _valid_windows(usage.get("windows"))  # (a) 현재 창
     if (has_accounts and has_last_known) or usage.get("windows", []) != []:
         return False  # 모양이 섞임
@@ -705,8 +710,8 @@ class GatewayRunner:
             try:
                 result = mutate("model", payload)
                 if result.get("status") == "confirmation_required" and result.get("confirm"):
-                    result = mutate("model", {**payload, "confirm": result["confirm"]})  # 사용자가 직접 고른 모델이다
-                applied = result.get("status") not in ("confirmation_required",)
+                    result = mutate("model", {**payload, "confirm": result["confirm"]})
+                applied = result.get("status") != "confirmation_required"
                 outcome["model"] = AppliedItem(applied=applied, reason=None if applied else "confirmation_required")
             except HermesError as exc:
                 outcome["model"] = AppliedItem(applied=False, reason=str(exc))

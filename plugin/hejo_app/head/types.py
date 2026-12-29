@@ -609,6 +609,9 @@ class MemoryStoreP(Protocol):
     def wake_claim(self, wake_id: str, memory_ids: list[str], counted: bool, day: str) -> None:
         """고른 pending 행을 sending으로 바꾸고 wake_id를 적는다. `counted`면 `head_wake_day`를 그 날짜로 +1(날짜가 바뀌었으면 1부터). 부르는 쪽 트랜잭션 안에서 쓴다."""
         ...
+    def wake_release(self, wake_id: str, now: str, retry_at: str) -> None:
+        """제출하지 않은 묶음의 sending 행을 시도 횟수를 바꾸지 않고 pending으로 돌리고 다시 시도 시각을 적는다."""
+        ...
     def wake_items(self, wake_id: str) -> list["Reminder"]:
         """그 깨우기의 sending 행을 (부탁한 것 먼저, due_at, memory_id) 순으로, `item`을 채워."""
         ...
@@ -675,7 +678,8 @@ class MemoryStoreP(Protocol):
     # 기억 항목. 바꾸는 메서드는 바뀌기 전 판을 이력에 남기고 `version`을 1 올린다
     def add(self, *, kind: str, line: str, body: str = "", keywords: tuple[str, ...] = (), project_id: str | None = None,
             topic_id: str | None = None, sensitive: bool = False, user_confirmed: bool = False, valid_from: str | None = None,
-            gen: int = 1, sources: tuple[MemorySource, ...] = (), run_id: str | None = None, reason: str = "") -> MemoryItem: ...
+            gen: int = 1, sources: tuple[MemorySource, ...] = (), run_id: str | None = None, reason: str = "",
+            memory_id: str | None = None) -> MemoryItem: ...
     def update(self, memory_id: str, *, run_id: str | None = None, reason: str = "",
                sources: tuple[MemorySource, ...] | None = None, **fields: Any) -> MemoryItem:
         """`fields`의 키는 `MemoryItem` 필드 이름(id·version·created_at·updated_at·zone 제외). `sources`를 주면 출처를 통째로 바꾼다.

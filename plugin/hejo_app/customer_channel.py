@@ -28,7 +28,7 @@ from .constants import (
     CUSTOMER_DELIVERY_KEY,
     CUSTOMER_POLL_SECONDS,
     CUSTOMER_TITLE_ID_CHARS,
-    CUSTOMER_TOOL_NAME,
+    CUSTOMER_TOOL_NAMES,
     TOPIC_TITLE_MAX_CHARS,
 )
 from .events import EventBus
@@ -60,7 +60,7 @@ def _fallback_title(session: CustomerSession) -> str:
 
 
 def parse_board(arguments: Any) -> tuple[dict[str, Any] | None, str | None]:
-    """`conduit_show` 도구 호출의 `arguments`(JSON 문자열, 이미 풀린 사전도 받는다)를 보드 `{cards, next, markdown}`로 읽는다.
+    """고객 카드 도구 호출의 `arguments`(JSON 문자열, 이미 풀린 사전도 받는다)를 보드 `{cards, next, markdown}`로 읽는다.
 
     `(보드, None)` 또는 `(None, 사유 코드)`. 사유: `invalid_json`·`not_an_object`·`invalid_cards`·`invalid_next`·`invalid_markdown`.
     `next`가 없으면 `[]`, `markdown`이 없으면 `""`. 보드 안의 카드는 고치지 않고 그대로 둔다."""
@@ -91,7 +91,7 @@ def row_to_message(row: CustomerRow) -> tuple[str, dict[str, Any] | None, str | 
     """가져올 행 하나를 `(text, card, 읽기 실패 사유)`로 바꾼다. 가져올 수 없는 행(본문 없음)이면 `None`."""
     for call in row.tool_calls:
         function = call.get("function") if isinstance(call, dict) else None
-        if isinstance(function, dict) and function.get("name") == CUSTOMER_TOOL_NAME:
+        if isinstance(function, dict) and function.get("name") in CUSTOMER_TOOL_NAMES:
             board, reason = parse_board(function.get("arguments"))
             if board is None:
                 return CUSTOMER_CARD_UNREADABLE_TEXT, None, reason

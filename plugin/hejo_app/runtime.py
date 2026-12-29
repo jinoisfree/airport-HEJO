@@ -237,7 +237,7 @@ def build_runtime(
     bus = EventBus(store, retention=retention)
     views = Views(store)
     announcer = Announcer(store, bus, views)
-    engine = Engine(store, bus, views, runner, announcer)
+    engine = Engine(store, bus, views, runner, announcer, admin.get_agent_config)
     engine.secret_toolsets = admin.secret_toolsets
     sync = CustomerChannelSync(store, bus, views, announcer, customers, clock, **({} if poll_seconds is None else {"poll_seconds": poll_seconds}))
     service = Service(

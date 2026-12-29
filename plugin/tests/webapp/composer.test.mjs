@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
 import { createStore } from '../../dashboard/webapp/js/store.js';
 import {
-  blockReason, createTyping, isTypingMention, mentionsIn, mountComposer, pastTexts, pastedFiles, placeholderFor, recipientsOf, sendState,
+  blockReason, createTyping, isTypingMention, mentionsIn, mountComposer, pastTexts, pastedFiles, placeholderFor, recipientsOf, sendState, startProject,
 } from '../../dashboard/webapp/js/views/composer.js';
 
 const ATLAS = { profile: 'atlas', display_name: '아틀라스' };
@@ -11,6 +11,16 @@ const NOVA = { profile: 'nova', display_name: '노바' };
 const NOVA2 = { profile: 'nova2', display_name: null };
 const TOPIC = { id: 't1', project_id: 'p1', default_recipient: { profile: 'atlas' }, archived: false };
 const NO_HEAD = { state: 'missing', projectId: null, profile: null };
+
+test('열린 토픽의 프로젝트만 새 토픽을 받는다. 고객·보관·읽기 전용과 선택이 바뀐 순간은 제외한다', () => {
+  const state = { topicId: 't1', projectId: 'p2', projects: [{ id: 'p1' }, { id: 'p2' }], head: NO_HEAD };
+  assert.equal(startProject(state, TOPIC), 'p1');
+  assert.equal(startProject(state, null), null);
+  assert.equal(startProject(state, { ...TOPIC, archived: true }), null);
+  assert.equal(startProject(state, { ...TOPIC, origin: { kind: 'customer' } }), null);
+  assert.equal(startProject({ ...state, topicId: 't2' }, TOPIC), null);
+  assert.equal(startProject({ ...state, head: { ...NO_HEAD, projectId: 'p1' } }, TOPIC), null);
+});
 
 const stateWith = (members) => ({ projects: [{ id: 'p1', members }] });
 const receive = (text, { to = [], members = [ATLAS, NOVA, NOVA2], topic = TOPIC } = {}) => recipientsOf(stateWith(members), topic, { text, to });

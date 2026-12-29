@@ -71,6 +71,8 @@ class Row:
     note: Callable[[Any, Any], str | None] = lambda before, after: None   # 카드와 줄에 덧붙일 한 문장
     mac_only: bool = False      # '바꾸기'를 누른 그 맥에서만 실행한다(서버 추가·전환·빼기, 로그아웃, 업데이트 설치)
     last: bool = False          # 한 카드에서 맨 뒤에 적용한다(헤드 교체, 삭제)
+    # 요청 값에 서버가 고른 조건을 함께 담는다. 확인할 때 다시 계산해 달라졌으면 카드를 적용하지 않는다.
+    snapshot: Callable[[Ctx, Any], Any] | None = None
 
     def __post_init__(self) -> None:
         if (self.write is None) != (self.area == "app"):

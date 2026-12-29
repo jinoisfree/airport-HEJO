@@ -77,7 +77,7 @@ def test_loader_emulation_mounts_router_under_plugin_prefix(tmp_path):
     assert name == "hejo_app"
     paths = {r.path for r in app.routes}
     assert f"{MOUNT_PREFIX}/health" in paths and f"{MOUNT_PREFIX}/events" in paths
-    assert not any(p.startswith("/api/plugins/hejo/") or p.startswith("/api/plugins/conduit_push") for p in paths)
+    assert all(p.startswith(f"{MOUNT_PREFIX}/") for p in paths if p.startswith("/api/plugins/"))
 
 
 @async_test

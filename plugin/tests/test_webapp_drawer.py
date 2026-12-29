@@ -1603,7 +1603,9 @@ async def test_ac6_1_the_plus_list_keeps_the_keyboard_and_every_item_works(brows
         focus = "document.activeElement.dataset.testid"
         items = ["composer-attach", "composer-recall"]
         await page.shows(css("setting-context"))
-        assert await page.attrs("#composer button", "data-testid") == ["composer-plus", "setting-model", "setting-context", "composer-send"]
+        assert await page.attrs("#composer button", "data-testid") == [
+            "composer-plus", "setting-model", "setting-context", "composer-switch", "composer-send",
+        ]
 
         await page.tap(INPUT)
         await page.tap(plus)

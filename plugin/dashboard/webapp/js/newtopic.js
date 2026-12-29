@@ -122,7 +122,7 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
     attach.clear(draftKey(projectId));
   }
 
-  async function send(run) {
+  async function send(run, current) {
     let failure = null;
     const { ok, stale, value, error } = await session.request(async () => {
       try {
@@ -136,7 +136,8 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
     if (stale || !isCurrent(run)) return;
     if (ok && isStarted(value)) {
       discard(run.projectId);
-      session.selectTopic(value.topic.id);
+      // 응답을 기다리다 사용자가 Chat이나 다른 주제로 옮겼으면 새 입력을 가로채지 않는다.
+      if (!current || current()) session.selectTopic(value.topic.id);
       session.noteDeliveries(value.deliveries);
     } else if (!isRejected(failure)) {
       show(run, 'unknown', error ?? BAD_RESPONSE);
@@ -151,7 +152,7 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
   }
 
   return {
-    async start(projectId) {
+    async start(projectId, current) {
       const state = store.get();
       const text = state.drafts[draftKey(projectId)]?.text || '';
       const secret = isSecret(state, projectId);
@@ -172,10 +173,10 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
       if (rule === 'mentioned') run.body.to = members.map((member) => member.profile); // 없으면 서버가 담당에게 보낸다.
       if (attachments.length) run.body.attachments = attachments;
       if (secret) run.body.secret = true;
-      await send(run);
+      await send(run, current);
     },
 
-    async retry(projectId) {
+    async retry(projectId, current) {
       const run = runs.get(projectId);
       if (store.get().starts[projectId]?.state !== 'unknown' || !run) return;
       if (now() - run.firstSentAt >= TIMING.startRetryMs) {
@@ -185,7 +186,7 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
         return;
       }
       show(run, 'sending');
-      await send(run);
+      await send(run, current);
     },
 
     cancel: discard,
