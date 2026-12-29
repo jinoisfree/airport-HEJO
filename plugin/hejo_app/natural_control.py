@@ -8,8 +8,8 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from .constants import AGENT_REASONING_VALUES, REASONING_VALUES
-from . import errors
+from .constants import AGENT_REASONING_VALUES, HIRE_PROFILE, REASONING_VALUES
+from . import errors, hire_template
 from .errors import ApiError
 from .head import natural as head_natural
 
@@ -155,7 +155,8 @@ async def _prepare(service: Service, topic: str, profile: str, text: str) -> _Ch
             return "고용 템플릿 목록에서 역할을 선택해 주세요."
         project = service.get_project(service.get_topic(topic)["project_id"])
         tools = ", ".join(t["name"] + _connection(t) for t in role["toolsets"])
-        detail = f"{role['label']} · 기본 프로필 복제 · 도구 {tools} · 스킬 {', '.join(role['skills']) or '없음'}"
+        source = hire_template.get(service.store) or HIRE_PROFILE
+        detail = f"{role['label']} · {source} 프로필 복제 · 도구 {tools} · 스킬 {', '.join(role['skills']) or '없음'}"
         return _Change("hire", project["name"], {"template": role["id"], "name": name, "project_id": project["id"]},
                        item=name, connection=detail)
     if match := _RENAME.fullmatch(text):

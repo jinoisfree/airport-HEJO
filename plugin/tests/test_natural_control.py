@@ -167,6 +167,32 @@ async def test_server_without_head_feature_is_unchanged(hermes_home, monkeypatch
         assert await chat("헤드 상태") is None
 
 
+@pytest.mark.parametrize("template,source", [("", "hejo-hire"), ("base", "base")])
+@async_test
+async def test_hire_prompt_matches_clone_source(hermes_home, template, source):
+    async with make_env(hermes_home) as env:
+        chat = _chat(env)
+        if template:
+            env.fake.add_profile(template, template)
+            await env.ok(await env.put("/hire-template", {"profile": template}))
+        prompt = await chat("리서처 example2 고용해줘")
+        assert f"{source} 프로필 복제" in prompt
+        assert not env.fake.calls_of("create_profile")
+        assert "고용과 배치를 확인했습니다" in await chat(_confirm(prompt))
+        assert env.fake.calls_of("create_profile")[-1]["clone_from"] == source
+
+
+@async_test
+async def test_hire_confirmation_rejects_changed_source(hermes_home):
+    async with make_env(hermes_home) as env:
+        chat = _chat(env)
+        env.fake.add_profile("base", "base")
+        number = _confirm(await chat("리서처 example2 고용해줘"))
+        await env.ok(await env.put("/hire-template", {"profile": "base"}))
+        assert "다시 요청해 주세요" in await chat(number)
+        assert not env.fake.calls_of("create_profile")
+
+
 @async_test
 async def test_queries_and_unrelated_messages(hermes_home):
     async with make_env(hermes_home) as env:

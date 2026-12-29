@@ -85,6 +85,7 @@ enum RecallBackupFiles {
         let data = try read(approval.name, in: folder)
         guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == approval.sha256,
               try read(kind.manifest, in: folder) == grant else { throw RecallCloudError.invalid }
+        if kind == .conversations { try validateConversations(data) }
         return data
     }
 
@@ -127,11 +128,15 @@ enum RecallBackupFiles {
         else { throw RecallCloudError.invalid }
     }
 
-    static func stage(_ encrypted: Data, password: String, in folder: Int32, now: Date) throws -> String {
-        let data = try RecallArchive.recover(encrypted, password: password)
-        // 외부 대화만 이 폴더로 되살린다. 앞 32바이트의 서명 및 현재 권한 판정은 서버가 맡는다.
+    private static func validateConversations(_ data: Data) throws {
+        // 앞 32바이트의 서명 및 현재 권한 판정은 서버가 맡는다.
         guard let rows = try? JSONSerialization.jsonObject(with: data.dropFirst(32)) as? [[String]],
               !rows.isEmpty, rows.allSatisfy({ !$0.isEmpty }) else { throw RecallCloudError.invalid }
+    }
+
+    static func stage(_ encrypted: Data, password: String, in folder: Int32, now: Date) throws -> String {
+        let data = try RecallArchive.recover(encrypted, password: password)
+        try validateConversations(data)
         let day = now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
         let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         let name = "manual-\(day)-\(id).bin"

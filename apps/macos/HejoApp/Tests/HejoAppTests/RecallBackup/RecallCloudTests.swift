@@ -139,6 +139,20 @@ struct RecallCloudTests {
         #expect(try Data(contentsOf: manual) == Data([1]))
     }
 
+    @Test func invalidConversationRowsAreNotUploaded() async throws {
+        let place = try Place()
+        defer { place.remove() }
+        // 목록의 해시가 맞아도 빈 행은 복구할 수 없다.
+        let invalid = Data(repeating: 0x22, count: 32) + Data("[[]]".utf8)
+        try place.advertise("current.json", name: "auto-2026-11-18.bin", invalid)
+        try place.advertise("data.json", name: "data-2026-11-18.bin", dataPayload)
+        var job = try place.settings()
+        #expect(throws: RecallCloudError.invalid) { try job.ssd.source(.conversations) }
+        _ = await job.run(now: try date(11, 18, 12), drive: { place.drive($0) }, save: { _ in })
+        #expect(try place.uploads(data: false).isEmpty)
+        #expect(try place.uploads(data: true).count == 2)
+    }
+
     @Test func onlyConversationsCanBeStaged() throws {
         let url = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: url) }
