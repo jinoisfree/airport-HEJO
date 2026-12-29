@@ -246,7 +246,7 @@ struct StudioPaseoFlowHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let flow = job.flow { StudioFlowStatusLine(flow: flow) }
+            if let flow = job.flow { StudioFlowStatusLine(flow: flow, push: job.pushProgress) }
             if let note = job.flowNote, !note.isEmpty {
                 Label { Text(verbatim: note).lineLimit(1).truncationMode(.tail) } icon: { Image(systemName: "info.circle") }
                     .font(.caption).foregroundStyle(palette.cardSubtle)

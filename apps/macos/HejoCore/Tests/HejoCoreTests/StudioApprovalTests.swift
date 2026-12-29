@@ -135,13 +135,13 @@ struct StudioApprovalTests {
         #expect(approval.expiresAt == Date(timeIntervalSince1970: 1_767_225_600 + 86_400))
     }
 
-    // MARK: 주제에 실린 기록(5절 `Topic.offers`·`Topic.sign_request`)
+    // MARK: 주제에 실린 기록(5절 `Topic.offers`·`Topic.offer_messages`·`Topic.sign_request`)
 
-    /// 예시 주제에서 두 키만 바꿔 읽는다. nil이면 키가 없다.
-    private func topic(offers: Any?, signRequest: Any? = nil) throws -> Topic {
+    /// 예시 주제에서 세 키만 바꿔 읽는다. nil이면 키가 없다.
+    private func topic(offers: Any?, messages: Any? = nil, signRequest: Any? = nil) throws -> Topic {
         let data = try JSONEncoder().encode(ExampleFiles.load("plugin", "topics-get-push-offer.json").response)
         var fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        fields["offers"] = offers; fields["sign_request"] = signRequest
+        fields["offers"] = offers; fields["offer_messages"] = messages; fields["sign_request"] = signRequest
         return try JSONDecoder().decode(Topic.self, from: JSONSerialization.data(withJSONObject: fields))
     }
 
@@ -171,12 +171,24 @@ struct StudioApprovalTests {
         }
     }
 
-    @Test("두 키가 없으면 빈 목록과 nil이고, 다시 내보낼 때도 키가 없다")
+    @Test("승인마다 보여 준 글의 id를 읽고 다시 적으며, 읽지 못하면 빈 값이다")
+    func offerMessages() throws {
+        let shown = ["apr_example_1": "msg_example_shown"], read = try topic(offers: [record()], messages: shown)
+        #expect(read.offerMessages == shown)
+        let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(read)) as? [String: Any])
+        #expect(again["offer_messages"] as? [String: String] == shown)
+        for broken in [NSNull(), "msg_example_shown", ["apr_example_1": 1]] as [Any] {
+            let topic = try topic(offers: [record()], messages: broken)
+            #expect(topic.offerMessages.isEmpty && topic.offers.count == 1)
+        }
+    }
+
+    @Test("세 키가 없으면 빈 값과 nil이고, 다시 내보낼 때도 키가 없다")
     func absentOffers() throws {
         let topic = try topic(offers: nil)
-        #expect(topic.offers.isEmpty && topic.signRequest == nil)
+        #expect(topic.offers.isEmpty && topic.offerMessages.isEmpty && topic.signRequest == nil)
         let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(topic)) as? [String: Any])
-        #expect(again["offers"] == nil && again["sign_request"] == nil)
+        #expect(Set(again.keys).isDisjoint(with: ["offers", "offer_messages", "sign_request"]))
     }
 
     // MARK: 기기

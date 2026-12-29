@@ -182,8 +182,8 @@ struct TerminalHarness {
     /// 연결하고 첫 프로젝트·첫 주제·대화·이벤트 구독이 모두 준비될 때까지 기다린다(`ready`가 거짓이면 연결만 시작).
     static func make(
         credential: HermesCredential? = .sessionCookie("hermes_session_at=tok_example_1"), ready: Bool = true,
-        address: @escaping @autoclosure @Sendable () -> String = "http://127.0.0.1:9119", _ customize: (MockHejoServer) -> Void = { _ in },
-        makeVoiceEngine: @escaping () -> any VoiceEngine = { WebVoiceEngine() }
+        address: @escaping @autoclosure @Sendable () -> String = "http://127.0.0.1:9119", pushSigning: ApprovalSigning? = nil,
+        _ customize: (MockHejoServer) -> Void = { _ in }, makeVoiceEngine: @escaping () -> any VoiceEngine = { WebVoiceEngine() }
     ) async -> TerminalHarness {
         let server = MockHejoServer()
         Fixture.installStandard(server)
@@ -192,10 +192,11 @@ struct TerminalHarness {
             baseURL: URL(string: "http://127.0.0.1:9119")!, transport: server, credentialStore: InMemoryCredentialStore(credential))
         let (settings, _, cleanup) = TestDefaults.make("terminal")
         let center = NotificationCenter()
-        let dependencies = TerminalDependencies(
+        var dependencies = TerminalDependencies(
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },
             currentAddress: address).memoryPhotos()
+        dependencies.pushSigning = pushSigning
         let model = TerminalModel(dependencies: dependencies, settingsDefaults: settings, settingsCenter: center, makeVoiceEngine: makeVoiceEngine)
         model.clipboard = RecordingClipboard()
         model.fileRevealer = RecordingRevealer()

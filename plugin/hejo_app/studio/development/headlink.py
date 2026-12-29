@@ -31,16 +31,20 @@ def stored(row: dict) -> dict:
             "failed": found.get("failed") is True}
 
 
+def landed(row: dict) -> bool:
+    """원격에서 확인하고 푸시 완료로 적은 작업인지(jobs의 _landed). 손으로 완료 처리한 작업은 아니다."""
+    return row["state"] == "completed" and row["push_state"] == "pushed"
+
+
 def values(row: dict) -> dict:
-    """작업 행 → {attention, stage, status, hold(코드)}. 반영은 작업 행의 state·push_state로만 정한다.
+    """작업 행 → {attention, stage, status, hold(코드)}. 반영은 작업 행의 state·push_state로만 정한다(landed).
 
     완료된 작업에 적어 둔 결정 대기·실패는 완료 전 값이라 쓰지 않는다. 푸시할 것 없이 끝난 작업(finished)은 done이다.
     """
     found, hold = stored(row), row.get("head_hold")
     ended = row["state"] in ("completed", "cancelled")
-    landed = row["state"] == "completed" and row["push_state"] == "pushed"
     attention = None if ended else found["attention"]
-    stage = "landed" if landed else found["stage"]
+    stage = "landed" if landed(row) else found["stage"]
     if attention is not None:
         status = "paging"
     elif hold is not None or (found["failed"] and not ended):
@@ -48,14 +52,14 @@ def values(row: dict) -> dict:
     elif not ended and row.get("finished") == 1:
         stage, status = "done", "departed"
     else:
-        status = "departed" if landed else "boarding"
+        status = "departed" if landed(row) else "boarding"
     return {"attention": attention, "stage": stage, "status": status, "hold": hold}
 
 
 def view(row: dict | None) -> dict | None:
     """화면에 보이는 작업의 값(values). 보관·취소됐거나 푸시 없이 완료 처리된 작업은 보이지 않는다(None)."""
     if row is None or row["archived"] or row["state"] == "cancelled" \
-            or (row["state"] == "completed" and row["push_state"] != "pushed"):
+            or (row["state"] == "completed" and not landed(row)):
         return None
     return values(row)
 

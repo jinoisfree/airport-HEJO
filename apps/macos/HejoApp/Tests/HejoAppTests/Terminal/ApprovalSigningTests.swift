@@ -1,8 +1,9 @@
 // 헤드에게 말로 지시한 푸시의 자동 서명(AC-P4, 계약 6절 **말로 한 푸시**).
 // 모의 서버와 소프트웨어 열쇠만 쓴다. 서명은 서버와 같은 방법으로 공개키와 지문으로 확인한다.
+import AppKit
 import CryptoKit
-import Foundation
 import HejoCore
+import SwiftUI
 import Testing
 
 @testable import HejoApp
@@ -22,18 +23,23 @@ private enum Offers {
     static func digest(_ record: StudioApproval, message: String) -> String {
         StudioConsent.digest(profile: record.developer, operation: .push, body: .push(record, messageID: message))
     }
+
+    /// 그 승인을 보여 준 안내 글의 id.
+    static func notice(_ record: StudioApproval) -> String { "msg_notice_\(record.approvalID)" }
 }
 
 /// 서버의 주제 A: 보여 준 승인 기록과 서명 요청.
 private final class OfferedTopic: @unchecked Sendable {
     private let lock = NSLock()
     private var offers: [String] = []
+    private var notices: [String] = []
     private var request: StudioSignRequest?
     private var isListed = true
 
     func show(_ records: [StudioApproval]) throws {
         let texts = try records.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
-        lock.withLock { offers = texts }
+        let messages = records.map { #""\#($0.approvalID)":"\#(Offers.notice($0))""# }
+        lock.withLock { (offers, notices) = (texts, messages) }
     }
     func ask(_ next: StudioSignRequest) { lock.withLock { request = next } }
     func unlist() { lock.withLock { isListed = false } }
@@ -41,7 +47,7 @@ private final class OfferedTopic: @unchecked Sendable {
     var json: String {
         lock.withLock {
             var text = String(Fixture.topic("topic_a", title: "헤드라인 후보", no: 1, status: "BOARDING").dropLast())
-            if !offers.isEmpty { text += #","offers":[\#(offers.joined(separator: ","))]"# }
+            if !offers.isEmpty { text += #","offers":[\#(offers.joined(separator: ","))],"offer_messages":{\#(notices.joined(separator: ","))}"# }
             if let request { text += #","sign_request":{"message_id":"\#(request.messageID)","approval_id":"\#(request.approvalID)"}"# }
             return text + "}"
         }
@@ -70,9 +76,11 @@ private final class OfferedTopic: @unchecked Sendable {
     var tickets: Int { server.sent("POST", "/studio/consent").count }
     var approvals: [MockRequest] { server.sent("POST", "/studio/approvals") }
 
-    static func open() async throws -> Room {
+    /// `history`는 앞에 두는 지난 글 수다. 창보다 긴 대화를 만든다.
+    static func open(history: Int = 0) async throws -> Room {
         let server = MockHejoServer(), topic = OfferedTopic(), keys = SoftwareConsentKeys(registered: true)
         let talk = SendConversation()
+        for number in 0..<history { talk.addReply("지난 답 \(number)." + MessageFollowScrollTests.longText("지난 답"), id: "msg_old_\(number)") }
         talk.addUser("첫글", id: "msg_u1")
         talk.addReply("답", id: "msg_run")
         Fixture.installStandard(server)
@@ -94,6 +102,7 @@ private final class OfferedTopic: @unchecked Sendable {
         var dependencies = TerminalDependencies(connector: connector).memoryPhotos()
         dependencies.pushSigning = ApprovalSigning(signer: StudioConsentSigner(keys: keys))
         let model = TerminalModel(dependencies: dependencies, settingsDefaults: settings, settingsCenter: center)
+        model.readReporter.idle = { 0 }
         model.start()
         let harness = TerminalHarness(server: server, model: model, settings: settings, center: center, cleanup: cleanup)
         await harness.waitReady()
@@ -112,10 +121,20 @@ private final class OfferedTopic: @unchecked Sendable {
         try await rig.fence()
     }
 
-    func show(_ records: [StudioApproval]) async throws {
+    /// 서버가 안내 글을 넣고 승인 기록을 싣는다. `seen`이면 그 글의 행이 이 맥 화면에 보인 것까지 한다(행이 하는 일은 창 시험이 본다).
+    func show(_ records: [StudioApproval], seen: Bool = true) async throws {
+        for id in records.map(Offers.notice) where !model.messages.items.contains(where: { $0.id == id }) {
+            rig.talk.emit("message.created", rig.talk.createdEvent(rig.talk.addReply("푸시 준비가 됐습니다.", id: id)), to: server)
+        }
         try topic.show(records)
         try await announce()
         #expect(model.selectedTopic?.offers == records)
+        if seen { for record in records { try see(record) } }
+    }
+
+    /// 그 승인의 안내 글이 이 맥의 화면에 보였다.
+    func see(_ record: StudioApproval) throws {
+        model.replyDisplayed(try #require(model.messages.items.first { $0.id == Offers.notice(record) }))
     }
 
     /// 입력칸에서 글을 보내고 서버가 붙인 id를 돌려준다.
@@ -285,7 +304,41 @@ private final class OfferedTopic: @unchecked Sendable {
         }
 
         for arrival in [Room.Arrival.event, .list, .single] { try await room.ask(message, shown.approvalID, by: arrival) }
+        // 이 맥이 보낸 글을 서명하지 않은 것만 알린다. 남의 글은 그 기기의 일이다.
+        #expect(room.model.notice == (reason == .shownLater ? ApprovalSigning.unseenText : nil))
         try await room.expectOnly(0, thenSignsFor: "그럼 푸시해")
+    }
+
+    /// 승인이 주제에 실려 있어도 그 안내 글이 이 맥 화면에 보인 적이 없으면 서명하지 않고 까닭을 한 번 알린다.
+    /// 옛 커밋의 안내를 본 것은 새 승인을 본 것이 아니다.
+    @Test(arguments: [false, true]) func anOfferWhoseNoticeWasNotSeenIsNotSigned(sawAnOlderOne: Bool) async throws {
+        let room = try await Room.open()
+        defer { room.close() }
+        let shown = try Offers.make()
+        if sawAnOlderOne { try await room.show([try Offers.make("apr_0", commit: "a")]) }
+        try await room.show([shown], seen: false)
+        let message = try await room.say("푸시해")
+        try await room.ask(message, shown.approvalID)
+        #expect(room.model.notice == ApprovalSigning.unseenText)
+
+        _ = try await room.say("왜?")
+        try room.see(shown)
+        for arrival in Room.Arrival.allCases { try await room.ask(message, shown.approvalID, by: arrival) }
+        #expect(room.model.notice == nil, "같은 글로 되풀이해 알리지 않는다")
+        try await room.expectOnly(0, thenSignsFor: "이제 푸시해")
+    }
+
+    /// 안내 글의 번호가 없는 승인(이전 서버)은 보였는지 알 수 없어 서명하지 않는다.
+    @Test func anOfferWithoutItsNoticeIsNotSigned() throws {
+        let keys = SoftwareConsentKeys(registered: true), offer = try Offers.make()
+        let signing = ApprovalSigning(signer: StudioConsentSigner(keys: keys))
+        var told = 0
+        signing.onUnseen = { told += 1 }
+        signing.displayed(messageID: Offers.notice(offer))
+        signing.sending(clientID: "cmid_1", offers: [offer], notices: [:])
+        signing.accepted(clientID: "cmid_1", messageID: "msg_1")
+        let request = StudioSignRequest(messageID: "msg_1", approvalID: offer.approvalID)
+        #expect(signing.handle(request, server: petPluginClient(PetScriptedServer())) == nil && told == 1)
     }
 
     enum Refused: CaseIterable { case otherKind, expired, notRegistered }
@@ -297,7 +350,8 @@ private final class OfferedTopic: @unchecked Sendable {
         server.registerDevices(reason == .notRegistered ? [others[0]] : [mine], phones: [others[1]])
         let offer = try Offers.make(kind: reason == .otherKind ? "release" : "push", age: reason == .expired ? 24 * 60 * 60 : 60)
         let signing = ApprovalSigning(signer: StudioConsentSigner(keys: keys))
-        signing.sending(clientID: "cmid_1", offers: [offer])
+        signing.displayed(messageID: Offers.notice(offer))
+        signing.sending(clientID: "cmid_1", offers: [offer], notices: [offer.approvalID: Offers.notice(offer)])
         signing.accepted(clientID: "cmid_1", messageID: "msg_1")
         await signing.handle(StudioSignRequest(messageID: "msg_1", approvalID: offer.approvalID), server: petPluginClient(server))?.value
         #expect(keys.signatures == 0 && server.changes.isEmpty)
@@ -328,8 +382,9 @@ private final class OfferedTopic: @unchecked Sendable {
         let keys = SoftwareConsentKeys(registered: true), server = PetScriptedServer(), offer = try Offers.make()
         server.registerDevices([StudioDevice(try #require(try keys.publicKey())).id])
         let signing = ApprovalSigning(signer: StudioConsentSigner(keys: keys)), client = petPluginClient(server)
+        signing.displayed(messageID: Offers.notice(offer))
         for number in 0...ApprovalSigning.limit {
-            signing.sending(clientID: "cmid_\(number)", offers: [offer])
+            signing.sending(clientID: "cmid_\(number)", offers: [offer], notices: [offer.approvalID: Offers.notice(offer)])
             signing.accepted(clientID: "cmid_\(number)", messageID: "msg_\(number)")
         }
         #expect(signing.handle(StudioSignRequest(messageID: "msg_0", approvalID: offer.approvalID), server: client) == nil)
@@ -337,6 +392,102 @@ private final class OfferedTopic: @unchecked Sendable {
             await signing.handle(StudioSignRequest(messageID: "msg_\(number)", approvalID: offer.approvalID), server: client)?.value
         }
         #expect(keys.signatures == 2 && server.changes.count == 2)
+    }
+
+    // MARK: 실제 화면에 보인 안내
+
+    /// 지난 글을 읽는 동안 온 안내는 화면 아래에 있다. 그 행이 보인 뒤에 보낸 글에만 서명한다.
+    @Test(.oneWindow) func aNoticeBelowTheScreenCountsOnlyAfterItIsSeen() async throws {
+        let room = try await Room.open(history: 12), screen = ChatScreen(room.model)
+        defer { screen.close(); room.close() }
+        try await screen.reachBottom()
+        try screen.scrollUp(by: 1500)
+        let shown = try Offers.make()
+        try await room.show([shown], seen: false)
+        try await Task.sleep(for: .milliseconds(500))
+        try #require(try #require(screen.distance) > 600, "장면 불성립: 안내가 화면 아래에 있지 않다")
+        let early = try await room.say("푸시해")
+        try await room.ask(early, shown.approvalID)
+        #expect(room.model.notice == ApprovalSigning.unseenText)
+        #expect(room.tickets == 0 && room.keys.signatures == 0, "보지 않은 안내에 서명했다")
+
+        try await screen.reachBottom()
+        let message = try await room.say("이제 푸시해")
+        try await room.ask(message, shown.approvalID)
+        try #require(await waitUntil { room.approvals.count == 1 }, "보인 안내에 서명하지 않았다: \(room.model.notice ?? "안내 없음")")
+        #expect(try room.isSigned(shown, message: message))
+    }
+
+    /// 설정처럼 다른 화면이 덮은 채팅은 자리만 지킨다. 그 안의 행은 보인 것이 아니다.
+    @Test(.oneWindow) func aNoticeInACoveredChatIsNotSeen() async throws {
+        let room = try await Room.open(), screen = ChatScreen(room.model, covered: true)
+        defer { screen.close(); room.close() }
+        let shown = try Offers.make()
+        try await room.show([shown], seen: false)
+        try await Task.sleep(for: .milliseconds(500))
+        let early = try await room.say("푸시해")
+        try await room.ask(early, shown.approvalID)
+        #expect(room.model.notice == ApprovalSigning.unseenText)
+        #expect(room.tickets == 0 && room.keys.signatures == 0, "덮인 채팅의 안내에 서명했다")
+
+        screen.cover(false)
+        try await Task.sleep(for: .milliseconds(500))
+        let message = try await room.say("이제 푸시해")
+        try await room.ask(message, shown.approvalID)
+        try #require(await waitUntil { room.approvals.count == 1 }, "보인 안내에 서명하지 않았다: \(room.model.notice ?? "안내 없음")")
+        #expect(try room.isSigned(shown, message: message))
+    }
+}
+
+/// 주제 A의 실제 대화 화면. 앱이 앞에 있는 것으로 친다.
+@MainActor private final class ChatScreen {
+    private let model: TerminalModel
+    private let window: NSWindow
+
+    init(_ model: TerminalModel, covered: Bool = false) {
+        self.model = model
+        window = RowInteraction.show(Self.view(model, covered: covered), size: CGSize(width: 520, height: 560))
+    }
+
+    func close() { RowInteraction.close(window) }
+
+    /// 다른 화면이 채팅을 덮는다. `TerminalRootView`가 하는 것처럼 뷰는 그대로 두고 막는다.
+    func cover(_ covered: Bool) { (window.contentView as? NSHostingView<AnyView>)?.rootView = Self.view(model, covered: covered) }
+
+    private static func view(_ model: TerminalModel, covered: Bool) -> AnyView {
+        AnyView(ChatView(model: model).disabled(covered).environment(\.appearsActive, true)
+            .environment(\.palette, TerminalPalette.make(isDark: true)).environment(\.hejoReduceMotion, true).memoryPhotos())
+    }
+
+    private var list: NSScrollView? {
+        func search(_ view: NSView?) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, (scroll.documentView?.frame.height ?? 0) > 1000 { return scroll }
+            for child in view?.subviews ?? [] { if let found = search(child) { return found } }
+            return nil
+        }
+        return search(window.contentView)
+    }
+
+    /// 목록의 끝에서 보이는 자리까지의 거리.
+    var distance: CGFloat? {
+        guard let list, let document = list.documentView else { return nil }
+        let visible = list.documentVisibleRect
+        return document.isFlipped ? document.frame.height - visible.maxY : visible.minY
+    }
+
+    /// 맨 아래에 닿아 그 자리의 행이 보일 때까지 기다린다.
+    func reachBottom() async throws {
+        let limit = MessageFollowScrollTests.bottomPadding + MessageFollowScrollTests.tolerance
+        try #require(await waitUntil(timeout: .seconds(5)) { (self.distance ?? .infinity) <= limit }, "장면 불성립: 맨 아래에 닿지 않았다")
+        try await Task.sleep(for: .milliseconds(700))
+    }
+
+    /// 사용자가 올린 것처럼 클립 뷰를 옮긴다.
+    func scrollUp(by amount: CGFloat) throws {
+        let list = try #require(list), document = try #require(list.documentView)
+        let origin = list.contentView.bounds.origin
+        list.contentView.scroll(to: NSPoint(x: origin.x, y: origin.y + (document.isFlipped ? -amount : amount)))
+        list.reflectScrolledClipView(list.contentView)
     }
 }
 
