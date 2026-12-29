@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Gate, Question, ToolEnd, ToolStart, Wait
 from harness import attached, async_test, make_env, new_topic, run_counts, settle, wait_for
 from hejo_app.events import EventBus
+from hejo_app.runner import HermesUnavailable
 from seed import Seeder, contract_world
 from stage6_util import agent_replies, delivery_state, ok_message, stored_events, wait_running
 
@@ -315,6 +317,116 @@ async def test_steer_that_was_not_sent_becomes_an_ordinary_message(hermes_home, 
         await env.idle()
         assert await shown(env, tid) == [("mira의 답: 첫째", "completed"), ("mira의 답: 이것도", "completed")]
         assert not fake.calls_of("steer") and run_counts(env) == [1, 1]
+
+
+@pytest.mark.parametrize("cut", ["sending", "closing", "old_reply"])
+@async_test
+async def test_unconfirmed_steer_never_inherits_success_after_restart(hermes_home, monkeypatch, cut):
+    """발송 직전·연결 오류 처리 중 종료와, 이미 별도 말풍선이 남은 DB. 앞 답과 별개로 실패하고 자동 재전송하지 않는다."""
+    fake, gate = FakeHermes.with_team(), Gate()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, ("mira",))
+        fake.script("mira", Wait(gate), Complete(text="첫 답"))
+        first = await ask(env, tid, "첫째")
+        await wait_running(env, first)
+        engine = env.runtime.engine
+        stopped = threading.Event()
+
+        def cut_before_rpc(session, text, files, sending):
+            if cut != "old_reply":
+                sending()
+            stopped.set()
+            raise asyncio.CancelledError
+
+        def cut_before_finish(*args, **kwargs):
+            stopped.set()
+            raise asyncio.CancelledError
+
+        with monkeypatch.context() as patch:
+            if cut == "closing":
+                fake.steer_error = HermesUnavailable("끊김")
+                patch.setattr(engine, "_finish", cut_before_finish)
+            else:
+                patch.setattr(fake, "steer", cut_before_rpc)
+            steered = await ask(env, tid, "이것도", mode="steer")
+            await wait_for(stopped.is_set)
+            await engine.shutdown()
+        if cut == "old_reply":
+            engine._open_reply(delivery(env, steered))  # 예전 실패 처리 도중 남은 별도 답
+        else:
+            assert delivery(env, steered)["reply_message_id"] == delivery(env, first)["reply_message_id"]
+    gate.open()
+    async with make_env(hermes_home, fake=fake) as env:
+        await env.idle()
+        row = delivery(env, steered)
+        assert (row["state"], row["error_code"], row["steer_of"]) == ("failed", "hermes_unavailable", first)
+        assert delivery_state(env, first) == "done"
+        assert [(m["delivery_id"], m["state"]) for m in await agent_replies(env, tid)] == [(first, "completed"), (steered, "failed")]
+        assert not fake.calls_of("steer") and run_counts(env) == [1]
+
+
+@pytest.mark.parametrize("failure", ["before_send", "still_locked", "after_acceptance"])
+@async_test
+async def test_steer_receipt_write_failure_does_not_lose_the_outcome(hermes_home, monkeypatch, failure):
+    after = failure == "after_acceptance"
+    fake, gate = FakeHermes.with_team(), Gate()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, ("mira",))
+        fake.script("mira", Wait(gate), Complete(text="첫 답"))
+        first = await ask(env, tid, "첫째")
+        await wait_running(env, first)
+        store, steer = env.runtime.store, fake.steer
+        run = store.run
+        failed, release = threading.Event(), threading.Event()
+
+        def broken(sql, params=()):
+            if (not failed.is_set() and params and str(params[-1]).startswith("steer_receipt.")
+                    and ("'accepted'" if after else "'sending'") in sql):
+                failed.set()
+                raise sqlite3.OperationalError("쓰기 실패")
+            if failure == "still_locked" and failed.is_set() and sql.startswith("INSERT INTO messages"):
+                raise sqlite3.OperationalError("잠김")
+            return run(sql, params)
+
+        def delayed(*args):
+            steer(*args)
+            assert release.wait(10)
+
+        monkeypatch.setattr(store, "run", broken)
+        monkeypatch.setattr(fake, "steer", delayed)
+        second = await ask(env, tid, "둘째", mode="steer")
+        await wait_for(lambda: fake.calls_of("steer") if after else failed.is_set())
+        if failure == "still_locked":
+            await wait_for(lambda: second not in env.runtime.engine._steer_pending)
+            monkeypatch.setattr(store, "run", run)
+        gate.open()
+        await wait_for(lambda: delivery_state(env, first) == "done")
+        release.set()
+        await env.idle()
+        assert failed.is_set() and len(fake.calls_of("steer")) == int(after)
+        assert delivery_state(env, second) == ("done" if after else "failed")
+        assert delivery(env, second)["steer_of"] == first and run_counts(env) == [1]
+        assert not store.scalar("SELECT 1 FROM messages WHERE state='streaming'")
+
+
+@async_test
+async def test_restart_during_interrupt_never_sends_waiting_steer(hermes_home, monkeypatch):
+    """중단한 앞 답은 닫혔지만 아직 파일 준비 중인 글을 닫기 전에 꺼졌다."""
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, ("mira",))
+        fake.script("mira", Wait(Gate()), Complete())
+        first = await ask(env, tid, "첫째")
+        await wait_running(env, first)
+        monkeypatch.setattr(env.runtime.engine, "_run_steer", lambda _: asyncio.Event().wait())
+        monkeypatch.setattr(env.runtime.engine, "_close_steered", lambda *args: None)
+        steered = await ask(env, tid, "이것도", mode="steer")
+        await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
+        assert delivery(env, first)["error_code"] == "interrupted" and delivery_state(env, steered) == "running"
+    async with make_env(hermes_home, fake=fake) as env:
+        await env.idle()
+        assert delivery(env, steered)["error_code"] == "interrupted"
+        assert not fake.calls_of("steer") and run_counts(env) == [1]
 
 
 @async_test

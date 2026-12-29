@@ -27,6 +27,7 @@ from .hermes_gateway import (
     COMPRESS_TIMEOUT_SECONDS,
     CONNECT_TIMEOUT_SECONDS,
     WATCH_BACKOFF_SECONDS,
+    Connection,
     GatewayPool,
     RpcError,
     SessionState,
@@ -45,6 +46,7 @@ from .runner import (
     RunnerAttachment,
     RunnerSettings,
     SessionRef,
+    SteerRef,
     TurnEvent,
     TurnRequest,
 )
@@ -312,9 +314,19 @@ class GatewayRunner:
             content["voice_turn"] = True
         return content
 
-    async def _submit(self, profile: str, stored: str, state: SessionState, own: Submission, content: dict[str, Any]) -> tuple[Any, bool]:
+    async def _submit(self, profile: str, stored: str, state: SessionState, own: Submission, content: dict[str, Any],
+                      before_submit: Callable[[], None] | None) -> tuple[Any, bool]:
         """접수를 내고 (영수증, 이미 접수된 번호인가)를 돌려준다. 영수증이 없으면 `_rejoin`이 찾는다: 접수됐는지 모르거나, 그 번호가 이미
         끝났거나, 다른 내용으로 접수돼 있다. 그 밖의 거절은 접수되지 않은 것이므로 그대로 올린다."""
+        checking = False
+
+        def check(_: Connection) -> None:
+            nonlocal checking
+            if before_submit is not None:
+                checking = True
+                before_submit()
+                checking = False
+
         try:
             if not await self._clear_unknown(profile, stored, state, self._turns.session(profile, stored).rows):
                 raise HermesError(BLOCKED)
@@ -322,8 +334,12 @@ class GatewayRunner:
                 if row.get("status") != "unknown" and hejo_delivery(row.get("input_id")) not in (None, own.delivery):
                     await self._withdraw(profile, stored, state.effective_id, row["admission_id"])  # 화면에서만 멈춘 차례가 남아 있다
             state.missed = None  # 접수 전에 받은 스냅숏에는 이 질문이 없다
-            receipt = await self.pool.rpc(profile, "prompt.submit", {"session_id": state.effective_id, "submission_id": own.delivery, **content})
+            options = {"before_send": check} if before_submit is not None else {}
+            receipt = await self.pool.rpc(profile, "prompt.submit", {"session_id": state.effective_id, "submission_id": own.delivery, **content},
+                                          **options)
         except (HermesUnavailable, RpcError) as exc:
+            if checking:
+                raise  # 자격 확인에서 난 예외는 접수 결과 모름이 아니므로 재접속하지 않는다.
             refused = isinstance(exc, RpcError)
             taken = refused and exc.reason == "admission_conflict" and exc.data.get("field") == "request_id"
             if hejo_delivery(own.delivery) is None or (refused and not taken and not exc.in_doubt):
@@ -428,7 +444,7 @@ class GatewayRunner:
             if not request.resumed:
                 try:
                     content = await self.pool.wait(self._prompt_params(profile, state, text, request.attachments, request.voice_turn))
-                    receipt, admitted = await self.pool.wait(self._submit(profile, stored, state, own, content))
+                    receipt, admitted = await self.pool.wait(self._submit(profile, stored, state, own, content, request.before_submit))
                 except HermesError:
                     unmeasured = False
                     raise
@@ -613,7 +629,7 @@ class GatewayRunner:
                 continue  # 중단의 결과를 기다린다. 거절되면 다시 접수한다
             if content is None:
                 raise NotSubmitted("Hermes가 받은 적이 없는 전달입니다.")
-            receipt, admitted = await self.pool.wait(self._submit(profile, stored, state, own, content))
+            receipt, admitted = await self.pool.wait(self._submit(profile, stored, state, own, content, request.before_submit))
             if receipt is not None:
                 return []
 
@@ -725,18 +741,45 @@ class GatewayRunner:
         """`session.steer`. 첨부는 끼워 넣기에 실을 수 없으므로 올린 뒤 참조(`@file:`)를 글 앞에 붙인다. `rejected`면 `HermesError`.
         `sending`은 첨부까지 준비하고 보내기 직전에 부른다."""
         async def go() -> None:
-            _, state, _ = await self.pool.ensure_session(session.profile, session.hermes_session_id)
+            conn, state, _ = await self.pool.ensure_session(session.profile, session.hermes_session_id)
+            sid, generation, changes = state.effective_id, state.generation, state.generation_changes
+            turns = self._turns.session(session.profile, session.hermes_session_id)
+            if isinstance(session, SteerRef):
+                own = turns.issued.get(session.delivery_id)
+                admission = session.admission_id or (own.admission if own and own.heard else None)
+            else:  # 전달 번호 없이 직접 부르면 지금 듣는 질문이 하나일 때만 그 접수를 쓴다.
+                heard = [o.admission for o in turns.issued.values() if o.heard]
+                admission = heard[0] if len(heard) == 1 else None
+
+            def same_turn() -> bool:
+                row = turns.rows.get(admission) if admission else None
+                return (generation is not None and row is not None and row.get("status") == "started"
+                        and row.get("execution_generation") == generation)
+
+            if not same_turn():
+                raise HermesError("session.steer: 처음 차례의 접수를 확인할 수 없습니다.")
             body = text
             if attachments:
-                refs, images = await self._upload(session.profile, state.effective_id, attachments)
+                refs, images = await self._upload(session.profile, sid, attachments)
                 refs += [f"@file:{item['path']}" for item in images]
                 body = "\n".join([*refs, text])
-            if state.generation is None:
-                raise HermesError("session.steer: 실행 세대를 모릅니다.")
-            sending()
-            result = await self.pool.rpc(session.profile, "session.steer", {"session_id": state.effective_id, "execution_generation": state.generation, "text": body})
-            if not isinstance(result, dict) or result.get("status") not in ("queued", "redirected") or result.get("delivered") is False:
+
+            def check(current: Connection) -> None:
+                if current is not conn or state.effective_id != sid or state.generation_changes != changes or not same_turn():
+                    raise HermesError("session.steer: 처음 차례가 바뀌었습니다.")
+                sending()
+
+            try:
+                result = await self.pool.rpc(session.profile, "session.steer", {
+                    "session_id": sid, "execution_generation": generation, "text": body}, before_send=check)
+            except RpcError as exc:
+                if exc.in_doubt and not exc.owner_restarting:
+                    raise HermesUnavailable("끼워 넣기 접수를 확인하지 못했습니다.") from exc
+                raise
+            if isinstance(result, dict) and (result.get("status") == "rejected" or result.get("delivered") is False):
                 raise HermesError("끼워 넣지 못했습니다(진행 중인 턴이 받지 않았습니다).")
+            if not isinstance(result, dict) or result.get("status") not in ("queued", "redirected"):
+                raise HermesUnavailable("끼워 넣기 접수를 확인하지 못했습니다.")
 
         self.pool.run(go())
 

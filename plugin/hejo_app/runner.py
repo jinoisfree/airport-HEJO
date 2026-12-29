@@ -59,6 +59,14 @@ class SessionRef:
 
 
 @dataclass(frozen=True)
+class SteerRef(SessionRef):
+    """엔진이 끼워 넣기를 요청한 차례. 일반 답은 전달 번호, 자동 후속 답은 Hermes 접수 번호로 확인한다."""
+
+    delivery_id: str
+    admission_id: str | None = None
+
+
+@dataclass(frozen=True)
 class RunnerAttachment:
     """전달에 붙일 첨부 하나. `path`는 플러그인 개인 칸의 파일 경로(어댑터가 읽어 Hermes에 보낸다)."""
 
@@ -77,6 +85,7 @@ class TurnRequest:
     attachments: tuple[RunnerAttachment, ...] = ()
     voice_turn: bool = False  # 빠른 음성 답(계약 1.5절 **음성 턴**). 참일 때만 `prompt.submit`에 싣는다
     resumed: bool = False  # 다시 시작하기 전에 낸 전달. 보내지 않고 그 번호를 찾아 이어 듣는다. 없으면 `NotSubmitted`
+    before_submit: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +193,7 @@ class AutoTurn:
     after: str | None
     events: AsyncIterator[TurnEvent]
     at: float | None = None
+    admission_id: str | None = None
 
 
 class HermesRunner(Protocol):

@@ -16,6 +16,7 @@ from fake_hermes import FakeHermes
 from harness import TestClock, async_test, make_env, new_topic, send, wait_for
 from hejo_app.adapter import GatewayRunner
 from hejo_app.hermes_gateway import GatewayPool, HermesCompat
+from hejo_app.runner import HermesUnavailable, SessionRef, TurnRequest
 from stage6_util import agent_replies, ok_message, upload
 
 PORT = ("open_session", "run_turn", "steer", "interrupt", "respond_approval", "apply_settings")
@@ -230,11 +231,173 @@ async def test_steer_reaches_a_quiet_turn_heard_again_after_a_restart_and_is_not
     async with server.run() as env:
         await ok_message(env, tid, text="이것도", to=["mira"], mode="steer")
         await wait_for(lambda: server.gateway.calls_of("session.steer"), timeout=10)
+        # 받았다는 응답을 엔진이 적은 뒤에 끈다. 그 전에 꺼지면 받았는지 모르는 글이라 합쳐지지 않고 따로 실패로 닫힌다.
+        await wait_for(lambda: env.runtime.store.scalar(
+            "SELECT 1 FROM meta WHERE key LIKE 'steer_receipt.%' AND value = 'accepted'", ()), timeout=10)
     async with server.run() as env:
         gate.set()
         await env.idle()
         assert await answers(env, tid) == [("함께 한 답", "completed")] and left(env) == []
         assert len(server.asked()) == len(server.gateway.calls_of("session.steer")) == 1
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@async_test
+async def test_before_submit_exception_leaves_run_turn_unchanged(fake_gateway, gateway_pool, retry):
+    runner = GatewayRunner(gateway_pool)
+    ref = SessionRef("mira", "session")
+    fake_gateway.add_session(ref.profile, ref.hermes_session_id)
+    if retry:
+        fake_gateway.trouble("prompt.submit")
+    error = HermesUnavailable("철회")
+    checks = []
+
+    def guard():
+        checks.append(True)
+        if len(checks) > int(retry):
+            raise error
+
+    request = TurnRequest(ref, "dlv_1", "취소한 글", before_submit=guard)
+    async with asyncio.timeout(10):
+        with pytest.raises(HermesUnavailable) as caught:
+            async for _ in runner.run_turn(request):
+                pytest.fail("철회한 글의 턴이 시작됐습니다.")
+    assert caught.value is error and len(checks) == 1 + int(retry)
+    assert len(fake_gateway.calls_of("prompt.submit")) == int(retry)
+
+
+@async_test
+async def test_steer_joins_the_visible_auto_admission(server):
+    gate = threading.Event()
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        await send(env, tid, "첫째", ["mira"])
+        await env.idle()
+        sid = server.gateway.calls_of("prompt.submit")[0]["session_id"]
+        server.gateway.auto_turn(sid, Delta("후속 답"), Hold(gate), Complete(text="끝"))
+        await wait_for(lambda: env.runtime.store.scalar("SELECT 1 FROM deliveries WHERE follow_up_of IS NOT NULL AND reply_message_id IS NOT NULL"))
+        await ok_message(env, tid, text="덧붙임", to=["mira"], mode="steer")
+        try:
+            await wait_for(lambda: server.gateway.calls_of("session.steer"))
+        finally:
+            gate.set()
+        await env.idle()
+        assert len(server.asked()) == 1 and not left(env)
+
+
+@async_test
+async def test_steer_reconnecting_first_does_not_join_another_admission(server, monkeypatch):
+    first_gate, auto_gate = threading.Event(), threading.Event()
+    paused, release = asyncio.Event(), asyncio.Event()
+    original = GatewayRunner._rejoin
+
+    async def delayed(self, *args, **kwargs):
+        paused.set()
+        await release.wait()
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(GatewayRunner, "_rejoin", delayed)
+    server.gateway.script("mira", Delta("시작"), Hold(first_gate), Complete(text="첫 답"))
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        first = (await send(env, tid, "첫째", ["mira"]))["deliveries"][0]["id"]
+        store = env.runtime.store
+        await wait_for(lambda: store.scalar("SELECT text FROM messages WHERE delivery_id=?", (first,)) == "시작")
+        sid = server.gateway.calls_of("prompt.submit")[0]["session_id"]
+        server.gateway.drop_all()
+        await wait_for(paused.is_set)
+        other = server.gateway.auto_turn(sid, Delta("후속"), Hold(auto_gate), Complete(text="후속 답"))
+        first_gate.set()
+        await wait_for(lambda: server.gateway.sessions[sid].admission == other)
+        assert store.scalar("SELECT state FROM deliveries WHERE id=?", (first,)) == "running"
+        sent = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
+        steered = sent["deliveries"][0]["id"]
+        await wait_for(lambda: steered not in env.runtime.engine._steer_pending)
+        auto_gate.set()
+        release.set()
+        await env.idle()
+        assert not server.gateway.calls_of("session.steer")
+        assert server.asked() == [first, steered] and not left(env)
+
+
+@pytest.mark.parametrize("error", [False, True], ids=["empty", "internal_error"])
+@async_test
+async def test_missing_steer_receipt_is_not_a_rejection(server, monkeypatch, error):
+    """이미 넣은 글의 응답이 망가져도 일반 전달로 다시 보내지 않는다."""
+    gate, original = threading.Event(), server.gateway._call
+    server.gateway.script("mira", Delta("앞"), Hold(gate), Complete(text="첫 답"))
+
+    async def missing(ws, profile, method, params):
+        result = await original(ws, profile, method, params)
+        if method == "session.steer" and error:
+            raise Refusal(-32603, "internal_error")
+        return {} if method == "session.steer" else result
+
+    monkeypatch.setattr(server.gateway, "_call", missing)
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        first = (await send(env, tid, "첫째", ["mira"]))["deliveries"][0]["id"]
+        await server.started()
+        sent = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
+        steered = sent["deliveries"][0]["id"]
+        await wait_for(lambda: server.gateway.calls_of("session.steer"))
+        gate.set()
+        await env.idle()
+        assert server.asked() == [first] and len(server.gateway.calls_of("session.steer")) == 1
+        row = env.runtime.store.one("SELECT * FROM deliveries WHERE id=?", (steered,))
+        assert (row["state"], row["steer_of"]) == ("failed", first)
+
+
+@pytest.mark.parametrize("stop", [True, False], ids=["interrupt", "finish"])
+@async_test
+async def test_delayed_upload_never_steers_the_next_turn(server, monkeypatch, stop):
+    first_gate, next_gate = threading.Event(), threading.Event()
+    uploading, release = threading.Event(), threading.Event()
+    original = GatewayRunner._upload
+    finished, steer = threading.Event(), GatewayRunner.steer
+
+    def tracked(*args, **kwargs):
+        try:
+            return steer(*args, **kwargs)
+        finally:
+            finished.set()
+
+    async def delayed(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        uploading.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return result
+
+    monkeypatch.setattr(GatewayRunner, "_upload", delayed)
+    monkeypatch.setattr(GatewayRunner, "steer", tracked)
+    server.gateway.script("mira", Delta("앞"), Hold(first_gate), Complete(text="첫 답"))
+    server.gateway.script("mira", Delta("다음"), Hold(next_gate), Complete(text="다음 답"))
+    server.gateway.script("mira", Complete(text="파일 답"))
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        first = (await send(env, tid, "하나", ["mira"]))["deliveries"][0]["id"]
+        await server.started()
+        file = (await upload(env, tid))["id"]
+        sent = await ok_message(env, tid, text="이 파일도", to=["mira"], mode="steer", attachments=[file])
+        steered = sent["deliveries"][0]["id"]
+        await wait_for(uploading.is_set)
+        store = env.runtime.store
+        if stop:
+            await env.ok(await env.post(f"/topics/{tid}/interrupt", {"profiles": ["mira"]}))
+        else:
+            first_gate.set()
+        await wait_for(lambda: store.scalar("SELECT state FROM deliveries WHERE id=?", (first,)) != "running")
+        following = (await send(env, tid, "다음", ["mira"]))["deliveries"][0]["id"]
+        await server.started(2)
+        release.set()
+        await wait_for(finished.is_set)
+        next_gate.set()
+        await env.idle()
+        assert not server.gateway.calls_of("session.steer")
+        assert server.asked() == [first, following] + ([] if stop else [steered])
+        assert store.scalar("SELECT state FROM deliveries WHERE id=?", (steered,)) == ("failed" if stop else "done")
+        assert not left(env)
 
 
 @async_test

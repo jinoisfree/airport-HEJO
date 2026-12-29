@@ -256,16 +256,16 @@ class AutoTurns:
             own.admission = admission
         elif asked is None and row.get("automation") is True:  # HEJO 질문의 답은 `run_turn`만 듣는다. 듣는 쪽이 없어도 넘기지 않는다
             s.open = _Open(admission, row.get("input_id"), Feed(self._runner, s.ref.profile, s.ref.hermes_session_id),
-                           self._hand(s, s.last, None))
+                           self._hand(s, s.last, None, admission))
         for item in s.early.pop(admission, []):
             self._route(s, *item)
 
-    def _hand(self, s: Session, after: str | None, at: float | None) -> Buffer:
+    def _hand(self, s: Session, after: str | None, at: float | None, admission: str | None = None) -> Buffer:
         """차례를 넘기고 그 이벤트를 넣을 곳을 돌려준다. 받는 쪽이 없으면 읽히지 않을 뿐이다."""
         buffer, listener = Buffer(), self._runner.auto_turn_listener
         try:
             if listener is not None:
-                listener(AutoTurn(s.ref, after, buffer.events(), at))
+                listener(AutoTurn(s.ref, after, buffer.events(), at, admission))
         except Exception as exc:  # noqa: BLE001 - 받는 쪽의 결함이 연결과 다른 턴을 막지 않게 한다
             log.warning("자동 차례를 넘기지 못했습니다(%s).", type(exc).__name__)
         return buffer

@@ -267,6 +267,58 @@ async def test_guide_of_an_older_generation_is_sent_again_once(old, hermes_home,
 
 
 # -- 끝나지 않은 전달 --------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("step", ["before_open", "before_submit"])
+@async_test
+async def test_old_steer_saved_before_submit_runs_once_on_its_own(release, hermes_home, step):
+    ids = release(step, hermes_home)
+    path = db_path_for(hermes_home)
+    [second] = rows(path, "SELECT * FROM deliveries WHERE id=?", (ids["second"],))
+    assert second["started_at"] and second["steer_of"] == ids["first"]
+    fake = FakeHermes.with_team()
+    for row in rows(path, "SELECT hermes_session_id FROM topic_sessions WHERE hermes_session_id IS NOT NULL"):
+        fake.bind_session(row["hermes_session_id"], "nova")
+    async with make_env(hermes_home, fake=fake) as env:
+        await env.idle()
+        assert [c["delivery_id"] for c in env.fake.calls_of("run_turn")] == [ids["first"], ids["second"], ids["third"]]
+        assert not env.fake.calls_of("steer") and run_counts(env) == [1, 1, 1]
+        replies = rows(path, "SELECT reply_message_id FROM deliveries WHERE state='done' AND steer_of IS NULL")
+        assert len({r["reply_message_id"] for r in replies}) == 3
+
+
+@pytest.mark.parametrize("step", ["parent_only", "uploading"])
+@async_test
+async def test_old_steer_with_only_parent_received(release, hermes_home, step):
+    ids = release(step, hermes_home)
+    path = db_path_for(hermes_home)
+    [session] = rows(path, "SELECT hermes_session_id AS id FROM topic_sessions WHERE profile='nova'")
+    fake = FakeHermes.with_team()
+    fake.bind_session(session["id"], "nova")
+    fake._turns[ids["first"]] = Turn(fake._auto_events(session["id"], [Complete(text="첫 답")]))
+    async with make_env(hermes_home, fake=fake) as env:
+        await env.idle()
+        assert [c["delivery_id"] for c in fake.calls_of("resume_turn")] == [ids["first"]]
+        calls = [c["delivery_id"] for c in fake.calls_of("run_turn")]
+        if step == "parent_only":
+            assert calls == [ids["second"], ids["third"]]
+        else:
+            assert calls == [ids["third"]]
+            [second] = rows(path, "SELECT * FROM deliveries WHERE id=?", (ids["second"],))
+            assert (second["state"], second["steer_of"], second["error_code"]) == ("failed", ids["first"], "hermes_unavailable")
+        assert not fake.calls_of("steer")
+
+
+@async_test
+async def test_old_steer_already_received_is_not_repeated_without_visible_text(old, hermes_home):
+    """옛 판에서 첫 이벤트는 받았지만 화면에 보일 답 조각은 없는 경우. Hermes가 기록을 잃어도 끼워 넣기를 반복하지 않는다."""
+    with closing(sqlite3.connect(db_path_for(hermes_home))) as db:
+        db.execute("UPDATE messages SET text='' WHERE delivery_id=?", (old.deliveries["running"],))
+        db.commit()
+    async with upgraded(hermes_home, old) as env:
+        await env.idle()
+        assert not env.fake.calls_of("steer")
+        assert old.deliveries["steered"] not in [c["delivery_id"] for c in env.fake.calls_of("run_turn")]
+
+
 @pytest.mark.parametrize("known", [True, False], ids=["hermes_kept_answering", "hermes_forgot"])
 @async_test
 async def test_unfinished_deliveries_of_the_old_version_are_finished(old, hermes_home, caplog, known):

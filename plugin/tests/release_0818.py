@@ -19,6 +19,7 @@ home_guard.install()
 import asyncio  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
+import threading  # noqa: E402
 import uuid  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 
@@ -30,6 +31,7 @@ from hejo_app.head.types import MemorySource  # noqa: E402
 from hejo_app.studio.consent import OneTimeConsent, fingerprint  # noqa: E402
 from hejo_app.studio.development import Caller, JobService  # noqa: E402
 from hejo_app.studio.paseo import PaseoUnavailable  # noqa: E402
+from stage6_util import upload  # noqa: E402
 
 SERVER, HEAD, LEAD = "local", "mira", "atlas"
 READY = {"state": "ready", "message": "", "guide_url": None}
@@ -116,6 +118,48 @@ async def paired(env, work: Path, head_topic: str) -> dict:
 
 
 # -- 대화 ----------------------------------------------------------------------------------------------------------------
+async def before_steer(home: Path, step: str) -> None:
+    """첫 접수 전, 첫 이벤트 전 또는 첨부 준비 중에 끼워 넣기가 남은 채 종료한다."""
+    fake, opening = FakeHermes.with_team(), threading.Event()
+    async with make_env(home, fake=fake) as env:
+        _, topic = await new_topic(env, ("nova",))
+
+        def block(*args, **kwargs):
+            opening.set()
+            threading.Event().wait(10)
+
+        run_turn = fake.run_turn
+
+        async def pause(request):
+            if step == "parent_only":
+                await anext(run_turn(request))  # Hermes만 접수하고 HEJO에는 첫 이벤트를 넘기지 않는다.
+            opening.set()
+            await asyncio.Event().wait()
+            yield {}
+
+        body = {"text": "둘째", "to": ["nova"], "mode": "steer"}
+        if step == "uploading":
+            fake.script("nova", Delta("작성 중"), Wait(Gate()))
+            fake.steer = block
+            body["attachments"] = [(await upload(env, topic))["id"]]
+        elif step == "before_open":
+            fake.open_session = block
+        else:
+            fake.run_turn = pause
+        first = (await send(env, topic, "첫째", ["nova"]))["deliveries"][0]["id"]
+        if step == "uploading":
+            await wait_for(lambda: env.runtime.store.scalar("SELECT text FROM messages WHERE delivery_id=?", (first,)) == "작성 중")
+        else:
+            await wait_for(opening.is_set)
+        response = await env.ok(await env.post(f"/topics/{topic}/messages", body), 201)
+        await wait_for(opening.is_set)
+        third = (await send(env, topic, "셋째", ["nova"]))["deliveries"][0]["id"]
+        assert bool(fake.calls_of("run_turn")) == (step in ("parent_only", "uploading")) and not fake.calls_of("steer")
+        home_guard.assert_clean()
+        print(json.dumps({"first": first, "second": response["deliveries"][0]["id"], "third": third}), flush=True)
+        os._exit(0)
+
+
 async def build(home: Path, work: Path) -> None:
     fake = FakeHermes.with_team()
     async with make_env(home, fake=fake) as env:
@@ -180,4 +224,7 @@ async def reopen(home: Path) -> None:
 
 if __name__ == "__main__":
     step, place = sys.argv[2], Path(sys.argv[3])
-    asyncio.run(build(place, Path(sys.argv[4])) if step == "build" else reopen(place))
+    if step in ("before_open", "before_submit", "parent_only", "uploading"):
+        asyncio.run(before_steer(place, step))
+    else:
+        asyncio.run(build(place, Path(sys.argv[4])) if step == "build" else reopen(place))

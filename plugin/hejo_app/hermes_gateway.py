@@ -703,7 +703,8 @@ class GatewayPool:
         return conn
 
     async def rpc(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS,
-                  *, vault_guard: Callable[[Connection], bool] | None = None) -> Any:
+                  *, vault_guard: Callable[[Connection], bool] | None = None,
+                  before_send: Callable[[Connection], None] | None = None) -> Any:
         # 세션에 묶이지 않은 요청만 새 연결로 다시 보낼 수 있다(세션 요청은 그 연결의 구독이 있어야 하고, 다시 붙기는 호출한 쪽이 한다).
         resendable = "session_id" not in params and not method.startswith(("session.", "vault."))
         for attempt in range(2):
@@ -717,6 +718,8 @@ class GatewayPool:
                     raise unavailable("금고 요청 연결이 변경되었습니다.", "gateway_disconnected")
             if method.startswith("vault.") and not self.compat.vault_versions_consistent():
                 raise unavailable("Hermes 버전을 통일하고 웹앱과 게이트웨이를 재시작하세요.", "hermes_incompatible")
+            if before_send is not None:
+                before_send(conn)  # 연결을 기다리는 동안 끝난 차례를 송신 직전에 걸러낸다.
             try:
                 return await conn.request(method, params, timeout)
             except RpcError as exc:
