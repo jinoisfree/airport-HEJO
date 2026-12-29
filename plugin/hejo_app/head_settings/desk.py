@@ -319,6 +319,8 @@ class SettingsDesk:
             ctx = self._ctx(head_profile, topic_id)
             after = await row.parse(ctx, at, value)
             before = await row.read(ctx, at)
+            if row.snapshot is not None:
+                after = row.snapshot(ctx, after)
             # 목록에 없는 항목(새로 정한 이름)은 그대로 보인다. 맞는 항목인지는 위의 parse·read가 이미 봤다
             label = f"{row.label}: {(await row.items(ctx, at)).get(item, (item,))[0]}" if item else row.label
             if not self._answering(head_profile, topic_id):
@@ -470,11 +472,13 @@ class SettingsDesk:
         ctx = self._ctx(change["head_profile"], change["topic_id"])
         try:
             now = await row.read(ctx, change["at"])
+            conditions_changed = row.snapshot is not None and row.snapshot(ctx, change["after"]) != change["after"]
         except Exception as exc:  # noqa: BLE001
             return self.changes.set_state(change, "failed", note=_reason(exc, "지금 값을 확인하지 못해 바꾸지 않았습니다."))
         if self.changes.get(change["id"]) is None:
             return change  # 그 사이 주제가 지워졌다. 기록할 곳이 없으면 쓰지 않는다
-        if change["before"] is not UNKNOWN and not _same(now, change["before"]):
+        # 원본을 보여 주지 않은 이전 버전의 고용 카드도 새로 확인받는다.
+        if conditions_changed or (change["before"] is not UNKNOWN and not _same(now, change["before"])):
             return self.changes.set_state(change, "stale")
         if row.write is not None:
             return await self._apply(row, ctx, self.changes.set_state(change, "unconfirmed"), confirmed=True)

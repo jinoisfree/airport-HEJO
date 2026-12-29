@@ -579,6 +579,8 @@ def _secure_body(pending, body: dict) -> Any:
 
     field = next(iter(body))
     if pending.mode not in _SECURE_BODY_MODE[field]:
+        if pending.mode == "screen":
+            raise errors.invalid_request("이 요청은 카드 입력을 받지 않습니다. 도움 화면(screen)에서 직접 입력하세요.", "body")
         raise errors.invalid_request("이 보안 입력 요청에 맞지 않는 본문입니다.", "body")
     data = body[field]
     if field == "action":
