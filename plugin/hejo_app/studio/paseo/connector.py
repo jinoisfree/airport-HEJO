@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import policy as _policy
+from . import hub, policy as _policy
 from .ws import Endpoint, WebSocket, WebSocketClosed, WebSocketError, WebSocketTimeout, parse_endpoint
 
 PROTOCOL_VERSION = 1
@@ -29,7 +29,6 @@ ROLE_WORKFLOW_PLUGIN_ID = "role-workflow"
 SUMMARY_CHARS = 200
 MAX_CREDENTIAL_BYTES = 4096
 _GUEST_TOOL_ID = f"mcp__{_policy.GUEST_SERVER}__{_policy.GUEST_TOOL}"
-_AGENT_ID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.IGNORECASE)
 
 # 이 연결부가 이해하는 것만 광고한다. frame_codecs·binary_chunking_v1·plugin_binary_payloads는 넣지 않는다.
 HELLO_CAPABILITIES = {
@@ -44,6 +43,8 @@ HELLO_CAPABILITIES = {
     "plugin_timeline_items": True,
     "timeline_notifications": True,
 }
+# 묶음 개발실의 접속만 더하는 것: 연결된 프로젝트가 없는 작업 공간의 세션도 목록·단건 조회로 받는다.
+_HUB_CAPABILITIES = {**HELLO_CAPABILITIES, "projectless_workspaces": True}
 # role-workflow 플러그인 호출 중 HEJO가 부를 수 있는 것만. 그 밖의 이름은 연결 전에 거절한다.
 FLOW_METHODS = frozenset({
     "workflow.select-mode", "workflow.begin-development", "workflow.select-placement", "workflow.select-executor",
@@ -128,7 +129,7 @@ def stat_quietly(call: Callable[[Any], os.stat_result], path: Any) -> tuple[os.s
 
 def _check_agent_id(session: str) -> str:
     # 데몬은 접두어·제목으로도 찾으므로 완전한 ID만 보낸다.
-    if not isinstance(session, str) or not _AGENT_ID.match(session):
+    if not _policy.is_agent_id(session):
         raise ValueError("session must be a full agent id")
     return session
 
@@ -379,7 +380,7 @@ class PaseoConnector:
         if parent is None or parent.st_uid != os.getuid() or stat.S_IMODE(parent.st_mode) & 0o022:
             raise PaseoUnavailable("daemon socket folder is not private to this user", code="auth")
 
-    def _connect(self) -> _Connection:
+    def _connect(self, capabilities: dict = HELLO_CAPABILITIES) -> _Connection:
         home, endpoint = self._resolve()
         owner_socket = endpoint.kind == "unix"
         if owner_socket:
@@ -395,7 +396,7 @@ class PaseoConnector:
                 "clientId": self._client_id,
                 "clientType": "cli",
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": dict(HELLO_CAPABILITIES),
+                "capabilities": dict(capabilities),
                 "clientInfo": {"name": "hejo-studio", "appKind": "cli"},
             }
             if not owner_socket:
@@ -454,9 +455,9 @@ class PaseoConnector:
                 raise PaseoUnavailable("daemon did not accept the local credential", code="auth")
             return payload
 
-    def _with(self, fn: Callable[[_Connection], Any]) -> Any:
+    def _with(self, fn: Callable[[_Connection], Any], capabilities: dict = HELLO_CAPABILITIES) -> Any:
         try:
-            conn = self._connect()
+            conn = self._connect(capabilities)
         except PaseoUnavailable as exc:
             exc.phase = "connect"      # 요청을 하나도 보내지 않았다(발주 재시도 판단에 쓴다)
             raise
@@ -629,6 +630,87 @@ class PaseoConnector:
                 "workspaceId": workspace, "config": config, "initialPrompt": prompt,
                 "clientMessageId": message_id, "labels": {}, **shown})
         return self._with(run)
+
+    def _hub(self, run: Callable[[_Connection], Any]) -> Any:
+        """묶음 개발실의 접속 하나. 응답의 모양이 다르면 protocol로 알린다. 코드 결함의 예외는 그대로 둔다."""
+        try:
+            return self._with(run, _HUB_CAPABILITIES)
+        except hub.Unreadable as exc:
+            raise PaseoUnavailable(str(exc), code="protocol") from None
+        except RecursionError:
+            raise PaseoUnavailable("nested too deeply", code="protocol") from None
+
+    def hub_list(self) -> tuple[list[tuple[str | None, dict]], list[str], int]:
+        """([(작업 공간, 표시할 항목)], [읽지 못한 항목마다 어긋난 곳], 받은 항목 수).
+        같은 데몬 한 곳에서만 읽는다. 일부 페이지만 성공한 목록을 돌려주지 않는다."""
+        def run(conn: _Connection):
+            server = hub.server(conn.server_info, PROTOCOL_VERSION)
+            rows, broken, seen, cursors, count = [], [], set(), set(), 0
+            page = {"limit": TABS_READ_LIMIT}
+            deadline = time.monotonic() + conn.timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise PaseoUnavailable("agent list timed out", code="timeout")
+                payload = conn.request({"type": "fetch_agents_request", "page": page,
+                                        "filter": {"includeArchived": False, "excludeSubagents": True},
+                                        "sort": [{"key": "created_at", "direction": "desc"}]},
+                                       "fetch_agents_response", timeout=remaining)
+                entries, info = payload.get("entries"), payload.get("pageInfo")
+                if (payload.get("error") or not isinstance(entries, list) or len(entries) > TABS_READ_LIMIT
+                        or not isinstance(info, dict) or type(info.get("hasMore")) is not bool):
+                    raise hub.Unreadable("directory")
+                count += len(entries)
+                for entry in entries:
+                    agent = entry.get("agent") if isinstance(entry, dict) else None
+                    try:
+                        row = hub.summary(server, agent)
+                    except hub.Unreadable as exc:
+                        broken.append(str(exc))
+                        continue
+                    if agent["id"] in seen:
+                        raise hub.Unreadable("duplicate agent")
+                    seen.add(agent["id"])
+                    if row is not None:
+                        rows.append(row)
+                cursor = info.get("nextCursor")
+                if not info["hasMore"]:
+                    total = info.get("totalCount", count)
+                    if cursor is not None or type(total) is not int or total != count:
+                        raise hub.Unreadable("incomplete directory")
+                    return rows, broken, count
+                if (not entries or not isinstance(cursor, str) or not cursor or cursor in cursors
+                        or count >= hub.MAX_AGENTS):
+                    raise hub.Unreadable("directory cursor")
+                cursors.add(cursor)
+                page["cursor"] = cursor
+        return self._hub(run)
+
+    def hub_send(self, server: str, session: str, text: str, *, message_id: str,
+                 reserve: Callable[[str | None], bool]) -> None:
+        """인사·대상 재조회·한 번의 전송에 같은 접속을 쓴다. 공유 읽기의 재시도를 타지 않는다.
+
+        reserve가 True를 돌려준 뒤의 rejected·conflict는 데몬이 받지 않은 것이 분명한 전송이다(대기열 전송은 대기열에
+        넣기 전에만 실패로 답한다. 0.22.3 소스 확인). 그 밖의 실패는 결과를 모른다."""
+        _check_agent_id(session)
+
+        def run(conn: _Connection):
+            if hub.server(conn.server_info, PROTOCOL_VERSION) != server:
+                raise PaseoUnavailable("wrong host", code="not_found")
+            p = conn.request({"type": "fetch_agent_request", "agentId": session}, "fetch_agent_response")
+            if p.get("error") or "agent" not in p:
+                raise hub.Unreadable("agent lookup")
+            row = hub.summary(server, p["agent"]) if p["agent"] is not None else None
+            if row is None:
+                raise PaseoUnavailable("agent not found", code="not_found")
+            workspace, item = row
+            if item["agent_id"] != session:
+                raise hub.Unreadable("another agent")
+            if item["state"] == "disconnected":
+                raise PaseoUnavailable("agent is closed")
+            if reserve(workspace):
+                self._send_message(conn, session, text, message_id, strict=True)
+        self._hub(run)
 
     def tabs(self, workspace: str, *, include_archived: bool = False) -> list[dict] | None:
         """화면에는 보관되지 않은 세션만 제한된 수로 보여 준다.
@@ -896,13 +978,17 @@ class PaseoConnector:
 
     @staticmethod
     def _send_message(conn: _Connection, session: str, text: str, message_id: str,
-                      images: list[dict] | None = None) -> None:
+                      images: list[dict] | None = None, *, strict: bool = False) -> None:
+        # strict(묶음 개발실)는 받은 세션과 접수 여부가 분명한 응답만 믿는다. 그 밖은 결과 불명이다.
         # messageId는 데몬의 중복 방지 키다. 대기열 전달은 진행 중인 턴을 끊지 않는다.
         message = {"type": "send_agent_message_request", "agentId": session, "text": text,
                    "messageId": message_id, "activeTurnBehavior": "queue"}
         if images:
             message["images"] = images
         p = conn.request(message, "send_agent_message_response")
+        if strict and (p.get("agentId") != session or type(p.get("accepted")) is not bool
+                       or (p["accepted"] and p.get("error") is not None)):
+            raise PaseoUnavailable("invalid message receipt", code="outcome_unknown")
         if not p.get("accepted"):
             text_err = str(p.get("error") or "")
             if "outcome_unknown" in text_err:

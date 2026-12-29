@@ -1,4 +1,5 @@
-"""개발 작업의 유일한 진입점. 작업은 studio_jobs, 삭제한 작업의 생성 키는 studio_deleted_creates에 둔다.
+"""개발 작업의 유일한 진입점. 작업은 studio_jobs, 삭제한 작업의 생성 키는 studio_deleted_creates에,
+묶음 개발실 전송의 지문과 결과는 studio_hub_messages에 둔다.
 명령 권한은 policy.authorize가 판정한다.
 
 대화 원문, 실제 저장소 이름·주소, 인증 정보는 저장하지 않는다. 연결부 결과를 확인하지 못하면
@@ -10,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -43,6 +45,8 @@ from .lead_reads import LeadReads
 from .policy import (COMMANDS, FLOW_ACTIONS, TAB_LIMIT, TAB_STATES, TARGETS, TEXT_LIMIT, TITLE_LIMIT, Caller,
                      authorize, capabilities, check_shape, images_of)
 from .ship import Ship, offered
+
+log = logging.getLogger("hejo_app")
 
 PREVIEW = 120
 SUMMARY = 200
@@ -410,6 +414,7 @@ class JobService:
         self._watched: dict[tuple[str, str], dict] = {}
         self._resting: dict[str, float] = {}
         self._unconfirmed: dict[tuple[str, str], float] = {}
+        self._hub_noted: str | None = None            # 묶음 개발실 목록에서 마지막으로 로그에 적은 까닭
         self.ship = Ship(self)                        # 말로 한 푸시(계약 6절): 헤드 대화에 보여 주기, 요청, 서명
         self.reads = LeadReads(self)                  # 팀장의 읽기(계약 1.9.1절): knowledge, material, 건넨 것의 기록
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1374,6 +1379,94 @@ class JobService:
     def command(self, caller: Caller, body: dict) -> dict:
         require(isinstance(body, dict) and body.get("command") in COMMANDS)
         return self._with_reason(lambda: getattr(self, "_cmd_" + body["command"])(caller, body))
+
+    # ---- 묶음 개발실. HEJO 작업의 주 세션과 그 작업 공간의 모든 탭은 기존 명령만 쓴다. ----
+
+    @staticmethod
+    def _hub_exclusions(db):
+        sessions, workspaces = set(), set()
+        for session, workspace in db.execute("SELECT session,workspace FROM studio_jobs"):
+            if session:
+                sessions.add(session)
+            if workspace:
+                workspaces.add(workspace)
+        return sessions, workspaces
+
+    @staticmethod
+    def _hub_reason(exc: PaseoUnavailable) -> str:
+        """로그에 적을 까닭. protocol의 문구는 HEJO가 정한 말뿐이다. 그 밖의 문구에는 데몬의 원문이 있을 수 있어 뺀다."""
+        return f"protocol: {exc}" if exc.code == "protocol" else exc.code
+
+    def _hub_list_note(self, note: str | None) -> None:
+        """목록은 되풀이해 읽으므로 까닭이 바뀔 때만 적는다."""
+        if note is not None and note != self._hub_noted:
+            log.warning("묶음 개발실 목록: %s", note)
+        self._hub_noted = note
+
+    def _cmd_hub_list(self, caller, body):
+        authorize(caller, None, "hub_list", body, {})
+        try:
+            rows, broken, total = self.connector.hub_list()
+        except PaseoUnavailable as exc:
+            self._hub_list_note(f"연결 끊김 ({self._hub_reason(exc)})")
+            return {"state": "disconnected", "items": []}
+        self._hub_list_note(f"{len(broken)}건을 읽지 못해 뺐다 ({', '.join(sorted(set(broken)))})" if broken else None)
+        with self._reader() as db:
+            sessions, workspaces = self._hub_exclusions(db)
+        # 하나도 읽지 못했으면 Paseo의 응답 모양이 바뀐 것으로 본다.
+        return {"state": "disconnected" if broken and len(broken) == total else "connected", "items": [
+            dict(item, name=flows.safe(item["name"], TITLE_LIMIT))
+            for workspace, item in rows if workspace not in workspaces and item["agent_id"] not in sessions],
+            **({"skipped": len(broken)} if broken else {})}
+
+    def _cmd_hub_message(self, caller, body):
+        authorize(caller, None, "hub_message", body, {})
+        server, agent, text = body["server_id"], body["agent_id"], body["text"]
+        message_id = self._message_id(caller.server_id, "hub", body["request_id"])
+        digest = _sha([server, agent, text])
+
+        def recorded(db):
+            """(이 번호의 기록된 결과, 같은 대상에 같은 글을 바로 앞서 보낸 결과를 모르는지). 거절된 전송은 건너뛴다."""
+            row = db.execute("SELECT rowid,digest,state FROM studio_hub_messages WHERE message_id=?", (message_id,)).fetchone()
+            require(row is None or row["digest"] == digest, 409)
+            before = db.execute("""SELECT state FROM studio_hub_messages WHERE digest=? AND state<>'rejected'
+                                   AND (? IS NULL OR rowid<?) ORDER BY rowid DESC LIMIT 1""",
+                                (digest, *[row and row["rowid"]] * 2)).fetchone()
+            return row and row["state"], before is not None and before["state"] == "unknown"
+
+        with self._txn() as db:                    # 표는 처음 보낼 때 만든다. 쓰지 않는 설치의 DB는 그대로다
+            db.execute("""CREATE TABLE IF NOT EXISTS studio_hub_messages (
+                message_id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL)""")
+            state, prior_unknown = recorded(db)
+        reserved = False
+
+        def reserve(workspace):
+            # 바로 앞에서 같은 접속으로 받는 세션을 확인했다. 송신 전에 결과 불명을 커밋하고 DB 잠금을 놓는다.
+            nonlocal state, prior_unknown, reserved
+            with self._txn() as db:
+                state, prior_unknown = recorded(db)
+                if state is not None:              # 같은 번호의 다른 요청이 먼저 보냈다
+                    return False
+                sessions, workspaces = self._hub_exclusions(db)
+                require(agent not in sessions and workspace not in workspaces, 404)
+                db.execute("INSERT INTO studio_hub_messages VALUES (?,?,'unknown')", (message_id, digest))
+            reserved = True
+            return True
+
+        if state is None:
+            try:
+                self.connector.hub_send(server, agent, text, message_id=message_id, reserve=reserve)
+                outcome = "accepted"
+            except PaseoUnavailable as exc:
+                require(reserved or exc.code != "not_found", 404)
+                refused = exc.code in ("rejected", "conflict")
+                outcome = "disconnected" if not reserved else "rejected" if refused else "unknown"
+                log.warning("묶음 개발실 전송: %s (%s)", outcome, self._hub_reason(exc))
+            if reserved and outcome != "unknown":
+                with self._txn() as db:
+                    db.execute("UPDATE studio_hub_messages SET state=? WHERE message_id=?", (outcome, message_id))
+            state = state or outcome
+        return {"state": state, **({"prior_unknown": True} if prior_unknown else {})}
 
     def _targets(self) -> dict:
         try:

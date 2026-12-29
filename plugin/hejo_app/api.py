@@ -70,7 +70,7 @@ class HejoRoute(APIRoute):
                 response = JSONResponse(
                     {"error": {"code": "internal_error", "message": "플러그인 내부 오류가 났습니다."}}, status_code=500
                 )
-            if sensitive:
+            if sensitive or getattr(request.state, "no_store", False):  # no_store: 오류 추적은 남기고 저장만 막는 명령
                 response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -1448,9 +1448,18 @@ def _studio_jobs(svc):
 
 @router.post("/studio/jobs", include_in_schema=False)
 async def post_studio_jobs(request: Request) -> Response:
+    from .studio.development.policy import HUB_COMMANDS, Caller, require_hub_owner
+
+    body = await _body(request)
     svc = _svc()
-    jobs, caller = _studio_jobs(svc), await _studio_caller(svc)
-    return JSONResponse(await asyncio.to_thread(jobs.command, caller, await _body(request)), headers={"Cache-Control": "no-store"})
+    if isinstance(body, dict) and body.get("command") in HUB_COMMANDS:
+        request.state.no_store = True
+        require_hub_owner(request)
+        body = await _body(request, unique=True)
+        caller = Caller("local", frozenset(), written_by="user", hub_owner=True)
+    else:
+        caller = await _studio_caller(svc)
+    return JSONResponse(await asyncio.to_thread(_studio_jobs(svc).command, caller, body), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/studio/consent", include_in_schema=False)
