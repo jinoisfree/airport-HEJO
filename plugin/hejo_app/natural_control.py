@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from .constants import AGENT_REASONING_VALUES, HIRE_PROFILE, REASONING_VALUES
+from .constants import AGENT_REASONING_VALUES, REASONING_VALUES
 from . import errors, hire_template
 from .errors import ApiError
 from .head import natural as head_natural
@@ -60,7 +60,8 @@ async def _query(service: Service, topic: str, profile: str, text: str) -> str |
         return ("직원 목록 · 고용 템플릿 · 도구와 스킬 · 모델 목록 · 이 주제 설정 · 맥락 사용량\n"
                 "예시 — web 도구 켜줘, 이 주제 추론을 중간으로 바꿔줘, 리서처 example2 고용해줘\n"
                 "프로젝트 정보 · 주제 목록 · 대기 목록 · 주제 제목을 새 이름으로 바꿔줘\n"
-                "예약은 헤드에게 말해 주세요. 금융 공간의 예약은 아직 만들 수 없어요.")
+                "헤드가 있으면 예약은 헤드에게 말해 주세요. 헤드가 없어도 예약 화면에서 만들 수 있어요. "
+                "금융 공간의 예약은 아직 만들 수 없어요.")
     if asks(r"프로젝트|주제|이 프로젝트|프로젝트 정보|대기|내 답이 필요한 일"):
         pid = service.get_topic(topic)["project_id"]
         if "주제" in text:
@@ -125,6 +126,7 @@ class _Change:
     local: bool = False
     item: str = ""
     connection: str = ""
+    source: str | None = None
 
     def describe(self, profile: str) -> str:
         if self.field == "head":
@@ -155,10 +157,10 @@ async def _prepare(service: Service, topic: str, profile: str, text: str) -> _Ch
             return "고용 템플릿 목록에서 역할을 선택해 주세요."
         project = service.get_project(service.get_topic(topic)["project_id"])
         tools = ", ".join(t["name"] + _connection(t) for t in role["toolsets"])
-        source = hire_template.get(service.store) or HIRE_PROFILE
+        source = hire_template.source(service.store)
         detail = f"{role['label']} · {source} 프로필 복제 · 도구 {tools} · 스킬 {', '.join(role['skills']) or '없음'}"
         return _Change("hire", project["name"], {"template": role["id"], "name": name, "project_id": project["id"]},
-                       item=name, connection=detail)
+                       item=name, connection=detail, source=source)
     if match := _RENAME.fullmatch(text):
         current = service.get_topic(topic)
         if match[1] == "주제":
@@ -275,7 +277,7 @@ class NaturalControl:
                 try:
                     return await self._apply(service, key, pending)
                 except ApiError as error:
-                    if error.code == "head_tool_required":  # 번호를 확인하는 사이에 그 프로필이 헤드가 됐다(계약 1.12절)
+                    if error.code == "head_tool_required" or (pending.change.field == "hire" and error.code == "setting_conflict"):
                         return error.message
                     raise
             text = text.rstrip("?!。.")
@@ -317,7 +319,7 @@ class NaturalControl:
         if field in ("hire", "title", "name", "lead_profile"):
             pid = service.get_topic(topic)["project_id"]
             if field == "hire":
-                result = await service.hire(change.after)
+                result = await service.hire(change.after, expected_source=change.source)
                 if not any(m["profile"] == change.item for m in service.get_project(pid)["members"]):
                     return "직원 배치를 확인하지 못했습니다. 프로젝트 정보를 확인해 주세요."
                 missing = result["needs_connection"] + result["toolsets_unavailable"] + result["skills_unavailable"]
