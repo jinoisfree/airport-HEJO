@@ -377,7 +377,7 @@ test('창이 떠 있는 동안 요청이 사라지면 창을 닫고 아무것도
   assert.deepEqual([env.confirm, env.phone.signed, env.of('approvePush'), env.toasts], [null, [], [], []]);
 });
 
-test('지워진 주제에 쓰던 글을 보이는 창이 푸시 확인을 밀어내면 취소로 보지 않고, 그 창이 닫힌 뒤 다시 묻는다', async () => {
+test('지워진 주제에 쓰던 글을 보이는 창은 푸시 확인을 밀어내지 않고, 푸시에 답한 뒤에 뜬다', async () => {
   const env = await openApp();
   env.session.setDraft(OTHER.id, { text: '쓰던 글', to: [] });
   await env.say();
@@ -385,12 +385,11 @@ test('지워진 주제에 쓰던 글을 보이는 창이 푸시 확인을 밀어
   assert.equal(env.confirm.title, '이 개발을 푸시할까요?');
   env.gone.add(OTHER.id);
   await env.relive();
-  assert.deepEqual([env.confirm.title, env.toasts], ['주제가 지워졌어요', []]);
+  assert.deepEqual([env.confirm.title, env.toasts, env.phone.signed, env.of('approvePush')], ['이 개발을 푸시할까요?', [], [], []], '누르기 전');
   await env.press(true);
-  assert.deepEqual([env.phone.copied, env.confirm?.title, env.of('studioConsent').length], [['쓰던 글'], '이 개발을 푸시할까요?', 2]);
-  assert.deepEqual([env.phone.signed, env.of('approvePush')], [[], []], '누르기 전');
+  assert.deepEqual([env.of('approvePush').length, env.of('studioConsent').length, env.confirm?.title], [1, 1, '주제가 지워졌어요']);
   await env.press(true);
-  assert.equal(env.of('approvePush').length, 1);
+  assert.deepEqual([env.phone.copied, env.confirm], [['쓰던 글'], null]);
 });
 
 test('푸시를 묻던 주제가 지워지면 그 창만 닫히고, 거기에 쓰던 글을 보이는 창은 남는다', async () => {

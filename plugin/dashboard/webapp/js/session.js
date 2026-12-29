@@ -108,7 +108,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   let listTimer = null;
   let foundRun = 0;
   let unsure = new Map();    // 응답을 잃은 승인: 대기 id → {topicId, error}
-  let offered = '';          // 지워진 주제의 글 가운데 확인 창에 떠 있는 것
+  let offered = '';          // 지워진 주제에서 복구를 기다리는 글
 
   const patch = (values) => store.update((state) => ({ ...state, ...values }));
   const patchChat = (values) => store.update((state) => ({ ...state, chat: { ...state.chat, ...values } }));
@@ -953,21 +953,23 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     else openFirst();
   }
 
-  /** 지워진 주제에 쓰던 글과 못 보낸 글. 확인 창에만 있고, 닫으면 버린다. 답하기 전에 또 오면 이어 붙여 한 창에 보인다. */
+  /** 다른 확인이 끝나면 쓰던 글과 못 보낸 글을 보인다. 답하기 전에 또 오면 이어 붙여 한 창에 보인다. */
   async function offerText(text) {
+    const { epoch } = store.get();
     const shown = offered ? `${offered}\n\n${text}` : text;
     offered = shown;
-    const agreed = await ui.confirm({ title: '주제가 지워졌어요', body: `닫으면 쓰던 글이 사라져요.\n\n${shown}`, action: '쓰던 글 복사' });
-    if (offered !== shown) return; // 이어 붙인 창이 대신한다
+    const agreed = await ui.confirm({ title: '주제가 지워졌어요', body: `닫으면 쓰던 글이 사라져요.\n\n${shown}`, action: '쓰던 글 복사', keepOpen: true });
+    if (store.get().epoch !== epoch || offered !== shown) return; // 이어 붙인 창이 대신한다
     offered = '';
     if (!agreed) return;
     try {
       await window.navigator.clipboard.writeText(shown);
-      ui.toast('쓰던 글을 복사했어요.');
     } catch {
+      if (store.get().epoch !== epoch) return;
       ui.toast('쓰던 글을 복사하지 못했어요.', { tone: 'error' });
       return offerText(shown);
     }
+    if (store.get().epoch === epoch) ui.toast('쓰던 글을 복사했어요.');
   }
 
   const interrupt = (topicId) => once(`stop ${topicId}`, async () => outcome(await act(topicId, () => api.interrupt(topicId))));

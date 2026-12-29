@@ -259,11 +259,12 @@ export function createVoice({ api, store, session, ui, loadEngine, window, now, 
       attach(own);
     }
 
-    const topic = await prepareTopic(own);
+    const prepared = await prepareTopic(own);
     if (call !== own) return;
-    if (!topic) return lose(own);
+    if (!prepared || prepared.topic.secret) return lose(own);
+    const { topic, isNew } = prepared;
     // 최근 글은 통화의 참고일 뿐이라 읽지 못해도 통화를 연다.
-    const recent = topic.isNew ? null : await session.request(() => api.messages(topic.id, { limit: RECENT_MESSAGES }));
+    const recent = isNew ? null : await session.request(() => api.messages(topic.id, { limit: RECENT_MESSAGES }));
     if (call !== own) return;
     own.desk = createDesk({
       topicId: topic.id, head: own.head, api, session, timers, newId,
@@ -286,13 +287,13 @@ export function createVoice({ api, store, session, ui, loadEngine, window, now, 
       const found = await findTopic(projectId, title);
       // 읽지 못했으면 이미 있는지 모르므로 새로 만들지 않는다.
       if (found === undefined || call !== own) return null;
-      if (found) return { id: found.id, isNew: false };
+      if (found) return { topic: found, isNew: false };
       const job = { title, projectId, result: session.request(() => api.createTopic(projectId, { title })) };
       creating = job;
       job.result.then(() => { if (creating === job) creating = null; });
     }
     const { ok, stale, value } = await creating.result;
-    return ok && !stale ? { id: value.id, isNew: true } : null;
+    return ok && !stale ? { topic: value, isNew: true } : null;
   }
 
   /** 제목으로 찾는다. 없으면 null, 읽지 못했으면 undefined. 목록은 새 주제부터라 오래된 것이 나오면 그만 읽는다. */
@@ -303,7 +304,7 @@ export function createVoice({ api, store, session, ui, loadEngine, window, now, 
       if (!ok || stale) return undefined;
       // 제목에 해가 없어 지난해의 주제도 이름이 같다.
       const recent = value.items.filter((item) => now() - Date.parse(item.created_at) < TOPIC_AGE_MS);
-      const found = recent.find((item) => item.title === title);
+      const found = recent.find((item) => !item.secret && item.title === title);
       if (found) return found;
       after = value.page.after;
       if (after === null || recent.length < value.items.length) return null;

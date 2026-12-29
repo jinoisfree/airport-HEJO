@@ -6,7 +6,7 @@ const TOAST_MS = { info: 4000, error: 6000 };
 export function createUi({ store, setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout }) {
   const listeners = new Set();
   let nextId = 1;
-  let asking = null;      // {id, resolve}. 답을 기다리는 확인 하나
+  let asking = null;      // {id, resolve, answer, keepOpen}. 답을 기다리는 확인 하나
   let toastTimer = null;
   let guard = () => true;
 
@@ -48,14 +48,20 @@ export function createUi({ store, setTimeout = globalThis.setTimeout, clearTimeo
       toastTimer = setTimeout(() => store.update((state) => (state.toast?.id === id ? { ...state, toast: null } : state)), TOAST_MS[tone]);
     },
 
-    /** 확인 창. 누르지 않고 닫히면 false다. @returns {Promise<boolean>} */
-    confirm({ title, body = '', action, danger = false }) {
+    /** 쓰던 글 복구처럼 직접 답해야 하는 창은 다른 확인과 서로 밀어내지 않는다. 같은 종류의 갱신은 허용한다. */
+    async confirm({ title, body = '', action, danger = false, keepOpen = false }) {
+      const { epoch } = store.get();
+      while (asking && asking.keepOpen !== keepOpen) {
+        await asking.answer;
+        if (store.get().epoch !== epoch) return false;
+      }
       if (asking) settle(false);
       const id = nextId++;
-      return new Promise((resolve) => {
-        asking = { id, resolve };
-        apply((state) => ({ ...state, confirm: { id, title, body, action, danger } }));
-      });
+      let resolve;
+      const answer = new Promise((done) => { resolve = done; });
+      asking = { id, resolve, answer, keepOpen };
+      apply((state) => ({ ...state, confirm: { id, title, body, action, danger } }));
+      return answer;
     },
     /** 확인 창의 두 버튼이 부른다. */
     answer(value) {
@@ -65,8 +71,8 @@ export function createUi({ store, setTimeout = globalThis.setTimeout, clearTimeo
       waiting?.resolve(value);
     },
 
-    /** 지금 창을 닫아도 되는가. 새 주제를 보내는 중처럼 결과를 기다릴 때는 false다. */
-    canClose: () => guard(),
+    /** 알림을 열 때 직접 답해야 하는 확인이나 처리 중인 창을 닫지 않는다. */
+    canClose: () => !asking?.keepOpen && guard(),
     setGuard(fn) { guard = fn; },
     /** 창이나 확인, 서랍이 바뀐 직후 동기로 부른다. 먼저 등록한 것이 먼저 불린다. */
     onChange(fn) {

@@ -651,6 +651,24 @@ test('오늘의 주제가 있으면 이어 쓰고 최근 글을 넘긴다. 없�
   assert.equal(env.sessionBody.history.length, 2);
 });
 
+test('오늘의 음성 주제와 동명인 시크릿 글은 읽지 않고 새 일반 주제로 통화한다', async () => {
+  const env = setup();
+  env.topics = [topic('MARK-secret', { title: env.title, secret: true })];
+  env.messages = [
+    { seq: 1, author_kind: 'user', text: '시크릿 글', state: 'completed' },
+    { seq: 2, author_kind: 'agent', author_profile: HEAD, text: '시크릿 답', state: 'completed' },
+  ];
+  await env.connect();
+  assert.deepEqual([env.count('messages'), env.sessionBody.history, env.created], [0, [], [[PROJECT, { title: env.title }]]]);
+});
+
+test('동명 시크릿만 있는 페이지를 지나 다음 페이지의 일반 음성 주제를 이어 쓴다', async () => {
+  const env = setup();
+  env.topics = [[topic('MARK-secret', { title: env.title, secret: true })], [topic('MARK-public', { title: env.title })]];
+  await env.connect();
+  assert.deepEqual([env.state().topicId, env.created.length, env.count('topics')], ['MARK-public', 0, 2]);
+});
+
 test('넘기는 최근 글은 헤드와 사용자의 것 12개, 하나에 800자까지다', () => {
   const messages = Array.from({ length: 20 }, (_, index) => ({ seq: index + 1, author_kind: 'user', author_profile: null, text: `글 ${index + 1}`, state: 'completed' }));
   messages.push({ seq: 21, author_kind: 'agent', author_profile: 'MARK-other', text: '남의 글', state: 'completed' });

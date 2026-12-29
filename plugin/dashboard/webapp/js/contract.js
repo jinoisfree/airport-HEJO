@@ -166,6 +166,7 @@ export function errorText(error) {
  *   error: ErrorInfo|null, saving: boolean, saveError: ErrorInfo|null}|null} artifact  열린 결과물. content와 error가 모두 null이면 읽는 중
  * @property {Pending[]} pending
  * @property {Object<string, string>} cardProjects   카드 대기가 있는 주제(cardTopicIds) → 프로젝트 id. 모르면 없다
+ * @property {Object<string, string>} cardCreatedAt  주제 목록 밖의 카드 대기도 순서에 넣기 위한 주제별 생성 시각
  * @property {{loaded: boolean, truncated: boolean}} pendingInfo
  * @property {string[]} cardTopicIds
  * @property {Object<string, true>} responding
@@ -220,7 +221,7 @@ export function initialState() {
     topics: { items: [], after: null, loading: false, error: null, complete: false },
     recents: { items: [], truncated: false, loaded: false, loading: false, error: null }, found: null,
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
-    artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, responding: {}, notices: {},
+    artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, cardCreatedAt: {}, responding: {}, notices: {},
     sends: [], sentSeq: {}, drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {}, settingAnswers: {}, smsAnswers: {},
     sheet: null, drawer: false, toast: null, confirm: null,
     settings: {}, models: {}, context: {}, skills: {}, uploads: {}, starts: {},

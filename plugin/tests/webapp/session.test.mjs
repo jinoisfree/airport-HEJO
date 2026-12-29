@@ -4,7 +4,9 @@ import { ApiError } from '../../dashboard/webapp/js/api.js';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
 import { createEventStream } from '../../dashboard/webapp/js/events.js';
 import { createOutbox } from '../../dashboard/webapp/js/outbox.js';
+import { createPush } from '../../dashboard/webapp/js/push.js';
 import { createSession, watchVersion } from '../../dashboard/webapp/js/session.js';
+import { createSigning } from '../../dashboard/webapp/js/signing.js';
 import { answerTopic, createStore } from '../../dashboard/webapp/js/store.js';
 import { createUi } from '../../dashboard/webapp/js/ui.js';
 
@@ -967,6 +969,93 @@ test('지워진 주제에 쓰던 글이 없으면 묻지 않고, 닫으면 복�
   await settle();
   assert.deepEqual([other.asked.length, other.copied], [1, []]);
 });
+
+const realUi = (store) => createUi({ store, setTimeout: () => 0, clearTimeout() {} });
+
+async function reconnectWithDeletedDraft(env) {
+  env.session.setDraft('t2', { text: '임시 글', to: [] });
+  env.on.messages = (id) => {
+    if (id === 't2') throw fail('not_found', 'topic_not_found');
+    return page([message(id, 1)]);
+  };
+  await env.live(true);
+  assert.equal(env.state.drafts.t2, undefined);
+}
+
+test('다른 주제의 삭제 안내는 푸시 확인을 닫지 않고 사용자가 답한 뒤에 뜬다', async () => {
+  const origin = 'https://example.com';
+  const env = await setup({ studioConsent: () => ({ devices: [{ kind: 'passkey', origin }] }) }, realUi).ready();
+  const signing = createSigning({ ...env, window: { location: { origin } }, now: () => 0 });
+  const record = { kind: 'push', approval_id: 'a', commit: '1234567', branch: 'main', title: '시험' };
+  signing.remember({ topicId: 't1', offers: [record] }, 'm');
+  const signed = { ...topic('t1', 'p1', 1), sign_request: { message_id: 'm', approval_id: 'a' } };
+  env.on.topics = () => page([topic('t2', 'p1', 2), signed]);
+  const opened = deferred();
+  const off = env.ui.onChange(({ confirm }) => { if (confirm) opened.resolve(confirm); });
+  env.emit('topic.updated', { topic: signed, reason: 'status', previous_status: 'DEPARTED' });
+  const question = await opened.promise;
+  off();
+  assert.equal(question.action, '푸시');
+  await reconnectWithDeletedDraft(env);
+  assert.equal(env.state.confirm, question);
+  assert.equal(env.state.toast, null);
+  env.ui.answer(false);
+  await settle();
+  assert.equal(env.state.confirm.action, '쓰던 글 복사');
+  env.ui.answer(true);
+  await settle();
+  assert.deepEqual(env.copied, ['임시 글']);
+});
+
+test('다른 확인이 끝나기를 기다리던 복구 안내는 로그아웃하면 사라진다', async () => {
+  const env = await setup({}, realUi).ready();
+  const first = env.ui.confirm({ title: '확인할까요?', action: '확인' });
+  await reconnectWithDeletedDraft(env);
+  assert.equal(env.state.confirm.action, '확인');
+  await env.session.logout();
+  assert.equal(await first, false);
+  await settle();
+  assert.deepEqual([env.state.confirm, env.copied], [null, []]);
+});
+
+test('복구 중 워커 알림을 열면 글을 복사한 뒤 배너로 이동할 수 있다', async () => {
+  const env = await setup({}, realUi).ready();
+  await reconnectWithDeletedDraft(env);
+  const recovery = env.state.confirm;
+  assert.match(recovery.body, /임시 글/);
+  let receive;
+  const serviceWorker = { addEventListener(name, fn) { if (name === 'message') receive = fn; } };
+  const window = { navigator: { serviceWorker }, document: { visibilityState: 'hidden', addEventListener() {} }, location: { hash: '' }, addEventListener() {} };
+  const push = createPush({ ...env, window, timers: { clear() {}, set() {} }, now: () => 0 });
+  push.start();
+  receive({ data: { type: 'open', topicId: 't9' }, ports: [] });
+  assert.equal(env.state.confirm, recovery);
+  assert.deepEqual([env.state.topicId, env.state.push.banner.kind, env.state.push.banner.topicId], ['t1', 'open', 't9']);
+  env.ui.answer(true);
+  await settle();
+  assert.deepEqual(env.copied, ['임시 글']);
+  push.openBanner();
+  await settle();
+  assert.equal(env.state.topicId, 't9');
+});
+
+for (const failed of [true, false]) {
+  test(`로그아웃 뒤 늦은 복사 ${failed ? '실패' : '성공'} 결과가 이전 계정의 글이나 안내를 띄우지 않는다`, async () => {
+    const env = await setup({}, realUi).ready();
+    const job = deferred();
+    const started = deferred();
+    env.clipboard.writeText = (text) => { started.resolve(text); return job.promise; };
+    await reconnectWithDeletedDraft(env);
+    env.ui.answer(true);
+    assert.equal(await started.promise, '임시 글');
+    await env.session.logout();
+    assert.equal(env.state.confirm, null);
+    if (failed) job.reject(new Error('복사 실패'));
+    else job.resolve();
+    await settle();
+    assert.deepEqual([env.state.confirm, env.state.toast], [null, null]);
+  });
+}
 
 test('지워진 주제의 글 창은 새 판 안내나 다른 지워진 주제가 겹쳐도 글을 잃지 않는다', async () => {
   const env = await setup({}, (store) => createUi({ store, setTimeout: () => 0, clearTimeout() {} })).ready();

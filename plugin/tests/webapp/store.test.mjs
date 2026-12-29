@@ -305,6 +305,18 @@ test('카드 대기는 프로젝트와 함께 넣고 함께 빼며, 개발 결�
   assert.deepEqual(cards(removeTopic(state, 'topic_7')), [['topic_9'], { topic_9: 'p1' }]);
 });
 
+test('내 답 필요 카드 순서는 이벤트 수신과 재연결 모두 생성 시각, 같은 시각이면 주제 번호 순이다', () => {
+  const card = (no, day) => ({ topic_id: `topic_${no}`, project_id: 'p1', created_at: `2026-01-0${day}T00:00:00Z` });
+  const snapshot = (...cards) => ({ items: [], card_topics: cards });
+  const result = snapshot(card(4, 2), card(5, 3));
+  const waiting = (no) => updated(topic(no, { status: 'HOLDING', created_at: card(no, 2).created_at }));
+  const changes = [waiting(6), waiting(3)];
+  const live = apply(mergePending(initialState(), result, []), ...changes);
+  const replay = mergePending(initialState(), result, changes);
+  const resumed = mergePending(live, snapshot(card(3, 2), card(4, 2), card(6, 2), card(5, 3)), []);
+  for (const state of [live, replay, resumed]) assert.deepEqual(waitingTopicIds(state), ['topic_3', 'topic_4', 'topic_6', 'topic_5']);
+});
+
 test('설정 카드가 기다리는 보관되지 않은 주제도 카드 대기로 세고, 맥 앱이 읽을 표시(app_request)는 보지 않는다', () => {
   const cards = (state) => state.cardTopicIds;
   let state = apply(initialState(), updated(topic(3, { status: 'DEPARTED', setting_waiting: true })), updated(topic(4, { status: 'DEPARTED', app_request: true })));

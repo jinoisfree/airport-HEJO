@@ -302,19 +302,33 @@ function markDelivered(state, message, writtenAt = Infinity) {
 
 function dropCard(state, id) {
   const { [id]: _, ...cardProjects } = state.cardProjects;
-  return { ...state, cardTopicIds: state.cardTopicIds.filter((item) => item !== id), cardProjects };
+  const { [id]: _createdAt, ...cardCreatedAt } = state.cardCreatedAt;
+  return { ...state, cardTopicIds: state.cardTopicIds.filter((item) => item !== id), cardProjects, cardCreatedAt };
+}
+
+/** /pending과 같은 생성 시각·주제 번호 오름차순. 다른 프로젝트의 주제도 함께 비교한다. */
+function addCard(state, { id, project_id: projectId, created_at: createdAt }) {
+  const cardTopicIds = [...state.cardTopicIds];
+  const index = cardTopicIds.findIndex((other) => {
+    const time = state.cardCreatedAt[other];
+    return createdAt < time || (createdAt === time && id < other);
+  });
+  cardTopicIds.splice(index < 0 ? cardTopicIds.length : index, 0, id);
+  return {
+    ...state, cardTopicIds,
+    cardProjects: { ...state.cardProjects, [id]: projectId },
+    cardCreatedAt: { ...state.cardCreatedAt, [id]: createdAt },
+  };
 }
 
 function applyPendingEvent(state, { type, data }) {
   if (type === 'topic.updated') {
-    const { id, project_id: projectId, archived, status, pending_count: count, dev_link: link, setting_waiting: isSetting } = data.topic;
+    const { id, archived, status, pending_count: count, dev_link: link, setting_waiting: isSetting } = data.topic;
     // 허락·질문 없이 HOLDING이면 고객 카드가, 개발 짝에 attention이 있으면 개발 결정이, setting_waiting이면 설정 카드가 답을 기다린다(계약 8절).
     const waits = !archived && ((status === 'HOLDING' && count === 0) || Boolean(link?.attention) || isSetting === true);
     const next = archived ? dropOrigins(state, new Set([id])) : state;
     if (waits === next.cardTopicIds.includes(id)) return next;
-    return waits
-      ? { ...next, cardTopicIds: [...next.cardTopicIds, id], cardProjects: { ...next.cardProjects, [id]: projectId } }
-      : dropCard(next, id);
+    return waits ? addCard(next, data.topic) : dropCard(next, id);
   }
   if (type === 'approval.resolved' || type === 'question.resolved') {
     const pending = state.pending.filter((item) => item.id !== data.pending_id);
@@ -530,6 +544,7 @@ export function mergePending(state, result, events) {
     pendingInfo: { loaded: true, truncated: Boolean(result.truncated) },
     cardTopicIds: cards.map((item) => item.topic_id),
     cardProjects: Object.fromEntries(cards.map((item) => [item.topic_id, item.project_id])),
+    cardCreatedAt: Object.fromEntries(cards.map((item) => [item.topic_id, item.created_at])),
   };
   return events.reduce(applyPendingEvent, next);
 }
