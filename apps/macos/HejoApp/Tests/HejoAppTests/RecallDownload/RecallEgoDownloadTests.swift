@@ -92,14 +92,27 @@ struct RecallEgoDownloadTests {
         }
     }
 
+    @Test func exitWaitEndsEvenWhenProcessKeepsRunning() async throws {
+        // 종료 신호 뒤에도 실행 중으로 보이는 상황을 재현한다.
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["5"]
+        try child.run()
+        defer { if child.isRunning { child.terminate() } }
+
+        let start = ContinuousClock.now
+        await RecallEgoProcess.waitForExitDuringGracePeriod(child)
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed >= .milliseconds(200))
+        #expect(elapsed < .seconds(2))
+        #expect(child.isRunning)
+    }
+
     @Test func cancelInFlightRemovesStagingFile() async throws {
         try await temporary { root in
             let executable = try fixture(in: root, body: "cat >/dev/null\ntouch started\nexec /bin/sleep 10")
             let started = root.appendingPathComponent("started")
-            defer {
-                try? FileManager.default.removeItem(at: executable)
-                try? FileManager.default.removeItem(at: started)
-            }
+            defer { try? FileManager.default.removeItem(at: started) }
             let driver = RecallEgoDownload(policy: policy(root), executable: executable)
             let item = request()
             let operation = Task { try await driver.download(item) }
@@ -111,6 +124,9 @@ struct RecallEgoDownloadTests {
             operation.cancel()
             await #expect(throws: CancellationError.self) { try await operation.value }
             await #expect(throws: RecallEgoDownload.Failure.duplicate) { try await driver.download(item) }
+            // 새 요청이 busy에 막히지 않고 실행 파일을 여는 단계까지 도달해야 한다.
+            try FileManager.default.removeItem(at: executable)
+            await #expect(throws: RecallEgoDownload.Failure.rejected) { try await driver.download(request()) }
         }
     }
 

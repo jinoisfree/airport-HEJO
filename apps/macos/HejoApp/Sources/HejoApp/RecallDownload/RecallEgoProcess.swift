@@ -66,12 +66,24 @@ struct RecallEgoProcess: Sendable {
         } catch {
             if process.isRunning {
                 process.terminate()
-                // 취소된 Task에서도 종료 유예 시간을 보장한다.
-                await Task.detached { try? await Task.sleep(for: .milliseconds(200)) }.value
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-                process.waitUntilExit()
+                // 취소된 작업과 분리하되 강제 종료 확인도 기한을 둬 호출자가 파일을 정리하게 한다.
+                await Task.detached {
+                    await Self.waitForExitDuringGracePeriod(process)
+                    if process.isRunning {
+                        kill(process.processIdentifier, SIGKILL)
+                        await Self.waitForExitDuringGracePeriod(process)
+                    }
+                }.value
             }
             throw error
+        }
+    }
+
+    static func waitForExitDuringGracePeriod(_ process: Process) async {
+        let deadline = ContinuousClock.now + .milliseconds(200)
+        while process.isRunning, ContinuousClock.now < deadline {
+            let next = min(deadline, ContinuousClock.now + .milliseconds(20))
+            try? await Task.sleep(until: next, clock: .continuous)
         }
     }
 }
