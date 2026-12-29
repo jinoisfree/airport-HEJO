@@ -64,6 +64,7 @@ public struct MessageActivityData: Sendable, Equatable, Codable {
     public var deliveryID: String
     public var authorProfile: String
     public var activity: Activity
+    public var prelude: MessagePrelude?
 
     public init(topicID: String, messageID: String, deliveryID: String, authorProfile: String, activity: Activity) {
         self.topicID = topicID
@@ -74,7 +75,7 @@ public struct MessageActivityData: Sendable, Equatable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case activity
+        case activity, prelude
         case topicID = "topic_id"
         case messageID = "message_id"
         case deliveryID = "delivery_id"

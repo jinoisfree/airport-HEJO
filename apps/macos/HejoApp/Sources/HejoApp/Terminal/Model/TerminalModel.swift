@@ -310,6 +310,7 @@ final class TerminalModel {
     private(set) var selectedTopicID: String? {
         didSet {
             guard selectedTopicID != oldValue else { return }
+            replyBubbles = ReplyBubbles()
             browserScrollTarget = nil
             browserHistory.select(topicID: selectedTopicID)
             syncSecureInputs()
@@ -416,6 +417,8 @@ final class TerminalModel {
     private(set) var drafts: [String: TopicDraft] = [:]
     /// 서버가 받았다고 답하기 전의 내 글(주제별 보낸 순서). **메모리에만** 둔다.
     private(set) var outgoing = OutgoingMessages()
+    /// 메시지가 바뀔 때 그 행만 다시 그리므로 경계 자체는 목록이 관찰하지 않는다.
+    @ObservationIgnored private(set) var replyBubbles = ReplyBubbles()
     /// 채팅 목록이 그리는 줄: 서버 목록에 보내는 중인 내 글을 합친 것.
     var chatRows: [ChatRow] { selectedTopicID.map { outgoing.rows(topicID: $0, items: messages.items) } ?? [] }
     /// 내 글별 전달 상태(읽음 판정). **메모리에만** 둔다. 입력창 위 전달 줄(`drafts`의 `deliveries`)과 따로 든다.
@@ -1684,6 +1687,9 @@ final class TerminalModel {
                     break
                 }
                 guard let self, self.selectedTopicID == id else { break }
+                if self.messages.generation != state.generation || self.messages.items.first?.id != state.items.first?.id {
+                    self.replyBubbles.keepListed(state.items)
+                }
                 self.messages = ListState(state)
                 self.pruneOutgoing()
                 self.syncBrowserHistory()
@@ -3628,6 +3634,7 @@ final class TerminalModel {
                 let reconnecting = eventStream != .idle
                 eventStream = .live
                 if reconnecting {
+                    replyBubbles.reconnected()
                     voiceCall.eventsRestarted()
                     // 헤드 읽기가 늦거나 실패해도 이벤트는 바로 읽는다.
                     Task { [weak self] in await self?.refreshHead() }
@@ -3823,8 +3830,20 @@ final class TerminalModel {
             }
         case .messageDelta, .messageActivity:
             if case .messageActivity(let data) = event { tickets.apply(data) }
-            if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
+            if let topicID = selectedTopicID, let loader = messagesLoader {
+                if case .messageDelta(let delta) = event, delta.topicID == topicID {
+                    replyBubbles.received(delta)
+                } else if case .messageActivity(let data) = event, data.topicID == topicID,
+                          replyBubbles.needsText(data), selectedTopic?.isCustomer == false,
+                          // 화면은 여러 이벤트를 모아 그릴 수 있다. 바로 앞 조각까지 반영한 로더에서 읽는다.
+                          let before = await loader.state.items.first(where: { $0.id == data.messageID }),
+                          loader === messagesLoader {
+                    replyBubbles.record(data, before: before)
+                }
+                await loader.apply(event, topicID: topicID)
+            }
         case .messageCompleted(let data):
+            if data.topicID == selectedTopicID { replyBubbles.completed(data.message) }
             tickets.seed(data.message)
             // 카드 없이 바로 바꾼 서버 설정은 이 이벤트로만 알 수 있다.
             reloadAfterSettings(data.message.settingChanges ?? [])

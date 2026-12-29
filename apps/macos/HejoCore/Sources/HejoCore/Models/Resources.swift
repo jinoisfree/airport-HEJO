@@ -366,6 +366,18 @@ public struct ItemError: Sendable, Equatable, Codable {
     }
 }
 
+/// 도구 앞의 표시 전용 글. 본문에 이미 있는 글만 앞에서 한 번 뺀다.
+public struct MessagePrelude: Sendable, Equatable, Codable {
+    public let index: Int
+    public let text: String
+    public let inText: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case index, text
+        case inText = "in_text"
+    }
+}
+
 public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var id: String
     public var topicID: String
@@ -377,6 +389,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     /// 직원 답이면 자기 전달.
     public var deliveryID: String?
     public var text: String
+    public var preludes: [MessagePrelude]?
     public var state: MessageState
     /// 사용자 메시지의 받는 직원들(직원 답이면 `nil`).
     public var recipients: [String]?
@@ -457,7 +470,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, seq, text, state, recipients, cleared, error, activities, card, attachments, route, delegations, voice
-        case rating, artifacts, schedule
+        case rating, artifacts, schedule, preludes
         case topicID = "topic_id"
         case authorKind = "author_kind"
         case authorProfile = "author_profile"
@@ -480,6 +493,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         authorProfile = try c.decodeIfPresent(String.self, forKey: .authorProfile)
         deliveryID = try c.decodeIfPresent(String.self, forKey: .deliveryID)
         text = try c.decode(String.self, forKey: .text)
+        preludes = try? c.decode([MessagePrelude].self, forKey: .preludes)
         state = try c.decode(MessageState.self, forKey: .state)
         recipients = try c.decodeIfPresent([String].self, forKey: .recipients)
         cleared = try c.decode(Bool.self, forKey: .cleared)
@@ -512,6 +526,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         try c.encode(authorKind, forKey: .authorKind)
         try c.encode(authorProfile, forKey: .authorProfile)
         try c.encode(deliveryID, forKey: .deliveryID)
+        try c.encodeIfPresent(preludes, forKey: .preludes)
         try c.encode(text, forKey: .text)
         try c.encode(state, forKey: .state)
         try c.encode(recipients, forKey: .recipients)

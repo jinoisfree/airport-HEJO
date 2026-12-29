@@ -6,6 +6,9 @@ const ACTIVITIES_MAX = 50;
 const FRAME_FALLBACK_MS = 100;
 const CLOCK_SKEW_MS = 5000;
 
+// 도구를 시작할 때까지 받은 글 끝. 같은 답의 화면 사본에만 따라다니고 JSON에는 들어가지 않는다.
+export const bubbleEnds = Symbol('bubbleEnds');
+
 /** @typedef {import('./contract.js').State} State */
 /** @typedef {import('./contract.js').Message} Message */
 
@@ -131,17 +134,17 @@ export function applyEvent(state, event) {
   }
 }
 
-function applyMessageEvent(state, event) {
-  const chat = applyChatEvent(state.chat, event);
+function applyMessageEvent(state, event, replay = false) {
+  const chat = applyChatEvent(state.chat, event, replay);
   return chat === state.chat ? state : { ...state, chat };
 }
 
 /** 대화 하나에 메시지 이벤트를 반영한다. 열린 대화와 메모리에 둔 대화가 함께 쓴다. */
-export function applyChatEvent(chat, { type, data }) {
+export function applyChatEvent(chat, { type, data }, replay = false) {
   if (chat.topicId === null || data.topic_id !== chat.topicId) return chat;
   if (type === 'message.created') return applyMoved(addCreated(chat, data.message), data.moved);
   if (type === 'message.delta') return addDelta(chat, data);
-  if (type === 'message.activity') return addActivity(chat, data);
+  if (type === 'message.activity') return addActivity(chat, data, replay);
   if (type === 'message.completed') return putMessage(dropStream(chat, data.message.id), data.message);
   if (type === 'setting.changed') return putAttached(chat, 'setting_changes', data.changes);
   if (type === 'sms.changed') return putAttached(chat, 'sms_cards', [data.card]);
@@ -176,6 +179,13 @@ function withSeq(message, seq) {
   return seq > message.seq ? { ...message, seq } : message;
 }
 
+/** 완료 본문·재조회에 같은 앞말이 들어 있을 때만 그 경계를 이어 쓴다. */
+function keepBubbleEnds(known, message) {
+  const ends = known?.[bubbleEnds];
+  if (!ends || known.delivery_id !== message.delivery_id || !message.text.startsWith(known.text.slice(0, ends.at(-1)))) return message;
+  return { ...message, [bubbleEnds]: ends };
+}
+
 /**
  * 가진 글의 맨 끝에서 번호를 건너뛰어 붙은 글과 그 뒤의 글에는 afterGap을 달아 둔다. hasGap이 보고, 페이지가 이어지면 지운다.
  * 답이 옮겨져 중간에 빈 번호에는 달지 않는다.
@@ -184,7 +194,8 @@ function putMessage(chat, received) {
   const index = chat.items.findIndex((item) => item.id === received.id);
   const known = chat.items[index];
   // 이벤트에는 평가가 실리지 않는다(계약 5절). 자리가 옮겨져도 알고 있던 평가를 지우지 않는다.
-  const message = known?.rating === undefined || 'rating' in received ? received : { ...received, rating: known.rating };
+  const rated = known?.rating === undefined || 'rating' in received ? received : { ...received, rating: known.rating };
+  const message = keepBubbleEnds(known, rated);
   if (known && message.seq <= known.seq) {
     const kept = withSeq(message, known.seq);
     return { ...chat, items: chat.items.with(index, known.afterGap ? { ...kept, afterGap: true } : kept) };
@@ -260,7 +271,7 @@ function streamText({ first, parts, base }) {
   return base + joined.slice(covered);
 }
 
-function addActivity(chat, { message_id: id, activity }) {
+function addActivity(chat, { message_id: id, delivery_id: delivery, activity, prelude }, replay) {
   const at = chat.items.findIndex((item) => item.id === id);
   if (at < 0) return chat;
   const message = chat.items[at];
@@ -270,7 +281,24 @@ function addActivity(chat, { message_id: id, activity }) {
   // 끝난 답의 활동은 완료 본문에 모두 들어 있다.
   if (index < 0 && isFinished(message)) return chat;
   const next = index >= 0 ? activities.with(index, activity) : [...activities, activity].slice(-ACTIVITIES_MAX);
-  return { ...chat, items: chat.items.with(at, { ...message, activities: next }) };
+  const updated = { ...message, activities: next };
+  const preludes = message.preludes ?? [];
+  if (prelude && message.state === 'streaming' && message.author_kind === 'agent' && delivery && message.delivery_id === delivery
+    && Array.isArray(preludes) && prelude.index === preludes.length) {
+    updated.preludes = [...preludes, prelude];
+  }
+  const stream = streamsOf(chat)[id];
+  // 조각이 빠졌거나 페이지를 읽은 뒤 재생한 활동이면 글에서의 위치를 알 수 없다.
+  if (!updated.preludes && !replay && stream && !stream.waiting && index < 0 && activity.state === 'running'
+    && (activity.kind === 'tool' || activity.kind === 'skill') && message.author_kind === 'agent' && message.delivery_id) {
+    const ends = message[bubbleEnds] ?? [];
+    const text = message.text;
+    // 코드·결과물 펜스부터는 기존 파서가 끝까지 한 번에 읽게 둔다.
+    if (text.slice(ends.at(-1) ?? 0).trim() && !text.includes('```') && !text.includes('~~~')) {
+      updated[bubbleEnds] = [...ends, text.length];
+    }
+  }
+  return { ...chat, items: chat.items.with(at, updated) };
 }
 
 const fileKey = (files) => (files || []).map((file) => file.id).sort().join();
@@ -462,7 +490,8 @@ export function mergeMessagePage(state, topicId, page, mode) {
   const incoming = new Map();
   for (const message of page.items) {
     const local = incoming.get(message.id) || known.get(message.id);
-    const merged = withSeq(mergeMessage(local, message, streams), Math.max(message.seq, local?.seq ?? 0));
+    const reply = keepBubbleEnds(local, mergeMessage(local, message, streams));
+    const merged = withSeq(reply, Math.max(message.seq, local?.seq ?? 0));
     // 옮겨지기 전에 읽은 페이지는 옮겨진 자리의 앞이 이어졌는지 알려 주지 않는다.
     incoming.set(message.id, local?.afterGap && local.seq > message.seq ? { ...merged, afterGap: true } : merged);
   }
@@ -505,7 +534,9 @@ function mergeMessage(local, message, streams) {
   } else {
     delete streams[message.id];
   }
-  return { ...message, text, activities: mergeActivities(local?.activities || [], message.activities || []) };
+  const merged = { ...message, text, activities: mergeActivities(local?.activities || [], message.activities || []) };
+  if (local?.preludes?.length > (message.preludes?.length ?? 0)) merged.preludes = local.preludes;
+  return merged;
 }
 
 /** 페이지보다 먼저 도착한 활동 이벤트를 되돌리지 않는다. */
@@ -523,7 +554,7 @@ function mergeActivities(local, incoming) {
 
 /** 페이지 요청 중에 온 메시지 이벤트를 다시 적용한다. 조각은 streams에 있고 대기 표시는 이미 끝났다. */
 export function replayMessages(state, events) {
-  return events.filter((event) => event.type !== 'message.delta').reduce(applyMessageEvent, state);
+  return events.filter((event) => event.type !== 'message.delta').reduce((next, event) => applyMessageEvent(next, event, true), state);
 }
 
 /** 연결이 끊겼던 동안의 조각은 다시 오지 않는다. 진행 중인 답은 페이지를 읽을 때까지 새 조각을 모으기만 한다. */

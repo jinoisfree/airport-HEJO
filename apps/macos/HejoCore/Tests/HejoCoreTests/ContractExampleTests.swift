@@ -2172,6 +2172,7 @@ let eventVariantExampleFiles: [(event: String, file: String)] = [
     ("message.created", "event-message-created-steer.json"),
     ("message.created", "event-message-created-schedule.json"),
     ("message.completed", "event-message-completed-search.json"),
+    ("message.completed", "event-message-completed-preludes.json"),
     ("approval.requested", "event-approval-requested-origin.json"),
 ]
 
@@ -2410,14 +2411,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 482 + 이벤트 19 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 482 + 이벤트 20 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
             .union(devHubPluginExamples)
-        #expect(onDisk.count == 502)
-        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 19)
+        #expect(onDisk.count == 503)
+        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 20)
         #expect(pluginCases.count == 456)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count
@@ -2525,10 +2526,10 @@ struct ContractExampleTests {
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 
-    @Test("이벤트 예시 19개(표 10 + 변형 9):타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
+    @Test("이벤트 예시 20개(표 10 + 변형 10)를 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
     func eventExamplesDecodeAndReencode() throws {
         #expect(eventExampleFiles.count == 10)
-        #expect(eventVariantExampleFiles.count == 9)
+        #expect(eventVariantExampleFiles.count == 10)
         var checked = 0
         for (name, file) in eventExampleFiles + eventVariantExampleFiles {
             let example = try ExampleFiles.load("plugin", file)
@@ -2539,7 +2540,7 @@ struct ContractExampleTests {
             #expect(try encodedPayload(event) == example.object["data"], "\(file): 재인코드가 data와 다르다")
             checked += 1
         }
-        #expect(checked == 19)
+        #expect(checked == 20)
     }
 
     @Test("끼워 넣은 글: 전송 응답과 이벤트의 moved·client_message_id가 풀리고, 없으면 다시 내보낼 때 키가 없다")

@@ -4,7 +4,7 @@ import { LIMITS, errorText } from '../contract.js';
 import { buttonState, layoutOf, sendIdOf, summaryOf } from '../customercard.js';
 import { avatarColor, h, icon, setText, shortTime } from '../dom.js';
 import { markdownUpdater } from '../markdown.js';
-import { isSmsOnly } from '../store.js';
+import { bubbleEnds, isSmsOnly } from '../store.js';
 import { artifactChip } from './artifact.js';
 import { createCard } from './card.js';
 import { createSettingChanges } from './settingchanges.js';
@@ -61,9 +61,9 @@ export function createRow(first, deps) {
 
   function update(message, context) {
     if (shown === message && Object.keys(context).every((key) => context[key] === given[key])) return;
-    if (shown !== message) {
+    if (shown !== message || context.isCustomer !== given.isCustomer) {
       node.dataset.state = message.state;
-      body.update(message);
+      body.update(message, context.isCustomer);
     }
     shown = message;
     given = context;
@@ -88,7 +88,7 @@ function pressCard(message, label, { store, session, outbox }) {
 function createBody({ store, session, window }, card) {
   const node = h('div', { class: 'chatrow-text', testid: 'message-text', on: { click: openFlight } });
   let pieces = [];
-  let views = [];    // 조각마다 {node, key 또는 update}
+  let views = [];    // 말풍선별 조각마다 {node, key 또는 update}
   let hasCard = false;
   let isWatched = false;
 
@@ -114,7 +114,7 @@ function createBody({ store, session, window }, card) {
     isWatched = true;
   }
 
-  function draw(message) {
+  function draw(message, isCustomer) {
     hasCard = Boolean(card && layoutOf(message.card));
     if (hasCard) {
       pieces = [{ text: summaryOf(message.card) }];
@@ -125,21 +125,80 @@ function createBody({ store, session, window }, card) {
     }
     card?.remove();
     pieces = piecesOf(message);
-    const isLong = pieces.reduce((total, { text = '' }) => total + text.length, 0) >= LIMITS.renderPlainChars;
-    views = pieces.map(({ text, chip }, index) => {
-      const old = views[index];
+    const groups = isCustomer ? [pieces] : byBubble(message, pieces);
+    const isLong = groups.reduce((n, group) => group.reduce((total, { text = '' }) => total + text.length, n), 0) >= LIMITS.renderPlainChars;
+    const split = groups.length > 1;
+    if (split) {
+      // 첫 말은 쓰던 글자 노드 그대로 감싸고, 뒤에 새 말풍선만 더한다.
+      if (views.length === 1) node.append(h('div', { class: 'chatrow-text chatrow-bubble' }, [...node.childNodes]));
+      while (node.childNodes.length < groups.length) node.append(h('div', { class: 'chatrow-text chatrow-bubble' }));
+      while (node.childNodes.length > groups.length) node.lastChild.remove();
+    } else if (views.length > 1) {
+      node.replaceChildren();
+      views = [];
+    }
+    views = groups.map((group, index) => drawPieces(split ? node.childNodes[index] : node, group, views[index], message, isLong));
+    node.hidden = !groups[0].length;
+  }
+
+  function drawPieces(parent, group, previous, message, isLong) {
+    const next = group.map(({ text, chip }, index) => {
+      const old = previous?.[index];
       const key = chip && JSON.stringify(chip);
       if (old && (chip ? old.key === key : old.update)) { old.update?.(text, isLong); return old; }
       const view = chip ? { node: artifactChip(chip, (item) => session.openArtifact(item)), key } : textView(message);
       if (chip?.id) view.node.dataset.artifactId = chip.id;
       view.update?.(text, isLong);
-      if (old) old.node.replaceWith(view.node); else node.append(view.node);
+      if (old) old.node.replaceWith(view.node); else parent.append(view.node);
       return view;
     });
-    while (node.childNodes.length > views.length) node.lastChild.remove();
-    node.hidden = !pieces.length;
+    while (parent.childNodes.length > next.length) parent.lastChild.remove();
+    return next;
   }
-  return { node, get pieces() { return pieces; }, get hasCard() { return hasCard; }, update(message) { unwatch(); draw(message); watch(); }, destroy: unwatch };
+  return {
+    node, get pieces() { return pieces; }, get hasCard() { return hasCard; }, get split() { return views.length > 1; },
+    update(message, isCustomer) { unwatch(); draw(message, isCustomer); watch(); }, destroy: unwatch,
+  };
+}
+
+/** 경계는 모두 첫 결과물보다 앞에 있다. 칩과 그 뒤의 본문은 마지막 말풍선에 함께 남긴다. */
+function byBubble(message, pieces) {
+  if (message.card || message.author_kind !== 'agent' || !message.delivery_id || isSmsOnly(message)) return [pieces];
+  const saved = message.preludes;
+  if (Array.isArray(saved) && saved.length) {
+    const groups = [];
+    let start = 0;
+    for (const part of saved) {
+      if (part?.index !== groups.length || typeof part.text !== 'string' || !part.text.trim()
+        || typeof part.in_text !== 'boolean') return [pieces];
+      if (part.in_text) {
+        if (!message.text.startsWith(part.text, start)) return [pieces];
+        start += part.text.length;
+      }
+      groups.push([{ text: part.text }]);
+    }
+    const report = message.text.slice(start);
+    if (report.trim()) groups.push(start ? piecesOf({ ...message, text: report }) : pieces);
+    return groups;
+  }
+  // 앞말을 보내지 않는 옛 서버는 열린 대화에서 본 경계만 쓴다.
+  const ends = message[bubbleEnds];
+  const first = pieces[0]?.text;
+  if (!ends || !first) return [pieces];
+  const offset = message.text.indexOf(first); // 결과물 앞 조각에서 빠진 첫 줄바꿈만큼 보정한다
+  const groups = [];
+  let start = 0;
+  for (const position of ends) {
+    const end = position - offset;
+    const text = first.slice(start, end);
+    if (text.trim()) groups.push([{ text }]);
+    start = end;
+  }
+  const last = pieces.slice(1);
+  const tail = first.slice(start);
+  if (tail.trim()) last.unshift({ text: tail });
+  if (last.length) groups.push(last);
+  return groups.length > 1 ? groups : [pieces];
 }
 
 /** window → 본문의 크기를 지켜보는 것. 모든 줄이 하나를 함께 쓴다. */
@@ -385,10 +444,15 @@ function mountAgent(node, body, deps, profile, card) {
       renderHead();
       renderTail();
       const line = stateLine(message);
-      // 바탕은 글에 칠해 둔다. 안내 줄이 붙으면 둘을 함께 감싸는 쪽으로 옮긴다. 고객 카드는 자기 바탕이 있다.
-      frame.classList.toggle('chatrow-bubble', line !== '' && !body.hasCard);
-      body.node.classList.toggle('chatrow-bubble', line === '' && !body.hasCard);
-      frame.hidden = !body.pieces.length && line === '';
+      // 안내 줄은 마지막 말풍선에 붙인다. 하나만 있으면 글과 안내를 함께 감싸는 쪽에 바탕을 칠한다.
+      const stateParent = line && body.split ? body.node.lastChild : frame;
+      if (state.parentNode !== stateParent) {
+        if (stateParent === frame) frame.append(state, stamp);
+        else stateParent.append(state);
+      }
+      frame.classList.toggle('chatrow-bubble', line !== '' && !body.hasCard && !body.split);
+      body.node.classList.toggle('chatrow-bubble', line === '' && !body.hasCard && !body.split);
+      frame.hidden = body.node.hidden && line === '';
       node.classList.toggle('chatrow-cleared', Boolean(message.cleared) && !frame.hidden);
       drawState(line, message.state);
       drawStamp(message.cleared ? gateOf(context) : null, message.completed_at || message.created_at);
