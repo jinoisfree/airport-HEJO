@@ -314,6 +314,7 @@ final class TerminalModel {
             browserHistory.select(topicID: selectedTopicID)
             syncSecureInputs()
             syncTickets()
+            returnsToStart = false
             if oldValue != nil, overlay == nil { parkTopicStart() }
         }
     }
@@ -348,8 +349,9 @@ final class TerminalModel {
             cancelRecallChat()
             // 기존 질문창의 명시적 취소는 폐기다. 다른 창을 열 때는 입력면의 초안만 접는다.
             if oldValue == .newTopic { topicStart = nil }
-            else { parkTopicStart() }
-            if overlay == .newTopic { openTopicStart() }
+            else if topicStart != nil { returnsToStart = true; parkTopicStart() }
+            if overlay == .newTopic { returnsToStart = false; openTopicStart() }
+            else { uncoverComposer() }
         }
     }
     private var topicBulkState: TopicBulk?
@@ -367,6 +369,8 @@ final class TerminalModel {
     /// 전송을 예약한 뒤 원래 면으로 돌아와도 그 전의 키 입력은 무효다.
     private(set) var composerGeneration = 0
     private var parkedStarts: [String: TopicStartCard] = [:]
+    /// 다른 창이나 화면이 입력창을 가려 New topic을 접었다. 가린 것이 사라지면 그 면으로 돌아간다.
+    @ObservationIgnored private var returnsToStart = false
     var hasParkedStart: Bool { parkedStarts.values.contains { $0.hasContent } }
     /// 앱의 시계(질문창 `다시 보내기` 기한 판정. 시험에서 바꾼다).
     @ObservationIgnored var now: @Sendable () -> Date = { Date() }
@@ -958,6 +962,7 @@ final class TerminalModel {
         drafts.removeAll()
         draftHeads.removeAll()
         topicStart = nil
+        returnsToStart = false
         parkedStarts.removeAll()
         dropSends()
         overlay = nil
@@ -2186,6 +2191,20 @@ final class TerminalModel {
         } else {
             parkTopicStart()
         }
+    }
+
+    /// 다른 화면이 입력창을 가렸다. 고른 면은 기억하고 접어 두어, 늦은 응답이 그 화면을 가로채지 않게 한다.
+    func coverComposer() {
+        guard writingNewTopic, recallChat == nil else { return }
+        returnsToStart = true
+        parkTopicStart()
+    }
+
+    /// 가린 창이나 화면이 사라졌다. 가려지기 전에 New topic이었으면 그 면으로 돌아간다.
+    func uncoverComposer() {
+        guard returnsToStart, overlay == nil, offersComposerSwitch else { return }
+        returnsToStart = false
+        switchComposer(toNew: true)
     }
 
     func discardLockedStart() {
