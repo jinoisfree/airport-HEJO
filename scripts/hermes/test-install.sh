@@ -7,7 +7,7 @@ trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" HERMES_HOME="$T/home/.hermes" HERMES_BIN="$T/bin/hermes"
 export HEJO_STAGE3_DIR="$T/stage3" HEJO_STAGE4_DIR="$T/stage4" CALLS="$T/calls"
 export PATH="$T/bin:$PATH"
-mkdir -p "$T/bin" "$T/stage3/backup" "$HERMES_HOME/plugins/hejo" "$HERMES_HOME/plugins/conduit_push"
+mkdir -p "$T/bin" "$T/stage3/backup" "$HERMES_HOME/plugins/hejo" "$HERMES_HOME/plugins/unrelated_plugin"
 touch "$T/stage3/backup/SHA256SUMS" "$HERMES_HOME/plugins/hejo/plugin.yaml"
 for profile in kai mei; do
   mkdir -p "$HERMES_HOME/profiles/$profile"
@@ -50,7 +50,7 @@ echo "$*" >> "$CALLS"
 case "$*" in
   "-p default plugins enable hejo_app") test -f "$HERMES_HOME/plugins/hejo_app/plugin.yaml" ;;
   "-p mei plugins list --json") echo '[{"name":"hejo","status":"disabled"}]' ;;
-  "-p "*' plugins list --json') echo '[{"name":"hejo","status":"enabled"},{"name":"conduit_push","status":"enabled"}]' ;;
+  "-p "*' plugins list --json') echo '[{"name":"hejo","status":"enabled"},{"name":"unrelated_plugin","status":"enabled"}]' ;;
   "-p default plugins disable hejo") exit 0 ;;
   "-p kai plugins disable hejo") exit "${DISABLE_RC:-0}" ;;
   "-p default gateway restart --detach")
@@ -90,8 +90,8 @@ done
 if bash "$HERE/install.sh" > "$T/out" 2>&1 &&
    grep -qx -- '-p default plugins disable hejo' "$CALLS" &&
    grep -qx -- '-p kai plugins disable hejo' "$CALLS" &&
-   ! grep -Eq 'mei plugins disable|conduit_push|empty plugins' "$CALLS" &&
-   [ -f "$HERMES_HOME/plugins/hejo/plugin.yaml" ] && [ -d "$HERMES_HOME/plugins/conduit_push" ]; then
+   ! grep -Eq 'mei plugins disable|unrelated_plugin|empty plugins' "$CALLS" &&
+   [ -f "$HERMES_HOME/plugins/hejo/plugin.yaml" ] && [ -d "$HERMES_HOME/plugins/unrelated_plugin" ]; then
   echo "통과: 기본·이름 있는 프로필에서 활성 hejo만 끄고 파일 보존"
 else echo "실패: 설치·프로필별 비활성화"; fail=1; fi
 # installed <사본> <커밋> : 설치 기록까지 그 커밋의 plugin/과 같은가
