@@ -358,8 +358,9 @@ async def test_models_list_and_errors(hermes_home):
     async with make_env(hermes_home, fake=fake) as env:
         body = await env.ok(await env.get("/models", agent="atlas"))
         assert body["agent"] == "atlas" and body["current"] == {"provider": "example-provider", "id": "model-example-1"}
-        assert [(m["id"], m["context_window"], m["provider_name"]) for m in body["models"]] == [
-            ("model-example-1", 200000, "Example Provider"), ("model-example-2", None, "Example Provider")]
+        assert [(m["id"], m["context_window"], m["provider_name"], m["subscription_route"]) for m in body["models"]] == [
+            ("model-example-1", 200000, "Example Provider", False), ("model-example-2", None, "Example Provider", False),
+            ("claude-example", None, "Anthropic", False), ("codex-example", None, "OpenAI Codex", True)]
         assert (await env.get("/models")).json()["error"]["code"] == "invalid_request"
         assert (await env.get("/models", agent="ghost")).json()["error"] == {
             "code": "profile_not_found", "message": "Hermes에 없는 프로필입니다.", "details": {"profiles": ["ghost"]}}
