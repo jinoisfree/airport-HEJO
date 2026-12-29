@@ -1,4 +1,4 @@
-"""원격의 대상 브랜치를 새로 읽는다. 작업 사본에서 바뀌는 것은 원격 추적 참조와 받아 온 객체뿐이다.
+"""원격의 대상 브랜치를 새로 읽는다. 작업 사본에서 바뀌는 것은 원격 추적 참조와 받아 온 객체뿐이다(읽는 동안만 쓰는 참조는 지운다).
 
 원격 읽기는 푸시(`studio/service.py`의 `git_push`)처럼 사용자의 git 설정(자격 증명 도우미 등)으로 돌리되 입력을
 기다리지 않는다. `basesync`도 여기의 git 실행 함수를 쓴다.
@@ -18,6 +18,8 @@ import time
 REMOTE = "origin"         # 푸시 대상의 원격 이름. 하나만 쓴다
 LOCAL_TIMEOUT = 15.0      # 원격을 읽지 않는 git 명령의 시간 한도(초)
 _STOP_GRACE = 1.0         # 한도를 넘긴 git이 잠금 파일을 치우고 끝날 시간(초)
+_READS = "refs/hejo/read/"  # 정한 주소에서 읽은 커밋을 잠깐 받는 곳. 읽기마다 따로 쓰고 끝나면 지운다(_drop)
+_LEFT_AFTER = 3600.0      # 이보다 오래된 것은 읽는 중이 아니라 남은 것이다(초)
 _OBJECT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}")
 # 훅·fsmonitor·페이저가 끼어들지 못하게 하고, 자격 증명 도우미가 창을 띄우지 않게 한다.
@@ -43,7 +45,8 @@ def read(checkout: str, branch: str, *, timeout: float = 20.0) -> str | None:
 def contains(checkout: str, branch: str, commit: str, *, address: str | None = None, timeout: float = 20.0) -> bool | None:
     """원격을 새로 읽어 그 커밋이 원격 브랜치에 들어 있는지 본다. 못 읽거나 판정하지 못하면 None.
 
-    address(source의 값)를 주면 그 뒤에 바뀐 설정을 따르지 않고 그 주소에서 읽는다. timeout은 판정까지 모두 합친 한도다.
+    address(source의 값)를 주면 그 뒤에 바뀐 설정을 따르지 않고 그 주소에서 읽고, 그 읽기가 얻은 커밋으로만 판정한다. 그 사이 다른
+    조회가 추적 참조를 바꿔도 답은 같다. timeout은 판정까지 모두 합친 한도다.
     """
     until = time.monotonic() + timeout
     try:
@@ -116,26 +119,48 @@ def _only(checkout: str, address: str, until: float | None) -> tuple[str, dict[s
 
 
 def _tip(checkout: str, branch: str, timeout: float, until: float | None = None, address: str | None = None) -> str:
-    """원격 브랜치를 읽어 추적 참조를 맞추고 그 커밋을 준다. 원격에 브랜치가 없으면 빈 문자열이다. address를 주면 그 주소만 읽는다."""
+    """원격 브랜치를 읽어 추적 참조를 맞추고 그 커밋을 준다. 원격에 브랜치가 없으면 빈 문자열이다. address를 주면 그 주소만 읽고, 주는
+    커밋도 그 읽기가 얻은 것이다."""
     if not os.path.isabs(checkout) or not _BRANCH.fullmatch(branch) or ".." in branch:
         raise Failed
     # 사본이 저장소가 아니면 git은 상위 폴더의 저장소를 찾는다. 그 저장소를 건드리지 않게 최상위인지 본다.
     if not os.path.samefile(line(checkout, "rev-parse", "--show-toplevel", until=until), checkout):
         raise Failed
     source, tracking = f"refs/heads/{branch}", f"refs/remotes/{REMOTE}/{branch}"
-    name, env = (REMOTE, {}) if address is None else _only(checkout, address, until)
-    # 앞의 +는 원격 추적 참조에만 걸린다(원격 기록이 다시 쓰였으면 갈라짐으로 판정하려고). 빈 refmap은
-    # 사본의 fetch 설정이 다른 참조(로컬 브랜치 포함)를 함께 고치지 못하게 한다.
-    code, _, err = run(checkout, "fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules",
-                       "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", name,
-                       f"+{source}:{tracking}", timeout=timeout, until=until, env=env)
-    if code == 0:
-        return commit_of(checkout, tracking, until=until)
+    name, env, refs = REMOTE, {}, [tracking]
+    if address is not None:
+        # 추적 참조는 가져온 뒤에도 다른 조회(다른 작업의 푸시 검사, 사용자의 fetch)가 다른 저장소의 커밋으로 바꿀 수 있다. 그래서 이
+        # 읽기만 쓰는 참조에도 받아 그것을 본다. 추적 참조도 맞추는 것은 감시가 이 읽기 하나로 푸시 검사까지 하기 때문이다.
+        name, env = _only(checkout, address, until)
+        refs.append(f"{_READS}{int(time.time())}-{secrets.token_hex(16)}")
+    try:
+        # 앞의 +는 원격 추적 참조와 이 읽기의 참조에만 걸린다(원격 기록이 다시 쓰였으면 갈라짐으로 판정하려고). 빈 refmap은
+        # 사본의 fetch 설정이 다른 참조(로컬 브랜치 포함)를 함께 고치지 못하게 한다.
+        code, _, err = run(checkout, "fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules",
+                           "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", name,
+                           *(f"+{source}:{ref}" for ref in refs), timeout=timeout, until=until, env=env)
+        if code == 0:
+            return commit_of(checkout, refs[-1], until=until)
+    finally:
+        if address is not None:
+            _drop(checkout, refs[-1])
     if f"fatal: couldn't find remote ref {source}".encode() not in err.splitlines():
         raise Failed
     # 낡은 추적 참조를 남기면 푸시 검사가 없어진 브랜치를 지금의 원격으로 읽는다.
     out(checkout, "update-ref", "-d", tracking, until=until)
     return ""
+
+
+def _drop(checkout: str, own: str) -> None:
+    """정한 주소에서 읽으려고 만든 참조를 지운다. 서버가 읽는 도중에 죽어 남은 것(이름에 적은 때로 안다)도 함께 지운다. 읽기의 한도와
+    따로 돌고, 지우지 못해도 읽은 결과는 그대로다. 남은 것은 한참 뒤의 읽기가 지운다."""
+    try:
+        for ref in line(checkout, "for-each-ref", "--format=%(refname)", _READS).splitlines():
+            made = ref.removeprefix(_READS).partition("-")[0]
+            if ref == own or made.isdecimal() and time.time() - int(made) > _LEFT_AFTER:
+                run(checkout, "update-ref", "-d", ref)
+    except Exception:
+        pass
 
 
 def ancestor(checkout: str, older: str, newer: str, **limits) -> bool:

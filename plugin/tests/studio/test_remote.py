@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from hejo_app.studio import conflicts
 from hejo_app.studio.development import remote
 from test_basesync import commit, git, repo  # noqa: F401
 
@@ -103,6 +104,71 @@ def test_contains_reads_only_the_given_address(anywhere):
     assert ((anywhere.work / ".git/config").read_bytes(), git(anywhere.work, "remote")) == before
     assert {line.split("\t")[1] for line in git(anywhere.work, "for-each-ref", "refs/remotes").splitlines()} <= {
         TRACKING, "refs/remotes/origin/HEAD"}
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["only_there", "only_elsewhere"])
+def test_another_read_cannot_change_what_was_read_from_the_address(repo, monkeypatch, there):  # noqa: F811
+    """가져온 뒤 판정하기 전에 origin이 바뀌고 다른 조회가 공용 추적 참조를 덮었다. 판정은 그 주소에서 가져온 커밋으로만 한다."""
+    head = commit(repo.work, {"app.py": "mine\n"})
+    given, moved = (elsewhere(repo, head), repo.remote)[::1 if there else -1]
+    real, seen = remote.run, []
+
+    def between(checkout, *args, **options):
+        done = real(checkout, *args, **options)
+        if "fetch" in args and not seen:
+            seen.append(None)
+            git(repo.work, "remote", "set-url", "origin", str(moved))
+            seen[0] = remote.read(checkout, "main")
+        return done
+
+    monkeypatch.setattr(remote, "run", between)
+    assert untouched(repo, remote.contains, "main", head, address=str(given)) is there
+    assert seen == [git(repo.work, "rev-parse", TRACKING)] == [repo.base if there else head]
+
+
+def own_refs(work):
+    return git(work, "for-each-ref", "--format=%(refname)", "refs/hejo/").splitlines()
+
+
+@pytest.mark.parametrize("stop", ["exit 1", "exec sleep 60"], ids=["failed", "timed_out"])
+def test_a_read_that_stops_after_fetching_leaves_no_reference(repo, monkeypatch, stop):  # noqa: F811
+    """가져오기가 참조를 다 쓴 뒤에 실패하거나 한도를 넘겨 멈춰도 이 읽기만 쓰던 참조가 남지 않는다. 성공과 없는 브랜치, 못 읽은 원격은
+    untouched를 쓰는 시험들이 함께 본다."""
+    real, seen, tools = shutil.which("git"), repo.tmp / "seen", repo.tmp / "tools"
+    tools.mkdir()
+    script(tools / "git", f"""case " $* " in *" fetch "*) ;; *) exec '{real}' "$@" ;; esac
+'{real}' "$@"
+'{real}' -C '{repo.work}' for-each-ref --format='%(refname)' refs/hejo/ > '{seen}'
+{stop}
+""")
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    assert untouched(repo, remote.contains, "main", repo.base, address=str(repo.remote), timeout=3.0) is None
+    [made] = seen.read_text().splitlines()                             # 멈추기 전에는 있었다
+    assert made.startswith("refs/hejo/read/") and own_refs(repo.work) == []
+
+
+def test_a_reference_left_by_a_dead_server_goes_with_the_next_read(repo):  # noqa: F811
+    """서버가 읽는 도중에 죽으면 지울 사람이 없다. 다음 읽기가 오래된 것을 지우고, 지금 읽는 중인 다른 조회의 것은 두며, 어느 것도 답이
+    되지 않는다."""
+    head, now = commit(repo.work, {"app.py": "mine\n"}), int(time.time())
+    old, reading = (f"refs/hejo/read/{at}-{'0' * 32}" for at in (now - 7200, now))
+    for ref in (old, reading):
+        git(repo.work, "update-ref", ref, head)
+    assert remote.contains(str(repo.work), "main", head, address=str(repo.remote)) is False
+    assert own_refs(repo.work) == [reading]
+
+
+def test_a_read_of_the_address_is_what_the_push_check_sees(repo):  # noqa: F811
+    """푸시 감시는 원격을 한 번만 읽는다. 이어지는 푸시 검사(conflicts.inspect)는 그 읽기가 맞춰 둔 공용 추적 참조를 본다."""
+    head, check = commit(repo.work, {"app.py": "mine\n"}), (str(repo.work), "main", repo.base, ("app.py",))
+    assert remote.contains(str(repo.work), "main", head, address=str(repo.remote)) is False
+    assert conflicts.inspect(*check, commit=head) == []
+    repo.advance()
+    assert remote.contains(str(repo.work), "main", head, address=str(repo.remote)) is False
+    assert conflicts.inspect(*check, commit=head) == ["remote_moved"]
+    git(repo.remote, "update-ref", "-d", "refs/heads/main")
+    assert remote.contains(str(repo.work), "main", head, address=str(repo.remote)) is False
+    assert conflicts.inspect(*check, commit=head) == ["remote_unknown"]
 
 
 @pytest.mark.parametrize("rule", ["{remote}", "{tmp}/", "hejo", "/"])

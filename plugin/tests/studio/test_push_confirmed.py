@@ -403,6 +403,64 @@ def test_origin_moved_between_the_address_check_and_the_read_of_the_watch(env, m
     assert json.loads(row(env, job)["landed"])["address_sha256"] == remote.fingerprint(str(other))
 
 
+def overtaken(env, monkeypatch, job, other, back):
+    """완료 확인이 원격을 가져온 뒤 커밋을 확인하기 바로 앞에서 origin이 other로 바뀌고, 다른 푸시 검사(_review)가 그곳을 읽어 같은 추적
+    참조를 덮는다. 두 조회는 모두 실제 git이고 끼어드는 자리만 정한다. back이면 검사 뒤에 origin을 돌려놓는다. 검사가 추적 참조에 남긴
+    커밋을 준다."""
+    real, seen, service = remote.run, [], env.service
+
+    def between(checkout, *args, **options):
+        done = real(checkout, *args, **options)
+        if "fetch" in args and not seen:
+            seen.append(None)                                          # 검사의 가져오기에는 끼어들지 않는다
+            first = remote.source(str(env.repo))
+            move(env.repo, other)
+            with service._txn() as db:
+                current = service._row(db, DEV.server_id, job_id=job["job_id"])
+            service._review(current, service._push_flow(current), service._targets())
+            seen[0] = git(env.repo, "rev-parse", "refs/remotes/origin/main")
+            if back:
+                move(env.repo, first)
+        return done
+
+    monkeypatch.setattr(remote, "run", between)
+    return seen
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["left_at_b", "back_at_a"])
+@pytest.mark.parametrize("made", [built, by_server])
+def test_another_check_between_the_read_and_the_verdict_after_sending(env, monkeypatch, made, back):
+    """A로 보내다 실패했다. 완료 확인이 A를 가져온 뒤 커밋을 확인하기 전에 다른 푸시 검사가 B를 읽었고 B에는 그 커밋이 있다."""
+    job, head = create(env), made(env)
+    record = review(env, job)["push"]["approval"]
+    other, seen = other_repository(env, head), []
+    failing(env, lambda: seen.append(overtaken(env, monkeypatch, job, other, back)))
+    answer = approve(env, record)["push"]
+    assert seen == [[head]] and landed(env.bare) == env.base           # 끼어든 검사가 B에서 읽은 커밋이고, A에는 없다
+    assert (answer["state"], *settled(env, job)) == ("unknown", *UNSETTLED)
+    assert row(env, job)["landed"] is None
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["left_at_b", "back_at_a"])
+@pytest.mark.parametrize("made", [built, by_server])
+@pytest.mark.parametrize("arrived", [False, True], ids=["only_in_b", "only_in_a"])
+def test_another_check_between_the_read_and_the_verdict_of_the_watch(env, monkeypatch, made, back, arrived):
+    """감시가 결과를 모르는 푸시를 A에서 확인하는 사이다. A에 없으면 B에 있어도 끝나지 않고, A에 늦게 도착했으면 B에 없어도 끝난다."""
+    job, head = create(env), made(env)
+    record = review(env, job)["push"]["approval"]
+    failing(env)
+    assert approve(env, record)["push"]["state"] == "unknown"
+    other = other_repository(env, None if arrived else head)
+    if arrived:
+        git(env.repo, "push", "-q", str(env.bare), f"{head}:refs/heads/main")
+    seen = overtaken(env, monkeypatch, job, other, back)
+    watch(env)
+    assert seen == [env.base if arrived else head]
+    assert settled(env, job) == (("completed", "pushed", True) if arrived else ("active", None, NONE))
+    kept = json.loads(row(env, job)["landed"] or "{}")
+    assert kept.get("address_sha256") == (remote.fingerprint(str(env.bare)) if arrived else None)
+
+
 @pytest.mark.parametrize("opened", [False, True], ids=["finished", "opened_again"])
 def test_a_confirmation_that_names_no_address_is_read_again(env, opened):
     """주소를 적지 않던 판이 남긴 확인 기록은 없는 것과 같다. 원격을 새로 읽은 뒤에만 푸시 완료이고 기록만 바뀐다."""
