@@ -88,7 +88,8 @@ async function openApp({ phone = createPhone(), topic = TOPIC, number = () => NU
   const replies = {
     status: () => ({ auth_required: true }), me: () => ({ user_id: 'user_1', display_name: 'Example User' }), logout: () => undefined,
     projects: () => [project(TOPIC.project_id)], project, head: () => ({ profile: '', project_id: null }), agents: () => ({ items: [] }),
-    topics: () => page([env.topic, OTHER]), topic: () => env.topic, messages: () => page([]), pending: () => ({ items: [], card_topics: [] }),
+    topics: () => page([env.topic, OTHER].filter(({ id }) => !env.gone.has(id))), pending: () => ({ items: [], card_topics: [] }),
+    topic: (id) => env.found(id, env.topic), messages: (id) => env.found(id, page([])),
     recentTopics: () => ({ items: [env.topic], truncated: false }), unreadTopics: () => ({ items: [] }),
     send: send ?? (() => ({ message: { id: REQUEST.message_id, topic_id: TOPIC.id, seq: 1 }, deliveries: [] })),
     studioConsent: number, approvePush: approve,
@@ -99,9 +100,18 @@ async function openApp({ phone = createPhone(), topic = TOPIC, number = () => NU
   }]));
   const store = createStore();
   const ui = createUi({ store, setTimeout: () => 0, clearTimeout() {} });
-  const session = createSession({ api, store, createEventStream: (handlers) => { stream = handlers; return { start() {}, stop() {}, wake() {} }; } });
+  const session = createSession({
+    api, store, ui, window: phone.window, createEventStream: (handlers) => { stream = handlers; return { start() {}, stop() {}, wake() {} }; },
+  });
   const env = {
     phone, topic, calls, toasts, store, session, ui, clock: 0,
+    gone: new Set(), // 다른 기기에서 지운 주제의 id
+    found(id, value) {
+      if (env.gone.has(id)) throw new ApiError({ kind: 'not_found', status: 404, code: 'topic_not_found', contract: true });
+      return value;
+    },
+    /** 끊겼던 연결이 다시 이어진다. 놓친 것은 이때 다시 읽고, 못 보낸 글도 이때 저절로 다시 보낸다. */
+    async relive() { stream.onState('live'); stream.onReady({ resumed: false }); await settle(); },
     of: (name) => calls.filter((call) => call[0] === name).map(([, ...args]) => args),
     get confirm() { return store.get().confirm; },
     /** 입력칸에서 보낸다. 화면(views/composer.js)이 하듯 그때의 승인 기록을 함께 넘긴다. */
@@ -125,9 +135,7 @@ async function openApp({ phone = createPhone(), topic = TOPIC, number = () => NU
   env.outbox = createOutbox({ api, store, session, now: () => 0, newId: () => `c${(ids += 1)}`, onUnauthorized() {}, onSent: signing.remember });
   session.onLive(() => env.outbox.onLive());
   await session.boot();
-  stream.onState('live');
-  stream.onReady({ resumed: false });
-  await settle();
+  await env.relive();
   assert.equal(store.get().topicId, TOPIC.id);
   return env;
 }
@@ -298,6 +306,30 @@ test('보내기의 응답을 잃어도 이벤트로 자기 글을 알고, 보낼
   assert.equal(env.of('approvePush').length, 1);
 });
 
+test('끊긴 사이 다른 승인이 나타난 뒤 다시 보낸 글은 처음 보낼 때의 승인에만 서명한다. 저절로 보내든 눌러서 보내든 같다', async () => {
+  const later = { ...RECORD, approval_id: 'apr_later', title: '나중 개발', commit: 'd'.repeat(40) };
+  for (const [why, resend] of [
+    ['다시 이어져 저절로', (env) => env.relive()],
+    ['다시 보내기를 눌러', async (env) => { env.outbox.retry(env.store.get().sends[0].id); await settle(); }],
+  ]) {
+    let isCut = true;
+    const env = await openApp({ send: () => {
+      if (isCut) throw new ApiError({ kind: 'network' });
+      return { message: { id: REQUEST.message_id, topic_id: TOPIC.id, seq: 1 }, deliveries: [] };
+    } });
+    await env.say();
+    await env.change({ offers: [later] });
+    isCut = false;
+    await resend(env);
+    const ids = env.of('send').map(([, { clientMessageId }]) => clientMessageId);
+    assert.deepEqual([ids, env.store.get().sends], [['c1', 'c1'], []], why);
+    await env.ask({ ...REQUEST, approval_id: later.approval_id });
+    assertIgnored(env, why);
+    await env.ask();
+    assert.match(env.confirm.body, /설정 창 글자 크기 고치기\n커밋 bbbbbbb /, why);
+  }
+});
+
 test('다른 기기가 같은 글을 보내 본문으로 짝이 맞아도 자기 글로 보지 않는다', async () => {
   const env = await openApp({ send: () => { throw new ApiError({ kind: 'network' }); } });
   await env.say();
@@ -343,6 +375,34 @@ test('창이 떠 있는 동안 요청이 사라지면 창을 닫고 아무것도
   assert.ok(env.confirm);
   await env.change({ sign_request: undefined });
   assert.deepEqual([env.confirm, env.phone.signed, env.of('approvePush'), env.toasts], [null, [], [], []]);
+});
+
+test('지워진 주제에 쓰던 글을 보이는 창이 푸시 확인을 밀어내면 취소로 보지 않고, 그 창이 닫힌 뒤 다시 묻는다', async () => {
+  const env = await openApp();
+  env.session.setDraft(OTHER.id, { text: '쓰던 글', to: [] });
+  await env.say();
+  await env.ask();
+  assert.equal(env.confirm.title, '이 개발을 푸시할까요?');
+  env.gone.add(OTHER.id);
+  await env.relive();
+  assert.deepEqual([env.confirm.title, env.toasts], ['주제가 지워졌어요', []]);
+  await env.press(true);
+  assert.deepEqual([env.phone.copied, env.confirm?.title, env.of('studioConsent').length], [['쓰던 글'], '이 개발을 푸시할까요?', 2]);
+  assert.deepEqual([env.phone.signed, env.of('approvePush')], [[], []], '누르기 전');
+  await env.press(true);
+  assert.equal(env.of('approvePush').length, 1);
+});
+
+test('푸시를 묻던 주제가 지워지면 그 창만 닫히고, 거기에 쓰던 글을 보이는 창은 남는다', async () => {
+  const env = await openApp();
+  env.session.setDraft(TOPIC.id, { text: '쓰던 글', to: [] });
+  await env.say();
+  await env.ask();
+  env.gone.add(TOPIC.id);
+  await env.relive();
+  assert.equal(env.confirm?.title, '주제가 지워졌어요');
+  await env.press(true);
+  assert.deepEqual([env.phone.copied, env.confirm, env.phone.signed, env.of('approvePush')], [['쓰던 글'], null, [], []]);
 });
 
 test('이 주소로 등록된 열쇠가 없으면 창 대신 등록 방법을 알린다', async () => {

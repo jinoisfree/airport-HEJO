@@ -122,6 +122,8 @@ export function createSigning({ api, store, session, ui, window, random, now }) 
     const isAllowed = await ui.confirm(question(record));
     asked = null;
     if (isOver() || !isWaiting(request)) return;
+    // 답하기 전에 다른 확인 창이 대신 떴다(지워진 주제에 쓰던 글). 취소가 아니므로 그 창이 닫히면 다시 묻는다.
+    if (!isAllowed && store.get().confirm) return void sent.set(messageId, [request]);
     if (!isAllowed) return ui.toast(NOT_SIGNED);
     if (now() - number.at > FRESH_MS) number = await issue();
     if (number.stale) return;
