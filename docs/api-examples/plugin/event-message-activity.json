@@ -15,6 +15,11 @@
       "state": "running",
       "started_at": "2026-01-01T00:11:00Z",
       "ended_at": null
+    },
+    "prelude": {
+      "index": 0,
+      "text": "프리뷰를 확인할게요.",
+      "in_text": true
     }
   }
 }
