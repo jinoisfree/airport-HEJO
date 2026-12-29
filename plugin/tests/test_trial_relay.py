@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import pytest
 
@@ -96,6 +97,37 @@ class Trial:
             if sent == 0:
                 return
         raise AssertionError("알림이 끝나지 않는다")
+
+    async def drain(self):
+        """수혜 직원이 아직 답하는 동안 다른 알림을 먼저 다 보낸다. 다음 감시가 보낼 것은 시험 과제의 답 하나다."""
+        sent = 1
+        while sent:
+            await wait_for(lambda: not self.w.service.studio_chat._busy(self.lead.topic))
+            sent = await self.w.do(self.w.jobs.tick)
+
+    async def watch_around(self, place, name, change):
+        """주기 감시 한 번을 `place.name`이 끝난 직후에 멈추고, 그 사이에 `change`를 한 뒤 이어 돌린다."""
+        reached, resume, real = threading.Event(), threading.Event(), getattr(place, name)
+
+        def paused(*args, **kwargs):
+            found = real(*args, **kwargs)
+            reached.set()
+            assert resume.wait(10)
+            return found
+
+        setattr(place, name, paused)
+        tick = asyncio.create_task(self.w.do(self.w.jobs.tick))
+        await wait_for(reached.is_set)
+        await change()
+        resume.set()
+        await tick
+        delattr(place, name)
+        await self.env.idle()
+
+    async def delete(self):
+        """사용자가 시험 과제의 주제를 지운다(일반 주제 삭제 경로). 그 직원의 세션도 함께 없어진다."""
+        await self.env.ok(await self.env.delete(f"/topics/{self.topic}"))
+        assert rows(self.env, "SELECT 1 FROM topic_sessions WHERE topic_id = ?", (self.topic,)) == []
 
     async def reached(self, *marks):
         """{표식: (팀장 대화에 간 알림 수, 팀장이 material에서 찾은 수)}"""
@@ -333,10 +365,89 @@ async def test_a_merged_answer_sent_before_the_update_is_not_followed_by_a_notic
     gate.open()
     await t.env.idle()
     [answer] = rows(t.env, "SELECT seq, text FROM messages WHERE topic_id = ? AND author_kind = 'agent'", (t.topic,))
-    w.service.studio_chat.answers = lambda *args, **kwargs: [dict(answer)]
+    w.service.studio_chat._answers = lambda *args: [dict(answer)]
     assert await t.reached("끼운대답") == only("끼운대답")
     w.attach()
     assert await t.reached("끼운대답") == only("끼운대답") and t.notices() == []
+
+
+# -- 감시가 읽은 뒤 지워지거나 보호된 답 ------------------------------------------------------------------------------------
+@world
+async def test_a_protected_answer_stays_in_when_its_topic_is_deleted_right_after_reading(w):
+    """검증자가 재현한 순서 그대로다: 수혜 직원이 헤드이고 보호된 답은 정상 감시에서 막힘 → 다음 감시가 답을 읽은 직후 주제를 지움 → 감시 재개."""
+    t = await Trial(w).open(who=HEAD)
+    t.protect(HEAD)
+    expected = only(out=("과제대답",))
+    assert await t.reached(*expected) == expected
+    await t.watch_around(w.service.studio_chat, "answers", t.delete)
+    assert await t.reached(*expected) == expected and t.notices() == []
+
+
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("change", ["delete", "protect"])
+def test_an_answer_deleted_or_protected_before_it_is_sent_stays_in(isolated_home, tmp_path, change, merged):
+    """보낼 답을 정한 뒤 실제로 보내기 전에 주제가 지워지거나 그 세션이 개인 자료를 읽었다. 합쳐진 답의 안내도 가지 않는다."""
+    @world
+    async def body(w):
+        gate = Gate()
+        t = await Trial(w).open(Wait(gate), Complete(text=MERGED))
+        await wait_running(t.env, t.deliveries()[0]["id"])
+        if merged:
+            await t.steer("끼운물음")
+        await t.drain()
+        gate.open()
+        await t.env.idle()
+
+        async def protect():
+            t.protect("mira")
+
+        await t.watch_around(w.jobs, "_remember", t.delete if change == "delete" else protect)
+        assert t.notices() == []
+        assert await t.reached("과제대답") == only(out=("과제대답",)) and t.notices() == []
+
+    body(isolated_home, tmp_path)
+
+
+@world
+async def test_nothing_comes_between_the_last_reading_and_the_sending(w):
+    """팀장에게 글을 적는 순간에는 원본 주제가 남아 있다. 그때 다른 스레드가 지우려 하면 다 보낸 뒤에야 지워진다."""
+    t = await Trial(w).open()
+    send, there = w.service.send_message, []
+
+    def remove():
+        with t.store.txn():
+            t.store.run("DELETE FROM topics WHERE id = ?", (t.topic,))
+
+    def racing(topic_id, body, **kwargs):
+        if "과제대답" in body["text"]:
+            other = threading.Thread(target=remove)
+            other.start()
+            other.join(0.5)
+            there.append(t.store.scalar("SELECT COUNT(*) FROM topics WHERE id = ?", (t.topic,)))
+        return send(topic_id, body, **kwargs)
+
+    w.service.send_message = racing
+    assert await t.reached("과제대답") == only("과제대답")
+    assert there == [1]
+    await wait_for(lambda: rows(t.env, "SELECT 1 FROM topics WHERE id = ?", (t.topic,)) == [])
+
+
+@world
+async def test_an_answer_that_waited_for_the_lead_is_read_again(w):
+    """팀장이 답하는 중이라 미룬 답은 다음 주기에 새로 읽는다. 그 사이 주제가 지워졌으면 가지 않는다."""
+    gate = Gate()
+    t = await Trial(w).open(Wait(gate), Complete(text="과제대답 시트는 둘입니다"))
+    await wait_running(t.env, t.deliveries()[0]["id"])
+    await t.drain()
+    t.env.fake._scripts.pop(LEAD)
+    hold = await w.lead_busy(t.job)
+    gate.open()
+    await wait_for(lambda: t.deliveries()[0]["state"] == "done")
+    assert await w.do(w.jobs.tick) == 0 and w.told(t.job, "과제대답") == []
+    await t.delete()
+    hold.open()
+    await t.env.idle()
+    assert await t.reached("과제대답") == only(out=("과제대답",))
 
 
 # -- 이전 판이 남긴 행 ----------------------------------------------------------------------------------------------------

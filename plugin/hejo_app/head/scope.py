@@ -146,12 +146,10 @@ class Scope:
         # 개인 자료를 읽은 세션의 답은 재검색과 정리 모델 입력 양쪽에서 제외한다.
         return message.author_kind != "agent" or not self._private_session(message.topic_id, message.author_profile)
 
-    def _private_session(self, topic_id: str, profile: str) -> bool:
-        """그 (주제, 직원) 세션이 개인 자료를 읽었는가."""
-        if self.external is None:
-            return False
-        flags = self._mem.session_for(topic_id, profile)
-        return flags is not None and self.external.is_private(flags)
+    def _private_session(self, topic_id: str, profile: str, *, unknown: bool = False) -> bool:
+        """그 (주제, 직원) 세션이 개인 자료를 읽었는가. 세션이 없거나 판정할 곳이 없어 모르면 `unknown`이다."""
+        flags = None if self.external is None else self._mem.session_for(topic_id, profile)
+        return unknown if flags is None else self.external.is_private(flags)
 
     def in_scope(self, message: ConvMessage) -> bool:
         return self._in_scope(message, self._managed_fn())
@@ -277,7 +275,7 @@ class Scope:
         return lead_texts(messages, links, self._withheld_fn(links))
 
     def private_answers(self, topic_id: str, profile: str) -> bool:
-        return self._private_session(topic_id, profile)
+        return self._private_session(topic_id, profile, unknown=True)
 
     def _withheld_fn(self, links: DevLinks | None) -> Callable[[ConvMessage], str | None]:
         """글 하나를 팀장에게 줄 수 없는 이유(없으면 None)를 답하는 함수. 기억의 출처(`dev_zone`)와 팀장 대화의 글(`lead_texts`)이 이것
