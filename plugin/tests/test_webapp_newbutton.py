@@ -158,24 +158,49 @@ async def test_ac4_2_the_last_row_clears_the_button(browser, hermes_home, name):
         await page.shot(f"new-end-{name}-right")
 
 
+# 아이폰은 키보드가 열려도 배치 높이가 그대로다. 눕힌 화면은 160px, 작은 세로 화면(배치 높이 568px)은 270px만 보인다.
+KEYBOARDS = {"landscape": (LANDSCAPE, 160), "small": ({"width": 320, "height": 568, "insets": NONE}, 270)}
+
+
+@pytest.mark.parametrize("name", KEYBOARDS)
 @async_test
-async def test_ac4_6_the_button_never_hides_under_the_search_box_while_the_keyboard_is_open(browser, hermes_home):
-    """눕힌 아이폰은 키보드가 열리면 160px만 남는다. 자리가 없는 동안 단추를 숨기고 아래 줄은 화면 안에 둔다."""
-    async with opened(browser, hermes_home, before=full, screen=LANDSCAPE) as s:
+async def test_ac4_6_the_button_never_hides_under_the_search_box_while_the_keyboard_is_open(browser, hermes_home, name):
+    """키보드가 열려 자리가 없는 동안 단추를 숨기고 아래 줄은 화면 안에 둔다. 배치 높이가 아니라 보이는 높이로 가린다."""
+    screen, seen = KEYBOARDS[name]
+    async with opened(browser, hermes_home, before=full, screen=screen) as s:
         page = s.page
         await pull(page, "left")
-        await page.tap(css("drawer-account"))  # 이름과 로그아웃이 나오면 아래 줄이 가장 높다
+        await page.tap(css("drawer-account"))  # 이름과 로그아웃, 푸시 허용이 나오면 아래 줄이 가장 높다
         await page.shows(css("logout"))
+        await page.shows(css("drawer-passkey"))
         await page.tap(SEARCH)
-        await keyboard(page, 160)
+        await keyboard(page, seen)
         await page.until(lambda: page.evaluate("document.querySelector('.drawer-new').getClientRects().length === 0"), "＋가 숨음")
         await settled(page)
         at = await boxes(page)
-        assert at["foot"]["bottom"] <= 160, at
-        await page.shot("new-landscape-keyboard")
+        assert at["foot"]["bottom"] <= seen, at
+        if name == "small":
+            assert at["field"]["bottom"] <= at["foot"]["top"], at
+        await page.shot(f"new-{name}-keyboard")
         await keyboard(page, None)
         await page.shows(NEW)
-        await in_place(page, "left", LANDSCAPE["insets"])
+        await page.shows(css("drawer-passkey"))
+        await in_place(page, "left", screen["insets"])
+
+
+@async_test
+async def test_ac4_6_the_button_stays_while_the_keyboard_leaves_room(browser, hermes_home):
+    """보통 아이폰의 세로 화면은 키보드가 열려도 자리가 남는다. 단추는 검색칸과 아래 줄 사이에 그대로 있다."""
+    async with opened(browser, hermes_home, before=full, screen={"width": WIDTH, "height": HEIGHT, "insets": NONE}) as s:
+        page = s.page
+        await pull(page, "left")
+        await page.tap(css("drawer-account"))
+        await page.shows(css("drawer-passkey"))
+        await page.tap(SEARCH)
+        await keyboard(page, HEIGHT - 336)
+        await settled(page)
+        await page.shows(NEW)
+        await in_place(page, "left", NONE)
 
 
 # -- 누르기 --------------------------------------------------------------------------------------------------------

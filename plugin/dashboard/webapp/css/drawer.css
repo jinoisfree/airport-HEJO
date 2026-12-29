@@ -1,5 +1,5 @@
 /* 서랍. 왼쪽과 오른쪽(data-side)이 같은 판을 쓴다. 여닫을 때 transform과 opacity만 움직인다. 층(z-index)은 base.css의 #drawer가 갖는다. --lift는 ＋가 목록의 아래 끝에서 뜨는 높이다 */
-.drawer { --side: 14px; --left: calc(var(--side) + var(--safe-left)); --right: var(--side); --lift: 14px; position: absolute; inset: 0; overflow: hidden; visibility: hidden; }
+.drawer { --side: 14px; --left: calc(var(--side) + var(--safe-left)); --right: var(--side); --lift: 14px; position: absolute; inset: 0; overflow: hidden; visibility: hidden; container: drawer / size; }
 .drawer[data-shown] { visibility: visible; }
 .drawer[data-shown] > * { pointer-events: auto; will-change: transform, opacity; }
 .drawer-shade { position: absolute; inset: 0; background: rgb(20 28 44 / .42); opacity: 0; transition: opacity .26s cubic-bezier(.2, .8, .2, 1); }
@@ -21,9 +21,11 @@
 .drawer-seat { position: relative; flex: none; height: 0; }
 .drawer-new { position: absolute; right: calc(var(--right) + 2px); bottom: var(--lift); display: grid; place-items: center; width: 56px; height: 56px; padding: 0; border: 0; border-radius: 50%;
   background: #f2a900; box-shadow: 0 6px 18px rgb(0 0 0 / .28), 0 1px 3px rgb(0 0 0 / .2); color: #1a1400; font-size: 26px; }
-/* 가로 화면에서 키보드가 열리면 ＋가 검색칸 밑으로 들어간다. 자리가 모자란 동안은 숨기고 목록의 여백도 거둔다 */
-@media (max-height: 520px) {
-  :root[data-keyboard="open"] .drawer-new { display: none; }
+/* 키보드가 열려 낮아지면 ＋가 검색칸 밑으로 들어가고, 계정을 편 아래 줄이 화면을 넘친다. 자리가 모자란 동안은 ＋와 푸시 허용을 숨기고 목록의 여백도 거둔다.
+   아이폰은 키보드가 열려도 배치 높이가 그대로라 화면 높이(@media)가 아니라 서랍의 보이는 높이로 가린다.
+   360px은 검색칸(80) + ＋와 틈(70) + 계정을 편 아래 줄(155)과 그 아래 여백(8)에, 연결 문제를 알리는 두 줄의 여유를 더한 높이다 */
+@container drawer (max-height: 360px) {
+  :root[data-keyboard="open"] :is(.drawer-new, .drawer-passkey) { display: none; }
   :root[data-keyboard="open"] .drawer-scroll { padding-bottom: 12px; }
 }
 
