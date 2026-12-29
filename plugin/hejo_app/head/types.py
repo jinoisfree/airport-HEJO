@@ -678,7 +678,8 @@ class MemoryStoreP(Protocol):
     # 기억 항목. 바꾸는 메서드는 바뀌기 전 판을 이력에 남기고 `version`을 1 올린다
     def add(self, *, kind: str, line: str, body: str = "", keywords: tuple[str, ...] = (), project_id: str | None = None,
             topic_id: str | None = None, sensitive: bool = False, user_confirmed: bool = False, valid_from: str | None = None,
-            gen: int = 1, sources: tuple[MemorySource, ...] = (), run_id: str | None = None, reason: str = "") -> MemoryItem: ...
+            gen: int = 1, sources: tuple[MemorySource, ...] = (), run_id: str | None = None, reason: str = "",
+            memory_id: str | None = None) -> MemoryItem: ...
     def update(self, memory_id: str, *, run_id: str | None = None, reason: str = "",
                sources: tuple[MemorySource, ...] | None = None, **fields: Any) -> MemoryItem:
         """`fields`의 키는 `MemoryItem` 필드 이름(id·version·created_at·updated_at·zone 제외). `sources`를 주면 출처를 통째로 바꾼다.

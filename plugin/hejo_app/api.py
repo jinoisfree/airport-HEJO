@@ -47,7 +47,7 @@ class HejoRoute(APIRoute):
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
                                           get_machines,
-                                          get_head_skills, get_head_usage, list_messages, put_rating, get_rating_summary,
+                                          get_head_skills, get_head_usage, memo_world, list_messages, put_rating, get_rating_summary,
                                           get_rating_feedback, put_rating_feedback, skill_requirements, skill_explain,
                                           skill_catalog, skill_terms,
                                           get_head_voice, put_head_voice, delete_head_voice,
@@ -1098,6 +1098,13 @@ async def put_head_scope(request: Request) -> Response:
 @router.get("/head/usage", include_in_schema=False)
 async def get_head_usage(request: Request) -> Response:
     return _ok(_desk().head.api.usage())
+
+
+@router.post("/head/memo-world", include_in_schema=False)
+async def memo_world(request: Request) -> Response:
+    from .head.memo_world import dispatch
+
+    return _ok(await dispatch(request, _svc()))
 
 
 @router.get("/head/skills", include_in_schema=False)
