@@ -1,6 +1,6 @@
 """10단계 발견·가져오기(계약 6절 '고객 채널', 11.4절 10항): 가짜 고객 세션 읽기(`FakeCustomerSessions`)로 로직 전체를 덮는다.
 
-실제 `hermes_state`·`conduit_chat`을 쓰는 시험은 `test_stage10_real_library.py`(라이브러리가 있을 때만)다.
+공개 저장 인터페이스로 카드 행을 읽는 시험은 `test_customer_reader.py`에 있다.
 """
 
 from __future__ import annotations
