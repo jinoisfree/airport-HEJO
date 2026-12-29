@@ -336,8 +336,12 @@ def test_a_request_opens_the_topic_to_answer_in(kind):
 
 
 # 고객 카드의 사례 표. 원본은 웹앱 시험의 배열이고, 웹앱도 같은 표로 시험한다
-CARD_CASES = json.loads(re.search(r"^const CARD_CASES = (\[\n.*?^\]);", (REPO_ROOT / "plugin/tests/webapp/push.test.mjs").read_text(encoding="utf-8"),
-                                  re.S | re.M).group(1))
+def card_cases(name: str) -> list:
+    source = (REPO_ROOT / "plugin/tests/webapp/push.test.mjs").read_text(encoding="utf-8")
+    return json.loads(re.search(rf"^const {name} = (\[\n.*?^\]);", source, re.S | re.M).group(1))
+
+
+CARD_CASES = card_cases("CARD_CASES")
 
 
 def card_item(kind: str, text: str | None) -> dict[str, Any]:
@@ -748,11 +752,15 @@ async def test_badge_counts_open_requests_of_every_project(hermes_home):
 CUSTOMER = f"instagram_{1:032d}"
 
 
-async def connect_customer(w: World, board: dict[str, Any], **more: Any) -> str:
-    """고객 채널을 잇고 `board`를 가져와 만든 주제의 id."""
+async def link_customer(w: World) -> None:
     project = await w.env.ok(await w.env.post("/projects", {"name": "고객 문의", "members": ["mira"], "lead": "mira"}), 201)
     await w.env.ok(await w.env.put(f"/projects/{project['id']}/customer-channel", {"profile": "mira", "sources": ["instagram"]}))
     w.env.customers.add_session("mira", CUSTOMER, cwd=project["workspace_path"], title="고객 A")
+
+
+async def connect_customer(w: World, board: dict[str, Any], **more: Any) -> str:
+    """고객 채널을 잇고 `board`를 가져와 만든 주제의 id."""
+    await link_customer(w)
     await card_arrives(w, board, **more)
     return w.store.scalar("SELECT id FROM topics WHERE origin_session_id = ?", (CUSTOMER,))
 
@@ -766,6 +774,31 @@ async def card_arrives(w: World, *boards: dict[str, Any]) -> None:
 
 def sent_titles(w: World) -> list[str]:
     return [sent.payload["title"].removeprefix("mira · ") for sent in w.apple.sent]
+
+
+@pytest.mark.parametrize("written, collected, system, banners", card_cases("CARD_RETURN_CASES"))
+@async_test
+async def test_customer_card_on_return(hermes_home, written, collected, system, banners):
+    async with world(hermes_home) as w:
+        phone, _ = await w.hidden()
+        await link_customer(w)
+        await w.time.advance(written)
+        at = w.env.clock.now()
+        w.env.customers.add_card("mira", CUSTOMER, card_board("장애", next_buttons=()), ts=at.timestamp())
+        elapsed = written
+        for second in sorted([collected, 59, 59 + 25]):  # 수집, 복귀, 다음 보임 신호
+            await w.time.advance(second - elapsed)
+            elapsed = second
+            if second == collected:
+                await w.env.runtime.customers.run_once()
+                await w.time.settle()
+            else:
+                await w.presence(phone, True)
+        await w.time.advance(60)
+        [card] = [e.data["message"] for e in w.env.runtime.bus.replay_after(0) if e.type == "message.created"]
+        assert card["created_at"] == card["completed_at"] == format_ts(at)
+        assert [sent.payload["id"] for sent in w.apple.sent] == [f"card:{card['id']}"] * system
+        assert len(w.apple.sent) + banners == 1
 
 
 @async_test

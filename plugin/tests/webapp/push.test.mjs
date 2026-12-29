@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ApiError } from '../../dashboard/webapp/js/api.js';
+import { createSseParser } from '../../dashboard/webapp/js/events.js';
 import { KINDS, bannerOf, createPush, noticeOf } from '../../dashboard/webapp/js/push.js';
 import { createSession } from '../../dashboard/webapp/js/session.js';
 import { clearPrivate, createStore } from '../../dashboard/webapp/js/store.js';
@@ -87,7 +88,7 @@ function createDevice({ permission = 'default', answer = 'granted' } = {}) {
 }
 
 /** 그 기기에서 앱을 연다. */
-function openApp(server, device, { supported = true, installed = true, hash = '', visible = true, scope = SCOPE, connect = null } = {}) {
+function openApp(server, device, { supported = true, installed = true, hash = '', visible = true, scope = SCOPE, connect = null, render = null } = {}) {
   const calls = [];
   const gates = {};
   const listeners = { document: {}, window: {}, container: {} };
@@ -113,7 +114,10 @@ function openApp(server, device, { supported = true, installed = true, hash = ''
         return device.subscription;
       },
     },
-    getNotifications: async () => device.shown,
+    async getNotifications() {
+      await env.wait('notifications');
+      return device.shown;
+    },
   };
   const container = {
     ready: Promise.resolve(registration),
@@ -216,6 +220,7 @@ function openApp(server, device, { supported = true, installed = true, hash = ''
     async changeUser() { store.update(clearPrivate); hooks.onForget(); await settle(); },
     async enable() { await push.refresh(); await push.enable(); await settle(); return env; },
   };
+  if (render) store.subscribe(render); // main.js에서 배너 화면은 push.start()보다 먼저 구독한다.
   push.start();
   return env;
 }
@@ -1130,17 +1135,205 @@ test('고객 카드의 배너는 아는 주제의 제목을 붙이고, 끈 종�
   assert.equal(env.state.banner, null);
 });
 
+// 작성 초, 수집 초, 시스템 알림 수, 배너 수. test_push.py가 같은 표로 수집과 시스템 알림을 확인한다.
+const CARD_RETURN_CASES = [
+  [31, 61, 0, 1],
+  [50, 54, 1, 0],
+  [57, 61, 0, 1],
+  [31, 35, 1, 0]
+];
+
+for (const [written, collected, system, banners] of CARD_RETURN_CASES) {
+  test(`장애 카드 작성 ${written}초, 수집 ${collected}초, 59초 복귀 뒤 시스템과 배너를 합쳐 한 번만 알린다`, async () => {
+    const server = createServer();
+    const env = await openApp(server, createDevice().subscribed(server)).login();
+    const at = new Date(START + written * 1000).toISOString();
+    const event = imported('m1', cardOf('장애', []), 't9', { created_at: at, completed_at: at });
+    await env.look('hidden');
+    await env.advance(Math.min(collected, 59) * 1000);
+    if (system) env.device.shown.push({ tag: 'card:m1', data: { topicId: 't9' } });
+    if (collected < 59) await env.advance((59 - collected) * 1000);
+    await env.look('visible');
+    if (collected > 59) await env.advance((collected - 59) * 1000);
+    env.emit(...event); // 숨은 동안 수집된 카드는 이어받기로 온다.
+    await settle();
+    const count = Number(env.state.banner?.id === 'card:m1');
+    assert.equal(count, banners);
+    assert.equal(env.device.shown.length + count, 1);
+    env.push.dismissBanner();
+    env.emit(...event);
+    await settle();
+    assert.equal(env.state.banner, null);
+  });
+}
+
 test('돌아오기 직전에 쓰여 돌아온 뒤에 도착한 고객 카드는 배너로 보인다', async () => {
   const server = createServer();
   const env = await openApp(server, createDevice().subscribed(server)).login();
   const at = (seconds) => ({ completed_at: `2026-01-01T00:00:${seconds}Z` });
   await env.look('hidden');
   await env.advance(59000);
+  env.device.shown.push({ tag: 'card:m1', data: { topicId: 't9' } });
   await env.look('visible');
   env.emit(...imported('m1', cardOf('승인 대기', ['승인']), 't9', at('30'))); // 숨은 동안 아이폰 알림으로 갔다.
   assert.equal(env.state.banner, null);
   env.emit(...imported('m2', cardOf('승인 대기', ['승인']), 't9', at('58')));
   assert.equal(env.state.banner.id, 'card:m2');
+});
+
+test('복귀 직후 이어받기가 알림 조회를 앞질러도 같은 주제의 카드 번호별로 가른다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server)).login();
+  await env.look('hidden');
+  await env.advance(59000);
+  env.device.shown.push({ tag: 'card:m1', data: { topicId: 't9' } });
+  const finish = env.hold('notifications', 'before');
+  await env.look('visible');
+  env.emit(...imported('m1', cardOf('장애', []), 't9', { completed_at: '2026-01-01T00:00:54Z' }));
+  assert.equal(env.state.banner, null);
+  env.emit(...imported('m2', cardOf('장애', []), 't9'));
+  await finish();
+  assert.equal(env.state.banner.id, 'card:m2');
+});
+
+test('복귀 직후 다시 숨긴 대기 카드는 다음 복귀 때 시스템 알림과 다시 대조한다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server)).login();
+  await env.look('hidden');
+  const first = env.hold('notifications', 'before');
+  await env.look('visible');
+  env.emit(...imported('m1', cardOf('장애', [])));
+  env.emit(...imported('m2', cardOf('장애', [])));
+  await env.live(); // 두 번째 보임 신호로 서버는 보류했던 알림을 버린다.
+  assert.deepEqual(env.sent('pushPresence').slice(-2).map(({ visible }) => visible), [true, true]);
+  await env.look('hidden');
+  const second = env.hold('notifications', 'before');
+  await env.look('visible');
+  await first();
+  assert.equal(env.state.banner, null);
+  env.device.shown.push({ tag: 'card:m1', data: { topicId: 't2' } });
+  await second();
+  assert.equal(env.state.banner?.id, 'card:m2');
+  env.push.dismissBanner();
+  assert.equal(env.state.banner, null);
+});
+
+test('복귀 조회 중 다른 배너가 먼저 뜨면 닫힌 뒤에 대기 카드를 하나씩 보인다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server)).login();
+  await env.look('hidden');
+  const finish = env.hold('notifications', 'before');
+  await env.look('visible');
+  env.emit(...imported('m1', cardOf('장애', [])));
+  env.emit(...imported('m2', cardOf('장애', [])));
+  env.emit(...approval('p1', 't9'));
+  await finish();
+  assert.equal(env.state.banner?.id, 'approval:p1');
+  await env.advance(12000);
+  assert.equal(env.state.banner?.id, 'card:m1');
+  env.push.dismissBanner();
+  assert.equal(env.state.banner?.id, 'card:m2');
+  env.push.dismissBanner();
+  assert.equal(env.state.banner, null);
+});
+
+test('복귀 조회 중 먼저 뜬 승인 배너를 새 글이 대체해도 대기 카드는 사라지지 않는다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server)).login();
+  env.emit(...imported('ask', cardOf('승인 대기', ['승인']), 't9'));
+  await env.look('hidden');
+  const finish = env.hold('notifications', 'before');
+  await env.look('visible');
+  env.emit(...imported('waiting', cardOf('장애', [])));
+  await finish();
+  env.emit(...imported('reply', cardOf('소식', []), 't9'));
+  assert.equal(env.state.banner?.id, 'card:reply');
+  env.push.dismissBanner();
+  assert.equal(env.state.banner?.id, 'card:waiting');
+});
+
+for (const batch of [true, false]) {
+  test(`화면 갱신 전 ${batch ? '보냄과 소식이 한 묶음으로 와도' : '조회 직후 소식이 와도'} 대기 카드를 한 번씩 그린다`, async (t) => {
+    const server = createServer();
+    const seen = [];
+    let current = null;
+    const env = await openApp(server, createDevice().subscribed(server), {
+      render({ push }) {
+        const banner = bannerOf(push);
+        if (banner && current !== banner) seen.push(banner.id);
+        current = banner;
+      },
+    }).login();
+    await env.patch({}); // 로그인 후 등록 확인까지 화면에 반영한다.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const frame = () => t.mock.timers.tick(0);
+    const stream = createSseParser(({ type, data }) => env.emit(type, data));
+    const sse = (id, badge) => {
+      const [type, data] = imported(id, cardOf(badge, []), 't9');
+      return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+    };
+    if (batch) env.emit(...imported('ask', cardOf('승인 대기', ['승인']), 't9'));
+    frame();
+    await env.look('hidden');
+    const finish = env.hold('notifications', 'before');
+    await env.look('visible');
+    env.emit(...imported('waiting', cardOf('장애', [])));
+    await env.live();
+    await finish();
+    stream.push((batch ? sse('sent', '보냄') : '') + sse('news', '소식'));
+    frame();
+    assert.equal(current?.id, 'card:news');
+    env.push.dismissBanner();
+    frame();
+    assert.equal(current?.id, 'card:waiting');
+    if (batch) await env.advance(12000); // 자동으로 사라져도, 사용자가 닫아도 한 번만 보인다.
+    else env.push.dismissBanner();
+    frame();
+    env.emit(...imported('waiting', cardOf('장애', [])));
+    frame();
+    assert.equal(current, null);
+    assert.deepEqual(seen, [...(batch ? ['card:ask'] : []), 'card:news', 'card:waiting']);
+  });
+}
+
+test('복귀 조회 중 다른 기기의 전체 끄기가 확인돼도 앱 배너는 그대로 보인다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server)).login();
+  await env.look('hidden');
+  server.deletePush({ all: true });
+  const finish = env.hold('notifications', 'before');
+  await env.look('visible');
+  assert.deepEqual([env.state.enabled, env.state.kinds], [false, []]);
+  env.emit(...imported('m1', cardOf('장애', [])));
+  await finish();
+  assert.equal(env.state.banner?.id, 'card:m1');
+});
+
+test('숨은 동안 표시한 뒤 지운 시스템 알림도 워커가 전한 카드 번호로 알아본다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server)).login();
+  await env.look('hidden');
+  env.listeners.container.message({ data: { type: 'cardShown', id: 'card:m1' } });
+  await env.look('visible');
+  env.emit(...imported('m1', cardOf('장애', [])));
+  assert.equal(env.state.banner, null);
+  env.emit(...imported('m2', cardOf('장애', [])));
+  assert.equal(env.state.banner.id, 'card:m2');
+});
+
+test('복귀 때 알림을 읽는 동안 답했거나 로그아웃한 카드는 배너로 되살리지 않는다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server)).login();
+  for (const action of ['답함', '로그아웃']) {
+    await env.look('hidden');
+    const finish = env.hold('notifications', 'before');
+    await env.look('visible');
+    env.emit(...imported(action, cardOf('승인 대기', ['승인'])));
+    if (action === '답함') env.emit(...imported('다음 글', null));
+    else await env.logout();
+    await finish();
+    assert.equal(env.state.banner, null, action);
+  }
 });
 
 test('답을 기다리는 고객 카드의 배너는 뒤에 글이 오거나 주제를 보관하면 사라진다', async () => {

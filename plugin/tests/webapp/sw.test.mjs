@@ -54,6 +54,7 @@ function page({ url = `${SCOPE}index.html`, answers = true, focus = async () => 
     focus() { item.focusCalls += 1; return focus(); },
     postMessage(message, ports) {
       item.received.push(message);
+      if (!ports) return;
       if (answers) ports[0].postMessage({ type: 'opened' });
       else ports[0].close();
     },
@@ -71,6 +72,20 @@ test('푸시마다 알림 하나를 표시하고 아이콘 숫자를 맞춘다',
   await env.push(JSON.stringify({ ...payload, id: 'test:1', kind: 'test', title: 'HEJO · 시험 알림', body: '알림이 켜져 있어요', topic_id: null, badge: 0 }));
   assert.deepEqual(plain(env.shown[1]), { title: 'HEJO · 시험 알림', body: '알림이 켜져 있어요', tag: 'test:1', data: { topicId: null } });
   assert.deepEqual(env.badges, [2, 0]);
+});
+
+test('시스템에 표시한 고객 카드 번호만 이 웹앱의 열린 창에 전한다', async () => {
+  const app = page();
+  const other = page({ url: 'https://example.com/' });
+  const closed = { url: SCOPE, postMessage() { throw new Error('이미 닫힌 창'); } };
+  const env = load({ windows: [other, closed, app] });
+  await env.push(JSON.stringify(payload));
+  await env.push(JSON.stringify({ ...payload, id: 'card:m1', body: '고객의 글' }));
+  assert.equal(env.shown.length, 2);
+  assert.equal(env.shown[1].tag, 'card:m1');
+  assert.deepEqual(plain(app.received), [{ type: 'cardShown', id: 'card:m1' }]);
+  assert.deepEqual(other.received, []);
+  assert.equal(app.focusCalls, 0);
 });
 
 test('본문을 읽지 못해도 언제나 알림 하나를 표시한다', async () => {

@@ -32,9 +32,19 @@ async function show({ id, title, body, topicId }) {
   const options = { body: isText(body) ? body : '', data: { topicId: isText(topicId) ? topicId : null } };
   if (isText(id)) options.tag = id;
   try {
-    return await self.registration.showNotification(title, options);
+    await self.registration.showNotification(title, options);
   } catch {
-    return self.registration.showNotification(UNREADABLE);
+    await self.registration.showNotification(UNREADABLE);
+  }
+  // 복귀 전에 알림을 지워도 열린 웹앱이 같은 카드를 배너로 또 표시하지 않게 한다.
+  if (isText(id) && id.startsWith('card:')) {
+    for (const app of await appWindows()) {
+      try {
+        app.postMessage({ type: 'cardShown', id });
+      } catch {
+        // 목록을 읽은 사이 창이 닫혀도 남은 창에 전한다.
+      }
+    }
   }
 }
 
@@ -49,9 +59,13 @@ async function mark(count) {
   }
 }
 
-async function open(topicId) {
+async function appWindows() {
   const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  const windows = all.filter((item) => item.url.startsWith(self.registration.scope));
+  return all.filter((item) => item.url.startsWith(self.registration.scope));
+}
+
+async function open(topicId) {
+  const windows = await appWindows();
   const app = windows.find((item) => item.focused) ?? windows.find((item) => item.visibilityState === 'visible') ?? windows[0];
   if (app) {
     bring(app); // 뒤에 있던 앱은 앞으로 와야 답할 수 있으므로 끝나기를 기다리지 않는다.

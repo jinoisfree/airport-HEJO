@@ -13,7 +13,6 @@ const RETRY_MS = 5000;
 const READY_MS = 10000;
 const BANNER_MS = 12000;           // 맥 펫 말풍선과 같다
 const HANDLED = 200;
-const CARD_LAG_MS = 15000;          // 고객 카드는 쓴 시각을 달고, 서버의 가져오기 주기(5초)를 지나서 온다
 
 const TEXT = Object.freeze({
   enabled: '모든 종류의 알림을 켰어요. 필요 없는 종류는 아래에서 끄세요',
@@ -126,10 +125,12 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
   let stuck = null;         // 아이폰에서 해제하지 못해 다시 해 보는 주소
 
   let handled = new Set();
+  const returningCards = new Map(); // 표시 여부가 정해지지 않은 카드는 다시 숨겨져도 남긴다.
+  let cardLookup = null;           // 이번 복귀의 아이폰 알림 조회
   let entered = null;
   let openTopic = null;
   let badge = null;
-  let missedUntil = 0;      // 이보다 먼저 생긴 일은 숨어 있던 동안 아이폰 알림으로 갔다.
+  let missedUntil = 0;      // 고객 카드 외의 알림은 발생 시각과 복귀 시각을 비교한다.
   let toldHidden = false;
   let ticker = null;
   let bannerTimer = null;
@@ -482,6 +483,8 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     if (released) released = false;
     else release(); // 다른 사용자로 로그인했다.
     handled = new Set();
+    returningCards.clear();
+    cardLookup = null;
     missedUntil = 0;
     timers.clear(bannerTimer);
     setBadge(0);
@@ -493,6 +496,7 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
 
   /** 그 대화가 가려지지 않고 보이는가. 보고 있는 대화의 일은 따로 알리지 않는다. */
   const isOnScreen = (state, topicId) => state.topicId === topicId && !state.sheet && !state.artifact && !state.confirm;
+  const kindOff = ({ enabled, kinds }, kind) => enabled && !kinds.includes(kind);
 
   /** 그 주제로 통화 중인가. 끝난 답은 소리로 들었다. 소리로 읽지 않는 후속 답은 알린다(맥 VoiceQuietRules.swift). */
   const isInCall = ({ voice }, topicId) => (voice.phase === 'connecting' || voice.startedAt !== null) && voice.topicId === topicId;
@@ -505,21 +509,52 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     return type === 'topic.updated' && data.topic.id === topicId && data.topic.archived;
   }
 
+  function remember(id) {
+    handled.add(id);
+    if (handled.size > HANDLED) handled.delete(handled.values().next().value);
+  }
+
+  function cardShown(id) {
+    if (typeof id !== 'string' || !id.startsWith('card:')) return;
+    remember(id);
+    returningCards.delete(id);
+  }
+
   function hear(event) {
     const state = store.get();
-    const { banner, enabled, kinds } = state.push;
+    for (const [id, card] of returningCards) if (isAnswered(card, event)) returningCards.delete(id);
+    const { banner } = state.push;
     if (banner && isAnswered(banner, event)) closeBanner();
+
     const notice = noticeOf(event, session.topicOf(event.data.topic_id)?.title);
     if (!notice || handled.has(notice.id)) return;
-    handled.add(notice.id);
-    if (handled.size > HANDLED) handled.delete(handled.values().next().value);
+    remember(notice.id);
     // 대기가 생긴 직원 주제를 보고 있어도 카드가 보인다.
     const { pending } = event.data;
     const seenIn = pending && isAnswerableIn(pending, state.topicId) ? state.topicId : notice.topicId;
-    if (!isVisible() || (enabled && !kinds.includes(notice.kind)) || isOnScreen(state, seenIn)) return;
+    if (!isVisible() || kindOff(state.push, notice.kind) || isOnScreen(state, seenIn)) return;
     if (notice.kind === 'completed' && !event.data.message.follow_up && isInCall(state, notice.topicId)) return;
-    const lag = notice.id.startsWith('card:') ? CARD_LAG_MS : 0; // 숨기 전에 쓴 카드가 돌아온 뒤에 왔으면 아이폰 알림으로도 가지 않았다.
-    if (enabled && Date.parse(notice.at) + lag < missedUntil) return;
+    // 고객 카드의 시각은 원문 작성 시각이다. 시스템 알림의 태그와 워커가 전한 번호로만 가른다.
+    const isCard = notice.id.startsWith('card:');
+    if (isCard && cardLookup) {
+      returningCards.set(notice.id, notice);
+      return;
+    }
+    if (!isCard && state.push.enabled && Date.parse(notice.at) < missedUntil) return;
+    showNotice(notice);
+  }
+
+  function showNextCard() {
+    const state = store.get();
+    if (cardLookup || state.push.banner || !isIn() || !isVisible()) return;
+    for (const [id, card] of returningCards) {
+      // 같은 화면 갱신 전에 다른 배너가 덮을 수 있다. 표시 확인은 watch에서 한다.
+      if (!isOnScreen(state, card.topicId) && !kindOff(state.push, card.kind)) return showNotice(card);
+      returningCards.delete(id);
+    }
+  }
+
+  function showNotice(notice) {
     const { at, ...shown } = notice;
     showBanner(shown);
     bannerTimer = timers.set(closeBanner, BANNER_MS);
@@ -533,11 +568,14 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
   function closeBanner() {
     timers.clear(bannerTimer);
     patch({ banner: null });
+    showNextCard();
   }
 
   function dismissBanner() {
-    if (store.get().push.banner) closeBanner();
-    else patch({ lost: false });
+    const { banner } = store.get().push;
+    if (!banner) return patch({ lost: false });
+    returningCards.delete(banner.id);
+    closeBanner();
   }
 
   /** 배너의 버튼. 꺼짐 안내는 알림 창만 연다. 등록은 그 창의 켜기에서만 만든다. */
@@ -597,15 +635,29 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
   async function tidy(isDone) {
     try {
       const shown = (await (await readRegistration())?.getNotifications()) ?? [];
-      for (const item of shown) if (isDone(item.data?.topicId ?? null)) item.close();
+      for (const item of shown) if (isDone(item)) item.close();
     } catch {
       // 치우지 못한 알림은 사용자가 지운다.
     }
   }
 
-  function tidyOpen() {
-    const { topicId } = store.get();
-    if (topicId && isVisible()) tidy((id) => id === topicId);
+  async function tidyOpen(returned = false) {
+    const { topicId, push } = store.get();
+    if (!isVisible()) return;
+    const checkCards = returned && (push.enabled || returningCards.size > 0);
+    if (!topicId && !checkCards) return;
+    const own = life;
+    const lookup = tidy((item) => {
+      if (own !== life || (checkCards && lookup !== cardLookup)) return false;
+      cardShown(item.tag);
+      return topicId && item.data?.topicId === topicId;
+    });
+    if (!checkCards) return;
+    cardLookup = lookup;
+    await lookup;
+    if (lookup !== cardLookup) return;
+    cardLookup = null;
+    showNextCard();
   }
 
   // ---- 앱의 변화 ----
@@ -622,6 +674,8 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
       tidyOpen();
     }
     const { banner } = state.push;
+    // 배너 화면이 먼저 구독하므로 이번 갱신에서 실제로 그린 카드만 대기에서 뺀다.
+    if (banner && isVisible()) returningCards.delete(banner.id);
     if (banner?.topicId && isOnScreen(state, banner.topicId)) closeBanner();
   }
 
@@ -633,12 +687,13 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
 
   function turn() {
     timers.clear(ticker);
+    cardLookup = null;
     if (isVisible()) {
       missedUntil = toldHidden ? now() : 0;
       patch(facts()); // 설정 앱에서 허용을 바꾸고 돌아왔을 수 있다.
       badge = null;   // 숨어 있던 동안 워커가 숫자를 바꿨을 수 있다.
       syncBadge(store.get());
-      tidyOpen();
+      tidyOpen(true);
       tick();
     }
     toldHidden = false;
@@ -664,6 +719,7 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     document.addEventListener('visibilitychange', turn);
     if (isVisible()) tick();
     container?.addEventListener('message', ({ data, ports }) => {
+      if (data?.type === 'cardShown' && isIn()) return cardShown(data.id);
       if (data?.type !== 'open') return;
       ports[0]?.postMessage({ type: 'opened' });
       open(data.topicId);
