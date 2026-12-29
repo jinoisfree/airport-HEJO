@@ -63,6 +63,19 @@ def contains(checkout: str, branch: str, commit: str, *, timeout: float = 20.0) 
         return None
 
 
+def destination(checkout: str) -> str | None:
+    """원격에서 읽는 곳과 보내는 곳이 같은 저장소 하나면 그 주소. 다르거나 여럿이거나 판정하지 못하면 None.
+
+    git이 주소 바꾸기 규칙까지 적용한 주소를 글자 그대로 견준다. 원격은 읽지 않는다. 주소에는 인증 정보가 들어 있을 수
+    있으니 응답·DB·로그에 넣지 않는다.
+    """
+    try:
+        source = line(checkout, "remote", "get-url", REMOTE)      # 여럿이면 git이 읽는 첫 주소
+        return source if source and line(checkout, "remote", "get-url", "--push", "--all", REMOTE) == source else None
+    except Exception:
+        return None
+
+
 def _tip(checkout: str, branch: str, timeout: float, until: float | None = None) -> str:
     """원격 브랜치를 읽어 추적 참조를 맞추고 그 커밋을 준다. 원격에 브랜치가 없으면 빈 문자열이다."""
     if not os.path.isabs(checkout) or not _BRANCH.fullmatch(branch) or ".." in branch:
