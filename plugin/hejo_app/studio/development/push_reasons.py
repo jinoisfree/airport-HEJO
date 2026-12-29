@@ -18,6 +18,9 @@ _REASONS: dict[str, tuple[str, str, str | None]] = {
     "remote_unknown": (
         "원격 저장소의 {branch} 브랜치를 읽지 못했어요.",
         "서버의 네트워크와 git 로그인을 확인한 뒤 푸시 검토를 다시 여세요.", None),
+    "remote_mismatch": (
+        "푸시를 보내는 곳이 원격을 읽는 저장소 하나로 맞춰져 있지 않아요.",
+        "서버에서 작업 폴더의 git 설정을 열어 푸시 주소를 원격을 읽는 주소와 같은 것 하나로 맞춘 뒤 푸시 검토를 다시 여세요.", None),
     "wrong_branch": (
         "작업 폴더가 {branch} 브랜치에 있지 않아요.",
         "서버에서 작업 폴더를 {branch} 브랜치로 바꾼 뒤 푸시 검토를 다시 여세요.", None),

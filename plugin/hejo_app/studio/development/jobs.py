@@ -2869,7 +2869,11 @@ class JobService:
             found = _call(self.inspect, checkout, branch, job["base"], list(paths), remote=remote.REMOTE,
                           others=self._others(job, checkout, targets), **only)
             require(isinstance(found, list) and all(isinstance(c, str) for c in found), 503)
-            codes = set(found) | (set() if readable else {"remote_unknown"})
+            codes = set(found)
+            if not readable:
+                codes.add("remote_unknown")
+            elif remote.destination(checkout) is None:  # 읽어서 검사한 저장소가 아닌 곳으로 가거나 다른 곳에도 간다
+                codes.add("remote_mismatch")
         changes = self.read_changes(checkout, job["base"], commit) if commit else dict(files=[], commits=[], ok=False)
         if changes["ok"] and not changes["commits"]:
             codes.add("no_changes")

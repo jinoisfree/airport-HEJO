@@ -1168,8 +1168,9 @@ lead 작업의 status timeline은 항목마다 at(시각 문자열 또는 null)�
 **푸시 검토.** prepare_push(request_id, job_id, revision)는 원격을 새로 읽고 모든 검사를 다시 한 뒤 job과 push 객체를 준다. 아무것도 보내지 않고 revision도 올리지 않으며 Paseo의 푸시 준비도 만들지 않는다. 검사 결과는 저장하지 않는다.
 
 - 올릴 커밋: 흐름이 있는 paseo 작업은 흐름이 보고한 푸시 대상의 커밋이다. 대상은 정확히 하나이고 저장소·원격·브랜치가 이 작업의 대상과 같아야 한다. 흐름이 없는 paseo 작업은 작업 사본의 HEAD, 이전 격리 실행 작업은 대상 브랜치의 커밋이다. paseo 작업의 검사는 브랜치 이름을 보지 않고 작업 사본의 HEAD가 그 커밋인지 본다.
+- 보내는 곳: 원격은 읽는 곳과 보내는 곳이 같은 저장소 하나여야 한다. 작업 사본의 git 설정에서 주소 바꾸기 규칙까지 적용한 두 주소가 글자까지 같고 보내는 주소가 하나일 때만 같다고 본다. 다르거나 여럿이거나 판정하지 못하면 `remote_mismatch`로 막는다. 누가 보내든(플러그인, 서버) 같은 검사다. 주소는 응답에 싣지 않고 저장하지 않는다.
 - push 객체: target, remote, branch, commit(40자리 또는 못 읽으면 null), base(없으면 null), files, summary, checks(이름과 passed), checks_sha256, conflicts(막힌 이유 코드 목록), reasons, approval, expires_at이다.
-- reasons 항목은 code, title(무엇이 막혔는지 한 문장), action(사용자가 할 일), say(그 Paseo 대화에 붙여 넣을 문장, 없으면 null)다. 모두 한국어 문장이고 서버가 만든다. 앱은 code를 화면에 보이지 않는다. code는 `head_moved`(작업 사본이 승인할 커밋과 다름), `wrong_branch`(격리 실행 작업), `uncommitted_changes`, `outside_paths`, `no_changes`(올릴 새 커밋이 없음), `shared_checkout`, `base_moved`, `remote_moved`, `remote_unknown`, `not_a_repository`, `multiple_targets`, `outside_target`과, 등록부에 관한 `no_device`(등록된 기기가 없음), `too_many_devices`다. 모르는 code의 항목도 문장을 그대로 보인다. 등록부의 둘은 conflicts에는 없고 승인 기록을 막지 않는다(서명할 수 없을 뿐이다).
+- reasons 항목은 code, title(무엇이 막혔는지 한 문장), action(사용자가 할 일), say(그 Paseo 대화에 붙여 넣을 문장, 없으면 null)다. 모두 한국어 문장이고 서버가 만든다. 앱은 code를 화면에 보이지 않는다. code는 `head_moved`(작업 사본이 승인할 커밋과 다름), `wrong_branch`(격리 실행 작업), `uncommitted_changes`, `outside_paths`, `no_changes`(올릴 새 커밋이 없음), `shared_checkout`, `base_moved`, `remote_moved`, `remote_unknown`, `remote_mismatch`(원격을 읽는 곳과 보내는 곳이 같은 저장소 하나가 아님), `not_a_repository`, `multiple_targets`, `outside_target`과, 등록부에 관한 `no_device`(등록된 기기가 없음), `too_many_devices`다. 모르는 code의 항목도 문장을 그대로 보인다. 등록부의 둘은 conflicts에는 없고 승인 기록을 막지 않는다(서명할 수 없을 뿐이다).
 - approval은 **승인 기록**이다. conflicts가 비고 checks가 모두 통과할 때만 있고 아니면 null이다. 키는 `approval_id`, `kind`(`push`), `job_id`, `developer`, `flight`(개발의 번호, 팀장 대화의 편명), `topic_id`(보여 준 대화: 헤드 주제와 짝인 개발은 그 헤드 주제, 아니면 팀장 대화), `title`, `target`, `remote`, `branch`, `commit`, `base`, `checks_sha256`, `shown_at`(유닉스 초) 열네 개이고 늘 모두 있다. 값은 문자열, 정수(`shown_at`), null(`flight`·`topic_id`·`base`만)이고 소수는 없다. expires_at은 `shown_at`에서 24시간 뒤이며 approval이 null이면 null이다.
 
 **푸시 승인(사용자 결정 2026-12-28).** 승인 기록은 작업마다 하나이고 작업 행에 있다. 같은 내용이고 24시간 안이면 prepare_push를 여러 번 불러도 같은 기록이다. 커밋·기준·대상·검사 결과가 바뀌거나, 작업의 revision이 바뀌거나, 24시간이 지나거나, 이미 쓴 기록은 무효다. 보여 주기만 한 승인은 작업의 보관과 삭제를 막지 않고 함께 사라진다.
@@ -1179,7 +1180,7 @@ lead 작업의 status timeline은 항목마다 at(시각 문자열 또는 null)�
 1. 기록이 유효하고(아니면 409) 서명이 맞으면(아니면 403) 한 트랜잭션에서 기록을 비우고 쓴 것으로 적는다. 동시에 온 두 번째 요청은 409다. `message_id`가 있으면 그 글과 그 기록으로 서명을 기다리는 요청이 있어야 하고(아니면 409) 그 글도 쓴 것으로 적어 한 글로 두 번 푸시하지 못한다. 이때부터 끝날 때까지 보내는 중이며 보관·삭제를 받지 않는다.
 2. 원격을 새로 읽어 모든 검사를 다시 하고, 흐름이 있으면 플러그인의 푸시 준비(workflow.push-prepare)를 만들어 저장소·원격·브랜치·커밋이 기록과 같은지 본다. 하나라도 다르면 아무것도 보내지 않고 409이며, 검사에서 막혔으면 `details.reasons`에 위 항목을 싣는다. 쓴 기록은 되살리지 않는다.
 3. 결과 불명과 보낼 커밋을 먼저 적는다. 그 사이 작업이 바뀌었으면 409이고 보내지 않는다.
-4. 정확히 한 번 보낸다. 흐름이 있으면 workflow.push-execute를, 없으면 서버가 그 커밋 하나를 대상 브랜치에 강제 없이 보낸다. 자동으로 다시 보내지 않는다.
+4. 정확히 한 번 보낸다. 흐름이 있으면 workflow.push-execute를, 없으면 서버가 그 커밋 하나를 대상 브랜치에 강제 없이 보낸다. 서버는 보내기 직전에 **푸시 검토**의 보내는 곳을 다시 확인하고 확인한 그 주소 하나로만 보내며, git 설정이 켜져 있어도 태그와 하위 저장소는 보내지 않는다. 자동으로 다시 보내지 않는다.
 5. 아래 **푸시 완료**의 판정으로 완료를 정한다.
 
 200의 push는 state(`pushed` 또는 `unknown`)와 commit이다. 그 밖의 오류는 보내지 않은 것이다. 다만 응답을 받지 못했거나 결과를 모르면 앱은 status로 확인하고 다시 보내지 않는다. 개발 세션 연결 불가는 `503 studio_unavailable`이다. 에이전트의 셸 푸시는 그 서버의 플러그인 보호를 따른다.
@@ -2929,6 +2930,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **말로 한 푸시(2026-12-28 승인).** 푸시를 카드뿐 아니라 헤드 대화의 지시로도 승인하게 했다. 1.9.1절 `dev_ship`과 `dev_list`의 `offer`, 1.13절 **아이폰에서 푸시 허용**, 5절 `Topic.offers`·`Topic.sign_request`, 6절 **말로 한 푸시**, 기기 등록부와 번호 응답의 `passkey`, `/studio/approvals`의 선택 필드 `message_id`를 더했다. 승인 기록의 열네 키는 그대로다. `HEAD_GUIDE_GEN` 11 → 12. 경로와 저장소의 표·열은 그대로이고 글 보내기의 본문도 바뀌지 않는다. 예시 3개를 더했다.
 - **개발 기억 구역과 팀장의 읽기(2026-12-28 승인).** 개발팀장이 헤드 기억 가운데 개발 이야기만 읽고, 문서·코드·계획·보고를 끝까지 읽게 했다. 1.9.1절 `hejo_devroom`에 읽기 op `knowledge`·`material`과 **읽기의 가림**·**건넨 것과 세션 교체**를, `hejo_head`에 동작 `zone`, `note`의 `dev`, `index`의 구역 행, **개발 기억 구역**을 더했다. `HEAD_GUIDE_GEN` 12 → 13. 6절 **헤드 관리 범위**에 끄는 호출이 구역 소속을 지우는 것을 더했다. 10절 `head_memory`의 열 `zone` 하나와 부분 색인 하나, `studio_jobs.decisions`의 칸 셋(`links`·`read`·`given`), `meta`의 키 `session_rotated.<topic_sessions.id>`를 더했다(스키마 번호 그대로). 경로·리소스·이벤트·오류 코드·예시 파일 수는 그대로이고 앱으로 가는 응답도 바뀌지 않는다. 기존 op의 인자·결과·가림, 기존 `read`의 2000자, 연결부와 개발 화면의 20000자는 그대로다.
 - **주제를 지울 때의 구역 소속(2026-12-29 승인).** 1.9.1절 **개발 기억 구역**에 **주제를 지울 때**를 더했다: 주제나 프로젝트를 영구 삭제하면 그 주제와 남는 주제에 함께 걸친 기억이 `out`이 된다. `out`과 `taken_out`의 뜻에 이 경우를 더했다. 10절의 쓰는 함수에 `out_zone`을 더했다. 경로·리소스·이벤트·오류 코드·예시는 그대로다.
+- **푸시를 보내는 곳(2026-12-29 승인).** 검사한 원격이 아닌 곳으로 푸시되지 않게 했다. 6절 **푸시 검토**에 보내는 곳의 조건과 이유 코드 `remote_mismatch`를, **푸시 승인**의 4번에 서버가 직접 보낼 때 확인한 주소 하나로만 보내고 태그와 하위 저장소를 보내지 않는 것을 더했다. 경로·리소스·이벤트·오류 코드·예시는 그대로다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 
