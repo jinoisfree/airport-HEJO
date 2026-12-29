@@ -320,10 +320,10 @@ class ServiceChat:
         with self._lock:  # 같은 key의 동시 요청이 주제를 두 번 만들지 않게 한다.
             return self._run(self._open, developer, title, key)
 
-    def send(self, topic_id: str, developer: str, text: str, client_message_id: str, *, written_by: str = "system") -> None:
-        """`written_by`는 글을 실제로 쓴 이다(계약 10절). 말하지 않으면 개발실이 만든 알림이다."""
+    def send(self, topic_id: str, developer: str, text: str, client_message_id: str, *, written_by: str = "system") -> str:
+        """보낸 글의 id를 준다. `written_by`는 글을 실제로 쓴 이다(계약 10절). 말하지 않으면 개발실이 만든 알림이다."""
         body = dict(text=text, to=[developer], client_message_id=client_message_id)
-        self._run(lambda: self.service.send_message(topic_id, body, written_by=written_by))
+        return self._run(lambda: self.service.send_message(topic_id, body, written_by=written_by))["message"]["id"]
 
     def notice(self, topic_id: str, key: str, text: str) -> str | None:
         """헤드 대화에 서버의 안내 글을 넣고 글 id를 준다. 같은 key는 한 번만 들어가고 헤드의 턴을 만들지 않는다. 넣을 곳이 없으면 None이다."""
@@ -339,18 +339,40 @@ class ServiceChat:
         """그 주제에 그 보낸 쪽 id의 글이 저장됐는가. 전달이 시간 초과로 끊겼을 때 실제로 갔는지 확인한다. 읽지 못하면 예외다."""
         return bool(self._run(self._delivered, topic_id, client_message_id))
 
+    def _sent(self, topic_id, client_message_id):
+        """보낸 쪽 id로 찾은 글 id. 그 글이 없거나 24시간이 지나 기록이 지워졌으면 None이다."""
+        saved = self.service.store.one("SELECT response FROM client_messages WHERE topic_id = ? AND client_message_id = ?",
+                                       (topic_id, client_message_id))
+        return None if saved is None else json.loads(saved["response"])["message"]["id"]
+
     def _delivery_open(self, topic_id, client_message_id):
-        store = self.service.store
-        saved = store.one("SELECT response FROM client_messages WHERE topic_id = ? AND client_message_id = ?",
-                          (topic_id, client_message_id))
-        if saved is None:
+        message_id = self._sent(topic_id, client_message_id)
+        if message_id is None:
             return None
-        return store.one("SELECT 1 FROM deliveries WHERE message_id = ? AND state IN ('queued','running') LIMIT 1",
-                         (json.loads(saved["response"])["message"]["id"],)) is not None
+        return self.service.store.one("SELECT 1 FROM deliveries WHERE message_id = ? AND state IN ('queued','running') LIMIT 1",
+                                      (message_id,)) is not None
 
     def delivery_open(self, topic_id: str, client_message_id: str) -> bool | None:
         """그 글의 전달이 대기·실행 중인가(다시 시도까지 하나라도). 끝났으면(성공·실패) 거짓, 그 글이 없으면 None. 읽지 못하면 예외다."""
         return self._run(self._delivery_open, topic_id, client_message_id)
+
+    def _answers(self, topic_id, developer, message_id, client_message_id):
+        if message_id is None:
+            message_id = self._sent(topic_id, client_message_id)  # 이것도 모르면 맞는 전달이 없다
+        # 보고·깨우기 전달은 그 글을 빌려 쓸 뿐 그 글의 답이 아니다. 후속 답의 전달에는 어느 글에서 시작한 일인지가 없으므로, 그 세션이
+        # 그때까지 이 글 말고 받은 것이 없을 때만 이 글의 답으로 본다.
+        rows = self.service.store.all(
+            "SELECT m.seq, m.text FROM deliveries d JOIN messages m ON m.id = d.reply_message_id WHERE d.message_id = ? "
+            "AND d.recipient_profile = ? AND d.state IN ('done','failed') AND d.head_relay IS NULL AND d.head_wake IS NULL "
+            "AND (d.follow_up_of IS NULL OR NOT EXISTS (SELECT 1 FROM deliveries o WHERE o.topic_session = d.topic_session "
+            "AND o.seq < d.seq AND (o.message_id <> d.message_id OR o.head_relay IS NOT NULL OR o.head_wake IS NOT NULL))) "
+            "ORDER BY m.seq", (message_id, developer))
+        return [dict(seq=int(r["seq"]), text=r["text"] or "") for r in rows]
+
+    def answers(self, topic_id: str, developer: str, message_id: str | None, client_message_id: str) -> list[dict]:
+        """보낸 글 하나에 이어진 그 직원의 끝난 답 [{seq, text}]. 다시 시도한 답과 뒤이은 후속 답도 든다. 글 id를 모르면(None) 보낸 쪽 id로
+        찾고, 어느 글인지·어느 글의 답인지 알 수 없는 것은 넣지 않는다. 읽지 못하면 예외다."""
+        return self._run(self._answers, topic_id, developer, message_id, client_message_id)
 
     def _send_ended(self, topic_id, developer, text, client_message_id, head_topic_id, head_message_id):
         # 이미 보낸 글이면 처음 응답이 그대로 온다. 두 일 사이에 await가 없어 팀장의 답이 먼저 시작하거나 끝나지 않는다.

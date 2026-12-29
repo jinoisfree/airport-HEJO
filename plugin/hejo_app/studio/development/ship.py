@@ -62,18 +62,20 @@ def _name(flight: str | None, title: str) -> str:
 
 def _commit(record: dict) -> str:
     """안내 글의 첫머리: 어느 개발의 어느 커밋을 어디에."""
-    return f"{_name(record['flight'], record['title'])}의 커밋 {record['commit'][:7]}를 {record['branch']}에"
+    return f"{_name(record['flight'], record['title'])}의 커밋 {record['commit'][:7]}를 {push_reasons.literal(record['branch'])}에"
 
 
 def _offer_text(record: dict, report: dict | None, reasons: list[dict]) -> str:
-    """헤드 대화에 보여 주는 글. report는 개발의 마지막 보고이고, reasons는 지금 서명할 기기가 없는 이유다."""
+    """헤드 대화에 보여 주는 글. report는 개발의 마지막 보고이고, reasons는 지금 서명할 기기가 없는 이유다.
+
+    맥은 커밋과 대상 브랜치 줄에 그려진 글자를 이 기록의 값과 견줘 서명하므로, 두 값은 글자 그대로 그려져야 한다(커밋은 16진수다)."""
     summary = _line(report["summary"], SUMMARY_CHARS) if report else ""
     checks = [found for check in (report["checks"] if report else []) if (found := _line(check, CHECK_CHARS))][:CHECKS]
     tested = ["- 시험 결과: 마지막 보고에 적힌 검사입니다. HEJO가 다시 돌린 것은 아닙니다.", *(f"  - {check}" for check in checks)] \
         if checks else ["- 시험 결과: 마지막 보고에 적힌 검사가 없습니다. HEJO도 시험을 돌리지 않았습니다."]
     lines = [f"{_name(record['flight'], record['title'])}의 푸시 준비가 됐습니다.",
              f"- 바뀐 점: {summary or '마지막 보고에 요약이 없습니다.'}", *tested,
-             f"- 커밋: {record['commit'][:7]}", f"- 대상 브랜치: {record['branch']}",
+             f"- 커밋: {record['commit'][:7]}", f"- 대상 브랜치: {push_reasons.literal(record['branch'])}",
              "푸시만 합니다. 릴리스는 하지 않습니다."]
     if reasons:
         lines += ["지금은 푸시를 승인할 수 없습니다.", push_reasons.relay(reasons)]

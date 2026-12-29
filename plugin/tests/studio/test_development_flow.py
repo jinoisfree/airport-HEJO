@@ -1293,11 +1293,12 @@ def test_a_job_finished_by_hand_is_completed_but_not_pushed(env, change):
 
 
 def counted(monkeypatch):
-    """감시가 원격을 읽은 기록: (커밋, 한도)."""
+    """감시가 원격을 읽은 기록: (커밋, 한도). 읽는 곳은 늘 정해진 주소 하나다."""
     reads, contains = [], remote.contains
 
     def counting(checkout, branch, commit_, **options):
-        reads.append((commit_, options))
+        assert options["address"] == remote.source(checkout)
+        reads.append((commit_, {k: v for k, v in options.items() if k != "address"}))
         return contains(checkout, branch, commit_, **options)
 
     monkeypatch.setattr(remote, "contains", counting)

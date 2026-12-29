@@ -211,6 +211,14 @@ test('이 화면에서 보낸 글의 요청이면 내용을 보이고, 누르면
   assert.equal(env.toasts.length, 1);
 });
 
+test('확인 창은 서식으로 읽힐 수 있는 제목과 브랜치도 기록의 글자 그대로 보인다', async () => {
+  const branch = 'feature/__draft__';
+  const env = await openApp({ topic: { ...TOPIC, offers: [{ ...RECORD, title: '_설정_ `창`', branch }] } });
+  await env.say();
+  await env.ask();
+  assert.deepEqual(env.confirm.body.split('\n').slice(0, 2), ['HJ012 · _설정_ `창`', `커밋 bbbbbbb · 브랜치 ${branch}`]);
+});
+
 test('주제를 다시 읽어 안 요청도, 새로 연결한 뒤의 요청도 같다', async () => {
   const env = await openApp();
   await env.say();

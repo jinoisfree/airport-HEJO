@@ -36,17 +36,61 @@ private enum Offers {
         let checks = (1...(isLong ? 10 : 1)).map { "  - 시험 묶음 \($0): " + String(repeating: "모두 통과했습니다. ", count: isLong ? 15 : 1) }
         return (["HJ012 '\(record.title)'의 푸시 준비가 됐습니다.", "- 바뀐 점: \(summary)",
                  "- 시험 결과: 마지막 보고에 적힌 검사입니다. HEJO가 다시 돌린 것은 아닙니다."] + checks
-            + ["- 커밋: \(record.commit.prefix(7))", "- 대상 브랜치: \(record.branch)", "푸시만 합니다. 릴리스는 하지 않습니다."])
+            + ["- 커밋: \(record.commit.prefix(7))", "- 대상 브랜치: \(written(record.branch))", "푸시만 합니다. 릴리스는 하지 않습니다."])
             .joined(separator: "\n")
     }
 
-    static func target(_ record: StudioApproval) throws -> PushNoticeTarget { try #require(PushNoticeTarget(of: record)) }
+    /// 서버가 글에 적는 이름의 모양: 서식으로 읽힐 기호 앞에 `\`가 붙는다. 표본(`PushNoticeSamples`)과 같은지 시험이 본다.
+    static func written(_ name: String) -> String {
+        name.map { #"\`*_~[]()<>@#|!"#.contains($0) ? "\\\($0)" : "\($0)" }.joined()
+    }
 
     /// 그 글을 끝까지 한 화면에 다 보였을 때 찾는 대상.
-    static func target(in text: String) -> PushNoticeTarget? {
-        PushNoticeTarget(Set(MarkdownParser.parse(text).flatMap { block -> [MarkdownListItem] in
+    static func target(in text: String) -> PushNoticeTarget? { target(in: MarkdownParser.parse(text)) }
+
+    static func target(in blocks: [MarkdownBlock]) -> PushNoticeTarget? {
+        PushNoticeTarget(Set(blocks.flatMap { block -> [MarkdownListItem] in
             if case .list(let items) = block { items } else { [] }
         }.filter(PushNoticeTarget.isLine)))
+    }
+}
+
+/// 서버가 브랜치 이름을 넣어 쓰는 글(`plugin/tests/studio/fixtures/push_notices.json`). 서버 시험이 실제 출력과 글자까지 같은지 지킨다.
+private struct PushNoticeSamples: Decodable {
+    /// `{branch}` 자리에 이름이 들어간다.
+    let texts: [String: String]
+    /// 이름 → 서버가 글에 적는 모양.
+    let branches: [String: String]
+
+    static func load() throws -> Self {
+        let file = ConsentFixtures.repository.appendingPathComponent("plugin/tests/studio/fixtures/push_notices.json")
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+    }
+
+    func text(_ kind: String, branch: String) throws -> String { try text(kind, writing: #require(branches[branch])) }
+
+    func text(_ kind: String, writing name: String) throws -> String {
+        try #require(texts[kind]).replacingOccurrences(of: "{branch}", with: name)
+    }
+
+    /// 그 글의 줄마다 화면에 그려지는 글자. 그리는 뷰(`FormattedMessageText`)와 같은 속성 문자열에서 읽는다.
+    static func drawn(_ text: String) -> [String] {
+        MarkdownParser.parse(text).flatMap { block -> [[MarkdownInline]] in
+            switch block {
+            case .list(let items): items.map(\.content)
+            case .paragraph(let runs): [runs]
+            default: []
+            }
+        }.map { String(MarkdownTestSupport.styled($0).characters) }
+    }
+}
+
+/// 씨앗이 같으면 늘 같은 이름이 나온다.
+private struct SeededRandom: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return state ^ (state >> 29)
     }
 }
 
@@ -161,7 +205,7 @@ private final class OfferedTopic: @unchecked Sendable {
     /// 그 승인의 안내 글에서 커밋과 대상 브랜치가 이 맥의 화면에 보였다.
     func see(_ record: StudioApproval) throws {
         let message = try #require(model.messages.items.first { $0.id == Offers.notice(record) })
-        model.pushTargetDisplayed(message, target: try Offers.target(record))
+        model.pushTargetDisplayed(message, target: PushNoticeTarget(of: record))
     }
 
     /// 입력칸에서 글을 보내고 서버가 붙인 id를 돌려준다.
@@ -368,13 +412,94 @@ private final class OfferedTopic: @unchecked Sendable {
         try await room.expectOnly(0, thenSignsFor: "이제 푸시해")
     }
 
-    /// 그 승인의 커밋과 대상 브랜치를 적은 두 줄만 대상이다. 글자 서식이나 칩으로 그려지는 브랜치 이름도 찾는다.
+    /// 그 승인의 커밋과 대상 브랜치를 적은 두 줄만 대상이다. 서식이 될 기호나 칩이 든 브랜치 이름도 글자 그대로 그려지고 찾는다.
     @Test(arguments: ["main", "fix/HJ004-login", "feature/_draft_", "@lead/main", "a`b`c", "release/1.0"])
     func theNoticeNamesTheTargetOfItsApproval(branch: String) throws {
-        let offer = try Offers.make(branch: branch), mine = try Offers.target(offer)
-        #expect(Offers.target(in: Offers.text(offer)) == mine && Offers.target(in: Offers.text(offer, isLong: true)) == mine)
-        #expect(try Offers.target(Offers.make(commit: "c", branch: branch)) != mine)
-        #expect(try Offers.target(Offers.make(branch: "other")) != mine)
+        let offer = try Offers.make(branch: branch), mine = PushNoticeTarget(of: offer)
+        for text in [Offers.text(offer), Offers.text(offer, isLong: true)] {
+            #expect(PushNoticeSamples.drawn(text).suffix(3).dropLast() == ["커밋: bbbbbbb", "대상 브랜치: \(branch)"])
+            #expect(Offers.target(in: text) == mine)
+        }
+        #expect(try PushNoticeTarget(of: Offers.make(commit: "c", branch: branch)) != mine)
+        #expect(try PushNoticeTarget(of: Offers.make(branch: "other")) != mine)
+    }
+
+    /// 서버가 실제로 쓴 안내에서 커밋과 브랜치는 글자 그대로 그려지고, 그것을 본 뒤에 보낸 글에 서명한다.
+    @Test(arguments: ["main", "feature/draft", "feature/_draft_", "feature/__draft__", "feature/_a_b_c_"])
+    func theServersNoticeDrawsTheTargetAsItIs(branch: String) throws {
+        let offer = try Offers.make(branch: branch), text = try PushNoticeSamples.load().text("offer", branch: branch)
+        #expect(PushNoticeSamples.drawn(text).suffix(3).dropLast() == ["커밋: bbbbbbb", "대상 브랜치: \(branch)"])
+        #expect(signs(offer, seeing: text))
+    }
+
+    /// 이전 서버는 이름을 그대로 적어, 서식으로 읽힌 글자가 화면에서 사라진다. 그려진 글자가 승인의 이름과 다르면 서명하지 않고, 같으면 계속 서명한다.
+    @Test(arguments: [
+        ("main", true), ("release/1.0", true), ("fix/HJ004-login", true), ("feature/snake_case", true),
+        ("feature/_draft_", false), ("feature/__draft__", false), ("feature/_a_b_c_", false), ("_draft_", false),
+    ])
+    func aNoticeDrawnUnlikeItsApprovalIsNotSigned(branch: String, isLiteral: Bool) throws {
+        let offer = try Offers.make(branch: branch)
+        let text = try PushNoticeSamples.load().text("offer", writing: branch)
+        #expect(PushNoticeSamples.drawn(text).contains("대상 브랜치: \(branch)") == isLiteral, "장면 불성립")
+        #expect(signs(offer, seeing: text) == isLiteral, "화면 글자: \(PushNoticeSamples.drawn(text).suffix(2))")
+    }
+
+    /// 브랜치가 나오는 서버의 다른 글(푸시를 시작한 글, 막힌 이유)도 어떤 이름이든 글자 그대로 그려진다.
+    @Test func everyServerTextDrawsEveryBranchAsItIs() throws {
+        let samples = try PushNoticeSamples.load()
+        #expect(samples.texts.count == 3 && samples.branches.count > 20)
+        for kind in samples.texts.keys.sorted() {
+            let plain = PushNoticeSamples.drawn(try samples.text(kind, writing: "BRANCH"))
+            for branch in samples.branches.keys.sorted() {
+                let drawn = PushNoticeSamples.drawn(try samples.text(kind, branch: branch))
+                #expect(drawn == plain.map { $0.replacingOccurrences(of: "BRANCH", with: branch) }, "\(kind) \(branch)")
+            }
+        }
+        // 같은 줄 앞에 있는 개발 제목의 닫히지 않은 서식이 이름까지 번지지 않는다.
+        for branch in samples.branches.keys {
+            let text = try samples.text("started", branch: branch).replacingOccurrences(of: "설정 창", with: "_가 *나 `다 ~~라 [마 <u>바")
+            #expect(PushNoticeSamples.drawn(text).last?.hasSuffix("의 커밋 bbbbbbb를 \(branch)에 푸시합니다.") == true, "\(branch)")
+        }
+    }
+
+    /// 허용 글자로 만든 이름은 서버가 적는 모양이면 모두 글자 그대로 그려진다. 이전 서버처럼 그대로 적었으면 그려진 글자가 승인의 이름과
+    /// 같을 때만 대상이 맞는다.
+    @Test func theTargetMatchesExactlyWhenTheDrawnNameIsTheApprovedOne() throws {
+        let samples = try PushNoticeSamples.load(), letters = Array("____--../aAz09HJ")
+        for (branch, written) in samples.branches { #expect(Offers.written(branch) == written) }
+        var random = SeededRandom(state: 20_261_229), unlike = 0
+        for _ in 0..<1500 {
+            let branch = "a" + String((0..<Int.random(in: 2...14, using: &random)).map { _ in letters.randomElement(using: &random)! }) + "z"
+            if branch.contains("..") || branch.contains("//") { continue }
+            let mine = try PushNoticeTarget(of: Offers.make(branch: branch))
+            for (name, isServers) in [(Offers.written(branch), true), (branch, false)] {
+                let text = try samples.text("offer", writing: name)
+                let isLiteral = PushNoticeSamples.drawn(text).contains("대상 브랜치: \(branch)")
+                #expect((Offers.target(in: text) == mine) == isLiteral && (isLiteral || !isServers), "\(name)")
+                unlike += isLiteral ? 0 : 1
+            }
+        }
+        #expect(unlike > 50, "장면 불성립: 서식으로 읽히는 이름이 모자라다")
+    }
+
+    /// 나타나는 중이라 글자가 덜 왔거나 아직 흐린 줄은 보인 것이 아니다.
+    @Test func aLineStillAppearingIsNotTheTarget() throws {
+        let offer = try Offers.make(), blocks = MarkdownParser.parse(Offers.text(offer))
+        let mine = PushNoticeTarget(of: offer)
+        let whole = MarkdownReveal.count(blocks), needed = MarkdownReveal.count(Array(blocks.dropLast()))
+        for shown in (needed - 20)...whole {
+            for fading in [0, 1, 3] {
+                let frame = RevealFrame(shown: shown, solid: shown - fading, alphas: Array(repeating: 0.5, count: fading))
+                let target = Offers.target(in: MarkdownReveal.visible(blocks, frame: frame).map(\.block))
+                #expect((target == mine) == (shown - fading >= needed), "\(shown)자, 흐린 글자 \(fading)개")
+            }
+        }
+    }
+
+    private func signs(_ offer: StudioApproval, seeing text: String) -> Bool {
+        let signing = ApprovalSigning(signer: StudioConsentSigner(keys: SoftwareConsentKeys(registered: true)))
+        if let target = Offers.target(in: text) { signing.displayed(messageID: Offers.notice(offer), target: target) }
+        return signing.wouldSign(offer, notice: Offers.notice(offer), server: petPluginClient(PetScriptedServer()))
     }
 
     /// 두 줄이 하나씩 있지 않은 글(다른 모양의 안내)에서는 대상을 찾지 못한다. 보고의 검사에서 온 안쪽 줄은 대상이 아니다.
@@ -392,9 +517,9 @@ private final class OfferedTopic: @unchecked Sendable {
         let offer = try Offers.make(), server = petPluginClient(PetScriptedServer())
         for other in [try Offers.make(commit: "c"), try Offers.make(branch: "other")] {
             let signing = ApprovalSigning(signer: StudioConsentSigner(keys: SoftwareConsentKeys(registered: true)))
-            signing.displayed(messageID: Offers.notice(offer), target: try Offers.target(other))
+            signing.displayed(messageID: Offers.notice(offer), target: PushNoticeTarget(of: other))
             #expect(!signing.wouldSign(offer, notice: Offers.notice(offer), server: server))
-            signing.displayed(messageID: Offers.notice(offer), target: try Offers.target(offer))
+            signing.displayed(messageID: Offers.notice(offer), target: PushNoticeTarget(of: offer))
             #expect(signing.wouldSign(offer, notice: Offers.notice(offer), server: server))
         }
     }
@@ -405,7 +530,7 @@ private final class OfferedTopic: @unchecked Sendable {
         let signing = ApprovalSigning(signer: StudioConsentSigner(keys: keys))
         var told = 0
         signing.onUnseen = { told += 1 }
-        signing.displayed(messageID: Offers.notice(offer), target: try Offers.target(offer))
+        signing.displayed(messageID: Offers.notice(offer), target: PushNoticeTarget(of: offer))
         signing.sending(clientID: "cmid_1", offers: [offer], notices: [:])
         signing.accepted(clientID: "cmid_1", messageID: "msg_1")
         let request = StudioSignRequest(messageID: "msg_1", approvalID: offer.approvalID)
@@ -421,7 +546,7 @@ private final class OfferedTopic: @unchecked Sendable {
         server.registerDevices(reason == .notRegistered ? [others[0]] : [mine], phones: [others[1]])
         let offer = try Offers.make(kind: reason == .otherKind ? "release" : "push", age: reason == .expired ? 24 * 60 * 60 : 60)
         let signing = ApprovalSigning(signer: StudioConsentSigner(keys: keys))
-        signing.displayed(messageID: Offers.notice(offer), target: try Offers.target(offer))
+        signing.displayed(messageID: Offers.notice(offer), target: PushNoticeTarget(of: offer))
         signing.sending(clientID: "cmid_1", offers: [offer], notices: [offer.approvalID: Offers.notice(offer)])
         signing.accepted(clientID: "cmid_1", messageID: "msg_1")
         await signing.handle(StudioSignRequest(messageID: "msg_1", approvalID: offer.approvalID), server: petPluginClient(server))?.value
@@ -453,7 +578,7 @@ private final class OfferedTopic: @unchecked Sendable {
         let keys = SoftwareConsentKeys(registered: true), server = PetScriptedServer(), offer = try Offers.make()
         server.registerDevices([StudioDevice(try #require(try keys.publicKey())).id])
         let signing = ApprovalSigning(signer: StudioConsentSigner(keys: keys)), client = petPluginClient(server)
-        signing.displayed(messageID: Offers.notice(offer), target: try Offers.target(offer))
+        signing.displayed(messageID: Offers.notice(offer), target: PushNoticeTarget(of: offer))
         for number in 0...ApprovalSigning.limit {
             signing.sending(clientID: "cmid_\(number)", offers: [offer], notices: [offer.approvalID: Offers.notice(offer)])
             signing.accepted(clientID: "cmid_\(number)", messageID: "msg_\(number)")
@@ -529,12 +654,13 @@ private final class OfferedTopic: @unchecked Sendable {
         #expect(room.signs(shown), "새 연결에서 다시 보였다")
     }
 
-    /// 맨 아래를 보고 있을 때 온 안내는 올라오며 나타난다. 움직임이 끝나면 두 줄이 제자리에 온전히 보인 것이다.
-    @Test(.oneWindow, arguments: [false, true]) func aNoticeArrivingWithMotionCountsOnceItHasSettled(isLong: Bool) async throws {
+    /// 맨 아래를 보고 있을 때 온 안내는 올라오며 나타난다. 움직임이 끝나면 두 줄이 제자리에 온전히 보인 것이다. 창에 보이는 이름은 글자 그대로다.
+    @Test(.oneWindow, arguments: [(false, "main"), (true, "main"), (false, "feature/_draft_")])
+    func aNoticeArrivingWithMotionCountsOnceItHasSettled(isLong: Bool, branch: String) async throws {
         let room = try await Room.open(history: 12), screen = ChatScreen(room.model, moves: true)
         defer { screen.close(); room.close() }
         try await screen.reachBottom()
-        let shown = try Offers.make()
+        let shown = try Offers.make(branch: branch)
         try await room.show([shown], seen: false, isLong: isLong)
         #expect(await waitUntil(timeout: .seconds(15)) { room.signs(shown) }, "보이는 안내인데 서명하지 않는다")
         let line = try #require(screen.frame(of: "대상 브랜치: \(shown.branch)")), area = try #require(screen.area)

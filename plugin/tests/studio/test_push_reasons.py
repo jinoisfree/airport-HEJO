@@ -83,6 +83,14 @@ def test_branch_name_comes_from_the_argument():
     assert "최신 release에 맞추고" in text and "main" not in text
 
 
+def test_only_the_chat_text_marks_the_branch_name():
+    """검토 창은 문장을 서식 없이 그리므로 이름을 그대로 받고, 서식을 푸는 대화 글에서만 기호 앞에 `\\`가 붙는다."""
+    items = reasons(["remote_moved"], "feature/_draft_")
+    assert "원격 feature/_draft_이" in items[0]["title"] and "\\" not in json.dumps(items, ensure_ascii=False)
+    text = relay(items)
+    assert "원격 feature/\\_draft\\_이" in text and "/_" not in text
+
+
 def test_order_does_not_depend_on_the_input():
     items = reasons(CONTRACT, "main")
     assert reasons(reversed(CONTRACT + CONTRACT), "main") == items
