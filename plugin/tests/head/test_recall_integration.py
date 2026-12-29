@@ -133,7 +133,7 @@ def test_browser_denied(service, headers):
 def test_disabled(tmp_path, mem, clock, monkeypatch):
     monkeypatch.delenv("HEJO_RECALL_VOLUME_UUID", raising=False)
     service = RecallService(tmp_path, mem, clock)
-    assert call(service, "status")["storage"] == "unconfigured"
+    assert call(service, "status") == dict(storage="unconfigured", revision=0, items=[], sources=[], backups=[])
     with pytest.raises(ApiError):
         call(service, "configure", revision=0, **REGISTER)
     assert not service.store.root.exists()
@@ -189,6 +189,12 @@ def test_dedicated_volume_isolates_db_backup_and_revocation(tmp_path, monkeypatc
     name, = call(service, "backup", revision=1, confirm=True)["backups"]
     assert (root / "backups" / name).is_file()
     assert len(call(service, "search", query="합성")["items"]) == 1
+    assert call(service, "status")["data_backup"] == dict(day=None, cloud=None, trouble=None)
+    asyncio.run(service.data.tick())
+    state = call(service, "status")
+    assert state["backups"] == [name]
+    assert (root / "backups" / f"data-{state['data_backup'].pop('day')}.bin").is_file()
+    assert state["data_backup"] == dict(cloud=None, trouble=None)
     meta["GlobalPermissionsEnabled"] = False
     assert call(service, "status")["storage"] == "unavailable"
     with pytest.raises(ApiError):

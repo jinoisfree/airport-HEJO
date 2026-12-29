@@ -133,7 +133,7 @@ async def test_omitted_or_failed_photo_does_not_break_delivery(hermes_home, monk
                       status="interrupted" if case == "interrupted" else "complete")
         reply = (await messages(env, tid))[-1]
         assert "attachments" not in reply
-        assert reply["state"] == ("cancelled" if case in ("interrupted", "closed") else "completed")
+        assert reply["state"] == {"interrupted": "failed", "closed": "cancelled"}.get(case, "completed")
         if reply["state"] == "completed":
             assert reply["text"] == "검색 결과입니다."
         assert shot.await_count == int(case not in ("other", "interrupted", "pending", "delegated"))

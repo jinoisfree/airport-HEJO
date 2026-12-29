@@ -447,5 +447,5 @@ class Maker:
         except (CronNotFound, HermesUnsupported):
             return False
         recent = format_ts(self.clock.now() - _DAY)
-        return any(run.started_at > row.since and (run.started_at > recent if run.ended_at is None
-                                                   else not self.book.seen_run(row.profile, run.key)) for run in runs)
+        return any(run.started_at >= row.since and (run.started_at > recent if run.ended_at is None
+                                                    else not self.book.seen_run(row.profile, run.key)) for run in runs)

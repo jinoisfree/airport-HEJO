@@ -13,6 +13,8 @@ protocol StudioSessionClient: Sendable {
     func compact(requestID: String, job: StudioDevJob) async throws -> StudioDevJob
     func control(_ command: StudioJobControl, requestID: String, job: StudioDevJob) async throws -> StudioDevJob
     func deletionConnectionID() async -> UUID?
+    /// 연결한 서버의 DB 번호(계약 `GET /health`의 db_epoch). 연결이 바뀌어도 이 값이 같으면 같은 서버다.
+    func dbEpoch() async throws -> String
     /// 작업에 이어진 일반 대화를 지워도 남는 고정 아티팩트 안내. 없으면 `nil`.
     func keptArtifactsText(topicID: String) async -> String?
     func delete(requestID: String, job: StudioDevJob, connectionID: UUID?) async throws
@@ -200,6 +202,7 @@ struct StudioPushReview: Sendable {
 struct ServerStudioSessionClient: StudioSessionClient {
     let server: PluginClient
     func deletionConnectionID() async -> UUID? { server.connectionID }
+    func dbEpoch() async throws -> String { try await server.health().dbEpoch }
     func keptArtifactsText(topicID: String) async -> String? {
         await TerminalModel.keptArtifactsText([ArtifactQuery(topicIDs: [topicID], scope: .pinned)], plugin: server)
     }

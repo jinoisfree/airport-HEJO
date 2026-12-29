@@ -50,7 +50,8 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 예약 16개를 더했다.
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
 # 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개, 말로 한 푸시 3개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 478  # 기존 탭 연결 대기와 표시 전용 예시 포함
+# 시크릿 대화 2개(시작·첨부 거절)를 더했다.
+EXPECTED_HTTP_EXAMPLES = 480  # 기존 탭 연결 대기와 표시 전용 예시 포함
 # 개발 작업과 짝인 헤드 주제 예시와, 그 작업이 채우는 키(뒤의 셋은 있을 때만 있다).
 DEV_TOPIC_EXAMPLES = ("topics-get-dev.json", "topics-get-push-offer.json")
 DEV_TOPIC_KEYS = ("dev_link", "offers", "offer_messages", "sign_request")
@@ -456,7 +457,7 @@ async def _prepare(env: Env, name: str) -> None:
     elif name.startswith("skills-"):
         _prepare_skills(env, name)
     elif name.startswith("schedules-"):
-        _prepare_schedules(env, name)
+        await _prepare_schedules(env, name)
     env.runtime.announcer.baseline_topic("topic_example_1")
 
 
@@ -624,12 +625,12 @@ def _fake_skill_fetch(identifier: str, name: str, base: str | None = None):
     return SKILL_EXAMPLE_TEXT.encode(), None
 
 
-def _prepare_schedules(env: Env, name: str) -> None:
+async def _prepare_schedules(env: Env, name: str) -> None:
     """예약 예시의 앞 상태. atlas에게 예약 하나가 있고 메모와 문제 기록이 하나씩 있다. Hermes는 `FakeCron` 대역이다."""
     from dataclasses import replace
 
     from hejo_app.hermes_cron import CronDraft, CronIncident, CronNote
-    from hejo_app.runner import HermesUnsupported
+    from hejo_app.runner import HermesUnavailable, HermesUnsupported
 
     job_id, cron = "a1b2c3d4e5f6", env.cron
     made = cron.create("atlas", CronDraft("아침 뉴스 정리", "할 일", "0 9 * * *"), "예시")
@@ -643,6 +644,9 @@ def _prepare_schedules(env: Env, name: str) -> None:
         book.put("atlas", job_id, {"name": "아침 뉴스 정리", "topic_id": "topic_example_1"})
         book.put("atlas", "b1b2c3d4e5f6", {"name": "서버 점검", "pause_note": "점검 기간이라 쉬는 중",
                                            "paused_at": "2026-01-02T03:00:00Z", "seen_execution_id": "exec_example_4"})
+        cron.fail("runs", HermesUnavailable("시험"))  # 첫 예약의 결과를 31분째 읽지 못했다
+        await env.runtime.service.schedules.results.tick()
+        env.clock.advance(31 * 60)
     elif name == "schedules-put-topic-archived.json":
         Seeder(env.runtime).topic("topic_example_archived", "proj_example_1", 99, "지난 뉴스", archived=True)
     elif name == "schedules-cancel-ok.json":

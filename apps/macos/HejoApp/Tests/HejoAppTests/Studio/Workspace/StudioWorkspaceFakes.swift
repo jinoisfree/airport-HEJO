@@ -230,6 +230,10 @@ actor FakeStudioSessionClient: StudioSessionClient {
     func deletionConnectionID() async -> UUID? { connection }
     func keptArtifactsText(topicID: String) async -> String? { "남는 것: \(topicID)" }
     func reconnect() { connection = UUID() }
+    /// 서버의 DB 번호. 값이 바뀌면 다른 서버이고, 실패면 확인할 수 없는 서버다.
+    private var epoch: Result<String, any Error> = .success("epoch-1")
+    func setEpoch(_ value: Result<String, any Error>) { epoch = value }
+    func dbEpoch() async throws -> String { try epoch.get() }
     private var deleteFailure: (error: any Error, committed: Bool)?
     func failDeletion(_ error: any Error, committed: Bool = false) { deleteFailure = (error, committed) }
 
@@ -322,7 +326,8 @@ actor FakeStudioSessionClient: StudioSessionClient {
     }
 
     func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
-        calls.append(Call(command: "message", requestID: requestID, jobID: job.jobID, model: model, reasoning: reasoning, text: text))
+        calls.append(Call(command: "message", requestID: requestID, jobID: job.jobID, model: model, reasoning: reasoning, text: text,
+                          revision: job.revision))
         await pass("message")
         return try next("message")
     }
@@ -550,6 +555,7 @@ enum StudioFixture {
     }
 
     static let lost: any Error = URLError(.networkConnectionLost)
+    static let unavailable: any Error = HejoError.http(status: 503, ServerMessage(code: "studio_unavailable"))
     static let conflict: any Error = HejoError.conflict(.agentBusy, ServerMessage(code: "conflict"))
     static let refused: any Error = HejoError.forbidden(ServerMessage(code: "forbidden"))
 

@@ -18,7 +18,9 @@ struct ScheduleStatus: Equatable {
     /// 지난 한 번짜리를 Hermes가 늦게라도 실행하는 시간(`ONESHOT_GRACE_SECONDS`).
     private static let onceGrace: Double = 120
 
-    static func of(_ job: ScheduleJob, link: ScheduleLink?, needsAnswer: Bool, now: Date) -> ScheduleStatus {
+    static func of(
+        _ job: ScheduleJob, link: ScheduleLink?, needsAnswer: Bool, now: Date, text: ScheduleText = ScheduleText()
+    ) -> ScheduleStatus {
         let condition = condition(of: job, now: now)
         let received = link?.destination == .topic
         let result = Result(job, received: received)
@@ -40,6 +42,8 @@ struct ScheduleStatus: Equatable {
             status.executionID = job.latest?.id
         } else if condition != .finished, job.lastFireError != nil {
             status.problem = "정한 시각에 실행을 시작하지 못했어요"
+        } else if received, let since = link?.unreadSince.flatMap(Timestamp.date) {
+            status.problem = "\(text.full(since))부터 결과를 대화로 가져오지 못하고 있어요"
         }
         if status.problem != nil {
             status.section = .attention

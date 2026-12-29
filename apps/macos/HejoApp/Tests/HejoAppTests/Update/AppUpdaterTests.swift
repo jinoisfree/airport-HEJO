@@ -576,3 +576,87 @@ import Testing
         #expect(rig.remover.calls.allSatisfy { !$0.onMain })
     }
 }
+
+/// 실제 터미널 창에 이은 자동 설치. 조용한지는 앱이 스스로 판단한다(`canInstallQuietly`를 바꾸지 않는다).
+@Suite(.serialized, .oneWindow) @MainActor struct UnsentWorkUpdateTests {
+    enum Work: CaseIterable { case call, newTopic, artifact, newArtifact, studio, studioCard }
+
+    /// 앱을 끝내면 사라질 것 하나를 만들고, 그것을 없애는 동작을 돌려준다.
+    private func begin(_ work: Work, in model: TerminalModel) async -> @MainActor () -> Void {
+        switch work {
+        case .call:
+            let server = FakeVoiceServer()
+            let gate = VoiceTestGate()
+            server.checkGate = gate
+            model.voiceCall.update(context: VoiceCallContext(
+                connectionID: UUID(), serverKey: "server-1", head: "default", projectID: "proj_a", server: server))
+            model.voiceCall.start()
+            return {
+                model.voiceCall.hangUp()
+                gate.open()
+            }
+        case .newTopic:
+            model.overlay = .newTopic
+            model.setTopicStartText("쓰던 새 주제")
+            return { model.overlay = nil }
+        case .artifact:
+            model.artifacts.editing = ArtifactEditDraft(
+                artifactID: "art_1", kind: .document, baseVersion: 1, original: "처음 글", text: "고친 글")
+            return { model.artifacts.editing = nil }
+        case .newArtifact:
+            model.artifactScreen.create.text = "표로 만들어 줘"
+            return { model.artifactScreen.create = ArtifactCreateDraft() }
+        case .studioCard:
+            let studio = StudioWorkspaceModel(client: FakeStudioSessionClient(), inbox: StudioDevRoomInbox())
+            await studio.configure(developer: "dev", server: "server-1")
+            let key = StudioCardDraftKey(job: "j1", kind: .question, card: "q-1")
+            studio.cardDrafts.keep("쓰던 답", for: key)
+            return { studio.cardDrafts.clear(key) }
+        case .studio:
+            let studio = StudioWorkspaceModel(client: FakeStudioSessionClient(), inbox: StudioDevRoomInbox())
+            await studio.configure(developer: "dev", server: "server-1")
+            studio.newProject()
+            studio.text = "쓰던 개발실 글"
+            return { studio.text = "" }
+        }
+    }
+
+    // 규칙: 통화 중이거나 새 주제·아티팩트·개발실에 보내지 않은 글이 있으면 받은 업데이트를 조용히 설치하지 않고, 직접 누르면 한 번 묻는다.
+    // 그것이 없어지면 조용히 설치한다.
+    @Test(arguments: Work.allCases) func unsentWorkHoldsTheUpdate(_ work: Work) async throws {
+        let newer = sampleRelease(build: "202601020000")
+        let rig = try UpdaterRig(source: FakeReleaseSource(releases: [.success(newer)], downloads: [.bytes(Data(count: 16))]))
+        defer { rig.cleanup() }
+        _ = NSApplication.shared
+        let dependencies = TerminalDependencies(
+            connect: { fatalError("연결 금지") }, login: { _, _, _ in fatalError("로그인 금지") })
+        let terminal = TerminalWindowController(
+            dependencies: dependencies.memoryPhotos(), sizeSettings: PetSettings(defaults: rig.defaults), startsModel: false)
+        rig.updater.attach(terminal: terminal, pet: nil, settingsVisible: { false })
+        defer { for token in rig.updater.observers { NotificationCenter.default.removeObserver(token) } }
+        let asked = Box(0)
+        rig.updater.source = { rig.source }
+        rig.updater.confirm = { _, _, _ in
+            asked.value += 1
+            return false
+        }
+
+        let finish = await begin(work, in: terminal.model)
+        rig.updater.checkNow()
+        await rig.updater.waitUntilIdle()
+        #expect(rig.updater.state == .ready(newer))
+        #expect(asked.value == 0 && rig.terminator.count == 0 && rig.installer.started.isEmpty)
+
+        rig.updater.updateNow()
+        await settle { asked.value == 1 }
+        await settle(rounds: 5)
+        #expect(asked.value == 1)
+        #expect(rig.updater.state == .ready(newer) && rig.terminator.count == 0, "취소하면 준비됨에 머문다")
+
+        finish()
+        // 개발실 모델은 앱 전체에서 찾으므로, 함께 도는 다른 개발실 시험이 글을 비울 때까지 기다린다.
+        await settle({ rig.updater.canInstallQuietly() }, rounds: 5000)
+        rig.updater.terminalVisibilityChanged()
+        #expect(rig.updater.state == .installing(newer) && rig.terminator.count == 1)
+    }
+}

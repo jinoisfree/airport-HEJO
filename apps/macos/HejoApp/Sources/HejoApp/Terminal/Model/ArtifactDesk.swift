@@ -158,7 +158,7 @@ extension TerminalModel: ArtifactHost {
             for await page in group { all += page }
             return all
         }
-        return topics.filter { !$0.archived && $0.origin == nil }
+        return topics.filter { !$0.archived && !$0.secret && $0.origin == nil }  // 시크릿 대화에는 붙일 수 없다
             .sorted { ($0.lastMessageAt ?? $0.createdAt) > ($1.lastMessageAt ?? $1.createdAt) }
             .prefix(20)
             .map { topic in
@@ -192,7 +192,7 @@ extension TerminalModel: ArtifactHost {
         return selectedTopicID == topicID
     }
 
-    /// 이벤트만 끊겼을 때는 스스로 다시 잇는다. 그때 새로 연결하면 모든 대화에서 쓰던 글이 비워진다.
+    /// 이벤트만 끊겼을 때는 스스로 다시 잇는다. 그때 새로 연결하면 보던 화면을 처음부터 다시 읽는다.
     func reconnectArtifacts() {
         guard phase.isConnected else { return reconnect() }
         artifacts.notice = ArtifactNotice("연결을 다시 잇고 있어요. 잠시만 기다려 주세요")

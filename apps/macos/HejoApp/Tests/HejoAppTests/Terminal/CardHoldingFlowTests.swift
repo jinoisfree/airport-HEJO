@@ -100,21 +100,21 @@ private enum CardFixture {
         m.reconnect()
         #expect(await waitUntil {
             h.server.sent("GET", "/pending").count > pendingRequests && m.phase.isConnected && m.attentionCount == 2
-                && m.selectedTopicID == "topic_a"
+                && m.selectedTopicID == "topic_b"
         })
         #expect(m.pending.topicIDsNeedingAnswer == ["topic_b", "topic_z"])
         #expect(m.petSnapshot.cardTopicIDs == ["topic_b", "topic_z"])
 
-        // 다시 연결 뒤에는 첫 주제(topic_a, 대상 아님)에서 시작해 A → B → A.
+        // 다시 연결해도 보던 A(topic_b)에 있으므로 B → A → B.
         var afterReload: [AttentionTarget] = []
         for _ in 0..<3 {
             m.jumpToNextAttention()
             afterReload.append(AttentionTarget(projectID: m.selectedProjectID ?? "", topicID: m.selectedTopicID ?? ""))
         }
         #expect(afterReload == [
-            AttentionTarget(projectID: "proj_a", topicID: "topic_b"),
             AttentionTarget(projectID: "proj_b", topicID: "topic_z"),
             AttentionTarget(projectID: "proj_a", topicID: "topic_b"),
+            AttentionTarget(projectID: "proj_b", topicID: "topic_z"),
         ])
     }
 }

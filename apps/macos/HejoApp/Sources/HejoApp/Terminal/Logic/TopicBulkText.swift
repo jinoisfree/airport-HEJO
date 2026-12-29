@@ -7,9 +7,11 @@ enum TopicBulkText {
     static let cancelTitle = "취소"
     static let deleteTitle = "삭제"
     static let deleteConfirmTitle = "주제 영구 삭제"
+    /// 여러 주제를 한꺼번에 지우는 확인 글(선택 삭제·프로젝트 삭제) 끝에 붙인다.
+    static let secretDeleteNote = "시크릿 대화는 Hermes 기록까지 지워요."
 
     static func deleteConfirmMessage(_ count: Int) -> String {
-        "고른 주제 \(count)개와 그 대화·첨부를 완전히 지워요. 되돌릴 수 없어요. 나중에 다시 볼 수도 있다면 보관을 쓰세요."
+        "고른 주제 \(count)개와 그 대화·첨부를 완전히 지워요. 되돌릴 수 없어요. 나중에 다시 볼 수도 있다면 보관을 쓰세요. \(secretDeleteNote)"
     }
 
     static func count(_ checked: Int) -> String {

@@ -21,6 +21,7 @@ async def test_two_deliveries_of_one_message_run_at_the_same_time(hermes_home):
         await wait_for(lambda: fake.active_turns == 2)  # 둘 다 스트리밍 중
         assert fake.max_active_turns == 2
         store = env.runtime.store
+        await wait_for(lambda: store.scalar("SELECT COUNT(*) FROM messages WHERE state = 'streaming' AND text != ''") == 2)
         assert {r["state"] for r in store.all("SELECT state FROM deliveries")} == {"running"}
         # 진행 중에도 각자의 지금까지 본문이 메시지 페이지(state: streaming)에 보인다
         live = {m["author_profile"]: m for m in await messages(env, tid) if m["author_kind"] == "agent"}

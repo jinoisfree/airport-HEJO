@@ -2,11 +2,14 @@ import AppKit
 import Security
 import SwiftUI
 
-private struct RecallCloudJob: Codable, Sendable {
+struct RecallCloudJob: Codable, Sendable {
     let ssd: RecallFolder
     let cloud: RecallFolder
     let archive: RecallArchive
-    var cycle: RecallCloudCycle
+    /// 외부 대화의 이력.
+    var cycle = RecallCloudCycle()
+    /// HEJO 자료의 이력. 이 값이 없는 옛 설정은 외부 대화만 올린다.
+    var data: RecallCloudCycle?
 
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -28,31 +31,71 @@ private struct RecallCloudJob: Codable, Sendable {
         guard result == errSecSuccess else { throw RecallCloudError.keychain }
     }
 
+    private static func load() throws -> Self {
+        var read = query
+        read[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(read as CFDictionary, &result) == errSecSuccess, let data = result as? Data
+        else { throw RecallCloudError.keychain }
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
+
     static func disable() throws {
+        // SSD가 빠져 있어도 끌 수 있어야 한다. 남은 표시는 서버가 한 번 더 알리게 할 뿐이다.
+        if let job = try? load() { try? job.ssd.access(RecallBackupFiles.unmarkCloud) }
         let result = SecItemDelete(query as CFDictionary)
         guard result == errSecSuccess || result == errSecItemNotFound else { throw RecallCloudError.keychain }
     }
 
     static func enable(ssd: RecallFolder, cloud: RecallFolder, password: String) async throws {
         let job = try Self(ssd: ssd, cloud: cloud, archive: RecallArchive(password: password),
-                           cycle: RecallCloudCycle(enabledAt: Date()))
+                           data: RecallCloudCycle())
         try job.save()
     }
 
-    static func tick() async throws -> Date? {
-        var read = query
-        read[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(read as CFDictionary, &result) == errSecSuccess, let data = result as? Data
-        else { throw RecallCloudError.keychain }
-        var job = try JSONDecoder().decode(Self.self, from: data)
-        var cycle = job.cycle
-        try await cycle.run(now: Date(), calendar: Calendar(identifier: .gregorian), archive: job.archive,
-                            drive: RecallICloudDrive(folder: job.cloud), source: job.ssd.source) { state in
-            job.cycle = state
-            try job.save()
+    static func tick() async throws -> [String] {
+        var job = try load()
+        let cloud = job.cloud
+        return await job.run(now: Date(), drive: { RecallICloudDrive(folder: cloud, kind: $0) },
+                             save: { try $0.save() })
+    }
+
+    /// 자료를 차례로 올리고 결과를 자료마다 한 줄로 알린다. 한쪽의 오류가 다른 쪽을 막지 않는다.
+    mutating func run(now: Date, drive: (RecallBackupKind) -> any RecallDrive,
+                      save: (Self) throws -> Void) async -> [String] {
+        var lines: [String] = []
+        for kind in RecallBackupKind.allCases {
+            guard var history = kind == .data ? data : cycle else {
+                lines.append("HEJO 자료도 올리려면 자동 백업을 껐다 다시 켜세요")
+                continue
+            }
+            do {
+                try await history.run(now: now, calendar: Calendar(identifier: .gregorian), archive: archive,
+                                      drive: drive(kind), source: { try ssd.source(kind) }) { state in
+                    if kind == .data { data = state } else { cycle = state }
+                    try save(self)
+                }
+                if kind == .data { try ssd.access(RecallBackupFiles.markCloud) }
+                if let date = history.completed.map(\.date).max() {
+                    lines.append("\(kind.title) · 최근 원격 검증을 마친 예약분 · \(date.formatted())")
+                }
+            } catch RecallCloudError.unapproved where kind == .conversations {
+                // 승인한 외부 대화의 사본이 없으면 올릴 것도 알릴 것도 없다.
+            } catch {
+                lines.append("\(kind.title) · \(Self.notice(error))")
+            }
         }
-        return cycle.completed.map(\.date).max()
+        return lines
+    }
+
+    static func notice(_ error: any Error) -> String {
+        switch error as? RecallCloudError {
+        case .pending: "업로드와 원격 확인을 기다리고 있어요. 1분 뒤 재시도합니다."
+        case .keychain: "기기 키체인에서 백업 설정을 처리할 수 없어요."
+        case .capacity: "iCloud에 올리지 못했어요. iCloud 로그인과 남은 공간을 확인하세요."
+        case .unapproved: "SSD에 아직 백업이 없어요."
+        default: "백업 처리를 멈췄어요. SSD 백업, iCloud 상태와 복구 암호를 확인하세요."
+        }
     }
 
     static func stage(_ url: URL, ssd: RecallFolder, password: String) async throws -> String {
@@ -85,11 +128,7 @@ final class RecallCloudController: ObservableObject {
 
     private func tick() {
         guard enabled, !busy else { return }
-        perform {
-            if let date = try await RecallCloudJob.tick() {
-                self.message = "최근 원격 검증을 마친 예약분 · \(date.formatted())"
-            } else { self.message = "첫 예약 시각을 기다리고 있어요." }
-        }
+        perform { self.message = try await RecallCloudJob.tick().joined(separator: "\n") }
     }
 
     func enable(ssd: RecallFolder, cloud: RecallFolder, password: String) {
@@ -124,11 +163,7 @@ final class RecallCloudController: ObservableObject {
         busy = true
         Task {
             defer { busy = false }
-            do { try await work() }
-            catch RecallCloudError.pending { message = "업로드와 원격 확인을 기다리고 있어요. 1분 뒤 재시도합니다." }
-            catch RecallCloudError.keychain { message = "기기 키체인에서 백업 설정을 처리할 수 없어요." }
-            catch RecallCloudError.capacity { message = "iCloud 동기화 공간이 부족해요." }
-            catch { message = "백업 처리를 멈췄어요. SSD 승인본, iCloud 상태와 복구 암호를 확인하세요." }
+            do { try await work() } catch { message = RecallCloudJob.notice(error) }
         }
     }
 }
@@ -139,14 +174,13 @@ struct RecallCloudView: View {
     @Local private var cloud: RecallFolder? = nil
     @Local private var password = ""
     @Local private var confirmation = ""
-    @Local private var verified = false
     @Local private var consent = false
     @Local private var estimate = ""
 
     var body: some View {
         Group {
             VStack(alignment: .leading, spacing: 8) {
-                Text("서버 Mac에서만 설정하세요. 앱 실행 중 일요일 03시와 매월 1일 04시에 SSD의 승인된 대화 사본을 암호화합니다. 주간 2개와 월간 12개월을 보관하며 삭제한 대화도 만료 전까지 남을 수 있어요.")
+                Text("서버 Mac에서만 설정하세요. SSD에 있는 HEJO 자료와 승인한 외부 대화의 사본을 암호화해 iCloud에 올리고, 다시 받아 확인합니다. 켜면 바로 한 번 올리고 그 뒤에는 앱 실행 중 일요일 03시와 매월 1일 04시에 올려요. 자료마다 주간 2개와 월간 12개월을 보관하며 삭제한 대화도 만료 전까지 남을 수 있어요.")
                 Text("복구 암호를 따로 보관하세요. 분실하면 복구할 수 없습니다. 파생 키는 이 Mac의 키체인에만 저장합니다.")
                 Button(ssd == nil ? "서버 SSD의 recall/backups 선택…" : "복구 폴더 다시 선택…") { chooseSSD() }
                 SecureField("복구 암호 12자 이상", text: $password)
@@ -161,14 +195,13 @@ struct RecallCloudView: View {
                         if cloud == nil { controller.message = "iCloud Drive 안의 폴더를 선택하세요." }
                     }
                     Text(estimate)
-                    Toggle("서버 SSD와 iCloud 재다운로드·복원 검증을 마쳤습니다.", isOn: $verified)
                     Toggle("iCloud 전송과 검증 후 만료된 자동본 삭제에 동의합니다.", isOn: $consent)
                     Button("자동 백업 켜기") {
                         if let ssd, let cloud {
                             controller.enable(ssd: ssd, cloud: cloud, password: password)
                             clear()
                         }
-                    }.disabled(!verified || !consent || cloud == nil || ssd == nil || password.count < 12 || confirmation != password)
+                    }.disabled(!consent || cloud == nil || ssd == nil || password.count < 12 || confirmation != password)
                 }
                 Button("암호화 파일 선택 후 SSD에 새 복구본 만들기…") {
                     if let ssd, let url = choose(directory: false) {
@@ -176,6 +209,7 @@ struct RecallCloudView: View {
                         clear()
                     }
                 }.disabled(ssd == nil || password.count < 12)
+                Text("여기서는 외부 대화만 되살려요. HEJO 자료 파일(hejo-data-…)은 서버의 되살리기 명령으로 풀어요.").font(.caption)
                 Text(controller.message).textSelection(.enabled)
                 if controller.busy { ProgressView().controlSize(.small) }
             }.disabled(controller.busy).privacySensitive()
@@ -185,7 +219,6 @@ struct RecallCloudView: View {
     private func clear() {
         password = ""
         confirmation = ""
-        verified = false
         consent = false
     }
 
@@ -198,9 +231,14 @@ struct RecallCloudView: View {
             controller.message = "등록한 외장 SSD의 전용 백업 폴더를 확인하세요."
             return
         }
-        if let size = try? ssd.access({ try RecallBackupFiles.estimate(in: $0) }) {
-            estimate = "현재 1회 업로드 및 재다운로드 각각 약 \(size)바이트. 자료량에 따라 달라지며 iCloud 잔여 용량은 별도 확인하세요."
-        } else { estimate = "현재 승인된 자동본이 없어 크기를 계산할 수 없어요." }
+        let sizes = RecallBackupKind.allCases.compactMap { kind in
+            (try? ssd.access { try RecallBackupFiles.estimate(kind, in: $0) }).map {
+                "\(kind.title) 약 \($0.formatted(.byteCount(style: .file)))"
+            }
+        }
+        estimate = sizes.isEmpty
+            ? "현재 SSD에 백업이 없어 크기를 계산할 수 없어요."
+            : "현재 1회 업로드 및 재다운로드 각각 \(sizes.joined(separator: ", ")). 자료량에 따라 달라지며 iCloud 잔여 용량은 별도 확인하세요."
     }
 
     private func choose(directory: Bool) -> URL? {

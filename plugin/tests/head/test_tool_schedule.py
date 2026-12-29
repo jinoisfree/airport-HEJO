@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -57,6 +58,7 @@ from .test_acceptance_head import HEAD, assign
 SECRET = "/" + "work/secret 할 일의 내용"
 ROW = {"job_id", "profile", "name", "when", "next_run_at", "state", "last_status", "topic_id"}
 ADD = {"action": "schedule_add", "name": "아침 정리", "prompt": "어제 일을 정리해 줘", "when": "0 9 * * *"}
+NOTE = "이 예약에서는 hejo_head 도구를 쓸 수 없으니 쓰지 말고 하세요."
 TOMORROW_9 = "2026-01-02T00:00:00Z"  # 한국 1월 2일 09:00
 
 
@@ -140,10 +142,12 @@ async def test_add_defaults_to_head_and_this_topic_and_the_result_arrives(hermes
         assert row == {"job_id": row["job_id"], "profile": HEAD, "name": "아침 정리", "when": "0 9 * * *",
                        "next_run_at": TOMORROW_9, "topic_id": w.topic, "created": True}
         stored = w.cron.stored[HEAD, row["job_id"]]
-        assert stored.job.enabled and (stored.draft.prompt, stored.draft.timezone) == ("어제 일을 정리해 줘", "Asia/Seoul")
+        assert stored.job.enabled and (stored.draft.prompt, stored.draft.timezone) == (f"어제 일을 정리해 줘\n\n{NOTE}", "Asia/Seoul")
         link = w.book.get(HEAD, row["job_id"])
         assert (link.owner, link.state, link.topic_id) == ("head", "ready", w.topic)
-        assert link.key.startswith(f"msg:{w.origin}:")
+        # 중복은 안내를 붙이기 전의 할 일로 가린다
+        same = '["default", "0 9 * * *", "어제 일을 정리해 줘"]'
+        assert link.key == f"msg:{w.origin}:{hashlib.sha256(same.encode()).hexdigest()[:16]}"
 
         w.env.clock.advance(86400)
         w.cron.fire_due("정리한 내용이에요")
@@ -278,10 +282,11 @@ async def test_change_pause_resume_and_remove(hermes_home):
         row = await w.row(action="schedule_change", **job, name="저녁 정리", when="0 18 * * *")
         assert set(row) == ROW and (row["name"], row["when"], row["next_run_at"]) == ("저녁 정리", "0 18 * * *", "2026-01-01T09:00:00Z")
         draft = w.cron.stored[HEAD, made["job_id"]].draft
-        assert (draft.prompt, draft.timezone) == ("어제 일을 정리해 줘", "Asia/Seoul")
+        assert (draft.prompt, draft.timezone) == (f"어제 일을 정리해 줘\n\n{NOTE}", "Asia/Seoul")
         assert w.book.get(HEAD, made["job_id"]).name == "저녁 정리"                           # 결과 글의 이름도 따라간다
-        assert (await w.row(action="schedule_change", **job, prompt="오늘 일을 정리해 줘"))["name"] == "저녁 정리"
-        assert w.cron.stored[HEAD, made["job_id"]].draft.prompt == "오늘 일을 정리해 줘"
+        for prompt in ("오늘 일을 정리해 줘", f"오늘 일을 정리해 줘\n\n{NOTE}"):                 # 안내는 고쳐도 한 번이다
+            assert (await w.row(action="schedule_change", **job, prompt=prompt))["name"] == "저녁 정리"
+            assert w.cron.stored[HEAD, made["job_id"]].draft.prompt == f"오늘 일을 정리해 줘\n\n{NOTE}"
 
         row = await w.row(action="schedule_pause", **job)
         assert set(row) == ROW and (row["state"], row["next_run_at"]) == ("paused", None)

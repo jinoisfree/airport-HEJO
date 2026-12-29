@@ -15,6 +15,8 @@
 #   --skills 는 격리 직원으로 스킬 장터 종단 시험(T7)을 돈다.
 #   --follow-up [--plugin-src <HEJO 저장소>] 는 백그라운드 완료 뒤의 후속 답(F1~F10)만 검사한다. --plugin-src는 여기서만 쓴다.
 #   --schedule 은 예약(플러그인의 HermesCron·Schedules, 앱이 쓰는 웹앱의 /api/cron)만 검사한다. 실제 예정 시각을 기다려 15분 넘게 걸린다.
+#   --secret-rpc-only 는 시크릿 대화가 기대는 Hermes 동작(도구 제한·검색 제외·삭제)을 게이트웨이에 직접 물어 확인한다.
+#   --secret 은 시크릿 대화를 HEJO의 REST 경로로 확인한다(시크릿 주제가 구현된 플러그인이 필요하다).
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
 # 2. 정적 검사(check_compat.py static): 선언 파일(plugin/hejo_app/hermes_surface.json) 대 후보의 공개 API·OpenRPC·메서드 장부·소스.
@@ -33,7 +35,7 @@ PLUGIN="$ROOT/plugin"   # 검사할 HEJO 플러그인. 복사와 선언 파일�
 REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" PLUGIN_SRC=""
 MODE=""   # 처음 고른 추가 검사의 이름
-VAULT=0 AGENT_TOOLS=0 BRIDGE=0 DEVROOM=0 LEARNING=0 SKILLS=0 FOLLOW=0 SCHEDULE=0
+VAULT=0 AGENT_TOOLS=0 BRIDGE=0 DEVROOM=0 LEARNING=0 SKILLS=0 FOLLOW=0 SCHEDULE=0 SECRET=0 SECRET_RPC=0
 VAULT_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -51,6 +53,8 @@ while [ $# -gt 0 ]; do
     --skills) SKILLS=1; MODE="${MODE:-$1}"; shift ;;
     --follow-up) FOLLOW=1; MODE="${MODE:-$1}"; shift ;;
     --schedule) SCHEDULE=1; MODE="${MODE:-$1}"; shift ;;
+    --secret) SECRET=1; MODE="${MODE:-$1}"; shift ;;
+    --secret-rpc-only) SECRET_RPC=1; MODE="${MODE:-$1}"; shift ;;
     --plugin-src) PLUGIN_SRC="${2:-}"; shift 2 ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
@@ -63,7 +67,7 @@ done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
 
 # 추가 검사는 가짜 모델의 각본과 임시 홈의 구성이 서로 달라 한 번에 하나만 돈다. 원문 기록을 남기지 않는 새 복제본에서만 돈다.
-if [ -n "$MODE" ] && { [ $((VAULT + AGENT_TOOLS + BRIDGE + DEVROOM + LEARNING + SKILLS + FOLLOW + SCHEDULE)) -gt 1 ] ||
+if [ -n "$MODE" ] && { [ $((VAULT + AGENT_TOOLS + BRIDGE + DEVROOM + LEARNING + SKILLS + FOLLOW + SCHEDULE + SECRET + SECRET_RPC)) -gt 1 ] ||
      [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ]; }; then
   echo "$MODE 검사는 --hermes-src, --static-only, --log-dir나 다른 추가 검사와 함께 쓸 수 없습니다" >&2
   exit 2
@@ -74,8 +78,9 @@ if [ -n "$PLUGIN_SRC" ]; then
   PLUGIN="$(cd "$PLUGIN_SRC/plugin" && pwd)"
 fi
 SURFACE="$PLUGIN/hejo_app/hermes_surface.json"
+SECRET_ANY=$((SECRET + SECRET_RPC))   # 두 방식이 함께 쓰는 준비(가짜 모델 각본·검색·직원 구성)
 T="$(mktemp -d /tmp/hcc.XXXXXX)" || exit 1
-if [ "$DEVROOM" = 1 ]; then
+if [ "$DEVROOM" = 1 ] || [ "$SECRET_ANY" = 1 ]; then
   # macOS의 /tmp는 링크다. 제품의 프로필 확인(adapter.py _profile_at)은 푼 경로와 HERMES_HOME을 그대로 비교하므로 실제 경로를 쓴다.
   REAL_T="$(cd "$T" && pwd -P)" && [ -n "$REAL_T" ] || { rm -rf "$T"; exit 1; }
   T="$REAL_T"
@@ -170,8 +175,9 @@ if ! (cd "$SRC" && env HOME="$H" HERMES_HOME="$HH" "$PY314" -m pm.build_env --so
   note "FAIL 실제 시험 준비: 후보 가상 환경 설치 실패"; finish 1
 fi
 VPY="$T/venv/bin/python"   # 시험 도우미(씨앗·연속성)를 돌리는 후보 Hermes 파이썬
-if [ "$VAULT" = 1 ] || [ "$BRIDGE" = 1 ] || [ "$LEARNING" = 1 ]; then
+if [ "$VAULT" = 1 ] || [ "$BRIDGE" = 1 ] || [ "$LEARNING" = 1 ] || [ "$SECRET_ANY" = 1 ]; then
   TOOL=Vault
+  [ "$SECRET_ANY" = 1 ] && TOOL=시크릿
   [ "$BRIDGE" = 1 ] && TOOL=Bridge
   [ "$LEARNING" = 1 ] && TOOL=learning
   HOME="$H" HERMES_HOME="$HH" uv pip install --python "$VPY" 'websockets>=14,<17' 'PyYAML>=6,<7' >>"$T/build.log" 2>&1 ||
@@ -201,6 +207,7 @@ if [ "$LEARNING" = 1 ]; then MODEL_ARGS+=(--learning); fi
 if [ "$SKILLS" = 1 ]; then MODEL_ARGS+=(--skills); fi
 if [ "$FOLLOW" = 1 ]; then mkdir -p "$T/signals"; MODEL_ARGS+=(--follow-up "$T/signals"); fi
 if [ "$SCHEDULE" = 1 ]; then mkdir -p "$T/signals"; MODEL_ARGS+=(--schedule "$T/signals"); fi
+if [ "$SECRET_ANY" = 1 ]; then MODEL_ARGS+=(--secret); fi
 nohup python3 -I "$ROOT/scripts/hermes/fake_model_server.py" "${MODEL_ARGS[@]}" >/dev/null 2>&1 &
 PIDS+=($!)
 for _ in $(seq 1 50); do [ -s "$T/model.port" ] && break; sleep 0.1; done
@@ -214,6 +221,11 @@ MODEL_KEY=fake-model-key
 if [ "$LEARNING" = 1 ]; then
   printf 'HEJO_FAKE_KEY=%s\n' "$MODEL_KEY" > "$HH/.env" || { note "FAIL 학습 환경 파일 준비"; finish 1; }
   MODEL_KEY='${HEJO_FAKE_KEY}'
+fi
+if [ "$SECRET_ANY" = 1 ]; then
+  # 웹 검색과 X 검색이 직원에게 켜진 구성. 둘 다 가짜 모델 서버(루프백)를 가리킨다.
+  printf '%s\n' "SEARXNG_URL=http://127.0.0.1:$MP" XAI_API_KEY=fake-xai-key "XAI_BASE_URL=http://127.0.0.1:$MP/v1" > "$HH/.env" ||
+    { note "FAIL 시크릿 환경 파일 준비"; finish 1; }
 fi
 # 직접 첨부 모드와 별개로 전송 직전에도 모델의 이미지 지원 여부를 확인한다.
 cat > "$HH/config.yaml" <<EOF
@@ -283,6 +295,19 @@ gateway:
   multiplex_profiles: true
 EOF
 fi
+if [ "$SECRET_ANY" = 1 ]; then
+  # 검토 간격을 1로 두어 일반 대화에서는 뒤 검토가 매번 돌게 한다. 시크릿 대화에서 안 도는 것과 견준다.
+  cat >> "$HH/config.yaml" <<EOF
+gateway:
+  multiplex_profiles: true
+memory:
+  nudge_interval: 1
+skills:
+  creation_nudge_interval: 1
+web:
+  search_backend: searxng
+EOF
+fi
 mkdir -p "$HH/plugins"
 if [ "$LEARNING" = 1 ]; then
   rsync -a --exclude __pycache__ "$ROOT/scripts/hermes/probe_plugins/"{hejo_learning_probe,hejo_probe_memory} "$HH/plugins/" ||
@@ -345,7 +370,8 @@ if [ "$BRIDGE" = 1 ]; then
   finish "$BRIDGE_RC"
 fi
 
-if [ "$LEARNING" = 0 ] && [ "$DEVROOM" = 0 ] && [ "$SKILLS" = 0 ] && [ "$FOLLOW" = 0 ] && [ "$SCHEDULE" = 0 ]; then
+if [ "$LEARNING" = 0 ] && [ "$DEVROOM" = 0 ] && [ "$SKILLS" = 0 ] && [ "$FOLLOW" = 0 ] && [ "$SCHEDULE" = 0 ] &&
+   [ "$SECRET_ANY" = 0 ]; then
   # 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
   LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""
   LEGACY_ID="$(printf '%s' "$LEGACY" | python3 -c 'import json,sys
@@ -355,29 +381,47 @@ except Exception: print("")')" || LEGACY_ID=""
 fi
 
 # 2) 공유 게이트웨이(직접 띄움: launchctl을 거치지 않는다). env·nohup은 자기를 그 명령으로 바꾸므로 $!가 게이트웨이 자신이다.
-cd "$H/work" || finish 1
-"${ENVV[@]}" nohup "$HERMES_BIN" gateway run --listen "127.0.0.1:$GP" >"$T/gateway.log" 2>&1 &
-GW_PID=$!
-PIDS+=("$GW_PID")
-cd "$ROOT" || finish 1
-for _ in $(seq 1 240); do
-  curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
-done
+start_gateway() {
+  cd "$H/work" || finish 1
+  "${ENVV[@]}" nohup "$HERMES_BIN" gateway run --listen "127.0.0.1:$GP" >>"$T/gateway.log" 2>&1 &
+  GW_PID=$!
+  PIDS+=("$GW_PID")
+  cd "$ROOT" || finish 1
+  for _ in $(seq 1 240); do
+    curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
+  done
+}
+
+# 이 실행이 띄운 게이트웨이만 끝낸다. `-9`를 주면 갑자기 꺼진 상황이 된다. 연결 기록은 게이트웨이와 함께 멈춘다.
+stop_gateway() {
+  kill "$NET_PID" 2>/dev/null
+  kill "$@" "$GW_PID" 2>/dev/null
+  for _ in $(seq 1 180); do kill -0 "$GW_PID" 2>/dev/null || break; sleep 0.5; done
+  kill -9 "$GW_PID" 2>/dev/null
+  pkill -9 -f "gateway run --listen 127.0.0.1:$GP" 2>/dev/null
+}
+
+# 게이트웨이 프로세스의 연결을 2초마다 적는다(8단계가 루프백 밖 연결을 센다).
+record_calls() {
+  local pids
+  pids="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" && [ -n "$pids" ] || return 1
+  ( while :; do
+      if ! lsof -nP -a -p "$pids" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; then
+        touch "$T/net.failed"
+        break
+      fi
+      sleep 2
+    done ) &
+  NET_PID=$!
+  PIDS+=("$NET_PID")
+}
+
+start_gateway
 if ! curl -s "http://127.0.0.1:$GP/api/status" | python3 -c 'import json,sys;d=json.load(sys.stdin);sys.exit(0 if d.get("auth_required") else 1)' 2>/dev/null; then
   note "FAIL 게이트웨이 기동(비밀번호 로그인): /api/status가 준비되지 않았거나 auth_required가 거짓"; finish 1
 fi
 note "PASS 게이트웨이 기동(비밀번호 로그인, auth_required: true)"
-GW_PIDS="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" &&
-  [ -n "$GW_PIDS" ] || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
-( while :; do
-    if ! lsof -nP -a -p "$GW_PIDS" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; then
-      touch "$T/net.failed"
-      break
-    fi
-    sleep 2
-  done ) &
-NET_PID=$!
-PIDS+=("$NET_PID")
+record_calls || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
 
 # 2-1) 플러그인이 쓰는 attach argv(공개 hermes_command)가 그 게이트웨이에 붙는지 먼저 본다. 성공 출력(티켓)은 남기지 않는다.
 if "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/check_compat.py" attach >/dev/null 2>&1; then
@@ -387,16 +431,22 @@ else
 fi
 
 # 운영과 같은 배치: 웹앱을 게이트웨이와 다른 프로세스로 띄운다. 화면은 보지 않으므로 웹 화면을 빌드하지 않는다.
+# 인자는 그 프로세스에만 더할 `이름=값`이다.
 start_web() {
   WP="$(free_port)"
   mkdir -p "$T/web" && echo '<!doctype html>' >"$T/web/index.html"
-  (cd "$H/work" && exec "${ENVV[@]}" HERMES_WEB_DIST="$T/web" HERMES_DASHBOARD_PUBLIC_URL=http://hejo-compat.example.com \
+  (cd "$H/work" && exec "${ENVV[@]}" HERMES_WEB_DIST="$T/web" HERMES_DASHBOARD_PUBLIC_URL=http://hejo-compat.example.com "$@" \
     "$HERMES_BIN" dashboard --no-open --skip-build --isolated --host 127.0.0.1 --port "$WP") >"$T/web.log" 2>&1 &
   WEB_PID=$!
   PIDS+=("$WEB_PID")
   for _ in $(seq 1 120); do
     curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
   done
+}
+
+stop_web() {
+  kill "$WEB_PID" 2>/dev/null
+  wait "$WEB_PID" 2>/dev/null
 }
 
 CHECK_RC=0
@@ -423,31 +473,13 @@ elif [ "$SKILLS" = 1 ]; then
   note "INFO skills 앱이 하는 판단(설치 사전 확인·완료 판정, 키 3~5단계)은 같은 규칙을 시험 도우미로 옮겨 적어 요청 0번을 보인 것이다. 앱 코드의 시험(T3)을 대신하지 않는다"
   note "INFO skills 공식 스킬(복제본 안의 자료)만 설치했다. 외부 출처 설치는 네트워크를 막아 확인하지 않았다(T9)"
   # 플러그인 교체(install.sh와 같은 방식: 폴더를 지우고 새로 복사)와 게이트웨이 재시작 뒤에도 스킬과 설명이 남는지 본다.
-  kill "$NET_PID" "$GW_PID" 2>/dev/null
-  for _ in $(seq 1 60); do kill -0 "$GW_PID" 2>/dev/null || break; sleep 0.5; done
-  kill -9 "$GW_PID" 2>/dev/null
-  pkill -f "gateway run --listen 127.0.0.1:$GP" 2>/dev/null
+  stop_gateway
   if ! skills_plugin; then
     CHECK_RC=1
   else
-    cd "$H/work" || finish 1
-    "${ENVV[@]}" nohup "$HERMES_BIN" gateway run --listen "127.0.0.1:$GP" >>"$T/gateway.log" 2>&1 &
-    GW_PID=$!
-    PIDS+=("$GW_PID")
-    cd "$ROOT" || finish 1
-    for _ in $(seq 1 240); do
-      curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
-    done
-    if GW_PIDS="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" && [ -n "$GW_PIDS" ]; then
+    start_gateway
+    if record_calls; then
       note "PASS skills 플러그인 교체 뒤 게이트웨이 재기동"
-      ( while :; do
-          if ! lsof -nP -a -p "$GW_PIDS" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; then
-            touch "$T/net.failed"
-            break
-          fi
-          sleep 2
-        done ) &
-      PIDS+=($!)
       skills_run replaced
     else
       note "FAIL skills 플러그인 교체 뒤 게이트웨이 재기동: 프로세스 조회 실패"; CHECK_RC=1
@@ -466,6 +498,26 @@ elif [ "$SCHEDULE" = 1 ]; then
     --signals "$T/signals" --model-log "$T/model.log" --base "http://127.0.0.1:$WP" --username hejo --password-file "$T/pw" || CHECK_RC=1
   grep -E '^PASS ' "$T/items" || true
   grep -E '^OBSERVED 예약 ' "$T/items" | tee -a "$OUT" || true
+elif [ "$SECRET_ANY" = 1 ]; then
+  secret_check() {   # <방식> <그 방식의 인자…>
+    run_check "시크릿" "${ENVV[@]}" "$VPY" -B "$ROOT/scripts/hermes/compat_secret.py" "$@" \
+      --home "$HH" --work "$H/work" --model-log "$T/model.log" --gateway-log "$T/gateway.log" || CHECK_RC=1
+    grep -E '^PASS ' "$T/items" || true
+    grep -E '^OBSERVED 시크릿 ' "$T/items" | tee -a "$OUT" || true
+  }
+  if [ "$SECRET" = 1 ]; then
+    start_web
+    secret_check rest --base "http://127.0.0.1:$WP" --password-file "$T/pw"
+  else
+    # 단계 사이에 게이트웨이를 다시 켠다. 처음은 정상 종료, 다음은 답하는 도중의 갑자기 꺼짐이다.
+    secret_check rpc --stage open --state "$T/secret.json"
+    stop_gateway; start_gateway
+    record_calls || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
+    secret_check rpc --stage restarted --state "$T/secret.json"
+    stop_gateway -9; start_gateway
+    record_calls || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
+    secret_check rpc --stage crashed --state "$T/secret.json"
+  fi
 else
   # 3) 세션 연속성: 옛 경로 세션을 새 경로가 이어 쓴다(AC-05)
   if [ -n "$LEGACY_ID" ]; then
@@ -477,13 +529,39 @@ else
     fi
   fi
 
+  # 3-1) 같은 전달 번호는 한 번만 실행되고 새 연결이 이어 듣는다(계약 2절). 정상 종료와 갑자기 꺼짐을 사이에 넣는다.
+  admission() {
+    run_check "다시 접수" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/check_compat.py" admission --plugin "$PLUGIN" --state "$T/admission.json" --stage "$1" || CHECK_RC=1
+    grep -E '^OBSERVED 다시 접수' "$T/items" | tee -a "$OUT" || true
+  }
+  restart_gateway() {
+    stop_gateway "$@"
+    start_gateway
+    record_calls || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
+  }
+  admission running
+  restart_gateway
+  admission restarted
+  restart_gateway -9
+  admission crashed
+
   # 4) 운영과 같은 배치: HEJO 본체가 있는 웹앱을 게이트웨이와 다른 프로세스로 띄워 헤드 전달을 본다.
   #    본체는 한 번에 하나만 살아 있어야 하므로, 게이트웨이의 HEJO를 처음 부르는 5)보다 먼저 하고 끝나면 웹앱을 내린다.
   start_web
+  RUNNING="$HH/hejo_app/running.json"
+  if [ ! -e "$RUNNING" ]; then note "PASS 본체 켜기: 요청이 없으면 게이트웨이와 이름 없는 웹앱에서는 켜지지 않음"
+  else note "FAIL 본체 켜기: 요청이 없는데 HEJO 웹 서비스가 아닌 곳에서 켜짐"; CHECK_RC=1; fi
   run_check "헤드 전달" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --head --base "http://127.0.0.1:$WP" --username hejo \
     --password-file "$T/pw" --workspace "$H/work/head" --employee hejo-staff || CHECK_RC=1
-  kill "$WEB_PID" 2>/dev/null
-  wait "$WEB_PID" 2>/dev/null
+  stop_web
+
+  # 4-1) HEJO 웹 서비스의 이름으로 켜면 플러그인 요청이 없어도 본체가 켜져 실행 기록을 쓴다(`/api/status`만 부른다).
+  rm -f "$RUNNING"
+  start_web XPC_SERVICE_NAME=app.hejo.hermes-web
+  for _ in $(seq 1 30); do [ -e "$RUNNING" ] && break; sleep 1; done
+  if [ -e "$RUNNING" ]; then note "PASS 본체 켜기: HEJO 웹 서비스가 켜질 때 함께 켜짐"
+  else note "FAIL 본체 켜기: HEJO 웹 서비스가 켜졌는데 본체가 켜지지 않음"; CHECK_RC=1; fi
+  stop_web
 
   # 5) HEJO 시나리오(HEJO REST, 비밀번호 로그인)
   # 씨앗은 후보 Hermes 코드라 시나리오 도구(호스트 환경)가 불러도 임시 홈만 보게 한다.
@@ -513,7 +591,7 @@ checks = {c.get("name"): c for c in data.get("checks", [])}
 private = [w for w in data.get("warnings", []) if "import" in str(w).lower() and "private" in str(w).lower()]
 core = next((c for n, c in checks.items() if "core override" in str(n).lower()), None)
 failed = [n for n, c in checks.items() if not c.get("ok")]
-print(("PASS" if rc == 0 and data.get("ok") else "FAIL") + f" plugins validate 종료 {rc}" + (f": 실패 {len(failed)}건" if failed else ""))
+print(("PASS" if rc == 0 and data.get("ok") else "FAIL") + f" plugins validate 종료 {rc}" + (": 실패 " + ", ".join(map(str, failed)) if failed else ""))
 print(("PASS" if not private else "FAIL") + f" plugins validate 비공개 import 경고 {len(private)}건")
 print(("PASS" if core is None or core.get("ok") else "FAIL") + " plugins validate core override " + ("검사 없음" if core is None else ("0건" if core.get("ok") else "지적 있음")))
 PY

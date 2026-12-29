@@ -209,13 +209,14 @@ class CustomerChannelSync:
 
     # -- 한 주기 ------------------------------------------------------------------------------------------------
     async def run_once(self) -> CycleStats:
-        """연결된 프로젝트마다 발견 → 가져오기. 프로젝트(와 주제)마다 실패를 가둔다."""
+        """연결된 프로젝트마다 발견 → 가져오기, 그 뒤 달라진 고객 카드 대기 알리기. 프로젝트(와 주제)마다 실패를 가둔다."""
         stats = CycleStats()
         if self.reader is None:
             return stats
         if self._cycle_lock is None:
             self._cycle_lock = asyncio.Lock()
         async with self._cycle_lock:
+            self._announce_waits(returning=False)  # 새 카드가 들어온 뒤에 보면 풀렸다가 다시 기다리는 것이 그대로로 보인다
             for row in self.store.all("SELECT id FROM projects WHERE customer_channel IS NOT NULL ORDER BY seq"):
                 try:
                     await self._sync_project(row["id"], stats)
@@ -226,7 +227,26 @@ class CustomerChannelSync:
                 except Exception as exc:  # noqa: BLE001
                     stats.skipped += 1
                     log.warning("고객 채널 동기화 실패(프로젝트 %s): %s", row["id"], type(exc).__name__)
+            self._announce_waits()
         return stats
+
+    def _announce_waits(self, *, returning: bool = True) -> None:
+        """마지막으로 알린 상태와 견줘 고객 카드 대기가 되거나 풀린 주제를 알린다(계약 11.4절 10항 (f)). 시간만 지나도 바뀌므로 읽기에 실패한
+        주기에도, 연결이 풀린 프로젝트의 주제도 본다. 알린 상태는 DB에 있으므로 플러그인이 꺼진 사이의 변화도 알린다.
+        `returning`이 거짓이면 풀린 것만 알린다."""
+        waits = {w.topic_id: w for w in status.card_waits(self.store)}
+        for row in self.store.all("SELECT id, project_id, announced FROM topics WHERE origin_session_id IS NOT NULL"):
+            topic_id, project_id, wait = row["id"], row["project_id"], waits.get(row["id"])
+            told = json.loads(row["announced"])["status"] if row["announced"] else None
+            if (told == "HOLDING") == (wait is not None) or (wait is not None and not returning):
+                continue
+            if wait is not None:
+                self.announcer.agent(project_id, wait.author_profile, topic_id)
+            elif status.topic_status(self.store, project_id, topic_id) == "BOARDING":
+                continue  # 사장의 글로 풀렸다. 엔진이 그 글의 message.created 뒤에 알린다
+            else:
+                self.announcer.recorded_holding(project_id, topic_id)
+            self.announcer.topic(topic_id, takeoff_allowed=False)
 
     def _channel(self, project_id: str) -> Channel | None:
         row = self.store.one("SELECT customer_channel, customer_connected_at, workspace_path FROM projects WHERE id = ?", (project_id,))

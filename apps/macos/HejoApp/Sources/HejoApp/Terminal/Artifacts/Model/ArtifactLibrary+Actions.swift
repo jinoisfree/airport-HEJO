@@ -19,6 +19,8 @@ extension ArtifactLibrary {
         let (done, error) = await send(action, ids: ids, collectionID: collectionID, to: server)
         guard epoch == self.epoch else { return }
         if let error {
+            // 못 한 것만 고른 채로 두어 바로 다시 할 수 있게 한다.
+            if closesSelection { selection?.subtract(done) }
             tell(ArtifactLibraryText.failure(error, ArtifactLibraryText.failed(action)))
             if !done.isEmpty || ArtifactLibraryText.code(error) != nil { await refresh() }
             return
@@ -127,14 +129,17 @@ extension ArtifactLibrary {
             guard epoch == self.epoch else { return false }
             if ids.isEmpty {
                 tell("묶음을 만들었어요")
-            } else if await send(.collect, ids: ids, collectionID: collection.id, to: server).error != nil {
-                guard epoch == self.epoch else { return false }
-                // 묶음은 이미 생겼다. 실패로 돌려주면 다시 눌러 같은 묶음이 또 생긴다.
-                tell("묶음은 만들었지만 넣지 못했어요. 다시 넣어 주세요")
             } else {
+                let (done, error) = await send(.collect, ids: ids, collectionID: collection.id, to: server)
                 guard epoch == self.epoch else { return false }
-                selection = nil
-                tell(ArtifactLibraryText.done(.collect, count: ids.count) ?? "")
+                if error != nil {
+                    selection?.subtract(done)
+                    // 묶음은 이미 생겼다. 실패로 돌려주면 다시 눌러 같은 묶음이 또 생긴다.
+                    tell("묶음은 만들었지만 넣지 못했어요. 다시 넣어 주세요")
+                } else {
+                    selection = nil
+                    tell(ArtifactLibraryText.done(.collect, count: ids.count) ?? "")
+                }
             }
             refreshLater()
             if let id = opened?.artifact.id, ids.contains(id) { await reloadOpened() }

@@ -111,6 +111,10 @@ private final class FakeHermes: @unchecked Sendable {
     var gated: Bool
     var pluginInstalled = true
     var forbidMe = false
+    /// `/api/auth/me` 응답이 새로 주는 쿠키. 준 뒤에는 이 쿠키만 통한다.
+    var renewal: String?
+    /// `/api/auth/me`가 거부하기 직전에 하는 일(그 사이 새로 로그인함).
+    var beforeRejecting: @Sendable () -> Void = {}
 
     init(gated: Bool) {
         self.gated = gated
@@ -124,13 +128,20 @@ private final class FakeHermes: @unchecked Sendable {
         case ("GET", "/api/status"): return .json(200, gated ? gatedStatus : gateOffStatus)
         case ("GET", "/api/auth/me"):
             if forbidMe { return .json(403, "{\"detail\":\"forbidden\"}") }
+            if authorized, let renewal {
+                validCookie = renewal
+                return .response(status: 200, headers: ["Set-Cookie": "\(renewal); Path=/; HttpOnly"], body: Data(meJSON.utf8))
+            }
+            if !authorized { beforeRejecting() }
             return authorized ? .json(200, meJSON) : .json(401, "{\"error\":\"unauthenticated\",\"detail\":\"Unauthorized\"}")
         case ("GET", "/api/auth/providers"): return .json(200, providersJSON)
         case ("POST", "/auth/password-login"):
             let body = String(decoding: request.body, as: UTF8.self)
             if body.contains("pw_example_1") {
                 return .response(
-                    status: 200, headers: ["Content-Type": "application/json", "Set-Cookie": "hermes_session_at=tok_example_1; Path=/; HttpOnly"],
+                    status: 200, headers: [
+                        "Content-Type": "application/json",
+                        "Set-Cookie": "hermes_session_at=tok_example_1; Path=/; HttpOnly, hermes_session_pkce=\"\"; Max-Age=0; Path=/"],
                     body: Data("{\"ok\":true,\"next\":\"/\"}".utf8))
             }
             return .json(401, "{\"detail\":\"Invalid credentials\"}")
@@ -186,10 +197,32 @@ struct HejoConnectorTests {
         #expect(requirement.reason == .credentialRejected)
         #expect(try stale.load() == nil)
 
+        fake.beforeRejecting = { try? stale.save(.sessionCookie("hermes_session_at=tok_example_1")) }
+        try stale.save(.sessionCookie("hermes_session_at=expired"))
+        _ = await connector(fake, stale).connect()
+        #expect(try stale.load() == .sessionCookie("hermes_session_at=tok_example_1"), "거부된 뒤 새로 로그인한 값은 지우지 않는다")
+
         let valid = InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1"))
         let connected = await connector(FakeHermes(gated: true), valid).connect()
         guard case .connected(let info) = connected.state else { Issue.record("\(connected.state)"); return }
         #expect(info.authMode == .gatedLogin)
+    }
+
+    @Test("연결하는 동안 받은 새 쿠키는 저장되고, 이어지는 확인과 돌려준 두 클라이언트가 함께 쓴다")
+    func renewedCookieIsShared() async throws {
+        let fake = FakeHermes(gated: true)
+        fake.renewal = "hermes_session_at=tok_example_2"
+        let store = InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1"))
+        let clients = try #require(await connector(fake, store).connect().clients)
+        #expect(try store.load() == .sessionCookie("hermes_session_at=tok_example_2"))
+        fake.renewal = "hermes_session_at=tok_example_3"
+        try await clients.hermes.verifyAuthentication()
+        _ = try await clients.plugin.health()
+        #expect(try store.load() == .sessionCookie("hermes_session_at=tok_example_3"))
+        #expect(fake.server.requests.map { $0.header("Cookie") } == [
+            nil, "hermes_session_at=tok_example_1", "hermes_session_at=tok_example_2",
+            "hermes_session_at=tok_example_2", "hermes_session_at=tok_example_3",
+        ])
     }
 
     @Test("게이트 로그인: 성공하면 쿠키를 저장소에 저장하고 연결된다. 잘못된 비밀번호는 401(자격 문제)로 던지고 저장하지 않는다")

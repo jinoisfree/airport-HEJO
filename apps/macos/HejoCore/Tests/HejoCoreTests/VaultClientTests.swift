@@ -173,6 +173,19 @@ struct VaultClientTests {
         }
     }
 
+    /// 연결된 앱은 `SessionTransport`로 보낸다. 거기서도 금고의 시간 초과는 다른 실패와 구별된다.
+    @Test func timeoutThroughSessionTransport() async throws {
+        let server = MockServer()
+        server.stub(.failure(.timedOut))
+        let url = try #require(URL(string: "https://example.com"))
+        let credential = HermesCredential.sessionCookie("hermes_session_at=sample")
+        let session = SessionTransport(
+            base: server.transport, server: url, credential: credential, store: InMemoryCredentialStore(credential))
+        await #expect(throws: VaultClientError.timedOut) {
+            try await PluginClient(baseURL: url, credential: credential, transport: session).vaultSources(profile: "atlas")
+        }
+    }
+
     @Test func testTransportPolicy() async {
         let server = MockServer()
         for url in ["http://example.com", "https://example.com?extra", "https://localhost@example.com"] {

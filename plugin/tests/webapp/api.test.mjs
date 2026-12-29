@@ -214,6 +214,15 @@ test('헤더가 온 뒤 본문이 멈춰도 시간 초과가 난다', { timeout:
   assert.deepEqual(await failure(api.pending()), { kind: 'network', status: 0, code: 'timeout' });
 });
 
+test('압축은 12분, 그 밖의 읽기는 20초를 기다린다', async (t) => {
+  const waits = [];
+  t.mock.method(globalThis, 'setTimeout', (_fn, ms) => { waits.push(ms); });
+  const { api } = fakeApi(reply(200, {}), reply(200, {}));
+  await api.compress('t', 'a');
+  await api.context('t', 'a');
+  assert.deepEqual(waits, [720000, 20000]);
+});
+
 test('openEvents는 since를 보내고, 연결 뒤에는 시간 제한 없이 signal로만 끊긴다', { timeout: 5000 }, async (t) => {
   let seen;
   const api = await serve(t, (request, response) => {

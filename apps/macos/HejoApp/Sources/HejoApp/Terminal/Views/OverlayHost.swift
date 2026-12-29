@@ -35,7 +35,7 @@ struct OverlayHost: View {
                     case .confirmDeleteProject(let id):
                         ConfirmCard(
                             title: "프로젝트 삭제",
-                            message: "'\(model.projects.items.first { $0.id == id }?.name ?? "")' 프로젝트와 그 주제·대화를 지워요. 되돌릴 수 없어요.",
+                            message: "'\(model.projects.items.first { $0.id == id }?.name ?? "")' 프로젝트와 그 주제·대화를 지워요. 되돌릴 수 없어요. \(TopicBulkText.secretDeleteNote)",
                             confirmTitle: "삭제", model: model, note: { await model.keptArtifactsText(projectID: id) }
                         ) { await model.perform(.deleteProject(id: id)) }
                     case .confirmDeleteTopics(let count):

@@ -1,20 +1,22 @@
 """계약 8절 상태 판정(주제·직원·프로젝트 요약). DB의 사실(대기 항목·전달·메시지)에서 매번 계산한다.
 
 '고객 카드 대기'(hejo-v1-4)는 이 파일의 `card_waits` 한 곳에서만 판정한다. 주제 상태·직원 상태·`GET /pending`의 `card_topics`와
-알림(보관·가져오기)이 모두 그 결과를 쓴다.
+알림(보관·가져오기·시간이 지남)이 모두 그 결과를 쓴다.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any, NamedTuple
 
-from .constants import CUSTOMER_CARD_ASK_LABELS, PROJECT_STATUS_PRIORITY
+from .clock import format_ts
+from .constants import CUSTOMER_CARD_ASK_LABELS, CUSTOMER_RESULT_GRACE_SECONDS, CUSTOMER_WAIT_RETURN_DAYS, PROJECT_STATUS_PRIORITY
 from .store import Store
 
 
 class CardWait(NamedTuple):
-    """고객 카드 대기인 주제 하나. `author_profile`은 그 카드 메시지(마지막 메시지)를 쓴 직원."""
+    """고객 카드 대기인 주제 하나. `author_profile`은 그 카드 메시지(마지막으로 가져온 메시지)를 쓴 직원."""
 
     topic_id: str
     project_id: str
@@ -36,20 +38,35 @@ def _asks_owner(card_json: str | None) -> bool:
 
 
 def card_waits(store: Store, project_id: str | None = None, topic_id: str | None = None) -> list[CardWait]:
-    """고객 카드 대기(계약 8절)인 주제들: 마지막 메시지(가장 큰 seq)의 `card`가 있고 그 `next`에 `승인`이나 `의견`이 정확히 있다.
+    """고객 카드 대기(계약 8절)인 주제들: 마지막으로 가져온 메시지의 `card.next`에 `승인`이나 `의견`이 정확히 있고, 그 카드가 주제의
+    마지막 메시지이거나 그 뒤의 글이 처리되지 않았다(도는 전달 없음, 끝난 뒤 결과 카드를 기다리는 시간이 지남, 카드가 돌아오는 기간 안).
 
     보관 여부와 무관하게 판정한다(보관 여부는 결과에 담아 부르는 쪽이 쓴다). 범위(전체·프로젝트·주제 하나)를 한 번의 조회로 판정한다."""
-    where, params = ["m.card IS NOT NULL", "m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = t.id)"], []
+    now = store.clock.now()
+    params = [format_ts(now - timedelta(days=CUSTOMER_WAIT_RETURN_DAYS)), format_ts(now - timedelta(seconds=CUSTOMER_RESULT_GRACE_SECONDS))]
+    scope = ""
     if project_id is not None:
-        where.append("t.project_id = ?")
+        scope += " AND t.project_id = ?"
         params.append(project_id)
     if topic_id is not None:
-        where.append("t.id = ?")
+        scope += " AND t.id = ?"
         params.append(topic_id)
+    # 고객 주제로 좁히고 CROSS JOIN으로 주제부터 읽게 한다. 아니면 가져온 글이 없는 모든 대화의 메시지를 끝까지 훑는다
     rows = store.all(
-        "SELECT t.id AS topic_id, t.project_id AS project_id, t.archived AS archived, t.created_at AS created_at, "
-        "m.author_profile AS author_profile, m.card AS card FROM topics t JOIN messages m ON m.topic_id = t.id "
-        "WHERE " + " AND ".join(where),
+        """
+        SELECT t.id AS topic_id, t.project_id AS project_id, t.archived AS archived, t.created_at AS created_at,
+               m.author_profile AS author_profile, m.card AS card
+        FROM topics t
+        CROSS JOIN messages m ON m.topic_id = t.id
+             AND m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = t.id AND hermes_message_uid IS NOT NULL)
+        CROSS JOIN messages last ON last.topic_id = t.id AND last.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = t.id)
+        WHERE t.origin_session_id IS NOT NULL AND m.card IS NOT NULL
+          AND (last.seq = m.seq OR (
+              m.created_at > ?
+              AND NOT EXISTS (SELECT 1 FROM deliveries WHERE topic_id = t.id AND state IN ('queued','running'))
+              AND COALESCE((SELECT MAX(finished_at) FROM deliveries WHERE topic_id = t.id AND finished_ord > m.completed_ord),
+                           last.created_at) <= ?))
+        """ + scope,
         tuple(params),
     )
     return [
@@ -106,7 +123,9 @@ def topic_status_map(store: Store, project_id: str, topic_id: str | None = None)
               AND m.topic_id IN (SELECT id FROM topics WHERE project_id = ?)
               AND m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = m.topic_id AND author_kind = 'user')
               AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.state = 'failed'
-                          AND d.follow_up_of IS NULL AND COALESCE(d.error_code, '') <> 'interrupted')
+                          AND COALESCE(d.error_code, '') <> 'interrupted'
+                          AND d.seq = (SELECT MAX(seq) FROM deliveries WHERE message_id = m.id AND recipient_profile = d.recipient_profile
+                                       AND follow_up_of IS NULL AND head_relay IS NULL AND head_wake IS NULL))
             """,
             (project_id,),
         )

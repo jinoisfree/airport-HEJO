@@ -41,13 +41,7 @@ struct RecallArchive: Codable, Sendable {
         let header = Self.magic + salt
         guard data.count > Self.overhead, data.starts(with: header) else { throw RecallCloudError.invalid }
         let box = try AES.GCM.SealedBox(combined: data.dropFirst(header.count))
-        let payload = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: header)
-        // 복구 시 읽지 못할 사본은 업로드와 보존 기간 계산에서도 제외한다.
-        // 앞 32바이트의 서명 및 현재 권한 판정은 서버가 맡는다.
-        guard payload.count > 32,
-              let rows = try JSONSerialization.jsonObject(with: payload.dropFirst(32)) as? [[String]],
-              !rows.isEmpty, rows.allSatisfy({ !$0.isEmpty }) else { throw RecallCloudError.invalid }
-        return payload
+        return try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: header)
     }
 
     static func recover(_ data: Data, password: String) throws -> Data {
@@ -83,7 +77,6 @@ struct RecallCloudCycle: Codable, Sendable {
 
     var completed: [Entry] = []
     var pending: Entry?
-    var enabledAt: Date
 
     mutating func run(now: Date, calendar: Calendar, archive: RecallArchive,
                       drive: any RecallDrive, source: () throws -> Data,
@@ -93,7 +86,6 @@ struct RecallCloudCycle: Codable, Sendable {
         }
         for period in Period.allCases {
             guard let date = period.due(now, calendar: calendar) else { throw RecallCloudError.invalid }
-            if date < enabledAt { continue }
             if let latest = completed.first(where: { $0.period == period }), latest.date >= date {
                 // 검증 결과 저장 뒤 정리가 중단됐다면 최신 원격본부터 다시 확인한다.
                 if try !expired(after: latest, calendar: calendar).isEmpty {
@@ -106,7 +98,7 @@ struct RecallCloudCycle: Codable, Sendable {
             guard try archive.open(encrypted) == bytes else { throw RecallCloudError.invalid }
             let entry = Entry(id: UUID(), period: period, date: date, digest: Data(SHA256.hash(data: encrypted)))
             try Task.checkCancellation()
-            guard try source() == bytes else { throw RecallCloudError.unapproved }
+            guard try source() == bytes else { throw RecallCloudError.invalid }
             try drive.upload(entry, encrypted)
             pending = entry
             try save(self)

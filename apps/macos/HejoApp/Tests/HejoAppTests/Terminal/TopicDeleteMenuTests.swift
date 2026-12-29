@@ -205,4 +205,19 @@ struct TopicDeleteMenuTests {
             #expect(selected == "a")
         }
     }
+
+    // 시크릿 대화는 원본이 남는다는 말 대신 Hermes 기록까지 지운다고 알린다(AC-7.4). 남는 고정 아티팩트 줄은 그대로 붙는다.
+    @Test func secretTopicSaysHermesRecordsAreDeletedToo() {
+        let kept = "Hermes·Paseo 원본과 작업 폴더는 그대로 남습니다."
+        let erased = "Hermes에 있는 대화 기록까지 지웁니다. Hermes가 꺼져 있으면 다시 연결될 때 지웁니다. AI 모델 회사에 남는 기록은 지울 수 없습니다."
+        func message(secret: Bool) -> String {
+            TopicDeleteConfirmation(
+                TopicDeletionTarget(id: "a", title: "시크릿 대화", detail: "HJ001", secret: secret) {}, note: "고정한 결과물 1개는 남아요."
+            ).message
+        }
+        let secret = message(secret: true), plain = message(secret: false)
+        #expect(secret.contains(erased) && !secret.contains("Hermes·Paseo") && !secret.contains("그대로 남습니다"))
+        #expect(plain.contains(kept) && !plain.contains("Hermes에 있는"))
+        #expect(secret == plain.replacingOccurrences(of: kept, with: erased))
+    }
 }

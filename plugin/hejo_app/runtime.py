@@ -1,7 +1,8 @@
 """플러그인 실행 환경(저장소·이벤트·엔진·서비스)을 한 덩어리로 만들고, 프로세스 안에서 하나만 둔다.
 
 - DB 위치는 **요청 범위가 아니라 프로세스 시작 시점 프로필의 홈** 기준 `$HERMES_HOME/hejo_app/hejo.db`로 고정한다(계약 1.3절).
-- 기본값(실제 Hermes 어댑터)은 첫 요청에서 지연 생성한다. 시험은 `install()`로 가짜 Hermes가 든 환경을 끼운다.
+- 기본값(실제 Hermes 어댑터)은 HEJO 웹 서비스가 켜질 때(`api.py`의 lifespan), 그 밖의 프로세스에서는 첫 요청에서 만든다.
+  시험은 `install()`로 가짜 Hermes가 든 환경을 끼운다.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from .push import Push, create_push
 from .hermes_cron import HermesCron
 from .runner import CustomerSessionReader, HermesAdmin, HermesRunner, SessionRef
 from .schedules import Schedules
+from .secret_sessions import SecretSessions
 from .service import Service
 from .store import Store
 from .views import Views
@@ -56,16 +58,10 @@ class Runtime:
     customers: CustomerChannelSync | None = None
     keepalive_seconds: float = SSE_KEEPALIVE_SECONDS
     retry_ms: int = SSE_RETRY_MS
-    auto_poll: bool = False   # 참이면 이벤트 루프 안에서 처음 `get_runtime()`을 부를 때 고객 채널 주기 작업을 시작한다(실제 어댑터 경로)
-    finance_task: asyncio.Task | None = None
-    studio_task: asyncio.Task | None = None
-    vault_task: asyncio.Task | None = None
-    schedule_task: asyncio.Task | None = None
-    settings_task: asyncio.Task | None = None  # 헤드가 바꾼 설정의 만료(`head_settings`)
-    sms_task: asyncio.Task | None = None  # 문자 카드의 만료와 새 문자 알림(`sms`)
+    auto_poll: bool = False   # 참이면 이벤트 루프 안에서 처음 `get_runtime()`을 부를 때 배경 작업을 시작한다(실제 어댑터 경로)
+    tasks: list[asyncio.Task] = field(default_factory=list)  # `ensure_background`가 시작한 작업. 비어 있으면 아직 시작하지 않은 것이다
     secure_listener: _SecureInputListener | None = None
-    secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드의 hejo_head·보안 입력 툴셋을 맞추는 한 번짜리 작업
-    receiver: object | None = None
+    receiver: object | None = None  # 가계부 수신기(`open_receiver`)
     studio_listener: Any = None
     tool_listener: Any = None  # 다른 프로세스의 직원 도구를 받는 통로(`tool_relay.Listener`)
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
@@ -84,11 +80,11 @@ class Runtime:
         studio.verified, studio.execute = verified, execute
 
     def ensure_background(self) -> None:
-        """고객 채널 발견·가져오기 주기 작업을 (아직 없으면) 이벤트 루프 안에서 시작한다. 루프 밖에서 부르면 아무것도 하지 않는다."""
+        """배경 작업을 (아직 없으면) 이벤트 루프 안에서 시작한다. 루프 밖에서 부르면 아무것도 하지 않는다."""
         if self.push is not None:
             self.push.start()  # 고객 채널이 없는 설치에서도 알림은 돈다
         self.engine.bind_loop()  # 연결 스레드가 넘긴 자동 차례를 이 루프에서 돌린다(6절 **후속 답**)
-        if not self.auto_poll or self.customers is None or self.customers.running:
+        if not self.auto_poll or self.customers is None or self.tasks:
             return
         try:
             asyncio.get_running_loop()
@@ -101,27 +97,51 @@ class Runtime:
             self.head.worker.start()
             if self.head.external.sync:
                 self.head.external.sync.start()
-            self.head_catch_up()
-            # 지금 헤드의 꺼진 hejo_head를 다시 켜고(계약 6절 **헤드 툴셋 되살리기**) 보안 입력 툴셋도 맞춘다(75차). 둘 다 최선 노력.
-            self.secure_toolset_task = asyncio.create_task(self.service.head_desk.sync_head_toolsets())
-        if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
-            self.studio_task = asyncio.create_task(_studio_ticks(self.service))
-        if self.vault_task is None and getattr(self.service, "vault_staff", None) is not None:
-            self.vault_task = asyncio.create_task(_staff_ticks(self.service.vault_staff))
-        if self.schedule_task is None:
-            self.schedule_task = asyncio.create_task(_schedule_ticks(self.service.schedules))
-        if self.settings_task is None and self.service.head_settings is not None:
-            self.settings_task = asyncio.create_task(_settings_ticks(self.service.head_settings))
-        if self.sms_task is None and self.service.head_sms is not None:
-            self.sms_task = asyncio.create_task(_sms_ticks(self.service.head_sms))
-        if self.finance_task is None:
-            from . import finance
-            self.finance_task = asyncio.create_task(finance.scheduler(self.store, self.runner))
+        self.open_receiver()
+        from . import finance
+        work = [self._after_gateway(), _schedule_ticks(self.service.schedules),
+                finance.scheduler(self.store, self.runner, self.open_receiver)]
+        if getattr(self.service, "studio_jobs", None) is not None:
+            work.append(_studio_ticks(self.service))
+        if getattr(self.service, "vault_staff", None) is not None:
+            work.append(_staff_ticks(self.service.vault_staff))
+        if self.service.head_settings is not None:
+            work.append(_settings_ticks(self.service.head_settings))  # 헤드가 바꾼 설정의 만료
+        if self.service.head_sms is not None:
+            self.service.head_sms.recover()
+            work.append(_sms_ticks(self.service.head_sms))  # 문자 카드의 만료와 새 문자 알림
+        work.append(_secret_ticks(SecretSessions(self.store, self.runner)))  # 지운 시크릿 대화의 Hermes 기록
+        self.tasks = [asyncio.create_task(each) for each in work]
+
+    def open_receiver(self) -> None:
+        """가계부 수신기를 연다. 열려 있으면 그대로 두고, 열지 못하면 가계부 작업이 다음 주기에 다시 부른다."""
+        if self.receiver is not None:
+            return
+        from . import finance
+        try:
+            self.receiver = finance.ingress.start(lambda token, body: finance.accept(self.store, token, body))
+        except (OSError, ValueError, RuntimeError):  # 마지막은 받는 스레드를 만들지 못한 때
+            import logging
+            logging.getLogger(__name__).error("가계부 수신기 포트를 확인해 주세요.")
+
+    async def _after_gateway(self) -> None:
+        """직원 목록이 읽힌 뒤(게이트웨이가 준비된 뒤) 한 번씩 할 시작 작업. 한 단계가 실패해도 다음으로 간다."""
+        while True:
             try:
-                self.receiver = finance.ingress.start(lambda token, body: finance.accept(self.store, token, body))
-            except (OSError, ValueError):
+                await self.service._profiles()
+                break
+            except Exception:  # noqa: BLE001 - 아직 준비되지 않았다
+                await asyncio.sleep(30)
+        if self.head is not None:
+            try:
+                # 지금 헤드의 꺼진 hejo_head를 다시 켜고(계약 6절 **헤드 툴셋 되살리기**) 보안 입력 툴셋도 맞춘다(75차). 둘 다 최선 노력.
+                await self.service.head_desk.sync_head_toolsets()
+            except Exception as exc:  # noqa: BLE001
                 import logging
-                logging.getLogger(__name__).error("가계부 수신기 포트를 확인해 주세요.")
+                logging.getLogger("hejo_app").warning("헤드 툴셋을 맞추지 못했습니다: %s", type(exc).__name__)
+            self.head_catch_up()
+        # 6단계 이전 프로젝트도 Hermes 프로젝트로 등록한다(실패는 경고만)
+        await asyncio.to_thread(self.service.reconcile_workspace_registrations)
 
     def head_catch_up(self) -> int:
         """위임 보고의 시작 복구(계약 6절 **위임과 자동 보고**의 중단과 복구). `engine.recover()`가 끝난 뒤, 전달을 시작할 수 있는
@@ -133,7 +153,6 @@ class Runtime:
         made = 0
         try:
             origins = dict.fromkeys(d.origin_topic_id for d in self.head.mem.delegations_open())
-            self.service.head_sms.recover()
             made = self.head.catch_up()
             for topic_id in origins:
                 self.announcer.topic(topic_id)
@@ -164,39 +183,16 @@ class Runtime:
         if self.studio_listener is not None:
             await asyncio.to_thread(self.studio_listener.close)
             self.studio_listener = None
-        if self.receiver is not None:
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        self.tasks = []
+        if self.receiver is not None:  # 가계부 작업이 멈춘 뒤에 닫는다(도는 동안 닫으면 다시 열 수 있다)
             from .finance_ingress import stop
             await asyncio.to_thread(stop, self.receiver)
             self.receiver = None
-        if self.vault_task is not None:
-            self.vault_task.cancel()
-            await asyncio.gather(self.vault_task, return_exceptions=True)
-            self.vault_task = None
-        if self.schedule_task is not None:
-            self.schedule_task.cancel()
-            await asyncio.gather(self.schedule_task, return_exceptions=True)
-            self.schedule_task = None
-        if self.settings_task is not None:
-            self.settings_task.cancel()
-            await asyncio.gather(self.settings_task, return_exceptions=True)
-            self.settings_task = None
-        if self.sms_task is not None:
-            self.sms_task.cancel()
-            await asyncio.gather(self.sms_task, return_exceptions=True)
-            self.sms_task = None
-        if self.finance_task is not None:
-            self.finance_task.cancel()
-            await asyncio.gather(self.finance_task, return_exceptions=True)
-            self.finance_task = None
-        if self.studio_task is not None:
-            self.studio_task.cancel()
-            await asyncio.gather(self.studio_task, return_exceptions=True)
-            self.studio_task = None
         if self.customers is not None:
             await self.customers.stop()
-        if self.secure_toolset_task is not None:
-            await asyncio.gather(self.secure_toolset_task, return_exceptions=True)
-            self.secure_toolset_task = None
         if self.head is not None:
             await self.head.worker.stop()
             if self.head.external.sync:
@@ -238,6 +234,7 @@ def build_runtime(
     views = Views(store)
     announcer = Announcer(store, bus, views)
     engine = Engine(store, bus, views, runner, announcer)
+    engine.secret_toolsets = admin.secret_toolsets
     sync = CustomerChannelSync(store, bus, views, announcer, customers, clock, **({} if poll_seconds is None else {"poll_seconds": poll_seconds}))
     service = Service(
         store=store, bus=bus, views=views, runner=runner, admin=admin, engine=engine, announcer=announcer,
@@ -271,7 +268,6 @@ def build_runtime(
     engine.vault_consent = service.vault_requests.consent_from_hermes
     engine.vault_payment_finished = service.vault_requests.payment_finished
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
-    service.reconcile_workspace_registrations()  # 6단계 이전 프로젝트도 Hermes 프로젝트로 등록(실패는 경고만, 시작을 막지 않는다)
     attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)
     if recover:
         engine.recover()
@@ -333,6 +329,7 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
     head.worker.admin = service.admin
     head.worker.internal_conflicts = service.internal_conflicts
     service.head_desk = HeadDesk(service, head)
+    head.external.data.tell = service.head_desk.leave_note
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
     service.views.head_waiting = head.mem.waiting_on  # 헤드가 맡기고 기다리는 직원(계약 5절 `Topic.waiting_on`)
     settings = service.head_settings = SettingsDesk(service)
@@ -533,7 +530,7 @@ def current_learning():
 
 
 def get_runtime() -> Runtime:
-    """현재 실행 환경. 없으면 실제 Hermes 어댑터로 지연 생성한다(첫 요청). 실패하면 `StoreError`."""
+    """현재 실행 환경. 없으면 실제 Hermes 어댑터로 만든다(웹 서비스가 켜질 때 또는 첫 요청). 실패하면 `StoreError`."""
     global _current
     with _lock:
         if _current is None and _factory is not None:
@@ -556,11 +553,13 @@ def get_runtime() -> Runtime:
             _attach_staff(_current)
             _attach_tools(_current, process_hermes_home())
         current = _current
-    current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
+    current.ensure_background()  # 처음 부를 때(= 플러그인 시작) 배경 작업을 시작한다
     return current
 
 def _attach_tools(runtime: Runtime, home: Path) -> None:
-    """직원 도구는 Hermes 게이트웨이 프로세스에서 돈다. 이 실행 환경에 묻는 통로를 연다. 실패해도 앱 화면은 그대로 쓴다."""
+    """직원 도구는 Hermes 게이트웨이 프로세스에서 돈다. 이 실행 환경에 묻는 통로를 연다. 실패해도 앱 화면은 그대로 쓴다.
+    통로는 하나이므로 연 쪽이 본체다. 실행 기록(`running.json`)은 본체만 쓴다."""
+    from .running_record import write_running_record
     from .tool_relay import Listener
 
     try:
@@ -568,6 +567,8 @@ def _attach_tools(runtime: Runtime, home: Path) -> None:
     except Exception as exc:  # noqa: BLE001
         import logging
         logging.getLogger("hejo_app").error("직원 도구 통로를 열지 못했습니다: %s", type(exc).__name__)
+        return
+    write_running_record(home)
 
 
 def _attach_staff(runtime):
@@ -610,6 +611,12 @@ async def _sms_ticks(desk) -> None:
     while True:
         await desk.tick()  # 실패는 안에서 막는다
         await asyncio.sleep(HEAD_SMS_TICK_SECONDS)
+
+
+async def _secret_ticks(sessions: SecretSessions) -> None:
+    while True:
+        await sessions.tick()  # 실패는 안에서 막는다
+        await asyncio.sleep(60)
 
 
 async def _staff_ticks(sync):

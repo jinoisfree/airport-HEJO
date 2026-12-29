@@ -9,7 +9,7 @@ import { createOutbox } from './outbox.js';
 import { createPush } from './push.js';
 import { createSecure } from './secure.js';
 import { createScreen } from './securescreen.js';
-import { createSession } from './session.js';
+import { createSession, watchVersion } from './session.js';
 import { createSettings } from './settings.js';
 import { createSigning } from './signing.js';
 import { createStore } from './store.js';
@@ -94,7 +94,7 @@ function createDeps() {
   const api = createApi({ fetch: window.fetch.bind(window), openStream: xhrFetch, base: originBase(import.meta.url) });
   const store = createStore();
   const ui = createUi({ store });
-  const session = createSession({ api, store, createEventStream });
+  const session = createSession({ api, store, ui, window, createEventStream });
   const tools = {
     api, store, session, ui, window,
     now: () => Date.now(),
@@ -120,11 +120,21 @@ function createDeps() {
   return deps;
 }
 
+/** 서버에 지금 있는 이 파일의 판(etag). 설치할 때마다 바뀐다. */
+async function readVersion() {
+  try {
+    const { ok, headers } = await fetch(import.meta.url, { cache: 'no-store' });
+    return ok ? headers.get('ETag') : null;
+  } catch {
+    return null;
+  }
+}
+
 function start() {
   const app = document.getElementById('app');
   const byId = (id) => document.getElementById(id);
   const deps = createDeps();
-  const { session, push } = deps;
+  const { store, session, push, ui } = deps;
 
   bindLayers(app, byId, deps);
   mountNotice(byId('notice'), deps);
@@ -153,6 +163,7 @@ function start() {
 
   app.hidden = false;
   push.start();
+  watchVersion({ store, session, ui, readVersion, reopen: () => window.location.reload() });
   session.boot();
 }
 

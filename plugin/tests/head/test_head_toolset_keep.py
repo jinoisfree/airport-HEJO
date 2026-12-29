@@ -51,15 +51,19 @@ async def assign_head_then_turn_off(env, profile=HEAD):
     clear_calls(env)
 
 
+def startup_task(rt):
+    """`ensure_background`가 띄운 작업 가운데 직원 목록이 읽힌 뒤 한 번 도는 시작 작업."""
+    task, = [t for t in rt.tasks if t.get_coro().__name__ == "_after_gateway"]
+    return task
+
+
 async def run_startup(env, monkeypatch):
     """런타임 시작 진입점(`ensure_background`)이 예약한 시작 작업을 끝까지 기다린다."""
     monkeypatch.delenv("HEJO_FINANCE_PORT", raising=False)
     rt = env.runtime
     rt.auto_poll = True
     rt.ensure_background()
-    task = rt.secure_toolset_task
-    assert task is not None
-    await task
+    await startup_task(rt)
 
 
 def chat_for(env, profile):

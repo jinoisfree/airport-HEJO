@@ -1,6 +1,6 @@
 import Foundation
 
-/// 연결 수명 동안만 주제별 읽던 행을 기억한다. 기록이 없으면 최신 글을 따라간다.
+/// 같은 서버에 연결해 쓰는 동안만 주제별 읽던 행을 기억한다. 기록이 없으면 최신 글을 따라간다.
 @MainActor
 final class ChatReadingPosition {
     struct Row: Equatable, Sendable {

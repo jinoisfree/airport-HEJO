@@ -11,6 +11,7 @@ from harness import async_test
 from hejo_app.clock import format_ts
 from hejo_app.constants import HEAD_ARCHIVE_AFTER_DAYS, HEAD_RESUMMARIZE_AFTER_REWRITES, HEAD_STALE_AFTER_DAYS
 from hejo_app.head.consolidate import _MODEL_KINDS, Consolidator
+from hejo_app.head.summarizer import Summarizer
 from hejo_app.head.types import (
     KIND_OPEN_ITEM,
     KIND_RECORD,
@@ -83,7 +84,7 @@ class FakeSummarizer:
     def __init__(self, mem):
         self.mem, self.prompts, self.applied = mem, [], []
 
-    def prompt(self, topic, messages, *, full=False):
+    def prompt(self, topic, messages, *, full=False, draft=None):
         self.prompts.append((topic.id, [m.seq for m in messages], [m.text for m in messages], full))
         return f"SUMMARIZE {topic.id} full={full}"
 
@@ -378,9 +379,7 @@ async def test_check_rejects_unconfirmed_changes(mem, clock, conv):
     assert [c["action"] for c in r["changes"]] == ["project_summary"]
     assert mem.get(d1.id).line == "금요일 발송" and mem.get(d2.id).status == "active"
 
-    # 대조 답이 형식이 아니거나 빠지면 거짓으로 본다
-    model.answers = [answer, "형식 아님"]
-    assert (await cons.run())["changes"] == []
+    # 대조 답에서 빠진 변경은 거짓으로 본다
     model.answers = [answer, verdicts((2, True))]
     r = await cons.run()
     assert [c["action"] for c in r["changes"]] == ["project_summary"]
@@ -411,11 +410,11 @@ async def test_invisible_items_and_out_of_scope_messages_never_in_prompts(mem, c
     r = await cons.run()
     # 섞인 주제의 요약은 보이는 항목들뿐이라 재요약된다(범위 안 글만)
     assert summ.prompts == [(tid, [1, 4], ["둘에게 묻는 글", "atlas의 답"], True)]
-    assert [c["action"] for c in r["changes"]] == ["resummarize", "merge"]
+    assert [c["action"] for c in r["changes"]] == ["merge", "resummarize"]
     assert len(model.prompts) == 3
     for p in model.prompts:
         assert "비밀표식" not in p
-    assert hidden.id not in model.prompts[1]
+    assert hidden.id not in model.prompts[0]
     assert mem.get(hidden.id).version == 1 and not mem.links(hidden.id)
 
 
@@ -572,12 +571,131 @@ async def test_resummarize_only_topics_over_threshold(mem, clock, seed):
     r = await cons.run()
     # 최근 갱신 순: t4가 먼저(형식 오류로 첫 묶음에서 멈춤), t1은 두 묶음
     assert [(t, seqs, full) for t, seqs, _, full in summ.prompts] == [(t4, [1, 2], True), (t1, [1, 2], True), (t1, [3], False)]
-    assert summ.applied == [(t1, src(t1, 1, 2), True, r["run_id"]), (t1, src(t1, 3, 3), False, r["run_id"])]
+    assert summ.applied == [(t1, src(t1, 1, 3), True, r["run_id"])]    # 저장은 끝까지 읽은 뒤 한 번
     assert r["changes"] == [{"action": "resummarize", "memory_id": sums[t1], "kind": "topic_summary", "line": "다시 쓴 요약"}]
     assert mem.get(sums[t4]).rewrites == 25                # 형식 오류: 그 주제만 건너뜀
     assert mem.get(sums[t3]).version == 2                  # 사용자 확인: 손대지 않음
-    assert [e.reason for e in mem.run_entries(r["run_id"])] == ["resummarize", "resummarize"]
-    assert any(not p.startswith("SUMMARIZE") for p in model.prompts)   # 모델 단계는 계속
+    assert [e.reason for e in mem.run_entries(r["run_id"])] == ["resummarize"]
+    assert [p.startswith("SUMMARIZE") for p in model.prompts] == [False, True, True, True]   # 모델 단계가 먼저
+
+
+def _long_topic(mem, seed, pid, title="긴 주제"):
+    """두 묶음으로 나뉘는 주제(#1·#2, #3)와 재요약할 때가 된 요약. (주제 id, 요약 id)."""
+    tid = seed.topic(pid, title)
+    seed.user(tid, "가" * 10000, ["atlas"])
+    seed.agent(tid, "atlas", "나" * 10000)
+    seed.user(tid, "다" * 10000, ["atlas"])
+    s = mem.add(kind="topic_summary", line=f"{title} 옛 요약", body="옛 본문", keywords=("옛말",), project_id=pid, topic_id=tid,
+                sources=(src(tid, 1, 3),))
+    mem.update(s.id, rewrites=HEAD_RESUMMARIZE_AFTER_REWRITES + 1)
+    return tid, s.id
+
+
+def _upsert(line, body="본문"):
+    return {"op": "upsert_summary", "line": line, "body": body, "keywords": ["새말"]}
+
+
+NO_OPS = '{"ops": []}'
+
+
+@async_test
+async def test_resummarize_saves_only_the_final_summary_once(mem, clock, seed):
+    pid = seed.project("p")
+    tid, sid = _long_topic(mem, seed, pid)
+    todo = mem.add(kind="open_item", line="남은 일", project_id=pid, topic_id=tid, sources=(src(tid, 1, 2),))
+    model = FakeModel(NO_OPS,
+                      ops(_upsert("앞 묶음 요약", "앞 묶음 본문"), {"op": "add_decision", "line": "다시 적은 결정", "body": ""},
+                          {"op": "add_record", "line": "다시 적은 기록", "body": ""}),
+                      ops(_upsert("전체 요약", "전체 본문"), {"op": "close_item", "target": todo.id}))
+    cons = Consolidator(mem, FakeScope(), model, Summarizer(mem, fake_clean), clock=clock, clean=fake_clean)
+    r = await cons.run()
+
+    second = model.prompts[2]                              # 둘째 묶음은 저장된 옛 요약이 아니라 앞 묶음의 요약을 이어 쓴다
+    assert "[현재 요약]\n앞 묶음 요약\n앞 묶음 본문\n" in second and "옛 요약" not in second
+    assert r["changes"] == [{"action": "resummarize", "memory_id": sid, "kind": "topic_summary", "line": "전체 요약"}]
+    it = mem.get(sid)
+    assert (it.line, it.body, it.keywords, it.rewrites) == ("전체 요약", "전체 본문", ("새말",), 0)
+    assert mem.sources(sid) == (src(tid, 1, 3),)
+    assert [(e.memory_id, e.reason) for e in mem.run_entries(r["run_id"])] == [(sid, "resummarize")]
+    # 재요약은 요약만 쓴다: 결정·기록을 다시 적거나 남은 일을 닫지 않는다
+    assert mem.count(kinds=("decision", "record"), statuses=STATUSES) == 0
+    assert mem.get(todo.id) == todo
+
+
+@async_test
+async def test_resummarize_keeps_draft_when_later_chunk_has_nothing_to_change(mem, clock, seed):
+    tid, sid = _long_topic(mem, seed, seed.project("p"))
+    model = FakeModel(NO_OPS, ops(_upsert("앞 묶음 요약")), ops({"op": "noop"}))
+    cons = Consolidator(mem, FakeScope(), model, Summarizer(mem, fake_clean), clock=clock, clean=fake_clean)
+    await cons.run()
+    assert (mem.get(sid).line, mem.get(sid).rewrites, mem.sources(sid)) == ("앞 묶음 요약", 0, (src(tid, 1, 3),))
+
+
+@pytest.mark.parametrize("second", [ModelError("hermes_error"), ModelError("hermes_unavailable"), "형식 아님"])
+@async_test
+async def test_resummarize_failure_in_second_chunk_keeps_old_summary(mem, clock, seed, second):
+    _long_topic(mem, seed, seed.project("p"))
+    model = FakeModel(NO_OPS, ops(_upsert("앞 묶음 요약"), {"op": "add_decision", "line": "결정", "body": ""}), second)
+    cons = Consolidator(mem, FakeScope(), model, Summarizer(mem, fake_clean), clock=clock, clean=fake_clean)
+    before = snapshot_all(mem)
+    clock.advance(60)
+    r = await cons.run()
+    assert len(model.prompts) == 3
+    assert r["changes"] == []
+    assert snapshot_all(mem)[0] == before[0]               # 요약의 글·출처·이력·판 번호까지 그대로
+    assert mem.state().last_consolidated_at == "2026-01-01T00:01:00Z"
+
+
+@pytest.mark.parametrize("change", ["deleted", "rewritten"])
+@async_test
+async def test_resummarize_does_not_save_over_what_changed_meanwhile(mem, clock, seed, change):
+    tid, sid = _long_topic(mem, seed, seed.project("p"))
+    summarizer = Summarizer(mem, fake_clean)
+
+    def by(prompt):
+        if "[대화 전체]" not in prompt and "[새 대화]" not in prompt:
+            return None                                    # 모델 단계
+        if "[대화 전체]" in prompt:
+            if change == "deleted":
+                mem.store.run("DELETE FROM topics WHERE id = ?", (tid,))
+            else:
+                topic, msgs = mem.topic(tid), mem.messages(tid)
+                summarizer.apply(topic, summarizer.parse(ops(_upsert("그새 쓴 요약"))), src(tid, msgs[-1].seq, msgs[-1].seq))
+        return ops(_upsert("다시 쓴 요약"))
+
+    cons = Consolidator(mem, FakeScope(), FakeModel(by=by), summarizer, clock=clock, clean=fake_clean)
+    clock.advance(60)
+    r = await cons.run()
+    assert r["changes"] == [] and mem.state().last_consolidated_at == "2026-01-01T00:01:00Z"
+    now = mem.get(sid)
+    assert now is None if change == "deleted" else now.line == "그새 쓴 요약"
+
+
+@async_test
+async def test_topic_that_always_fails_to_resummarize_does_not_fail_the_run(mem, clock, seed):
+    pid = seed.project("p")
+    good, good_id = _long_topic(mem, seed, pid, "되는 주제")
+    clock.advance(60)
+    bad, bad_id = _long_topic(mem, seed, pid, "안 되는 주제")
+    old = mem.get(bad_id)
+
+    def by(prompt):
+        if "[대화 전체]" not in prompt and "[새 대화]" not in prompt:
+            return None                                    # 모델 단계
+        return "형식 아님" if "안 되는 주제" in prompt else ops(_upsert("다시 쓴 요약"))
+
+    model = FakeModel(by=by)
+    cons = Consolidator(mem, FakeScope(), model, Summarizer(mem, fake_clean), clock=clock, clean=fake_clean)
+    r = await cons.run()
+    assert [(c["action"], c["memory_id"]) for c in r["changes"]] == [("resummarize", good_id)]
+    assert mem.state().last_consolidated_at == "2026-01-01T00:01:00Z" and cons.due() is False
+    model.prompts.clear()
+    clock.advance(DAY)
+    assert cons.due() is True
+    assert (await cons.run())["changes"] == []             # 다음 날 다시 해 보고, 또 실패해도 정리 시간은 성공이다
+    assert len(model.prompts) == 2 and "안 되는 주제" in model.prompts[1]
+    assert mem.state().last_consolidated_at == "2026-01-02T00:01:00Z"
+    assert mem.get(bad_id) == old
 
 
 # -- 보존 정리 ----------------------------------------------------------------------------------------------------
@@ -601,23 +719,45 @@ async def test_retention_trims_history_and_jobs(mem, clock):
     assert mem.state().last_consolidated_at == "2026-02-01T00:00:00Z"
 
 
-# -- 형식 오류 ----------------------------------------------------------------------------------------------------
+# -- 모델 단계의 실패 ----------------------------------------------------------------------------------------------
 @async_test
-async def test_model_format_error_keeps_rule_stage(mem, clock):
+async def test_model_stage_failure_fails_the_run_and_keeps_rule_stage(mem, clock, seed):
     a = mem.add(kind="decision", line="오래된 결정")
     b = mem.add(kind="decision", line="다른 결정")
+    mem.save_state(HeadState(profile="mira", last_consolidated_at="2026-01-01T00:00:00Z"))
     clock.advance(30 * DAY)
     mem.touch([b.id])
+    _, sid = _long_topic(mem, seed, seed.project("p"))
     model = FakeModel("형식 아님", "```text\n{}\n```")
-    cons, _, _ = make(mem, model=model, clock=clock)
-    r = await cons.run()
-    assert r["changes"] == [{"action": "stale", "memory_id": a.id, "kind": "decision", "line": "오래된 결정"}]
+    cons, _, summ = make(mem, model=model, clock=clock)
+    with pytest.raises(FormatError):
+        await cons.run()
     assert len(model.prompts) == 2 and model.prompts[1].startswith("앞의 답은 형식이 맞지 않습니다")
     assert mem.get(a.id).status == "stale"
 
-    # 모델 실패도 모델 단계만 건너뛴다
     model.answers = [ModelError("hermes_error")]
-    assert (await cons.run())["changes"] == []
+    with pytest.raises(ModelError) as ei:
+        await cons.run()
+    assert ei.value.code == "hermes_error"
+    assert summ.prompts == [] and mem.get(sid).version == 2                # 재요약은 시작하지 않았다
+    assert mem.state().last_consolidated_at == "2026-01-01T00:00:00Z"      # 성공했을 때만 적는다
+    assert cons.due() is True
+
+
+@pytest.mark.parametrize("answer, error", [(ModelError("hermes_unavailable"), ModelError), ("형식 아님", FormatError)])
+@async_test
+async def test_check_failure_fails_the_run_without_applying_changes(mem, clock, conv, answer, error):
+    pid, tid = conv
+    d1 = mem.add(kind="decision", line="금요일 발송", project_id=pid, topic_id=tid, sources=(src(tid, 1, 2),))
+    d2 = mem.add(kind="decision", line="금요일에 발송", project_id=pid, topic_id=tid, sources=(src(tid, 3, 4),))
+    model = FakeModel(ops({"op": "merge", "keep": d1.id, "drop": [d2.id], "line": "합친 결정", "body": ""},
+                          {"op": "link", "from": d1.id, "to": d2.id, "note": "n"}), answer)
+    cons, _, _ = make(mem, model=model, clock=clock)
+    before = snapshot_all(mem)
+    with pytest.raises(error):
+        await cons.run()
+    assert len(model.prompts) == 2
+    assert snapshot_all(mem) == before                     # 기억도 last_consolidated_at도 그대로
 
 
 @async_test
@@ -881,16 +1021,18 @@ async def test_k18_a_source_is_added_by_merging(office):  # noqa: F811
     assert o.why(g1) is None and o.tag(g1) == tag
 
 
-@pytest.mark.parametrize("marks, why, same_tag", [
-    ((True, True), None, True),
-    ((False, True), None, False),       # 첫 묶음에서 빠졌다가 표시가 맞은 새 글로 새 표를 받는다(거둔 표는 되살아나지 않는다)
-    ((True, False), "changed", True),   # 표는 값에 남아 있지만 지문이 틀려 구역 밖이다
+@pytest.mark.parametrize("marks, why, line", [
+    ((True, True), None, "다시 쓴 요약 2"),
+    ((False, True), None, "다시 쓴 요약 2"),      # 첫 묶음의 글은 저장되지 않아 구역에서 빠진 적이 없다. 저장한 글의 표시만 본다
+    ((True, False), "changed", "다시 쓴 요약 2"),  # 표는 값에 남아 있지만 지문이 틀려 구역 밖이다
+    ((True, None), None, "다시 쓴 요약 1"),        # 둘째 묶음에 바꿀 것이 없으면 첫 묶음의 글과 표시가 그대로 저장된다
+    ((False, None), "changed", "다시 쓴 요약 1"),
 ])
 @async_test
-async def test_k18_resummarizing_replaces_the_sources_of_the_same_row(office, marks, why, same_tag):  # noqa: F811
+async def test_k18_resummarizing_replaces_the_sources_of_the_same_row(office, marks, why, line):  # noqa: F811
     """K-18 ⑥(과 ④): 정리 시간의 재요약(`Consolidator._resummarize_topic`이 `summarizer.apply`를 `full`로 부르는 것)이다.
-    있던 행을 두고 글과 출처를 통째로 갈아 끼우므로 표가 이어진다. 행을 지우고 새 번호로 다시 만드는
-    `Worker._rebuild_topic`(새 표, test_worker.py)과 다른 길이다. 묶음마다 표시가 있어야 구역에 남는다."""
+    있던 행을 두고 글과 출처를 한 번에 통째로 갈아 끼우므로 표가 이어진다. 행을 지우고 새 번호로 다시 만드는
+    `Worker._rebuild_topic`(새 표, test_worker.py)과 다른 길이다. 저장하는 글에 표시가 있어야 구역에 남는다."""
     o = office
     s1 = o.add("개발 가의 요약", o.src(o.t1, 3, 4), kind=KIND_TOPIC_SUMMARY, route="auto")
     o.mem.update(s1, rewrites=HEAD_RESUMMARIZE_AFTER_REWRITES + 1)
@@ -901,18 +1043,17 @@ async def test_k18_resummarizing_replaces_the_sources_of_the_same_row(office, ma
 
     def answer(prompt):
         seen.append((o.mem.sources(s1), o.why(s1)))
-        return [op("upsert_summary", f"다시 쓴 요약 {len(seen)}", dev=marks[len(seen) - 1])]
+        dev = marks[len(seen) - 1]
+        return [{"op": "noop"} if dev is None else op("upsert_summary", f"다시 쓴 요약 {len(seen)}", dev=dev)]
 
-    o.answers = [answer, answer]
+    o.answers = [[], answer, answer]  # 모델 단계가 먼저다
     run = await o.cons.run()
     assert [(c["action"], c["memory_id"]) for c in run["changes"]] == [("resummarize", s1)]
-    assert "대화 전체다" in o.asked[0] and "대화 전체다" not in o.asked[1] and len(o.asked) == 3
-    assert seen[0] == ((o.src(o.t1, 3, 4),), None) and seen[1][1] == (None if marks[0] else "changed")
-    middle, = seen[1][0]
-    last, = o.mem.sources(s1)
-    assert (middle.seq_from, last.seq_from, last.seq_to) == (1, 1, 8) and middle.seq_to < 8
-    assert o.mem.get(s1).line == "다시 쓴 요약 2" and o.mem.count(kinds=(KIND_TOPIC_SUMMARY,)) == 1
-    assert (o.why(s1), o.tag(s1) == tag) == (why, same_tag)
+    assert ["대화 전체다" in p for p in o.asked] == [False, True, False]
+    assert seen == [((o.src(o.t1, 3, 4),), None)] * 2  # 끝까지 읽기 전에는 옛 요약과 그 소속이 그대로다
+    assert o.mem.sources(s1) == (o.src(o.t1, 1, 8),)
+    assert o.mem.get(s1).line == line and o.mem.count(kinds=(KIND_TOPIC_SUMMARY,)) == 1
+    assert (o.why(s1), o.tag(s1)) == (why, tag)
 
 
 @async_test
@@ -923,6 +1064,6 @@ async def test_resummarizing_a_taken_out_summary_leaves_it_out(office):  # noqa:
     opened = o.add("남은 일", o.src(o.t1, 1, 2), kind=KIND_OPEN_ITEM, route="auto")
     o.mem.update(s1, rewrites=HEAD_RESUMMARIZE_AFTER_REWRITES + 1)
     o.mem.set_zone(s1, "out")
-    o.answers = [[op("upsert_summary", "다시 쓴 요약")], [everything(o)]]
+    o.answers = [[everything(o)], [op("upsert_summary", "다시 쓴 요약")]]
     await o.cons.run()
     assert o.mem.get(s1).line == "다시 쓴 요약" and o.why(s1) == "taken_out" and o.why(opened) is None

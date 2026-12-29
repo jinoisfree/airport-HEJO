@@ -751,9 +751,9 @@ final class RecordingBeltUsage: BeltUsageProviding {
         #expect(await waitUntil { model.beltUsage.todayTokens == 1_200_000 })
         #expect(h.server.sent("GET", "/projects/proj_b/usage").count == 1)
 
-        // 새 세션(연결이 바뀜): 첫 프로젝트를 다시 고르면 새 연결로 한 번 더 읽는다.
+        // 새 세션(연결이 바뀜): 보던 프로젝트를 다시 고르며 새 연결로 한 번 더 읽는다.
         await model.connectAndLoad()
-        #expect(await waitUntil { model.selectedProjectID == "proj_a" && h.server.sent("GET", "/projects/proj_a/usage").count == 2 })
-        #expect(await waitUntil { model.beltUsage.todayTokens == 420_000 })
+        #expect(await waitUntil { model.selectedProjectID == "proj_b" && h.server.sent("GET", "/projects/proj_b/usage").count == 2 })
+        #expect(await waitUntil { model.beltUsage.todayTokens == 1_200_000 })
     }
 }

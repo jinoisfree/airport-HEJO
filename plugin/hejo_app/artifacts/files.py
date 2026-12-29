@@ -1,4 +1,5 @@
-"""직원이 가리킨 작업 폴더의 파일을 읽어 사본을 만든다(계약 6절 **아티팩트**의 파일 사본). 작업 폴더의 파일 내용을 읽는 유일한 모듈이다."""
+"""직원이 가리킨 작업 폴더의 파일을 읽어 사본을 만든다(계약 6절 **아티팩트**의 파일 사본). 작업 폴더의 파일 내용을 읽는 유일한 모듈이다.
+헤드 저장소의 파일은 받은 함수(`saved`)로 읽고 저장소의 폴더를 알지 못한다."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import re
 import stat
 import unicodedata
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,6 +21,7 @@ from xml.parsers import expat
 
 from ..clock import parse_ts
 from ..constants import ARTIFACT_FILE_MAX_BYTES, ARTIFACT_FILES_PER_REPLY_MAX
+from ..ids import PREFIXES
 from .fence import Fence
 
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -70,35 +72,43 @@ class _Reject(Exception):
         self.reason = reason
 
 
-def collect(cwd: str | None, workspace: str | None, fences: list[Fence], started_at: str | None) -> dict[str, FileBlob | FileRejected]:
+def collect(cwd: str | None, workspace: str | None, fences: list[Fence], started_at: str | None,
+            saved: Callable[[str], tuple[str, bytes]] | None = None) -> dict[str, FileBlob | FileRejected]:
     """`kind == "file"`인 펜스마다 결과 하나(키는 slug). 작업 스레드에서 부른다. 예외를 올리지 않는다.
 
     `cwd`는 그 전달이 쓴 세션 작업 폴더(`topic_sessions.cwd`), `workspace`는 `projects.workspace_path`,
-    `started_at`은 지금 전달의 `deliveries.started_at`(없거나 읽을 수 없으면 모두 거절)."""
+    `started_at`은 지금 전달의 `deliveries.started_at`(없거나 읽을 수 없으면 모두 거절). `saved`를 주면 `path`가 헤드 저장소의
+    번호인 펜스는 작업 폴더와 시각을 보지 않고 이 함수로 (이름, 내용)을 읽는다."""
     wanted = [fence for fence in fences if fence.kind == "file"]
-    if not wanted:
-        return {}
-    try:
-        since = _since(started_at)
-        root = _open_root(cwd, workspace)
-    except _Reject as exc:
-        return {fence.slug: FileRejected(exc.reason) for fence in wanted}
+    stored = {fence.slug for fence in wanted if saved is not None and (fence.path or "").startswith(PREFIXES["head_file"])}
     results: dict[str, FileBlob | FileRejected] = {}
-    copied = 0
+    copied, since, root, no_root = 0, 0, None, ""
+    if any(fence.slug not in stored for fence in wanted):
+        try:
+            since = _since(started_at)
+            root = _open_root(cwd, workspace)
+        except _Reject as exc:
+            no_root = exc.reason
     try:
         for fence in wanted:
             if copied >= ARTIFACT_FILES_PER_REPLY_MAX:
                 results[fence.slug] = FileRejected("too_many")
                 continue
             try:
-                results[fence.slug] = _copy(root, fence.path, since)
+                if fence.slug in stored:
+                    results[fence.slug] = _blob(*saved(fence.path))
+                elif root is None:
+                    raise _Reject(no_root)
+                else:
+                    results[fence.slug] = _copy(root, fence.path, since)
                 copied += 1
             except _Reject as exc:
                 results[fence.slug] = FileRejected(exc.reason)
             except Exception:  # noqa: BLE001 - 파일 하나의 문제가 답의 저장을 막지 않는다
                 results[fence.slug] = FileRejected("unreadable")
     finally:
-        os.close(root)
+        if root is not None:
+            os.close(root)
     return results
 
 
@@ -166,13 +176,24 @@ def _parts(path: str | None) -> list[str]:
     return parts
 
 
-def _copy(root: int, path: str | None, since: int) -> FileBlob:
-    parts = _parts(path)
-    name = parts[-1]
+def _type(name: str) -> tuple[str, bytes]:
     stem, _, extension = name.rpartition(".")
     if not stem or extension.lower() not in _TYPES:
         raise _Reject("extension")
-    mime, magic = _TYPES[extension.lower()]
+    return _TYPES[extension.lower()]
+
+
+def _blob(name: str, data: bytes) -> FileBlob:
+    mime, magic = _type(name)
+    if not data.startswith(magic):
+        raise _Reject("content")
+    return FileBlob(name, mime, data)
+
+
+def _copy(root: int, path: str | None, since: int) -> FileBlob:
+    parts = _parts(path)
+    name = parts[-1]
+    _type(name)  # 받지 않는 형식은 열지 않는다
     fd = os.dup(root)
     try:
         for part in parts[:-1]:
@@ -191,9 +212,7 @@ def _copy(root: int, path: str | None, since: int) -> FileBlob:
         data = _read(file, since)
     finally:
         os.close(file)
-    if not data.startswith(magic):
-        raise _Reject("content")
-    return FileBlob(name, mime, data)
+    return _blob(name, data)
 
 
 def _read(fd: int, since: int) -> bytes:

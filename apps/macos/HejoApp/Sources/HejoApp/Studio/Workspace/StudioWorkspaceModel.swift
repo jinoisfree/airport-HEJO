@@ -50,17 +50,24 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         var reasoning: String?
     }
 
+    /// 보내기와 탭 멈춤의 답. tab은 새로 만든 탭의 id이고, 새 탭을 만들 때만 있다.
+    private typealias Answer = (job: StudioDevJob, tab: String?)
+
     @ObservationIgnored private(set) var client: any StudioSessionClient
     /// 확정 범위의 격리 실행 조정자. 없으면(nil) 격리 실행을 하지 않는다.
     @ObservationIgnored let runner: StudioDevelopmentRunner?
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let makeID: @Sendable () -> String
-    /// 응답을 받지 못한 요청의 request_id. 서버가 답할 때까지 같은 요청에 다시 쓴다.
+    /// 응답을 받지 못한 버튼 명령의 request_id. 서버가 답할 때까지 같은 요청에 다시 쓴다.
     @ObservationIgnored private var pendingIDs: [String: String] = [:]
+    /// 결과를 아직 모르는 보내기. 입력창 자리(textKey)마다 하나이고, 같은 자리에서 다시 보내면 처음의 request_id와 본문 그대로 부른다.
+    @ObservationIgnored private var pendingSends: [String: @MainActor () async throws -> Answer] = [:]
     /// 생성 응답 대신 목록에서 작업을 찾아도 처음 보낸 글과 사진만 초안에서 뺀다.
     @ObservationIgnored private var pendingCreates: [String: (requestID: String, body: String, photoIDs: Set<String>)] = [:]
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var connectionID: UUID?
+    /// connectionID로 확인한 서버의 DB 번호. 다시 연결한 곳이 같은 서버인지 이 값으로 정한다.
+    @ObservationIgnored private(set) var dbEpoch: String?
     // 주제와 작업은 어느 쪽의 삭제 알림이 먼저 와도 이전 목록·명령 응답에 다시 나타나지 않는다.
     @ObservationIgnored private var deletedJobs = Set<String>()
     @ObservationIgnored private var deletedTopics = Set<String>()
@@ -83,11 +90,11 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     private(set) var compaction: [String: StudioCompaction] = [:]
     /// 요청이 오가는 주제. 같은 주제에서 겹쳐 보내지 않는다.
     private(set) var inFlight: Set<String> = []
-    private var texts: [String: String] = [:]
+    private var texts: [String: String] = [:] { didSet { dropChangedSends(oldValue, texts, empty: "") } }
     /// 시작 선택·질문·실행자 카드의 쓰다 만 입력. 카드 뷰가 내려갔다 올라와도 남고, 바뀌어도 화면을 다시 그리지 않는다.
     @ObservationIgnored let cardDrafts = StudioCardDrafts()
     /// 입력창 자리(textKey)마다 붙인 보내지 않은 사진. 메모리에만 있다(계약 **개발실 사진**, StudioPhotos.swift).
-    var photoDrafts: [String: [StudioPhoto]] = [:]
+    var photoDrafts: [String: [StudioPhoto]] = [:] { didSet { dropChangedSends(oldValue, photoDrafts, empty: []) } }
     /// 기록 사진의 축소본(작업·탭·사진 id). 메모리에만 두고 디스크에 쓰지 않는다.
     @ObservationIgnored var photoCache: [String: NSImage] = [:]
     /// "+" 버튼의 파일 고르기. 시험은 고른 파일을 돌려주는 대역을 넣는다.
@@ -127,7 +134,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 팀장 지정 요청이 오가는 중.
     private(set) var leadBusy = false
     /// lead 작업마다 고른 받는 쪽(lead 또는 paseo). 없으면 팀장이다.
-    var recipients: [String: String] = [:]
+    var recipients: [String: String] = [:] { didSet { dropChangedSends(oldValue, recipients, empty: "lead") } }
     /// 열려 있는 등록·부여 시트의 제안.
     var granting: StudioDevProposal?
     /// 개발실 화면이 떠 있는 중인가. 창이 가려지거나 최소화돼도 참이다.
@@ -160,26 +167,33 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     // MARK: 담당·서버
 
     /// 담당이나 서버가 바뀌면 모든 화면 상태를 비우고 다시 불러온다. 이전 응답은 세대 값으로 무시한다.
+    /// 연결만 바뀌었으면 비울지는 `reload()`가 정한다.
     func configure(developer: String?, server: String, client: (any StudioSessionClient)? = nil) async {
         let id = await (client ?? self.client).deletionConnectionID()
         guard !Task.isCancelled else { return }
         if let client { self.client = client }
-        guard developer != self.developer || server != self.server || id != connectionID else { return }
-        self.developer = developer
-        self.server = server
-        reset(connection: id)
+        if developer != self.developer || server != self.server {
+            self.developer = developer
+            self.server = server
+            dropWork()
+        } else if id == connectionID {
+            return
+        }
         await reload()
     }
 
-    private func reset(connection: UUID?) {
+    /// 쓰던 글·사진·결과를 모르는 요청까지 모든 화면 상태를 비우고 연결한 서버를 잊는다.
+    func dropWork() {
         generation = UUID()
-        connectionID = connection
+        connectionID = nil
+        dbEpoch = nil
         deletedJobs = []
         deletedTopics = []
         photoCache = [:]
         photoDrafts = [:]
         cardDrafts.clear()
         pendingIDs = [:]
+        pendingSends = [:]
         pendingCreates = [:]
         jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []; readiness = nil
         error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]; accessChoices = [:]
@@ -190,7 +204,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     var hasUnsentWork: Bool {
         texts.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            || photoDrafts.values.contains { !$0.isEmpty }
+            || photoDrafts.values.contains { !$0.isEmpty } || !cardDrafts.isEmpty
     }
 
     // MARK: 목록
@@ -218,16 +232,28 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     var selectedJob: StudioDevJob? { jobs.first { $0.jobID == selectedID } }
     var selectedDraft: StudioDraftTopic? { drafts.first { $0.id == selectedID } }
 
+    /// 목록을 다시 받는다. 연결이 바뀌었으면 먼저 DB 번호로 같은 서버인지 본다. 같으면 쓰던 것을 그대로 두고 다르면 비운다.
+    /// 읽지 못하면 연결 번호도 그대로 두어 다음에 다시 확인한다.
     func reload() async {
         guard let developer else { return }
-        let previous = generation
-        let current = await client.deletionConnectionID()
-        guard previous == generation else { return }
-        if let current, current != connectionID { reset(connection: current) }
-        let token = generation
-        let requested = Set(jobs.map(\.jobID))
+        var token = generation
         loading = true
         do {
+            let current = await client.deletionConnectionID()
+            guard token == generation else { return }
+            if current != connectionID {
+                let epoch = try await client.dbEpoch()
+                guard token == generation else { return }
+                if let dbEpoch, dbEpoch != epoch {
+                    dropWork()
+                    token = generation
+                    loading = true
+                }
+                connectionID = current
+                dbEpoch = epoch
+                error = nil
+            }
+            let requested = Set(jobs.map(\.jobID))
             // 목록·모델·준비 상태를 한 번의 list로 받는다.
             let overview = try await client.overview(developer: developer)
             let latest = await client.deletionConnectionID()
@@ -261,6 +287,15 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             loading = false
             self.error = Self.message(error)
         }
+    }
+
+    /// 보내기 직전에 부른다. 연결이 바뀌었으면 목록을 다시 받으며 같은 서버인지 확인한다. 확인하지 못했거나 비웠으면 거짓이다.
+    private func confirmServer() async -> Bool {
+        let token = generation
+        if await client.deletionConnectionID() == connectionID { return token == generation }
+        await reload()
+        let current = await client.deletionConnectionID()
+        return token == generation && current == connectionID
     }
 
     /// 처음 고른 작업이 생기면 참을 돌려 상태를 불러오게 한다.
@@ -418,6 +453,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             let parts = $0.key.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
             return parts.count != 3 || parts[1] != id
         }
+        pendingSends = pendingSends.filter { $0.key != id && !$0.key.hasPrefix(id + "|") }
         inFlight.remove(id)
         compaction[id] = nil
         choices[id] = nil
@@ -692,82 +728,132 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     // MARK: 전송
 
     func send() async {
-        guard let topic = selectedID, let developer, sendBlocker == nil else { return }
+        guard let topic = selectedID, let slot = textKey, let developer, sendBlocker == nil else { return }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let sentPhotos = photos
         guard sentPhotos.isEmpty || photoBlocker == nil else { return }
         let uploads = sentPhotos.map(\.upload)
-        let photoSlot = textKey
-        if let job = selectedJob, composingNewTab {
-            await createTab(job, body: body)
-            return
-        }
-        if let job = selectedJob, let tab = otherTab {
-            await sendToTab(job, tab: tab, body: body)
+        if let job = selectedJob {
+            // 상태를 읽는 동안 다시 눌러도 또 보내지 않게 글을 먼저 비운다.
+            guard let answer = await perform(slot, job: job, request(body, images: uploads, to: job)) else { return }
+            clearPhotos(slot, sent: sentPhotos)
+            if texts[slot]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[slot] = nil }
+            if let tab = answer.tab {
+                if composingTab == job.jobID { composingTab = nil }
+                tabChoices[job.jobID] = tab
+                if selectedID == job.jobID { clearTabTimeline() }
+            }
+            if selectedID == job.jobID { await refreshStatus() }
             return
         }
         let token = generation
-        // 대화 모드와 팀장에게 보내는 글은 model·reasoning을 null로 보낸다(직원 기본 설정을 쓴다).
-        let chat = chatMode || selectedJob.map { $0.isLead && recipient(for: $0) == "lead" } == true
-        let model = chat ? nil : selectedModel?.id
-        let reasoning = chat ? nil : selectedReasoning?.id
+        // 대화 모드 생성은 model·reasoning(직원 기본 설정을 쓴다)과 권한 모드(파일 범위가 없다)를 싣지 않는다.
+        let model = chatMode ? nil : selectedModel?.id
+        let reasoning = chatMode ? nil : selectedReasoning?.id
+        let access = selectedAccess
         inFlight.insert(topic)
-        error = nil
-        if let draft = selectedDraft, let beneficiary = draft.beneficiary {
-            let requestID = pendingCreates[topic]?.requestID ?? makeID()
-            let sent = (requestID: requestID, body: body, photoIDs: Set(sentPhotos.map(\.id)))
-            if pendingCreates[topic] == nil { pendingCreates[topic] = sent }
-            // 대화 모드 생성은 권한 모드를 싣지 않는다(파일 범위가 없다).
-            let access = chat ? nil : selectedAccess
-            do {
-                let job = try await client.create(requestID: requestID, developer: developer, beneficiary: beneficiary,
-                                                  target: draft.target, title: Self.title(body), prompt: body,
-                                                  model: model, reasoning: reasoning, access: access, images: uploads)
-                guard token == generation else { return }
-                inFlight.remove(topic)
-                guard pendingCreates[topic] != nil else { return }
-                pendingCreates[topic] = sent
-                adopt(draft: draft.id, job: job)
-                if selectedID == job.jobID { await refreshStatus() }
-            } catch {
-                guard token == generation else { return }
-                defer { if token == generation { inFlight.remove(topic) } }
-                guard pendingCreates[topic] != nil else { return }
-                self.error = Self.message(error)
-                if Self.answered(error) {
-                    if Self.isConflict(error) || Self.isUnavailable(error) { await reload() }
-                    if token == generation { pendingCreates[topic] = nil }
-                }
-            }
-        } else if let job = selectedJob {
-            // lead 작업은 받는 쪽(팀장·Paseo)을 함께 싣는다. 받는 쪽이 다르면 다른 요청이다.
-            let to = job.isLead ? recipient(for: job) : nil
-            let key = "message|\(job.jobID)|\(job.revision)|\(to ?? "")|\(body)" + Self.photoKey(sentPhotos)
-            let requestID = pendingIDs[key] ?? makeID()
-            pendingIDs[key] = requestID
-            do {
-                let updated = if let to {
-                    try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning, to: to,
-                                          images: uploads)
-                } else {
-                    try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning,
-                                          images: uploads)
-                }
-                guard token == generation else { return }
-                pendingIDs[key] = nil
-                inFlight.remove(topic)
-                clearPhotos(photoSlot, sent: sentPhotos)
-                if texts[topic]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[topic] = "" }
-                replace(updated)
-                if selectedID == updated.jobID { await refreshStatus() }
-            } catch {
-                guard token == generation else { return }
-                inFlight.remove(topic)
-                await failed(error, key: key, jobID: job.jobID)
-            }
-        } else {
+        let confirmed = await confirmServer()
+        guard token == generation else { return }
+        // 확인하며 받은 목록에 앞서 보낸 요청의 작업이 있으면 초안은 이미 그 작업으로 바뀌었다.
+        guard confirmed, let draft = drafts.first(where: { $0.id == topic }), let beneficiary = draft.beneficiary else {
             inFlight.remove(topic)
+            return
+        }
+        error = nil
+        let requestID = pendingCreates[topic]?.requestID ?? makeID()
+        let sent = (requestID: requestID, body: body, photoIDs: Set(sentPhotos.map(\.id)))
+        if pendingCreates[topic] == nil { pendingCreates[topic] = sent }
+        do {
+            let job = try await client.create(requestID: requestID, developer: developer, beneficiary: beneficiary,
+                                              target: draft.target, title: Self.title(body), prompt: body,
+                                              model: model, reasoning: reasoning, access: access, images: uploads)
+            guard token == generation else { return }
+            inFlight.remove(topic)
+            guard pendingCreates[topic] != nil else { return }
+            pendingCreates[topic] = sent
+            adopt(draft: draft.id, job: job)
+            if selectedID == job.jobID { await refreshStatus() }
+        } catch {
+            guard token == generation else { return }
+            defer { if token == generation { inFlight.remove(topic) } }
+            guard pendingCreates[topic] != nil else { return }
+            self.error = Self.message(error)
+            if Self.answered(error) {
+                if Self.isConflict(error) || Self.isUnavailable(error) { await reload() }
+                // 503이면 만들어졌는지 모르므로 같은 request_id를 남긴다.
+                if token == generation, !Self.isUnavailable(error) { pendingCreates[topic] = nil }
+            }
+        }
+    }
+
+    /// 지금 입력창 자리에서 작업에 글을 보내는 동작. 고른 모델·추론·받는 쪽과 작업의 revision을 붙잡아 다시 불러도 본문이 같다.
+    private func request(_ body: String, images: [StudioDevImageUpload],
+                         to job: StudioDevJob) -> @MainActor (String) async throws -> Answer {
+        let client = client
+        let model = selectedModel?.id
+        let reasoning = selectedReasoning?.id
+        if composingNewTab {
+            // 새 탭: 그 주제의 작업 공간에 새 세션을 만들며 첫 글을 보낸다. 주 탭에서 고른 모델·추론을 싣는다.
+            return { requestID in
+                let created = try await client.createTab(requestID: requestID, job: job, prompt: body, model: model,
+                                                         reasoning: reasoning, images: images)
+                return (created.job, created.tab)
+            }
+        }
+        if let tab = otherTab {
+            // 다른 탭에는 글만 보낸다(그 세션 설정 그대로).
+            return { requestID in
+                (try await client.send(requestID: requestID, job: job, text: body, tab: tab.id, images: images), nil)
+            }
+        }
+        if job.isLead {
+            // lead 작업은 받는 쪽(팀장·Paseo)을 함께 싣는다. 팀장에게는 model·reasoning이 null이다(직원 기본 설정을 쓴다).
+            let to = recipient(for: job)
+            return { requestID in
+                (try await client.send(requestID: requestID, job: job, text: body, model: to == "lead" ? nil : model,
+                                       reasoning: to == "lead" ? nil : reasoning, to: to, images: images), nil)
+            }
+        }
+        // 대화 모드도 model·reasoning이 null이다.
+        return { requestID in
+            (try await client.send(requestID: requestID, job: job, text: body, model: job.isChat ? nil : model,
+                                   reasoning: job.isChat ? nil : reasoning, images: images), nil)
+        }
+    }
+
+    /// 글·사진·받는 쪽이 바뀐 자리의 보내기를 버린다. 그 뒤에 보내는 글은 새 요청이다.
+    private func dropChangedSends<Value: Equatable>(_ old: [String: Value], _ new: [String: Value], empty: Value) {
+        pendingSends = pendingSends.filter { old[$0.key] ?? empty == new[$0.key] ?? empty }
+    }
+
+    /// 보내기와 탭 멈춤 공통. 열쇠에 남은 요청이 있으면 그것을 그대로 다시 부르고, 결과를 알 때까지 남긴다.
+    /// 담당·서버가 바뀐 뒤의 응답은 버린다.
+    private func perform(_ key: String, job: StudioDevJob,
+                         _ call: @escaping @MainActor (String) async throws -> Answer) async -> Answer? {
+        guard !inFlight.contains(job.jobID) else { return nil }
+        let token = generation
+        let send = pendingSends[key] ?? { [requestID = makeID()] in try await call(requestID) }
+        pendingSends[key] = send
+        inFlight.insert(job.jobID)
+        guard await confirmServer() else {
+            if token == generation { inFlight.remove(job.jobID) }
+            return nil
+        }
+        error = nil
+        do {
+            let answer = try await send()
+            guard token == generation else { return nil }
+            guard answer.job.jobID == job.jobID else { throw HejoError.decoding("보낸 작업과 다른 작업의 응답") }
+            pendingSends[key] = nil
+            inFlight.remove(job.jobID)
+            replace(answer.job)
+            return answer
+        } catch {
+            guard token == generation else { return nil }
+            inFlight.remove(job.jobID)
+            await failed(error, key: key, jobID: job.jobID)
+            return nil
         }
     }
 
@@ -830,82 +916,17 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     // MARK: 세션 탭(계약 job.tabs, tab_create, tab_stop)
 
-    /// 다른 탭에 글만 보낸다(그 세션 설정 그대로).
-    private func sendToTab(_ job: StudioDevJob, tab: StudioTabItem, body: String) async {
-        let textKey = textKey
-        let sentPhotos = photos
-        let uploads = sentPhotos.map(\.upload)
-        let key = "tab_message|\(job.jobID)|\(job.revision)|\(tab.id)|\(body)" + Self.photoKey(sentPhotos)
-        let sent = await perform(key, job: job) { [client] requestID in
-            try await client.send(requestID: requestID, job: job, text: body, tab: tab.id, images: uploads)
-        }
-        guard sent != nil, let textKey else { return }
-        clearPhotos(textKey, sent: sentPhotos)
-        if texts[textKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[textKey] = "" }
-    }
-
     /// 그 탭 세션의 실행만 멈춘다. 주제 state는 서버가 바꾸지 않는다.
     private func stopTab(_ job: StudioDevJob, tab: StudioTabItem) async {
         guard job.can("tab_stop") else {
             error = "지금은 이 탭을 멈출 수 없어요."
             return
         }
-        let key = "tab_stop|\(job.jobID)|\(job.revision)|\(tab.id)"
-        await perform(key, job: job) { [client] requestID in
-            try await client.stopTab(requestID: requestID, job: job, tab: tab.id)
+        let key = "\(job.jobID)|tab_stop|\(job.revision)|\(tab.id)"
+        let answer = await perform(key, job: job) { [client] requestID in
+            (try await client.stopTab(requestID: requestID, job: job, tab: tab.id), nil)
         }
-    }
-
-    /// 새 탭: 그 주제의 작업 공간에 새 세션을 만들며 첫 글을 보낸다. 주 탭에서 고른 모델·추론을 싣는다.
-    private func createTab(_ job: StudioDevJob, body: String) async {
-        let textKey = textKey
-        let model = selectedModel?.id
-        let reasoning = selectedReasoning?.id
-        let sentPhotos = photos
-        let uploads = sentPhotos.map(\.upload)
-        let key = "tab_create|\(job.jobID)|\(job.revision)|\(body)" + Self.photoKey(sentPhotos)
-        var created: String?
-        let updated = await perform(key, job: job, refresh: false) { [client] requestID in
-            let answer = try await client.createTab(requestID: requestID, job: job, prompt: body, model: model, reasoning: reasoning,
-                                                    images: uploads)
-            created = answer.tab
-            return answer.job
-        }
-        guard let updated, let created else { return }
-        clearPhotos(textKey, sent: sentPhotos)
-        if let textKey, texts[textKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[textKey] = nil }
-        if composingTab == job.jobID { composingTab = nil }
-        tabChoices[job.jobID] = created
-        if selectedID == updated.jobID {
-            clearTabTimeline()
-            await refreshStatus()
-        }
-    }
-
-    /// 탭 명령 공통: 같은 열쇠의 요청은 결과를 알 때까지 같은 request_id를 쓰고, 담당·서버가 바뀐 뒤의 응답은 버린다.
-    @discardableResult
-    private func perform(_ key: String, job: StudioDevJob, refresh: Bool = true,
-                         _ call: (String) async throws -> StudioDevJob) async -> StudioDevJob? {
-        guard !inFlight.contains(job.jobID) else { return nil }
-        let token = generation
-        let requestID = pendingIDs[key] ?? makeID()
-        pendingIDs[key] = requestID
-        inFlight.insert(job.jobID)
-        error = nil
-        do {
-            let updated = try await call(requestID)
-            guard token == generation else { return nil }
-            pendingIDs[key] = nil
-            inFlight.remove(job.jobID)
-            replace(updated)
-            if refresh, selectedID == updated.jobID { await refreshStatus() }
-            return updated
-        } catch {
-            guard token == generation else { return nil }
-            inFlight.remove(job.jobID)
-            await failed(error, key: key, jobID: job.jobID)
-            return nil
-        }
+        if answer != nil, selectedID == job.jobID { await refreshStatus() }
     }
 
     /// 고른 주제의 탭 목록. 이전 서버(tabs 없음)는 비어 있다. 팀장 주제는 앱이 첫 탭 "팀장"을 더한다.
@@ -1058,6 +1079,8 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         error = Self.message(failure)
         guard Self.answered(failure) else { return }
         pendingIDs[key] = nil
+        // 503이면 보낸 글이 접수됐는지 모르므로 남긴다.
+        if !Self.isUnavailable(failure) { pendingSends[key] = nil }
         if Self.isConflict(failure), selectedID == jobID { await refreshStatus() }
         // 개발 세션 연결 불가(503)면 준비 상태가 바뀌었을 수 있어 목록을 다시 받는다.
         if Self.isUnavailable(failure) { await reload() }
@@ -1544,7 +1567,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     nonisolated static func isUnavailable(_ error: Error) -> Bool {
         switch error as? HejoError {
-        case .hermesUnavailable?, .http(503, _)?: return true
+        case .hermesUnavailable?, .databaseUnavailable?, .http(503, _)?: return true
         default: return false
         }
     }

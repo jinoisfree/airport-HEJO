@@ -10,8 +10,8 @@
 //   available ──지금 업데이트──▶ downloading(받은 뒤 바로 설치)
 //   downloading ──409 app_release_changed(한 번)──▶ 빌드 정보를 다시 읽고 downloading
 //               ──크기·해시·풀기·번들·서명한 곳 확인 통과──▶ ready      ──실패──▶ failed(임시 폴더를 지운다)
-//   ready ──지금 업데이트(보내기·올리기·쓰던 글이 있으면 먼저 묻는다)──▶ installing
-//         ──자동 켬이고 조용함(터미널·설정 창 닫힘, 보내기·올리기 없음, 모든 주제의 글·첨부 비어 있음)──▶ installing
+//   ready ──지금 업데이트(통화·보내기·쓰던 글처럼 사라질 것이 있으면 먼저 묻는다)──▶ installing
+//         ──자동 켬이고 조용함(터미널·설정 창 닫힘, 사라질 것 없음)──▶ installing
 //   installing ──도우미 시작──▶ (앱 종료)      ──시작 실패──▶ failed      ──위치 바뀜──▶ cannotReplace
 //              ──30초 지나도 앱이 살아 있음──▶ failed(설치 기록을 지운다, 임시 폴더는 도우미가 이미 지웠다)
 // 확인·받기는 한 번에 하나만 돈다. 확인은 연결된 지 30초 뒤, 그 뒤 연결된 동안 6시간마다, 그리고 누를 때 한다.
@@ -70,9 +70,9 @@ final class AppUpdater: ObservableObject {
 
     /// 연결된 서버(연결되어 있지 않으면 `nil`).
     var source: @MainActor () -> (any AppReleaseSource)? = { nil }
-    /// 조용히 설치해도 되는가: 터미널·설정 창이 보이지 않고 보내기·올리기가 없으며 모든 주제의 글·첨부가 비어 있다.
+    /// 조용히 설치해도 되는가: 터미널·설정 창이 닫혀 있고 `hasUnsentWork`가 거짓이다.
     var canInstallQuietly: @MainActor () -> Bool = { false }
-    /// 보내기·올리기 중이거나 쓰던 글·첨부가 있다(지금 끝내면 사라진다).
+    /// 통화·보내기·올리기 중이거나 채팅·새 주제 카드·아티팩트·개발실에 쓰던 글이 있다(지금 끝내면 사라진다).
     var hasUnsentWork: @MainActor () -> Bool = { false }
     /// 확인 질문(제목, 내용, 확인 단추). 승인하면 `true`.
     var confirm: @MainActor (String, String, String) async -> Bool = { _, _, _ in false }
@@ -205,7 +205,7 @@ final class AppUpdater: ObservableObject {
     func checkNow() { check(manual: true) }
 
     /// '지금 업데이트': 준비됐으면 설치하고, 새 빌드만 알고 있으면 받고 확인한 뒤 바로 설치한다.
-    /// 보내기·올리기 중이거나 쓰던 글이 있으면 앱을 끝내기 전에 묻는다.
+    /// 끝내면 사라질 것(`hasUnsentWork`)이 있으면 앱을 끝내기 전에 묻는다.
     func updateNow() {
         guard operation == nil else { return }
         switch state {

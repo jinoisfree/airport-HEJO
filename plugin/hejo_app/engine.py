@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, settings as settings_mod, topic_title, voice_guide
+from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, secret as secret_mod, settings as settings_mod, topic_title, voice_guide
 from .artifacts import files as artifact_files, guide as artifact_guide, intake
 from .artifacts.files import FileBlob, FileRejected
 from .artifacts.repo import ArtifactRepo
@@ -26,8 +26,8 @@ from .announce import Announcer
 from .clock import format_ts
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, FOLLOW_UP_WATCH_HOURS, is_browser_tool
 from .events import EventBus
-from .ids import new_id
-from .runner import AutoTurn, HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, RunnerSettings, SessionRef, TurnRequest
+from .ids import PREFIXES, new_id
+from .runner import AutoTurn, HermesError, HermesRunner, HermesUnavailable, NotSubmitted, RunnerAttachment, RunnerSettings, SessionRef, TurnRequest
 from .store import Store
 from .views import Views, topic_grant_offered
 
@@ -39,10 +39,10 @@ SEARCH_PHOTO_TIMEOUT = 3.0
 # `meta` 키 머리(뒤는 `topic_sessions.id`). 값 {"n": Hermes 세션을 바꾼 횟수, "intro": 첫 안내를 다시 실을지, "since": 바꾼 때의 마지막 글 순번}
 _ROTATED = "session_rotated."
 STOPPED_BY_USER = "사용자가 중단했습니다."
-CLOSED_AT_EXIT = "플러그인이 종료되어 중단되었습니다."
+STOPPED_ON_SCREEN = "Hermes에 연결되지 않아 화면에서만 멈췄습니다."
 CLOSED_AT_START = "플러그인이 다시 시작되어 중단되었습니다."
-# 끝을 보지 못한 채 재시작이 닫은 전달을 가리는 SQL 조건. 사용자가 중단한 전달도 코드가 `interrupted`라 문구로 가른다(6절 **재시작**)
-_CLOSED_BY_RESTART = f"(error_code = 'interrupted' AND error_message IN ('{CLOSED_AT_EXIT}', '{CLOSED_AT_START}'))"
+# 정해진 글(`Engine.say`)의 전달을 뺀다. Hermes 차례가 아니므로 후속 답의 기준이 될 수 없다
+_HERMES_TURN = f"COALESCE(head_wake, '') NOT GLOB '{PREFIXES['note']}*'"
 
 
 def _turn_tokens(value: Any) -> int | None:
@@ -71,6 +71,18 @@ def moved_replies(store: Store, message_id: str) -> list[dict[str, Any]]:
     return [{"message_id": r["id"], "seq": r["seq"]} for r in rows]
 
 
+def _is_card_button(store: Store, message: Any) -> bool:
+    """고객 주제에서 사장이 직접 보낸 글이 그 앞의 마지막으로 가져온 카드의 버튼 글자인가(계약 9.3절 **카드 버튼의 글자**).
+    헤드가 넘긴 글은 아니다: 헤드의 말이 고객 답장 승인이 되면 안 된다."""
+    if message["author_kind"] != "user" or message["head_route"] or not format_guide._customer_topic(store, message["topic_id"]):
+        return False
+    card = store.scalar("SELECT card FROM messages WHERE topic_id = ? AND seq < ? AND hermes_message_uid IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                        (message["topic_id"], message["seq"]))
+    board = json.loads(card) if card else None
+    buttons = board.get("next") if isinstance(board, dict) else None
+    return isinstance(buttons, list) and message["text"].strip() in buttons
+
+
 @dataclass
 class _ActivityState:
     """한 전달의 활동 대응: Hermes 키(tool_id, `gen:<name>`) → 활동 id, 열린 생각 구간의 활동 id."""
@@ -83,13 +95,15 @@ class _ActivityState:
 class _ReplyStream:
     """한 전달의 답 조각 상태: 다음 `message.delta`의 `index`, 내보낸 조각들, 제목 표식 보류(안내를 붙인 전달에만, 9.5절).
 
-    `mark`는 '이 전달을 시작할 때 제목 안내를 붙였는가'이고 실행 중에만 메모리에 있다(저장하지 않는다)."""
+    `mark`는 '이 전달을 시작할 때 제목 안내를 붙였는가'이고 실행 중에만 메모리에 있다(저장하지 않는다). `whole`이면 다시 시작한 뒤
+    이어 듣는 답이다: 꺼진 사이의 조각이 빠져 있으므로 조각을 내지 않고 끝난 글로 한 번에 바꾼다."""
 
     topic_id: str
     reply_id: str
     index: int = 0
     chunks: list[str] = field(default_factory=list)
     mark: topic_title.MarkStream | None = None
+    whole: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,10 +133,12 @@ class Engine:
         self.head = None  # `head.Head`(runtime이 넣는다). 없으면 헤드 기억 주입·정리 알림이 없다
         self.lead = None  # `studio.development.lead_reads.LeadReads`(runtime이 넣는다). 개발팀장에게 건넨 기억을 거뒀는지 묻는다
         self.artifacts: ArtifactRepo | None = None  # runtime이 넣는다. 없으면 안내·저장이 없다
+        self.secret_toolsets: Callable[[str], list[str]] | None = None  # `HermesAdmin.secret_toolsets`(runtime이 넣는다). 없으면 시크릿 글을 보내지 않는다
         # 연결 스레드에서 온 자동 차례를 넘길 웹 루프. 아직 모르면 `_auto_waiting`에 모았다가 `bind_loop`에서 시작한다
         self._auto_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._auto_waiting: list[AutoTurn] = []
+        self._unfinished: list[str] = []  # 이전 실행에서 끝나지 못해 이어 들을 전달(`recover`가 담고 `bind_loop`가 시작한다)
         self._start_ord = self._last_ord()  # 이 프로세스가 시작할 때까지 끝난 전달의 순서값(`_worth_filling`)
         self._stopped = False
 
@@ -160,9 +176,11 @@ class Engine:
             await asyncio.gather(*running, return_exceptions=True)
 
     async def shutdown(self) -> None:
+        """작업을 모두 멈춘다. 끝나지 않은 전달은 저장된 그대로 두고 다음 시작의 `recover`가 잇는다."""
         with self._auto_lock:
             self._stopped = True  # 이 뒤에 온 자동 차례는 받지 않는다(전달 행이 남지 않게)
             self._auto_waiting.clear()
+            self._unfinished.clear()
         if self.daily_task is not None:
             self.daily_task.cancel()
             await asyncio.gather(self.daily_task, return_exceptions=True)
@@ -230,26 +248,28 @@ class Engine:
             log.exception("전송 후처리 실패")
 
     # -- 전달 실행 ----------------------------------------------------------------------------------------------
-    async def _run_delivery(self, delivery_id: str) -> None:
+    async def _run_delivery(self, delivery_id: str, resumed: bool = False) -> None:
+        """줄 선 전달을 시작한다. `resumed`면 이전 실행이 끝내지 못한 전달이고, 이미 돌고 있었으면 그 답 말풍선을 그대로 쓴다."""
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None:
             return
         async with self._lock(d["topic_session"]):
             d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
-            if d is None or d["state"] != "queued":
+            if d is None or d["state"] not in (("queued", "running") if resumed else ("queued",)):
                 return
             self._live_event(d["id"])
-            reply = self._open_reply(d)
-            await self._closing(d["id"], self._execute(d, reply))
+            if d["state"] == "queued":
+                reply = self._open_reply(d)
+            else:
+                reply = self.store.one("SELECT * FROM messages WHERE id = ?", (d["reply_message_id"],))
+            await self._closing(d["id"], self._execute(d, reply, resumed))
 
     async def _closing(self, delivery_id: str, work: Awaitable[None]) -> None:
-        """턴 하나(`work`)를 돌린다. 완료 이벤트 없이 끝나면 그 이유로 전달을 닫아 `running`으로 남지 않게 한다."""
+        """턴 하나(`work`)를 돌린다. 완료 이벤트 없이 끝나면 그 이유로 전달을 닫아 `running`으로 남지 않게 한다.
+        작업이 취소되면(플러그인이 꺼짐) 아무것도 적지 않는다. 다음 시작이 같은 전달 번호로 이어 듣는다."""
+        asyncio.current_task().set_name(delivery_id)  # 중단이 이 전달의 작업을 찾는 이름(`_interrupt_session`)
         try:
             await work
-        except asyncio.CancelledError:
-            self._finish(delivery_id, message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                         error_message=CLOSED_AT_EXIT, text=None)
-            raise
         except HermesUnavailable as exc:
             self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_unavailable",
                          error_message=str(exc) or "Hermes에 연결할 수 없습니다.", text=None)
@@ -269,9 +289,15 @@ class Engine:
         self.announcer.topic(d["topic_id"])
         return reply
 
+    def say(self, delivery_id: str, text: str) -> None:
+        """정해진 글(계약 6절 **먼저 말 걸기**)을 그 직원의 답으로 남기고 전달을 닫는다. Hermes와 세션 잠금을 쓰지 않는다. 루프 안에서 부른다."""
+        self._open_reply(self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,)))
+        self._finish(delivery_id, message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text)
+
     def _mark_running(self, d: Any, at: str | None = None) -> Any:
         """전달을 `running`으로 바꾸고 직원 답 메시지(`streaming`, 본문 비어 있음)를 만든다(계약 10절).
-        후속 전달은 차례가 시작될 때 이미 `running`이므로 `started_at`을 그대로 둔다. `at`은 놓친 답이 Hermes에서 끝난 시각이다."""
+        후속 전달은 차례가 시작될 때 이미 `running`이므로 `started_at`을 그대로 둔다. `at`은 놓친 답이 Hermes에서 끝난 시각이다.
+        끼워 넣지 못해 줄 섰던 글은 여기서 앞 답과의 연결(`steer_of`)을 지우고 자기 차례가 된다."""
         now = at or self.store.now_ts()
         reply_id = new_id("message")
         # 음성으로 보낸 글의 답에는 `route`만 옮긴다. 보고·깨우기 전달은 그 글의 답이 아니고(9.9절 4번), 후속 답에는 두지 않는다
@@ -286,7 +312,8 @@ class Engine:
                 (reply_id, d["topic_id"], seq, d["recipient_profile"], d["id"], now, voice),
             )
             self.store.run(
-                "UPDATE deliveries SET state = 'running', started_at = COALESCE(started_at, ?), reply_message_id = ? WHERE id = ?",
+                "UPDATE deliveries SET state = 'running', started_at = COALESCE(started_at, ?), reply_message_id = ?, "
+                "steer_of = CASE state WHEN 'queued' THEN NULL ELSE steer_of END WHERE id = ?",
                 (now, reply_id, d["id"]),
             )
             self._touch_topic(d["topic_id"], now)
@@ -354,11 +381,30 @@ class Engine:
             lost = await self._call(self.lead.withdrawn, topic_id, profile)
         return _Unfit(lost, merged) if lost or merged else None
 
-    async def _execute(self, d: Any, reply: Any) -> None:
+    async def _execute(self, d: Any, reply: Any, resumed: bool) -> None:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
         user_msg = self.store.one("SELECT * FROM messages WHERE id = ?", (d["message_id"],))
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
+        if resumed and session["hermes_session_id"] is not None:
+            # 이전 실행이 보냈을 수 있다: 같은 번호를 Hermes에서 찾아 이어 듣고, 받은 적이 없을 때만 아래에서 처음부터 보낸다.
+            # 맥락은 다시 계산하지 않는다(이 직원이 받지 않은 글이 '봄'으로 적힌다). 제목 안내를 붙였는지는 남아 있지 않으므로
+            # 표식 줄은 늘 뗀다.
+            try:
+                await self._listen(
+                    d, TurnRequest(session=SessionRef(profile=profile, hermes_session_id=session["hermes_session_id"]),
+                                   delivery_id=d["id"], text="", resumed=True),
+                    _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream(), whole=True), context_attach.ContextPlan(None))
+                return
+            except NotSubmitted:
+                if not self._is_open(d["id"]):
+                    return
         topic = self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
+        # 시크릿 대화(계약 6절): 설정은 언제든 바뀌므로 글을 보낼 때마다 확인한다. 할 수 없으면 `HermesError(이유)`로 이 전달이 닫힌다
+        toolsets: list[str] | None = None
+        if topic["secret"]:
+            if self.secret_toolsets is None:
+                raise HermesError(secret_mod.refusal(None))
+            toolsets = await self._call(self.secret_toolsets, profile)
         workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (topic["project_id"],))
         # 보고 전달(헤드가 넘긴 일의 결과를 헤드에게 돌려주는 전달, 계약 6절 **위임과 자동 보고**): 턴의 글은 원래 사용자 글이 아니라
         # 보고 글이다. 만들 수 없으면 실패로 닫는다(원래 글로 대신 보내지 않는다). 관리 요청 해석·첨부·브리핑·저장소 줄도 없다.
@@ -382,6 +428,8 @@ class Engine:
                 self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
                              error_message="알릴 글을 만들 수 없습니다.", text=None)
                 return
+            result, guidance = None, None
+        elif topic["secret"]:  # 말로 하는 설정은 다른 곳에 글을 남긴다
             result, guidance = None, None
         else:
             result, guidance = await self.natural(topic, profile, user_msg)
@@ -408,12 +456,16 @@ class Engine:
             opened = await self._call(
                 self.runner.open_session, profile, idempotency_key=self._session_key(session["id"]),
                 title=routing.flight_code(topic["flight_no"]), cwd=workspace or None,
+                **({} if toolsets is None else {"toolsets": toolsets}),
             )
             hermes_session_id = opened.hermes_session_id
-            # 새 Hermes 세션이면 그 세션 기록에는 서식·금융 역할·아티팩트 안내가 없다 → 표시도 지운다(계약 9.4절 6항 b, 9.6절, 9.8절)
-            self.store.run(
-                "UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL, finance_guide_sent_at = NULL, "
-                "artifact_guide_sent_at = NULL WHERE id = ?", (hermes_session_id, workspace or None, session["id"]))
+            with self.store.txn():
+                # 새 Hermes 세션이면 그 세션 기록에는 서식·금융 역할·아티팩트 안내가 없다 → 표시도 지운다(계약 9.4절 6항 b, 9.6절, 9.8절)
+                self.store.run(
+                    "UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL, finance_guide_sent_at = NULL, "
+                    "artifact_guide_sent_at = NULL WHERE id = ?", (hermes_session_id, workspace or None, session["id"]))
+                if topic["secret"]:  # 여는 사이 주제가 지워졌어도 적는다. 그래야 주인 없는 세션으로 찾아 지운다
+                    secret_mod.remember(self.store, profile, hermes_session_id)
             if self.head is not None:
                 self.head.reset_session(session["id"])  # 헤드 안내·목차 표시도 같다(9.7절)
             session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (session["id"],))
@@ -427,7 +479,11 @@ class Engine:
                 log.warning("세션 작업 폴더를 맞추지 못했습니다(프로필 %s): %s", profile, type(exc).__name__)
 
         # 2) 맥락 붙이기와 설정 전달(다음 턴이 시작되기 전)
-        plan = context_attach.plan_context(self.store, topic_id, profile, session["last_seen_seq"], user_msg["id"])
+        if not relay_id and not wake_id and _is_card_button(self.store, user_msg):
+            # 고객 채널의 도구는 버튼 글자와 정확히 같은 글만 선택으로 받는다. 본 것으로 적지 않으므로 앞선 발화는 다음 전달에 붙는다
+            plan = context_attach.ContextPlan(None)
+        else:
+            plan = context_attach.plan_context(self.store, topic_id, profile, session["last_seen_seq"], user_msg["id"])
         if self.head is not None and self.head.mem.protected("topic." + topic_id):
             plan.block = None
         wanted = settings_mod.runner_settings(self.store, topic_id, profile)
@@ -444,18 +500,10 @@ class Engine:
         # 3) 턴
         if not self._is_open(d["id"]):
             return  # 세션을 여는 동안 사용자가 중단함: Hermes 턴을 시작하지 않는다
-        if not wake_id:
-            await self._turn(d, reply, ref, session, topic, user_msg, plan, guidance, relay_id, relay_text, None)
+        if topic["secret"]:
+            await self._secret_turn(d, reply, ref, session, user_msg, plan)
             return
-        # 깨우기 세션 표시: 도구 관문과 다른 도구 진입점이 이 (프로필, 세션)을 깨우기 턴으로 본다. 끝나면(어떻게 끝나든) 지운다.
-        self.head.wake_enter(profile, hermes_session_id)
-        try:
-            await self._turn(d, reply, ref, session, topic, user_msg, plan, guidance, None, relay_text, wake_id)
-        finally:
-            try:
-                self.head.wake_exit(profile, hermes_session_id)
-            except Exception:  # noqa: BLE001
-                log.exception("깨우기 세션 표시를 지우지 못했습니다.")
+        await self._turn(d, reply, ref, session, topic, user_msg, plan, guidance, relay_id, relay_text, wake_id)
 
     async def _wake_ready(self, ref: SessionRef) -> bool:
         """깨우기 턴을 시작해도 되는가: 관문 준비 다시 확인 + 그 세션에 `yolo=False` 적용이 `applied: true`. 예외는 거짓이다."""
@@ -468,17 +516,37 @@ class Engine:
             log.warning("깨우기 턴의 자동 허락 끄기를 적용하지 못했습니다: %s", type(exc).__name__)
             return False
 
+    async def _secret_turn(self, d: Any, reply: Any, ref: SessionRef, session: Any, user_msg: Any,
+                           plan: context_attach.ContextPlan) -> None:
+        """시크릿 대화의 턴(계약 6절). 맥락은 시크릿 안내 → (헤드면) 목차와 관련 기억 → 앞선 글 → 서식 안내뿐이고, 답에서 제목·평가·
+        검색 결과 사진을 받지 않는다. 안내가 턴마다 맨 앞이어야 Hermes가 로그에 적는 앞부분에 사용자의 글이 들어가지 않는다."""
+        profile = d["recipient_profile"]
+        is_head = self.head is not None and self.head.scope.is_head(profile, d["topic_id"])
+        memory, head_plan = "", None
+        if is_head:
+            memory, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], None, secret=True)
+        guide_pending = format_guide.needed(self.store, session)
+        parts = (secret_mod.guide(head=is_head), memory, plan.block, format_guide.with_guide(None, profile) if guide_pending else None)
+        request = TurnRequest(session=ref, delivery_id=d["id"], text=user_msg["text"], context_block="\n\n".join(filter(None, parts)))
+
+        def accepted() -> None:
+            if guide_pending:
+                format_guide.mark_sent(self.store, session["id"])
+            if head_plan is not None:
+                self.head.delivered(session["id"], head_plan)
+
+        await self._listen(d, request, _ReplyStream(d["topic_id"], reply["id"]), plan, accepted=accepted)
+
     async def _turn(self, d: Any, reply: Any, ref: SessionRef, session: Any, topic: Any, user_msg: Any,
                     plan: context_attach.ContextPlan, guidance: str | None, relay_id: str | None, relay_text: str | None,
                     wake_id: str | None) -> None:
-        """턴 하나를 시작해 스트림 이벤트를 처리한다. 보고·깨우기 전달은 `relay_text`가 턴의 글이다."""
+        """턴 하나의 글과 맥락 블록을 만들어 보내고 끝까지 듣는다(`_listen`). 보고·깨우기 전달은 `relay_text`가 턴의 글이다."""
         topic_id, profile = d["topic_id"], d["recipient_profile"]
         special = bool(relay_id or wake_id)  # 사용자 글이 턴의 글이 아닌 전달(보고·깨우기)
-        self._plans[d["id"]] = plan
         voice_route = None if special else voice_guide.route(user_msg["voice"])  # 음성 전달(9.9절). 보고·깨우기에는 쓰지 않는다
         # 첫 전달(또는 압축 뒤 첫 전달)이고 설정이 켜져 있을 때만. 음성 전달에는 붙이지 않고 표시도 남기지 않는다
         guide_pending = not voice_route and format_guide.needed(self.store, session)
-        # 제목 대기 표시가 있는 주제의 첫 메시지(9.5절). 보고·깨우기 전달은 사용자 글의 첫 전달이 아니므로 제목 안내를 붙이지 않는다
+        # 제목 대기 표시가 있는 주제의 둘째 사용자 글까지(9.5절). 보고·깨우기 전달은 사용자 글이 턴의 글이 아니므로 제목 안내를 붙이지 않는다
         title_guide = not special and topic_title.guide_needed(self.store, topic_id, user_msg)
         # 금융 공간의 주제: 역할 안내(세션 첫 전달)와 이 사용자 글의 화면 맥락을 맥락 블록 앞에 둔다(9.6절 자리 규칙)
         finance_topic = finance_space.is_finance(self.store, topic["project_id"])
@@ -521,14 +589,13 @@ class Engine:
         is_head = self.head is not None and self.head.scope.is_head(profile, topic_id)
         # 아티팩트(9.8절): 안내는 서식 안내 바로 뒤, 요청 블록과 사용자가 고친 판은 맥락 블록의 맨 끝이다.
         # 음성 전달의 답도 저장은 하지만, 안내와 고친 판은 붙이지 않고 붙였다는 표시도 남기지 않는다(9.9절 3번).
-        saves_artifacts = self._saves_artifacts(d)
-        guides_artifacts = saves_artifacts and not voice_route
+        guides_artifacts = self._saves_artifacts(d) and not voice_route
         artifact_pending = guides_artifacts and artifact_guide.needed(session)
         if artifact_pending:
             workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (topic["project_id"],))
             block = artifact_guide.with_guide(block, files=bool(workspace))
         if guide_pending:
-            block = format_guide.with_guide(block)
+            block = format_guide.with_guide(block, profile)
         tail = artifact_guide.Tail(None)
         if guides_artifacts:
             tail = artifact_guide.tail(self.artifacts, message_id=user_msg["id"], topic_id=topic_id, profile=profile)
@@ -542,15 +609,47 @@ class Engine:
         )
         # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
         st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)
-        self._streams[d["id"]] = st
         assignment = None
         if (self.head is not None and not relay_id and user_msg["author_kind"] == "user"
                 and not user_msg["head_route"] and not user_msg["card"] and not finance_topic):
             assignment = self.head.mem.state()
+
+        def accepted() -> None:
+            """붙여 보낸 안내·평가·기억을 적는다."""
+            ids = self.head.recall_ids(head_plan) if is_head else ()
+            with self.store.txn():
+                ratings.record_delivery(self.store, reply["id"], is_head, ids)
+                if feedback:
+                    ratings.consume(self.store, feedback)
+            if guide_pending:
+                format_guide.mark_sent(self.store, session["id"])
+            if finance_pending:
+                finance_guide.mark_sent(self.store, session["id"])
+            if artifact_pending:
+                artifact_guide.mark_sent(self.store, session["id"])
+            if intro_pending:
+                self._set_rotated(session["id"], dict(self._rotated(session["id"]), intro=False))
+            if tail.told:
+                self.artifacts.mark_told(list(tail.told))
+            if head_plan is not None:
+                self.head.delivered(session["id"], head_plan)
+
+        await self._listen(d, request, st, plan, accepted=accepted, assignment=assignment)
+
+    async def _listen(self, d: Any, request: TurnRequest, st: _ReplyStream, plan: context_attach.ContextPlan, *,
+                      accepted: Callable[[], None] = lambda: None, assignment: Any = None) -> None:
+        """턴 하나의 스트림 이벤트를 끝까지 처리한다(새로 보낸 턴과 이어 듣는 턴 공용). `accepted`는 Hermes가 새 턴을 받은 뒤
+        한 번 부르고, `assignment`는 검색 결과 사진을 붙일 수 있는 헤드 지정 상태다."""
+        topic_id, profile, ref = d["topic_id"], d["recipient_profile"], request.session
+        self._plans[d["id"]] = plan
+        self._streams[d["id"]] = st
         live = self._live_event(d["id"])
         stream = self.runner.run_turn(request)
         # 한 제출의 재생 이벤트에만 적용한다. 다른 직원·턴의 같은 prompt_id는 독립적이다.
         approvals: dict[str, tuple[str, bool]] = {}
+        wake = d["head_wake"] is not None
+        if wake:  # 깨우기 세션 표시: 도구 관문과 다른 도구 진입점이 이 (프로필, 세션)을 깨우기 턴으로 본다. 끝나면(어떻게 끝나든) 지운다
+            self.head.wake_enter(profile, ref.hermes_session_id)
         try:
             async for ev in stream:
                 kind = ev.get("type")
@@ -560,24 +659,10 @@ class Engine:
                     continue
                 if not live.is_set():  # 첫 이벤트가 왔다면 Hermes가 이 턴을 받았다(끼워 넣기 가능)
                     live.set()
-                    ids = self.head.recall_ids(head_plan) if is_head else ()
-                    with self.store.txn():
-                        ratings.record_delivery(self.store, reply["id"], is_head, ids)
-                        if feedback:
-                            ratings.consume(self.store, feedback)
-                    if guide_pending:
-                        format_guide.mark_sent(self.store, session["id"])
-                    if finance_pending:
-                        finance_guide.mark_sent(self.store, session["id"])
-                    if artifact_pending:
-                        artifact_guide.mark_sent(self.store, session["id"])
-                    if intro_pending:
-                        self._set_rotated(session["id"], dict(self._rotated(session["id"]), intro=False))
-                    if tail.told:
-                        self.artifacts.mark_told(list(tail.told))
-                    if head_plan is not None:
-                        self.head.delivered(session["id"], head_plan)
+                    accepted()
                 if kind == "delta":
+                    if st.whole:
+                        continue
                     text = str(ev.get("text", ""))
                     if st.mark is not None:  # 표식인지 정해질 때까지 앞부분을 붙잡아 둔다
                         text, title = st.mark.feed(text)
@@ -585,14 +670,12 @@ class Engine:
                         if not text:
                             continue
                     self._emit_delta(d, st, text)
-                elif kind == "approval" and wake_id:  # 깨우기 턴: 거절로 답하고 사용자 카드를 만들지 않는다(정리 턴과 같다)
-                    await self._call(self.runner.respond_approval, ref, str(ev.get("request_id", "")), "deny")
-                elif kind == "question" and wake_id:  # 깨우기 턴: 질문은 답 없이 건너뛴다(카드·이벤트 없음)
-                    answers = {str(q.get("qid")): None for q in ev.get("questions") or []}
-                    await self._call(self.runner.answer_question, ref, str(ev.get("request_id", "")), answers)
+                elif kind in ("approval", "question") and wake:  # 깨우기 턴은 사용자 카드를 만들지 않는다
+                    await self._decline(ref, ev)
                 elif kind == "completed":
                     ev = self._release_mark(d, st, ev)
-                    accumulated = "".join(st.chunks)
+                    # 이어 들은 답이 글 없이 끝나면 꺼지기 전에 받은 앞부분이 답이다
+                    accumulated = self.store.scalar("SELECT text FROM messages WHERE id = ?", (st.reply_id,))
                     digest = ev.get("search_url_sha256")
                     photo = None
                     if (assignment and assignment.profile == profile and digest and ev.get("status") == "complete"
@@ -602,16 +685,23 @@ class Engine:
                         if not self._is_open(d["id"]):
                             return
                     blobs = None
-                    if saves_artifacts and ev.get("status") == "complete":
+                    if ev.get("status") == "complete" and self._saves_artifacts(d):
                         blobs = await self._artifact_files(d, ev.get("text") or accumulated)
                         if not self._is_open(d["id"]):  # 파일을 읽는 동안 중단됐다: 읽은 것을 버린다
                             return
                     self._on_completed(d, ev, accumulated, plan, photo, artifacts=blobs)
                     return
                 else:
-                    await self._on_event(d, reply["id"], ref, ev, approvals)
+                    await self._on_event(d, st.reply_id, ref, ev, approvals)
         finally:
-            await self._close_stream(stream)
+            try:
+                await self._close_stream(stream)
+            finally:
+                if wake:
+                    try:
+                        self.head.wake_exit(profile, ref.hermes_session_id)
+                    except Exception:  # noqa: BLE001
+                        log.exception("깨우기 세션 표시를 지우지 못했습니다.")
         raise HermesError("Hermes 스트림이 완료 이벤트 없이 끝났습니다.")
 
     async def _on_event(self, d: Any, reply_id: str, ref: SessionRef, ev: dict[str, Any],
@@ -640,13 +730,15 @@ class Engine:
     # -- 답의 아티팩트(계약 6절 **아티팩트**) ------------------------------------------------------------------------
     # 후속 답은 원래 전달로 판정하므로, 두 함수의 `d`에 자기 전달 대신 `follow_up_of`의 전달을 준다.
     def _saves_artifacts(self, d: Any) -> bool:
-        """이 전달의 답에서 아티팩트를 저장하는가: 보고·깨우기 전달, 고객 채널, 금융 공간은 아니다."""
+        """이 전달의 답에서 아티팩트를 저장하는가: 보고·깨우기 전달, 시크릿 대화, 고객 채널, 금융 공간은 아니다."""
         return (self.artifacts is not None and not d["head_relay"] and not d["head_wake"]
+                and not secret_mod.is_secret(self.store, d["topic_id"])
                 and not format_guide._customer_topic(self.store, d["topic_id"])
                 and not finance_space.is_finance(self.store, d["project_id"]))
 
     async def _artifact_files(self, d: Any, text: str) -> dict[str, FileBlob | FileRejected]:
-        """답이 가리킨 파일을 작업 스레드에서 읽는다(**파일 사본**). `d`가 시작한 뒤에 고친 파일만 받는다. 가리킨 파일이 없으면 읽지 않는다."""
+        """답이 가리킨 파일을 작업 스레드에서 읽는다(**파일 사본**). `d`가 시작한 뒤에 고친 파일만 받는다. 가리킨 파일이 없으면 읽지 않는다.
+        헤드의 답은 헤드 저장소의 파일도 번호로 가리킬 수 있다."""
         try:
             fences = intake.file_fences(text)
             if not fences:
@@ -654,21 +746,27 @@ class Engine:
             cwd = self.store.scalar("SELECT cwd FROM topic_sessions WHERE id = ?", (d["topic_session"],))
             workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (d["project_id"],))
             started_at = self.store.scalar("SELECT started_at FROM deliveries WHERE id = ?", (d["id"],))
-            return await asyncio.to_thread(artifact_files.collect, cwd, workspace, fences, started_at)
+            is_head = self.head is not None and self.head.scope.is_head(d["recipient_profile"], d["topic_id"])
+            return await asyncio.to_thread(artifact_files.collect, cwd, workspace, fences, started_at,
+                                           self.head.files.read if is_head else None)
         except Exception as exc:  # noqa: BLE001  파일을 못 읽어도 답은 완료한다
             log.warning("아티팩트 파일을 읽지 못했습니다: %s", type(exc).__name__)
             return {}
 
     # -- 후속 답(계약 6절 **후속 답**) ---------------------------------------------------------------------------
     def bind_loop(self) -> None:
-        """지금 도는 이벤트 루프를 웹 루프로 기억하고, 루프를 알기 전에 온 자동 차례를 시작한다. 루프 밖이면 아무것도 하지 않는다."""
+        """지금 도는 이벤트 루프를 웹 루프로 기억하고, 끝나지 않은 전달과 루프를 알기 전에 온 자동 차례를 시작한다.
+        루프 밖이면 아무것도 하지 않는다."""
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
         with self._auto_lock:
             self._loop = loop
+            unfinished, self._unfinished = self._unfinished, []
             waiting, self._auto_waiting = self._auto_waiting, []
+        for delivery_id in unfinished:
+            self._spawn(self._run_delivery(delivery_id, resumed=True))
         for turn in waiting:
             self._start_auto_turn(turn)
 
@@ -714,7 +812,7 @@ class Engine:
             log.warning("버리는 자동 차례를 끝까지 읽지 못했습니다: %s", type(exc).__name__)
 
     async def _decline(self, session: SessionRef, ev: dict[str, Any]) -> None:
-        """아무에게도 보이지 않는 허락·질문은 거절하고 건너뛴다. 두면 그 세션의 다음 질문까지 막힌다."""
+        """카드로 보이지 않는 허락·질문은 거절하고 건너뛴다. 두면 그 세션의 다음 질문까지 막힌다."""
         try:
             if ev.get("type") == "approval":
                 await self._call(self.runner.respond_approval, session, ev["request_id"], "deny")
@@ -735,11 +833,9 @@ class Engine:
             return None
         if self._closed_to(sessions[0]["id"], turn.session.profile):
             return None  # 새 질문도 거절하는 이전 헤드의 세션이다(`_execute`)
-        ordinary = "SELECT * FROM deliveries WHERE topic_session = ? AND steer_of IS NULL AND follow_up_of IS NULL"
-        if turn.resumed:  # 다시 시작되기 전에 낸 질문. 보고·깨우기는 헤드가 스스로 다시 만들므로 여기서 잇지 않는다
-            ordinary += f" AND {_CLOSED_BY_RESTART} AND head_relay IS NULL AND head_wake IS NULL"
+        ordinary = f"SELECT * FROM deliveries WHERE topic_session = ? AND steer_of IS NULL AND follow_up_of IS NULL AND {_HERMES_TURN}"
         base = self.store.one(ordinary + " AND id = ?", (sessions[0]["id"], turn.after)) if turn.after else None
-        if base is None and not turn.resumed:  # 모르면 끝난 마지막 일반 전달. 뒤에서 기다리는 내 질문은 고르지 않는다
+        if base is None:  # 모르면 끝난 마지막 일반 전달. 뒤에서 기다리는 내 질문은 고르지 않는다
             base = self.store.one(ordinary + " AND state IN ('done','failed') ORDER BY finished_ord DESC, seq DESC LIMIT 1",
                                   (sessions[0]["id"],))
         if base is None or turn.session.profile not in routing.project_members(self.store, base["project_id"]):
@@ -761,10 +857,10 @@ class Engine:
     def _worth_filling(self, topic_session: str, ended: str) -> bool:
         """`ended`에 끝난 차례가 아직 보이지 않은 최근 답인가(계약 6절 **놓친 답 채우기**). 시각은 모두 초 단위다.
 
-        기준은 이 프로세스가 시작하기 전에 그 세션에서 마지막으로 완료된 전달이다. 실패하거나 재시작이 닫은 전달은 그때까지의 답을
-        보았다는 증거가 아니므로 세지 않는다. 시작한 뒤의 중복은 연결 계층이 막는다."""
-        shown = self.store.scalar("SELECT MAX(finished_at) FROM deliveries WHERE topic_session = ? AND state = 'done' AND finished_ord <= ?",
-                                  (topic_session, self._start_ord)) or ""
+        기준은 이 프로세스가 시작하기 전에 그 세션에서 마지막으로 완료된 전달이다. 실패한 전달은 그때까지의 답을 보았다는 증거가
+        아니므로 세지 않는다. 시작한 뒤의 중복은 연결 계층이 막는다."""
+        shown = self.store.scalar("SELECT MAX(finished_at) FROM deliveries WHERE topic_session = ? AND state = 'done' AND finished_ord <= ? "
+                                  f"AND {_HERMES_TURN}", (topic_session, self._start_ord)) or ""
         oldest = format_ts(self.store.clock.now() - timedelta(hours=FOLLOW_UP_WATCH_HOURS))
         return ended >= oldest and ended > shown
 
@@ -1092,10 +1188,12 @@ class Engine:
                 try:
                     await self._call(self.runner.respond_approval, ref, str(ev.get("request_id")), "once")
                 except Exception:
-                    # 전하지 못한 허락은 허락이 아니다. 대기로 되돌려 두면 차례가 실패로 끝날 때 다른 대기와 함께 닫히고 카드도 사라진다.
+                    # 전하지 못한 허락은 허락이 아니다. 차례는 Hermes에서 계속 기다리므로 카드를 되돌려 사용자가 답하게 한다.
                     # 그 사이 차례가 이미 끝났으면(사용자 중단) 여기서 닫는다
                     self.reopen_pending(pending_id, resolution=resolution, resolved_at=now)
-                    raise
+                    self.announcer.agent(d["project_id"], profile, topic_id)
+                    self.announcer.topic(topic_id)
+                    return
                 self.bus.emit(
                     "approval.resolved",
                     {"pending_id": pending_id, "topic_id": topic_id, "profile": profile, "delivery_id": d["id"],
@@ -1320,16 +1418,17 @@ class Engine:
         if status == "complete":
             self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan,
                          tokens=tokens, photo=photo, at=at, artifacts=artifacts)
-            if self.head is not None:  # 완료 처리가 끝난 뒤 헤드 기억 정리를 예약한다(헤드 쪽 실패는 완료에 영향이 없다)
+            # 완료 처리가 끝난 뒤 헤드 기억 정리를 예약한다(헤드 쪽 실패는 완료에 영향이 없다). 시크릿 대화는 정리하지 않는다
+            if self.head is not None and not secret_mod.is_secret(self.store, d["topic_id"]):
                 self.head.completed(d["topic_id"])
-        elif status == "interrupted":
-            # 이 플러그인이 중단을 보내는 중이면(`interrupt`가 표시해 둠) 그 중단과 같은 결과다: 아직 보내지 않은 steer도 함께 닫는다.
+        elif status == "interrupted" and d["id"] in self._interrupting:
+            # 이 플러그인이 중단을 보내는 중이다(`interrupt`가 표시해 둠): 그 중단과 같은 결과이고 아직 보내지 않은 steer도 함께 닫는다.
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                         error_message=STOPPED_BY_USER, text=text, plan=plan,
-                         close_pending_steers=d["id"] in self._interrupting, tokens=tokens, at=at)
+                         error_message=STOPPED_BY_USER, text=text, plan=plan, close_pending_steers=True, tokens=tokens, at=at)
         else:
+            error = "Hermes가 작업을 멈췄습니다" if status == "interrupted" else ev.get("error") or "Hermes가 오류로 턴을 끝냈습니다."
             self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
-                         error_message=ev.get("error") or "Hermes가 오류로 턴을 끝냈습니다.", text=text, plan=plan, tokens=tokens, at=at)
+                         error_message=error, text=text, plan=plan, tokens=tokens, at=at)
 
     def _finish(
         self,
@@ -1350,9 +1449,9 @@ class Engine:
     ) -> None:
         """전달을 끝낸다: 활동을 닫고, 직원 답 메시지와 전달을 닫고 `message.completed` → `agent.status` → `topic.updated`를 낸다.
 
-        끼워 넣은(steer) 전달이 이 답에 붙어 있으면 같은 결과로 함께 닫는다. `tokens`는 완료 이벤트가 알려 준 이 턴의 토큰 수이고
-        이 전달 행에만 저장한다(끼워 넣은 전달과 완료 이벤트 없이 닫힌 전달은 NULL, 계약 2절 '턴 토큰 측정'). `at`은 놓친 답이 Hermes에서
-        끝난 시각이고, 없으면 지금이다. 순서값(`finished_ord`·`completed_ord`)은 시각과 관계없이 HEJO가 끝낸 순서다.
+        끼워 넣은(steer) 전달이 이 답에 붙어 있으면 같은 결과로 함께 닫는다(자기 답 메시지가 없는 그 전달은 `_close_steered`로만 닫는다).
+        `tokens`는 완료 이벤트가 알려 준 이 턴의 토큰 수이고 이 전달 행에만 저장한다(끼워 넣은 전달과 완료 이벤트 없이 닫힌 전달은 NULL,
+        계약 2절 '턴 토큰 측정'). `at`은 놓친 답이 Hermes에서 끝난 시각이고, 없으면 지금이다. 순서값(`finished_ord`·`completed_ord`)은 시각과 관계없이 HEJO가 끝낸 순서다.
         `artifacts`는 답에서 아티팩트를 찾아 저장할 때만 준다(읽어 둔 파일, 없으면 빈 dict). `photo`는 검색 결과 사진이다.
         """
         self.devices.cancel(delivery_id)
@@ -1372,9 +1471,6 @@ class Engine:
             job = paid(delivery_id)
             if job is not None:
                 self._spawn(job)
-        if d["steer_of"]:  # 끼워 넣은 전달은 자기 답 메시지가 없다: 전달만 닫는다
-            self._close_steered(d, delivery_state, error_code, error_message, emit=True)
-            return
         # 응답 없이 남은 대기 항목은 닫는다(끝난 턴에 열린 요청이 있을 수 없다).
         for row in self.store.all("SELECT * FROM pending WHERE delivery_id = ? AND state = 'pending'", (delivery_id,)):
             self.resolve_timeout(row)
@@ -1421,7 +1517,7 @@ class Engine:
         for steered in self.store.all("SELECT * FROM deliveries WHERE steer_of = ? AND state = 'running' ORDER BY seq", (delivery_id,)):
             if steered["id"] in self._steer_pending and not close_pending_steers:
                 continue  # 아직 Hermes에 보내지 않았다: `_run_steer`가 새 전달로 다시 시작한다
-            self._close_steered(steered, delivery_state, error_code, error_message, emit=True)
+            self._close_steered(steered, delivery_state, error_code, error_message)
         live = self._live.pop(delivery_id, None)
         if live is not None:
             live.set()  # 끼워 넣기를 기다리던 작업을 깨운다
@@ -1447,8 +1543,8 @@ class Engine:
         except Exception:  # noqa: BLE001
             log.exception("위임 보고를 처리하지 못했습니다.")
 
-    def _close_steered(self, d: Any, delivery_state: str, error_code: str | None, error_message: str | None, *, emit: bool) -> None:
-        """끼워 넣은 전달을 닫는다. `emit`이면 같은 답 메시지로 `message.completed`를 한 번 더 낸다(전달만 다르다)."""
+    def _close_steered(self, d: Any, delivery_state: str, error_code: str | None, error_message: str | None) -> None:
+        """끼워 넣은 전달을 닫고 같은 답 메시지로 `message.completed`를 한 번 더 낸다(전달만 다르다)."""
         now = self.store.now_ts()
         with self.store.txn():
             ordinal = self.store.next_ord()
@@ -1460,18 +1556,25 @@ class Engine:
         if not changed:
             return
         self._steer_pending.discard(d["id"])
-        if emit:
-            self.bus.emit(
-                "message.completed",
-                {"topic_id": d["topic_id"], "message": self.views.message_by_id(d["reply_message_id"]),
-                 "delivery": self.views.delivery_by_id(d["id"]), "context": self._context_info(d["topic_session"])},
-            )
+        self.bus.emit(
+            "message.completed",
+            {"topic_id": d["topic_id"], "message": self.views.message_by_id(d["reply_message_id"]),
+             "delivery": self.views.delivery_by_id(d["id"]), "context": self._context_info(d["topic_session"])},
+        )
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
 
     # -- 끼워 넣기(steer) ---------------------------------------------------------------------------------------
+    def _detach_steer(self, delivery_id: str, *, after: str | None = None) -> None:
+        """끼워 넣지 못한 전달을 줄 선 일반 전달로 바꾼다. `after`는 아직 이어질 수 있는 앞 답의 전달이다. 자기 차례가 시작될 때까지
+        `steer_of`로 남겨, 그 답을 하는 중에 사용자가 말을 더했음을 안다(계약 1.9.1절 **푸시 요청** 조건 1)."""
+        self._steer_pending.discard(delivery_id)
+        self.store.run("UPDATE deliveries SET state = 'queued', reply_message_id = NULL, started_at = NULL, steer_of = ? WHERE id = ?",
+                       (after, delivery_id))
+
     async def _run_steer(self, delivery_id: str) -> None:
-        """진행 중인 답에 사용자 메시지를 끼워 넣는다. 그 답이 끝나면 `_finish`가 이 전달도 같은 결과로 닫는다."""
+        """진행 중인 답에 사용자 메시지를 끼워 넣는다. 그 답이 끝나면 `_finish`가 이 전달도 같은 결과로 닫는다.
+        Hermes가 거절하면 그 답 뒤에 일반 전달로 보내고, 연결이 끊겨 전해졌는지 모르면 자기 답을 실패로 닫아 다시 시도하게 한다."""
         try:
             d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
             primary_id = d["steer_of"]
@@ -1486,11 +1589,7 @@ class Engine:
             if primary is None or primary["state"] != "running" or lost:
                 # 진행 중이던 답이 이미 끝났다: 일반 전달(queue)처럼 처음부터 시작한다. 개발팀장에게 건넨 기억을 거뒀을 때도 그 글이 남은
                 # 세션에 끼워 넣지 않고, 앞 답이 끝난 뒤 새 세션으로 보낸다.
-                self._steer_pending.discard(delivery_id)
-                self.store.run(
-                    "UPDATE deliveries SET state = 'queued', reply_message_id = NULL, started_at = NULL, steer_of = NULL WHERE id = ?",
-                    (delivery_id,),
-                )
+                self._detach_steer(delivery_id)
                 if lost:                               # 앞 답이 끝날 때까지 기다리는 전달이 됐다
                     self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
                     self.announcer.topic(d["topic_id"])
@@ -1500,20 +1599,30 @@ class Engine:
             session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
             ref = SessionRef(profile=d["recipient_profile"], hermes_session_id=session["hermes_session_id"])
             try:
-                await self._call(self.runner.steer, ref, user_msg["text"], self._runner_attachments(user_msg))
-            except (HermesUnavailable, HermesError) as exc:
-                code = "hermes_unavailable" if isinstance(exc, HermesUnavailable) else "hermes_error"
-                self._close_steered(d, "failed", code, str(exc) or "끼워 넣기에 실패했습니다.", emit=False)
+                files = self._runner_attachments(user_msg)
+
+                def sending() -> None:  # 비어 있으면 아직 보내지 않은 것이다(`recover`)
+                    self.store.run("UPDATE deliveries SET started_at = ? WHERE id = ?", (self.store.now_ts(), delivery_id))
+
+                await self._call(self.runner.steer, ref, user_msg["text"], files, sending)
+            except HermesError:
+                if self._is_open(delivery_id):  # 보내는 사이 중단되지 않았다
+                    self._detach_steer(delivery_id, after=primary_id)
+                    await self._run_delivery(delivery_id)
+                return
+            except HermesUnavailable:
+                if self._is_open(delivery_id):
+                    self._open_reply(d)  # 앞 답에 합쳐졌을 수 있으므로 `steer_of`는 남는다
+                    self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_unavailable",
+                                 error_message="연결이 끊겨 전해졌는지 확인하지 못했어요. 다시 시도해 주세요.", text=None)
                 return
             finally:
                 self._steer_pending.discard(delivery_id)
-            # 여기까지 와야 Hermes가 글을 받은 것이다. 그 전에는 저장만 된 글이라 `started_at`이 비어 있다(계약 10절 `deliveries`)
-            self.store.run("UPDATE deliveries SET started_at = ? WHERE id = ?", (self.store.now_ts(), delivery_id))
             primary = self.store.one("SELECT * FROM deliveries WHERE id = ?", (primary_id,))
             d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
             if d["state"] == "running" and primary["state"] in ("done", "failed"):
                 # 보내는 사이에 앞 답이 끝났다: 그 결과를 따라 닫는다.
-                self._close_steered(d, primary["state"], primary["error_code"], primary["error_message"], emit=True)
+                self._close_steered(d, primary["state"], primary["error_code"], primary["error_message"])
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - 방어
@@ -1528,8 +1637,8 @@ class Engine:
 
         한 경로로 닫는다: Hermes를 부르기 **전에** 대상을 `_interrupting`에 표시한다. Hermes 호출을 기다리는 사이 스트림의
         `completed(interrupted)`가 먼저 처리되면 `_on_completed`가 그 표시를 보고 아직 보내지 않은 steer까지 닫는다. 호출이 끝나면
-        `_finish`(이미 닫혔으면 아무것도 안 함)를 부르고, 어느 쪽이 닫았든 `interrupted`로 끝난 전달을 돌려준다. Hermes 호출이
-        실패하면 표시만 지우고 전달은 진행 중으로 남는다(예외는 호출한 쪽이 503 등으로 바꾼다).
+        `_finish`(이미 닫혔으면 아무것도 안 함)를 부르고, 어느 쪽이 닫았든 `interrupted`로 끝난 전달을 돌려준다. Hermes가 오류로
+        답하면 표시만 지우고 전달은 진행 중으로 남는다(예외는 호출한 쪽이 502로 바꾼다). Hermes에 닿지 않으면 화면에서만 닫는다.
 
         후속 전달과 그 뒤에서 기다리는 내 질문이 함께 진행 중이면 둘 다 멈춘다. 러너의 `interrupt` 한 번이 실행 중인 차례와
         시작 전인 차례를 모두 멈추므로 세션마다 한 번만 부른다. 답이 없던 후속 전달은 행이 지워지고 돌려주는 목록에도 없다.
@@ -1555,9 +1664,10 @@ class Engine:
     async def _interrupt_session(self, topic_session: str, rows: list[Any]) -> None:
         """한 세션의 진행 중 전달 `rows`를 Hermes 중단 한 번으로 멈추고 닫는다."""
         ids = [r["id"] for r in rows]
-        # 보고 전달이면 Hermes에 중단을 보내기 **전에** 사용자 중단 표시를 적는다(재시작으로 끊긴 보고와 저장 값만으로 가른다).
+        # 보고 전달이면 Hermes에 중단을 보내기 **전에** 사용자 중단 표시를 적는다(실패로 끝난 보고와 저장 값만으로 가른다).
         # 중단 호출이 실패해 전달이 계속 돌면 표시를 되돌린다(6절 **위임과 자동 보고**의 중단과 복구).
         relays = [r["id"] for r in rows if r["head_relay"]] if self.head is not None else []
+        unreachable = False
         self._interrupting.update(ids)
         try:
             for delivery_id in ids:
@@ -1569,6 +1679,8 @@ class Engine:
                 ref = SessionRef(profile=rows[0]["recipient_profile"], hermes_session_id=session["hermes_session_id"])
                 try:
                     await self._call(self.runner.interrupt, ref)
+                except HermesUnavailable:
+                    unreachable = True
                 except BaseException:
                     for delivery_id in relays:
                         self.head.stopping(delivery_id, False)
@@ -1576,37 +1688,37 @@ class Engine:
             for delivery_id in ids:
                 self._finish(
                     delivery_id, message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                    error_message=STOPPED_BY_USER, text=None, close_pending_steers=True,
+                    error_message=STOPPED_ON_SCREEN if unreachable else STOPPED_BY_USER, text=None, close_pending_steers=True,
                     plan=self._plans.get(delivery_id),  # Hermes 턴이 시작됐다면 그 세션이 본 범위를 올린다
                 )
-            for base in (r["follow_up_of"] for r in rows if r["follow_up_of"]):
-                # 재시작 뒤 이어 돌던 질문을 멈췄다: 답이 없던 후속 전달은 행도 남지 않으므로 그 질문에 사용자 중단을 적어, 다음 시작이
-                # 그 답을 되살리지 않게 한다
-                self.store.run(f"UPDATE deliveries SET error_message = ? WHERE id = ? AND {_CLOSED_BY_RESTART}",
-                               (STOPPED_BY_USER, base))
+            if unreachable:  # 다시 붙기를 기다리는 작업이 세션 잠금을 계속 잡지 않게 한다
+                for task in self._tasks:
+                    if task.get_name() in ids:
+                        task.cancel()
         finally:
             self._interrupting.difference_update(ids)
 
     # -- 복구 ---------------------------------------------------------------------------------------------------
     def recover(self) -> None:
-        """플러그인이 다시 시작될 때: 이전 실행에서 끝나지 못한 전달·대기 항목을 닫는다(`interrupted`·`timeout`).
+        """플러그인이 다시 시작될 때: 이전 실행에서 끝나지 못한 전달을 이어 들을 준비를 한다(계약 10절 **재시작과 전달**).
 
-        Hermes 쪽 턴과의 연결은 끊겼으므로 조용히 두지 않고 상태와 이벤트로 드러낸다. Hermes에서 이어 돌았거나 끝난 답은
-        다시 들을 때 후속 답으로 온다(`_open_follow_up`의 `resumed`).
+        Hermes는 플러그인이 꺼진 동안에도 차례를 이어 돌리므로 일반 전달은 닫지 않고 `_unfinished`에 담는다. `bind_loop`가 돌던 것부터
+        같은 전달 번호로 시작한다. 대기 항목은 닫고(Hermes가 아직 기다리는 허락·질문은 이어 들을 때 다시 온다) 후속 전달도 닫는다.
         """
         stale = self.store.all("SELECT * FROM deliveries WHERE state IN ('queued','running')")
         for row in self.store.all("SELECT * FROM pending WHERE state = 'pending'"):
             self.resolve_timeout(row)
-        topics: set[str] = set()
-        agents: set[tuple[str, str]] = set()
-        for d in stale:
-            topics.add(d["topic_id"])
-            agents.add((d["project_id"], d["recipient_profile"]))
-            if d["reply_message_id"] is None and not d["follow_up_of"]:  # 답이 없는 후속 전달은 `_finish`가 행을 지운다
-                self._mark_running(d)
+        for d in self.store.all("SELECT id, steer_of FROM deliveries WHERE state = 'running' AND steer_of IS NOT NULL AND started_at IS NULL"):
+            self._detach_steer(d["id"], after=d["steer_of"])  # 아직 보내지 않았다
+        for d in self.store.all("SELECT id FROM deliveries WHERE state = 'running' AND follow_up_of IS NOT NULL"):
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
                          error_message=CLOSED_AT_START, text=None, notify_head=False)
-        for project_id, profile in agents:
+        for d in self.store.all("SELECT s.*, p.state AS ended, p.error_code AS code, p.error_message AS message FROM deliveries s "
+                                "JOIN deliveries p ON p.id = s.steer_of WHERE s.state = 'running' AND p.state IN ('done','failed')"):
+            self._close_steered(d, d["ended"], d["code"], d["message"])  # 앞 답만 닫히고 꺼졌다
+        self._unfinished = [d["id"] for d in self.store.all(
+            "SELECT id FROM deliveries WHERE state = 'queued' OR (state = 'running' AND steer_of IS NULL) ORDER BY state = 'queued', seq")]
+        for project_id, profile in {(d["project_id"], d["recipient_profile"]) for d in stale}:
             self.announcer.agent(project_id, profile, None)
-        for topic_id in topics:
+        for topic_id in {d["topic_id"] for d in stale}:
             self.announcer.topic(topic_id)

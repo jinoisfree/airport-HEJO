@@ -86,7 +86,7 @@ def no_mark_anywhere(events) -> bool:
 # -- T-02-01 안내가 붙는다/안 붙는다 ---------------------------------------------------------------------------------
 @async_test
 async def test_t02_01_guide_on_first_message_of_a_started_topic_and_after_format_guide(hermes_home):
-    """첫 글(붙음, 서식 안내가 맨 앞이고 그 뒤 제목 안내). 둘째 글(안 붙음)."""
+    """첫 글(붙음, 서식 안내가 맨 앞이고 그 뒤 제목 안내). 첫 답에 표식이 없으면 둘째 글까지 붙고 셋째 글에는 안 붙는다."""
     async with make_env(hermes_home) as env:
         pid = await make_project(env)
         env.fake.script("mira", Delta("표식 없이 답해요"), Complete())
@@ -96,10 +96,47 @@ async def test_t02_01_guide_on_first_message_of_a_started_topic_and_after_format
         assert block == f"{format_guide.GUIDE_TEXT}\n\n{COMMON}\n\n{GUIDE_TEXT}"  # 서식 → 공통 → 제목
         assert data["message"]["text"] == "메일 확인해 줘" and turns_of(env)[0]["text"] == "메일 확인해 줘"  # 본문에는 없다
         assert MARK_OPEN not in (await env.ok(await env.get(f"/topics/{data['topic']['id']}/messages")))["items"][0]["text"]
-        await env.ok(await env.post(f"/topics/{data['topic']['id']}/messages", {"text": "둘째 글"}), 201)
-        await env.idle()
-        assert not has_title_guide(turns_of(env)[1]["context_block"])
+        for text in ("둘째 글", "셋째 글"):
+            await env.ok(await env.post(f"/topics/{data['topic']['id']}/messages", {"text": text}), 201)
+            await env.idle()
+        assert [has_title_guide(turn["context_block"]) for turn in turns_of(env)] == [True, True, False]
         assert pending(env, data["topic"]["id"])  # 표식이 없었으므로 표시는 그대로
+
+
+@async_test
+async def test_t02_01_title_is_decided_on_the_second_message_when_the_first_answer_has_no_mark(hermes_home):
+    async with make_env(hermes_home) as env:
+        pid = await make_project(env)
+        env.fake.script("mira", Delta("표식 없이 답해요"), Complete())
+        env.fake.script("mira", Delta(f"{MARK}\n{BODY}"), Complete())
+        tid = (await start(env, pid))["topic"]["id"]
+        await env.idle()
+        second = await env.ok(await env.post(f"/topics/{tid}/messages", {"text": "둘째 글"}), 201)
+        await env.idle()
+        assert reply_of(env, second["deliveries"][0]["id"])["text"] == BODY
+        assert title_of(env, tid) == "메일 정리" and not pending(env, tid)
+
+
+@pytest.mark.parametrize("heard", ["", "[[주제: 메", f"{MARK}\n메일"], ids=["nothing", "half_mark", "after_mark"])
+@async_test
+async def test_t02_01_restart_during_the_first_answer_still_sets_the_title(hermes_home, heard):
+    """첫 답 도중 재시작: 표식 줄은 화면에 보이지 않고 제목이 들어간다."""
+    gate = Gate()
+    raw = f"{MARK}\n{BODY}"
+    async with make_env(hermes_home) as env:
+        fake = env.fake
+        pid = await make_project(env)
+        fake.script("mira", *([Delta(heard)] if heard else []), Wait(gate), Delta(raw[len(heard):]), Complete())
+        data = await start(env, pid)
+        await wait_for(lambda: turns_of(env) != [])
+    async with make_env(hermes_home, fake=fake) as env:
+        queue = env.runtime.bus.subscribe()
+        gate.open()
+        await env.idle()
+        reply = reply_of(env, data["deliveries"][0]["id"])
+        assert (reply["state"], reply["text"]) == ("completed", BODY)
+        assert title_of(env, data["topic"]["id"]) == "메일 정리" and not pending(env, data["topic"]["id"])
+        assert no_mark_anywhere(drain(queue)) and len(turns_of(env)) == 1
 
 
 @async_test

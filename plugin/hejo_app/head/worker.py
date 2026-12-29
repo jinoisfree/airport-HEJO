@@ -18,25 +18,30 @@ from ..clock import Clock, format_ts, parse_ts
 from ..constants import (
     HEAD_WAKE_TICK_SECONDS,
     HEAD_BACKFILL_TOPICS_PER_RUN,
+    HEAD_CONSOLIDATE_INTERVAL_HOURS,
     HEAD_JOB_MAX_ATTEMPTS,
     HEAD_MAINT_ROTATE_PERCENT,
     HEAD_MAINT_SESSION_TITLE,
     HEAD_MEMORY_GEN,
     HEAD_PAUSE_ON_RATE_LIMIT_MINUTES,
+    HEAD_PAUSE_ON_UNAVAILABLE_MINUTES,
     HEAD_RETRY_BACKOFF_SECONDS,
     HEAD_SUMMARY_DEBOUNCE_SECONDS,
     HEAD_SUMMARY_INPUT_MAX_CHARS,
     HEAD_TURNS_PER_HOUR_MAX,
+    MEMORY_PROFILE,
 )
 from ..runner import HermesAdmin, HermesError, HermesRunner, HermesUnavailable, SessionRef, TurnRequest
 from .types import (
     JOB_BACKFILL,
     JOB_CONSOLIDATE,
+    JOB_FAILED,
     JOB_PURGE,
     JOB_QUEUED,
     JOB_REBUILD,
     JOB_RUNNING,
     JOB_SUMMARIZE,
+    PAUSE_HERMES_UNAVAILABLE,
     PAUSE_MEMORY_PROFILE_MISSING,
     PAUSE_RATE_LIMIT,
     STATUS_REMOVED,
@@ -57,8 +62,8 @@ log = logging.getLogger("hejo_app")
 _NOT_REMOVED = tuple(s for s in STATUSES if s != STATUS_REMOVED)
 # 요율 제한으로 보는 오류 글의 표지(소문자로 비교)
 _RATE_LIMIT_MARKS = ("429", "rate limit", "rate_limit", "usage limit", "quota", "overloaded", "요율", "한도")
-# 작업을 대기로 되돌리는(시도 수를 쓰지 않는) 실패
-_RELEASE_CODES = ("hermes_unavailable", "interrupted")
+# 작업을 대기로 되돌리고(시도 수를 쓰지 않는다) 정리를 쉬는 실패와 쉬는 시간(분). 코드가 그대로 `pause_reason`이다
+_PAUSE_MINUTES = {PAUSE_RATE_LIMIT: HEAD_PAUSE_ON_RATE_LIMIT_MINUTES, PAUSE_HERMES_UNAVAILABLE: HEAD_PAUSE_ON_UNAVAILABLE_MINUTES}
 
 
 def _rate_limited(text: str | None) -> bool:
@@ -89,13 +94,12 @@ class Worker:
         self.clock = clock
         self.consolidator = consolidator
         self.poll_seconds = poll_seconds
-        self._task: asyncio.Task | None = None
-        self._stop: asyncio.Event | None = None
+        self._tasks: list[asyncio.Task] = []
         self._consolidate_job: str | None = None
+        self._skip_dedicated = False  # 전용 프로필이 답하지 못했다: 다음 하루 정리가 다시 시험할 때까지 헤드 프로필에 묻는다
         self._backfilled: set[str] = set()  # 이번 지난 대화 읽기에서 이미 등록한 주제(다시 시작하면 비고, 정리 위치로 이어 간다)
         # 먼저 말 걸기의 깨우기 틱(`remind.Reminders.tick`, 조립 때 넣는다). 정리 작업의 일시 정지·시간당 상한과 무관하다
         self.tick: Callable[[], Any] | None = None
-        self._last_tick: datetime | None = None
 
     # -- 작업 등록 -----------------------------------------------------------------------------------------------------
     def notify(self, topic_id: str) -> None:
@@ -207,13 +211,13 @@ class Worker:
     def _on_failure(self, job: Job, code: str) -> None:
         """실패 처리. 어느 실패에서도 정리 위치는 움직이지 않는다."""
         mem = self.mem
-        if code in _RELEASE_CODES:
+        if code == "interrupted":  # 관리 범위가 바뀌었거나 시간당 상한에 닿았다. Hermes의 문제가 아니므로 쉬지 않는다
             mem.release(job.id)
-        elif code == PAUSE_RATE_LIMIT:
-            until = format_ts(self.clock.now() + timedelta(minutes=HEAD_PAUSE_ON_RATE_LIMIT_MINUTES))
+        elif code in _PAUSE_MINUTES:
+            until = format_ts(self.clock.now() + timedelta(minutes=_PAUSE_MINUTES[code]))
             with mem.txn():
                 mem.release(job.id)
-                mem.save_state(replace(mem.state(), paused_until=until, pause_reason=PAUSE_RATE_LIMIT))
+                mem.save_state(replace(mem.state(), paused_until=until, pause_reason=code))
         elif code == PAUSE_MEMORY_PROFILE_MISSING:
             with mem.txn():
                 mem.release(job.id)
@@ -351,21 +355,38 @@ class Worker:
         if self.consolidator is None:
             self.mem.finish(job.id)
             return
+        self._skip_dedicated = False
         report = await self.consolidator.run()
-        self.mem.finish(job.id, {"run_id": report.get("run_id"), "changes": len(report.get("changes") or [])})
+        with self.mem.txn():
+            self.mem.finish(job.id, {"run_id": report.get("run_id"), "changes": len(report.get("changes") or [])})
+            self.mem.requeue_failed()
 
     # -- 모델 호출 -----------------------------------------------------------------------------------------------------
     async def call_model(self, prompt: str, *, previous_prompt: str | None = None) -> str:
-        """정리 담당 프로필의 정리 전용 세션에 물음 한 건을 보내고 답 글자를 돌려준다. 실패는 `ModelError`."""
+        """정리 담당에게 물음 한 건을 보내고 답 글자를 돌려준다. 실패는 `ModelError`.
+        자동으로 고른 전용 프로필만 답하지 못하면 같은 물음을 헤드 프로필에 한 번 더 한다."""
         if not self.scope.head():
             raise ModelError("memory_profile_missing")
-        epoch = self.scope.approval_epoch
+        epoch = self.scope.approval_epoch  # 두 번 묻는 동안에도 처음 값 하나로 판정한다
 
         def check_scope() -> None:
             # 지정이나 관리 범위가 바뀐 뒤에는 이전 물음을 보내거나 그 답을 저장하지 않는다.
             if self.scope.approval_epoch != epoch:
                 raise ModelError("interrupted")
 
+        profile = await self._maintainer(check_scope, self._skip_dedicated)
+        try:
+            return await self._call_once(profile, prompt, previous_prompt, check_scope)
+        except ModelError as exc:
+            chosen = self.mem.state().memory_profile  # 사용자가 직접 고른 담당은 다른 프로필로 바꾸지 않는다
+            if profile != MEMORY_PROFILE or chosen or exc.code not in ("hermes_error", PAUSE_HERMES_UNAVAILABLE):
+                raise
+        profile = await self._maintainer(check_scope, True)
+        self._skip_dedicated = True  # 직원 목록은 다시 읽혔다: Hermes 전체가 아니라 전용 프로필의 문제다
+        return await self._call_once(profile, prompt, previous_prompt, check_scope)
+
+    async def _maintainer(self, check_scope: Callable[[], None], skip_dedicated: bool) -> str:
+        """물을 정리 담당을 정한다. 담당이 바뀌었거나 같은 이름으로 다시 만든 프로필이면 이전 정리 세션을 버린다."""
         try:
             names = await self._profile_names()
         except HermesUnavailable:
@@ -373,19 +394,21 @@ class Worker:
         except HermesError as exc:
             raise ModelError(_error_code(str(exc))) from None
         check_scope()
-        profile, reason = await asyncio.to_thread(
-            self.scope.resolve_maintenance, self.admin, names, self.internal_conflicts())
+        conflicts = self.internal_conflicts() | ({MEMORY_PROFILE} if skip_dedicated else set())
+        profile, reason = await asyncio.to_thread(self.scope.resolve_maintenance, self.admin, names, conflicts)
         check_scope()
         state = self.mem.state()
         self._fallback = (state.revision, reason)
         if not profile:
             raise ModelError("memory_profile_missing")
+        if state.maint_session_id and (state.maint_profile != profile or profile not in names):
+            self._drop_session(state.maint_session_id)
+        return profile
 
-        # 같은 이름으로 다시 만든 프로필에는 이전 세션이 없다.
-        session_id = state.maint_session_id if state.maint_profile == profile and profile in names else ""
+    async def _call_once(self, profile: str, prompt: str, previous_prompt: str | None, check_scope: Callable[[], None]) -> str:
+        """`profile`의 정리 전용 세션에 물음 한 건을 보낸다."""
+        session_id = self.mem.state().maint_session_id
         if not session_id:
-            if state.maint_session_id:
-                self._drop_session(state.maint_session_id)  # 새 세션을 못 열어도 이전 소유자의 세션은 폐기
             if previous_prompt:
                 prompt += "\n\n" + previous_prompt
             try:
@@ -454,66 +477,56 @@ class Worker:
             if tool_used:
                 raise ModelError("tool_use")
             return str(done.get("text") or "") or "".join(chunks)
-        if status == "interrupted":
-            raise ModelError("interrupted")
+        if status == "interrupted":  # 정리 세션은 사용자가 멈출 수 없다: Hermes 쪽에서 끊긴 것이다
+            raise ModelError("hermes_unavailable")
         raise ModelError(_error_code(str(done.get("error") or "")))
 
     # -- 주기 처리 -----------------------------------------------------------------------------------------------------
     def _maybe_consolidate(self) -> None:
         if self.consolidator is None or not self.consolidator.due():
             return
-        if self._consolidate_job:
-            job = self.mem.job(self._consolidate_job)
-            if job is not None and job.state in (JOB_QUEUED, JOB_RUNNING):
+        job = self.mem.job(self._consolidate_job) if self._consolidate_job else None
+        if job is not None:
+            if job.state in (JOB_QUEUED, JOB_RUNNING):
+                return
+            since = self.clock.now() - parse_ts(job.updated_at)
+            if job.state == JOB_FAILED and since < timedelta(hours=HEAD_CONSOLIDATE_INTERVAL_HOURS):
                 return
         self._consolidate_job = self.mem.enqueue(JOB_CONSOLIDATE, "").id
 
-    def maybe_tick(self) -> None:
-        """마지막 틱에서 `HEAD_WAKE_TICK_SECONDS`가 지났으면 깨우기 틱을 한 번 돈다. 틱의 실패는 기록만 한다(루프를 죽이지 않는다)."""
-        if self.tick is None:
-            return
-        now = self.clock.now()
-        if self._last_tick is not None and (now - self._last_tick).total_seconds() < HEAD_WAKE_TICK_SECONDS:
-            return
-        self._last_tick = now
-        try:
-            self.tick()
-        except Exception as exc:  # noqa: BLE001 - 본문·설정을 로그에 남기지 않는다
-            log.warning("먼저 말 걸기 틱 실패: %s", type(exc).__name__)
-
     async def _loop(self) -> None:
-        assert self._stop is not None
-        while not self._stop.is_set():
-            self.maybe_tick()
+        while True:
             try:
                 self._maybe_consolidate()
                 await self.drain()
             except Exception:
                 log.exception("헤드 작업기 주기 처리 실패")
+            await asyncio.sleep(self.poll_seconds)
+
+    async def _tick_loop(self) -> None:
+        """깨우기 틱을 `HEAD_WAKE_TICK_SECONDS`마다 돈다. 정리가 길어져도 밀리지 않게 `_loop`와 따로 돈다. 틱의 실패는 기록만 한다."""
+        while True:
             try:
-                await asyncio.wait_for(self._stop.wait(), self.poll_seconds)
-            except asyncio.TimeoutError:
-                pass
+                if self.tick is not None:
+                    self.tick()
+            except Exception as exc:  # noqa: BLE001 - 본문·설정을 로그에 남기지 않는다
+                log.warning("먼저 말 걸기 틱 실패: %s", type(exc).__name__)
+            await asyncio.sleep(HEAD_WAKE_TICK_SECONDS)
 
     def start(self) -> None:
-        """이벤트 루프 안에서 부른다. 실행 중으로 남은 작업을 대기로 돌리고 주기 처리를 시작한다."""
-        if self._task is not None and not self._task.done():
+        """이벤트 루프 안에서 부른다. 실행 중이거나 실패로 남은 작업을 대기로 돌리고 주기 처리를 시작한다."""
+        if any(not task.done() for task in self._tasks):
             return
         try:
             self.mem.requeue_running()
+            self.mem.requeue_failed()
         except Exception:
             log.exception("헤드 작업 되돌리기 실패")
-        self._stop = asyncio.Event()
-        self._task = asyncio.get_running_loop().create_task(self._loop())
+        loop = asyncio.get_running_loop()
+        self._tasks = [loop.create_task(self._loop()), loop.create_task(self._tick_loop())]
 
     async def stop(self) -> None:
-        task, self._task = self._task, None
-        if task is None:
-            return
-        if self._stop is not None:
-            self._stop.set()
-        task.cancel()  # 모델 호출 중이면 끊는다(실행 중 작업은 다음 시작 때 대기로 돌아간다)
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        tasks, self._tasks = self._tasks, []
+        for task in tasks:
+            task.cancel()  # 모델 호출 중이면 끊는다(실행 중 작업은 다음 시작 때 대기로 돌아간다)
+        await asyncio.gather(*tasks, return_exceptions=True)

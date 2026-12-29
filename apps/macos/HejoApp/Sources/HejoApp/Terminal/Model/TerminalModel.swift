@@ -292,7 +292,7 @@ final class TerminalModel {
     @ObservationIgnored private var respondingIDs: Set<String> = []
     /// 대기 목록 읽기가 실패한 뒤 다시 읽기까지 기다리는 초. 다 쓰면 다음 재연결 때 다시 읽는다.
     static let pendingRetryDelays: [TimeInterval] = [1, 3, 9]
-    /// 다시 읽기 전의 기다림(시험에서 바꾼다).
+    /// 대기 목록·헤드를 다시 읽거나 다시 연결하기 전의 기다림(시험에서 바꾼다).
     @ObservationIgnored var waitBeforePendingRetry: @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     @ObservationIgnored private var pendingRetryTask: Task<Void, Never>?
     /// 진행 중인 대기 목록 읽기와, 그 읽기를 시작한 뒤 목록에 생긴 변경. 가장 나중에 시작한 읽기만 반영한다.
@@ -339,18 +339,19 @@ final class TerminalModel {
     private(set) var composer = ComposerState()
     /// 작업(전송·응답·생성) 실패 안내. 다음 작업을 시작하면 지운다.
     private(set) var notice: String?
+    /// 떠 있는 카드가 화면을 막는가. 연결이 끊긴 동안에는 카드를 그리지 않고 쓰던 글만 남긴다.
+    var isOverlayShown: Bool { overlay != nil && phase.isConnected }
     var overlay: TerminalOverlay? {
         didSet {
             if oldValue != overlay { cancelRecallChat() }
             // 질문창(hejo-v1-2)은 열 때마다 새 카드(새 `client_message_id`)이고, 닫으면 글·첨부를 버린다(메모리에만 있었다).
             if overlay == .newTopic {
                 if oldValue != .newTopic {
-                    topicStart = TopicStartCard(clientMessageID: makeClientMessageID())
-                    topicStartHead = isHeadSelected ? head?.profile : nil
+                    topicStart = TopicStartCard(
+                        clientMessageID: makeClientMessageID(), projectID: selectedProjectID, head: isHeadSelected ? head?.profile : nil)
                 }
             } else if topicStart != nil {
                 topicStart = nil
-                topicStartHead = nil
             }
         }
     }
@@ -397,7 +398,7 @@ final class TerminalModel {
     private(set) var financeFocus: FinanceFocus?
     /// 열려 있는 금융 창이 거는 연결(지금 달·탭 알려 주기, 금융 주제 턴 완료 알림). 금융 창이 걸고 닫을 때 뗀다.
     @ObservationIgnored var financeWindow: FinanceWindow?
-    /// 금융 공간으로 넘어가기 직전에 보던 일반 채팅 자리(프로젝트·주제·목록 필터). 금융 창을 나갈 때 여기로 돌아간다.
+    /// 금융 공간으로 넘어가기 직전이나 연결이 끊길 때 보던 일반 채팅 자리(프로젝트·주제·목록 필터). 금융 창을 나가거나 다시 이어지면 여기로 돌아간다.
     @ObservationIgnored private var generalReturn = GeneralSelection()
     private(set) var projectSearch = ProjectSearch()
     /// 고정한 프로젝트 ID(고정한 순서, 최대 3개). 이 Mac의 UserDefaults(`hejo.terminal.pinnedProjects`)에 남는다.
@@ -412,7 +413,6 @@ final class TerminalModel {
     private(set) var readReceipts = ReadReceiptLedger()
     // 동일한 관제실 주제를 유지한 채 헤드만 바뀔 수 있다. 이전 초안을 새 헤드에게 묵시적으로 보내지 않는다.
     private var draftHeads: [String: String] = [:]
-    private var topicStartHead: String?
     private(set) var recallChat: RecallChatSession?
     @ObservationIgnored var recallIntentInference: @MainActor (String) async -> String? = RecallChatImport.localPrediction
     /// 응답을 기다리는 내 글이 있다(주제와 상관없이).
@@ -470,6 +470,10 @@ final class TerminalModel {
 
     @ObservationIgnored private let dependencies: TerminalDependencies
     @ObservationIgnored private(set) var clients: HejoClients?
+    /// 연결하지 못했을 때의 다시 연결.
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    /// 쓰던 것이 속한 서버의 `dbEpoch`. 쓰던 것을 비우면 `nil`이다.
+    @ObservationIgnored private var workEpoch: String?
     @ObservationIgnored private var projectsLoader: PageLoader<Project>?
     @ObservationIgnored private var topicsLoader: PageLoader<Topic>?
     @ObservationIgnored private(set) var messagesLoader: PageLoader<Message>?
@@ -858,31 +862,54 @@ final class TerminalModel {
     }
 
     func shutdown() {
+        retry?.cancel()
         voiceCall.update(context: nil)
         stopSession()
+        dropWork()
         started = false
     }
 
     func connectAndLoad() async {
+        retry?.cancel()
         phase = .connecting
         apply(await dependencies.connect())
     }
 
     private func apply(_ result: ConnectionResult) {
+        retry?.cancel()
         phase = TerminalConnectionPhase(result.state)
         if case .authRequired(let requirement) = result.state { authProviders = requirement.providers } else { authProviders = [] }
         guard case .connected = result.state, let clients = result.clients else {
             voiceCall.update(context: nil)
             stopSession()
+            if case .disconnected(let error) = result.state { retryConnection(after: error) }
             return
         }
         beginSession(clients)
+    }
+
+    /// 연결하지 못했으면 `EventResubscribePolicy`대로 기다렸다가 다시 연결한다. 그동안 화면 상태는 그대로 둔다.
+    /// 다시 시도할 일이 아니면 `false`.
+    @discardableResult
+    private func retryConnection(after error: HejoError, attempt: Int = 0) -> Bool {
+        guard case .retry(let delay) = EventResubscribePolicy.decide(error: error, attempt: attempt) else { return false }
+        retry = Task { [weak self, wait = waitBeforePendingRetry] in
+            await wait(delay)
+            guard !Task.isCancelled, let connect = self?.dependencies.connect else { return }
+            let result = await connect()
+            guard !Task.isCancelled, let self else { return }
+            if case .disconnected(let error) = result.state, retryConnection(after: error, attempt: attempt + 1) { return }
+            apply(result)
+        }
+        return true
     }
 
     // MARK: 세션(연결된 동안)
 
     private func beginSession(_ clients: HejoClients) {
         stopSession()
+        if workEpoch != clients.health.dbEpoch { dropWork() }
+        workEpoch = clients.health.dbEpoch
         self.clients = clients
         avatars.connect(clients.plugin)
         attachmentPhotos.connect(clients.plugin)
@@ -915,23 +942,36 @@ final class TerminalModel {
             server: LiveVoiceCallServer(plugin: clients.plugin, hermes: clients.hermes)))
     }
 
-    private func stopSession() {
+    /// 쓰던 것과 보던 자리를 비운다. 같은 주제 ID라도 다른 서버에서는 다른 대화이므로,
+    /// 연결한 서버의 `dbEpoch`가 전과 다를 때와 연결을 해제하거나 끝낼 때만 부른다.
+    private func dropWork() {
+        if let workEpoch {
+            for studio in TopicDeletionNotice.studios where studio.dbEpoch == workEpoch { studio.dropWork() }
+        }
         presentation.resetSession()
-        // 창 여닫기와 모드 변경은 여기로 오지 않는다. 연결 자체가 교체되면 같은 주제 ID라도
-        // 다른 계정의 입력·첨부·카드일 수 있으므로 이전 세션의 내용을 넘기지 않는다.
         drafts.removeAll()
         draftHeads.removeAll()
-        readReceipts.reset()
         dropSends()
+        overlay = nil
+        readingPositions.removeAll()
+        devRooms.reset()
+        artifactScreen.create = ArtifactCreateDraft()
+        generalReturn = GeneralSelection()
+        workEpoch = nil
+    }
+
+    /// 연결마다의 상태를 비운다. 쓰던 것은 남기고, 다시 이어지면 돌아갈 자리를 적는다.
+    private func stopSession() {
+        noteGeneralPlace()
+        presentation.invalidateLoad()
+        readReceipts.reset()
+        // 보인 푸시 안내와 보낸 글의 기억은 같은 서버로 다시 이어져도 남기지 않는다(계약 6절 **말로 한 푸시**).
         dependencies.pushSigning?.reset()
         tickets.reset()
         topicDuringReload = nil
-        overlay = nil
         isCopyingConversation = false
         conversationCopyStatus = nil
         conversationNoticeTask?.cancel()
-        readingPositions.removeAll()
-        devRooms.reset()
         respondingIDs.removeAll()
         headRequest = UUID()
         pendingLoaded = false
@@ -985,7 +1025,6 @@ final class TerminalModel {
         skillMarket?.connect(nil, connectionID: nil)
         schedules.connect(nil, links: nil, serverID: nil)
         financeFocus = nil
-        generalReturn = GeneralSelection()
         composer = ComposerState()
         composerKey = nil
         topicsGeneration = -1
@@ -1114,10 +1153,20 @@ final class TerminalModel {
         let state = ListState(snapshot)
         projects = state
         prunePinnedProjectsIfComplete(state)
-        // 내장 공간(금융·관제실)은 서버가 목록에서 빼지만, 들어와 있더라도 일반 채팅이 스스로 고르지 않는다.
-        if presentation.mode == .full, selectedProjectID == nil, let first = state.items.first(where: { !$0.kind.isBuiltIn }) {
-            selectProject(first.id)
+        guard presentation.mode == .full, selectedProjectID == nil, state.hasLoadedInitialPage else { return }
+        // 끊기기 전에 보던 자리를 다시 연다. 목록에 없는 관제실도 이 길로 열린다.
+        let place = generalReturn
+        if let id = place.projectID {
+            topicFilter = place.filter
+            selectProject(id, topic: place.topicID)
+        } else {
+            selectFirstProject()
         }
+    }
+
+    /// 첫 일반 프로젝트를 고른다. 내장 공간(금융·관제실)은 서버가 목록에서 빼지만, 들어와 있더라도 일반 채팅이 스스로 고르지 않는다.
+    private func selectFirstProject() {
+        if let first = projects.items.first(where: { !$0.kind.isBuiltIn }) { selectProject(first.id) } else { deselectProject() }
     }
 
     private func topicsChanged(_ snapshot: PageLoaderState<Topic>) {
@@ -1177,8 +1226,8 @@ final class TerminalModel {
 
     // MARK: 선택
 
-    /// 프로젝트를 고른다. `topicID`가 있으면 그 주제를 열고, 없으면 주제 목록이 불러와진 뒤 가장 최신 주제를 연다.
-    func selectProject(_ id: String, topic topicID: String? = nil) {
+    /// 프로젝트를 고른다. `topicID`가 있으면 그 주제를 열고(`known`은 `selectTopic`과 같다), 없으면 주제 목록이 불러와진 뒤 가장 최신 주제를 연다.
+    func selectProject(_ id: String, topic topicID: String? = nil, known: Topic? = nil) {
         guard let clients else { return }
         if selectedProjectID == id, topicID == nil || topicID == selectedTopicID { return }
         let projectChanged = selectedProjectID != id
@@ -1205,7 +1254,7 @@ final class TerminalModel {
                 lookupUnlistedProject(id)
             }
         }
-        if let topicID { selectTopic(topicID) }
+        if let topicID { selectTopic(topicID, known: known) }
     }
 
     // MARK: 금융 창(내장 금융 공간, V7.4)
@@ -1239,11 +1288,9 @@ final class TerminalModel {
         let target = generalReturn
         if let id = target.projectID, id == headProject?.id || projects.items.contains(where: { $0.id == id }) {  // 관제실은 목록에 없다
             selectProject(id, topic: target.topicID)
-        } else if let first = projects.items.first(where: { !$0.kind.isBuiltIn }) {
-            selectProject(first.id)
         } else {
             topicFilter = target.filter
-            deselectProject()
+            selectFirstProject()
         }
     }
 
@@ -1258,9 +1305,7 @@ final class TerminalModel {
     /// 금융 공간과 일반 프로젝트 사이를 넘을 때: 들어가면 돌아올 자리를 적고 주제 목록을 전체로, 나오면 필터를 되돌린다.
     private func crossFinanceBoundary(to id: String) {
         let wasFinance = isFinanceSelected
-        if !wasFinance {
-            generalReturn = GeneralSelection(projectID: selectedProjectID, topicID: selectedTopicID, filter: topicFilter)
-        }
+        noteGeneralPlace()
         if id == financeProject?.id {
             topicFilter = .all
         } else if wasFinance {
@@ -1269,21 +1314,34 @@ final class TerminalModel {
         }
     }
 
-    /// 목록에 없는 프로젝트를 골랐다('내 답 필요'로 금융·관제실 주제에 바로 왔을 때). 내장 금융 공간이면 기억해서 금융 창이
-    /// 열리게 하고, 관제실이면 기억해서 관제실 칸이 고른 것으로 보이게 한다.
+    /// 지금 보는 일반 채팅 자리를 적는다. 고른 프로젝트가 없거나 금융 공간이면 적어 둔 자리를 그대로 둔다.
+    private func noteGeneralPlace() {
+        guard let selectedProjectID, !isFinanceSelected else { return }
+        generalReturn = GeneralSelection(projectID: selectedProjectID, topicID: selectedTopicID, filter: topicFilter)
+    }
+
+    /// 목록에 없는 프로젝트를 골랐다('내 답 필요'로 금융·관제실 주제에 바로 왔을 때, 다시 이어져 보던 자리를 열 때).
+    /// 내장 금융 공간이면 기억해서 금융 창이 열리게 하고, 관제실이면 기억해서 관제실 칸이 고른 것으로 보이게 한다.
+    /// 서버에 없는 프로젝트면 첫 프로젝트로 간다.
     private func lookupUnlistedProject(_ id: String) {
         guard let plugin = clients?.plugin else { return }
         Task { @MainActor [weak self] in
-            guard let project = try? await plugin.project(id: id), let self, self.selectedProjectID == id else { return }
-            switch project.kind {
-            case .finance where self.financeProject?.id != id:
-                self.financeProject = project
-                if self.topicFilter != .all { self.setFilter(.all) }
-            case .head where self.headProject?.id != id:
-                self.headProject = project
-            default:
-                break
-            }
+            do {
+                let project = try await plugin.project(id: id)
+                guard let self, self.selectedProjectID == id else { return }
+                switch project.kind {
+                case .finance where self.financeProject?.id != id:
+                    self.financeProject = project
+                    if self.topicFilter != .all { self.setFilter(.all) }
+                case .head where self.headProject?.id != id:
+                    self.headProject = project
+                default:
+                    break
+                }
+            } catch HejoError.notFound(.project, _) {
+                guard let self, self.selectedProjectID == id, self.pluginClient?.connectionID == plugin.connectionID else { return }
+                self.selectFirstProject()
+            } catch {}
         }
     }
 
@@ -1296,9 +1354,9 @@ final class TerminalModel {
         await refreshHead()
     }
 
-    func refreshHead() async {
+    func refreshHead(attempt: Int = 0) async {
         if presentation.mode == .light {
-            loadLightHead()
+            loadLightHead(attempt: attempt)
             await presentation.headLoad?.value
             return
         }
@@ -1336,11 +1394,22 @@ final class TerminalModel {
                 head = nil
             default: break
             }
+            retryHead(after: error, attempt: attempt)
+        }
+    }
+
+    /// 헤드를 읽지 못했으면 `EventResubscribePolicy`대로 기다렸다가 다시 읽는다. 그 사이 다른 읽기가 시작됐거나 연결이 바뀌었으면 그만둔다.
+    private func retryHead(after error: Error, attempt: Int) {
+        guard case .retry(let delay) = EventResubscribePolicy.decide(error: hejoError(error), attempt: attempt) else { return }
+        Task { [weak self, request = headRequest, wait = waitBeforePendingRetry] in
+            await wait(delay)
+            guard let self, headRequest == request else { return }
+            await refreshHead(attempt: attempt + 1)
         }
     }
 
     /// 헤드 확인과 화면 이동을 분리한다. 전체 화면의 설정 탭이나 기록부는 건드리지 않는다.
-    func loadLightHead() {
+    func loadLightHead(attempt: Int = 0) {
         guard presentation.mode == .light, phase.isConnected, let plugin = pluginClient else { return }
         resetVaultApproval()
         headRequest = UUID()
@@ -1370,7 +1439,6 @@ final class TerminalModel {
                     return
                 }
                 if self.head?.profile != fresh.profile || self.head?.revision != fresh.revision { self.cancelRecallChat() }
-                if self.headProject?.id != id { self.presentation.lastHeadTopic = nil }
                 self.head = fresh
                 self.headProject = project
                 let same = self.selectedProjectID == id
@@ -1382,6 +1450,7 @@ final class TerminalModel {
                 guard let self, self.presentation.generation == token, !Task.isCancelled else { return }
                 self.presentation.loading = false
                 self.presentation.failure = "관제실 정보를 읽지 못했어요."
+                self.retryHead(after: error, attempt: attempt)
             }
         }
     }
@@ -1426,7 +1495,7 @@ final class TerminalModel {
 
     /// 관제실을 연다(관제실 칸을 눌렀을 때·환승 띠의 원래 대화). 관제실이 아직 없으면(헤드 미지정) 관제실 설정을 연다.
     @discardableResult
-    func enterHead(topic topicID: String? = nil) async -> Bool {
+    func enterHead(topic topicID: String? = nil, known: Topic? = nil) async -> Bool {
         await refreshHead()
         // 관제실이 아직 없으면(헤드를 한 번도 지정하지 않음) 관제실 설정으로 간다. 헤드를 해제해 남은 관제실은 읽기 전용으로 연다
         // (`isHeadSpaceReadOnly`, REQ-TWR-03 AC-03).
@@ -1435,7 +1504,7 @@ final class TerminalModel {
             return false
         }
         return openInChat {
-            $0.selectProject(project.id, topic: topicID)
+            $0.selectProject(project.id, topic: topicID, known: known)
             if let topicID { $0.focusPending(topicID: topicID) }
         }
     }
@@ -1525,7 +1594,7 @@ final class TerminalModel {
         let generation = avatars.generation
         do {
             let token = presentation.generation
-            let target = try await plugin.topic(id: topicID)
+            let target = try await Self.readTopic(topicID, plugin: plugin)
             guard avatars.generation == generation, !deletedTopics.contains(topicID), presentation.generation == token else { return false }
             if presentation.mode == .light, target.projectID == headProject?.id, lightReady {
                 selectTopic(target.id, known: target)
@@ -1533,14 +1602,24 @@ final class TerminalModel {
                 return true
             }
             guard ensureFullMode() else { return false }
-            if target.projectID == headProject?.id { return await enterHead(topic: target.id) }
+            if target.projectID == headProject?.id { return await enterHead(topic: target.id, known: target) }
             return openInChat {
-                $0.selectProject(target.projectID, topic: target.id)
+                $0.selectProject(target.projectID, topic: target.id, known: target)
                 $0.focusPending(topicID: target.id)
             }
         } catch {
             if avatars.generation == generation { notice = "\(failure): \(describe(error))" }
             return false
+        }
+    }
+
+    /// 주제 하나를 읽는다. 읽지 못하면 한 번만 더 읽는다. 서버가 없다고 답한 주제는 다시 읽어도 같다.
+    private nonisolated static func readTopic(_ id: String, plugin: PluginClient) async throws -> Topic {
+        do {
+            return try await plugin.topic(id: id)
+        } catch {
+            if case HejoError.notFound = error { throw error }
+            return try await plugin.topic(id: id)
         }
     }
 
@@ -1600,12 +1679,15 @@ final class TerminalModel {
             if !topics.items.contains(where: { $0.id == id }) { fallbackTopic = known }
         } else if arrivalTopics[id] == nil && !topics.items.contains(where: { $0.id == id }) {
             Task { [weak self] in
-                guard let topic = try? await clients.plugin.topic(id: id) else { return }
+                let result = await Self.attempt { try await Self.readTopic(id, plugin: clients.plugin) }
                 guard let self, self.selectedTopicID == id,
                       self.pluginClient?.connectionID == clients.plugin.connectionID,
                       // 읽는 동안 이벤트로 받은 값이 더 새롭다.
                       self.fallbackTopic == nil else { return }
-                self.fallbackTopic = topic
+                switch result {
+                case .success(let topic): self.fallbackTopic = topic
+                case .failure(let error): if self.selectedTopic == nil { self.notice = "그 대화를 열지 못했어요: \(self.describe(error))" }
+                }
             }
         }
         composer = ComposerState()
@@ -1767,15 +1849,16 @@ final class TerminalModel {
             let result = try await clients.plugin.sendMessage(
                 topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID,
                 attachments: attachments, mode: mode, financeContext: context, artifactContext: artifactContext)
-            guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
+            // 보내는 사이 다시 연결돼도 같은 서버면 이 답이 그 글의 결과다. 쓰던 것을 비운 뒤의 늦은 답만 버린다.
+            guard clients.health.dbEpoch == workEpoch, !deletedTopics.contains(topicID) else { return nil }
             readReceipts.record(messageID: result.message.id, topicID: topicID, deliveries: result.deliveries)
             outgoing.accept(id: clientMessageID, as: result.message)
             dependencies.pushSigning?.accepted(clientID: clientMessageID, messageID: result.message.id)
             if selectedTopicID == topicID { await messagesLoader?.place(result.message, moved: result.moved ?? []) }
-            guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
+            guard clients.health.dbEpoch == workEpoch, !deletedTopics.contains(topicID) else { return nil }
             return result
         } catch {
-            guard pluginClient?.connectionID == clients.plugin.connectionID, !deletedTopics.contains(topicID) else { return nil }
+            guard clients.health.dbEpoch == workEpoch, !deletedTopics.contains(topicID) else { return nil }
             notice = Self.sendFailureText(error)
             return nil
         }
@@ -2056,13 +2139,28 @@ final class TerminalModel {
     /// `보내기`를 누를 수 있는가: 고칠 수 있는 상태이고, 글이 공백뿐이 아니고 20,000자 이하이며, 받는 직원이 정해졌다(채팅 입력창과 같은 규칙).
     var canSendTopicStart: Bool {
         guard presentation.mode == .full || lightReady, let card = topicStart, card.isEditable, card.hasSendableText,
-              !isHeadSpaceReadOnly, newTopicHeadWarning == nil else { return false }
+              !isHeadSpaceReadOnly, topicStartWarning == nil else { return false }
         return topicStartRecipient.canSend
     }
 
     func setTopicStartText(_ text: String) {
         if text != topicStart?.text { editRecallChat() }
         topicStart?.edit(text)
+    }
+
+    /// 새 주제 카드에 시크릿 모드를 보이는가. 금융 공간에서는 시크릿 대화를 만들 수 없다(계약 6절 **시크릿 대화**).
+    var offersSecretTopic: Bool { !isFinanceSelected }
+
+    func setTopicStartSecret(_ on: Bool) {
+        guard offersSecretTopic else { return }
+        topicStart?.setSecret(on)
+    }
+
+    /// 시크릿 대화에 파일을 붙이려 했으면 이유를 보이고 `true`를 돌려준다. 외부 대화 가져오기 안내보다 먼저 부른다.
+    private func refuseSecretFiles(start: Bool) -> Bool {
+        guard start ? topicStart?.secret == true : selectedTopic?.secret == true else { return false }
+        if start { topicStart?.notice = TopicStartText.secretFiles } else { notice = TopicStartText.secretFiles }
+        return true
     }
 
     /// 후보 직원을 골라 질문창 글의 `@조각`을 `@프로필 `로 바꾼다. 새 커서 위치를 돌려준다.
@@ -2077,7 +2175,7 @@ final class TerminalModel {
     /// 읽어 둔 파일을 질문창 첨부로 붙인다(올리지 않고 보낼 때까지 메모리에 든다). 한도를 넘는 것은 받지 않고 이유를 카드에 보인다.
     func attachToTopicStart(_ files: [PendingFile]) {
         guard topicStart?.isEditable == true else { return }
-        if holdRecall(files, start: true) { return }
+        if refuseSecretFiles(start: true) || holdRecall(files, start: true) { return }
         topicStart?.notice = nil
         topicStart?.add(files, makeID: { UUID().uuidString })
     }
@@ -2086,7 +2184,7 @@ final class TerminalModel {
     /// 읽기는 화면 밖에서 하고, 읽은 바이트는 디스크에 쓰지 않는다.
     func attachURLsToTopicStart(_ urls: [URL]) async {
         guard topicStart?.isEditable == true else { return }
-        if holdRecall(urls, start: true) { return }
+        if refuseSecretFiles(start: true) || holdRecall(urls, start: true) { return }
         let project = selectedProjectID
         let card = topicStart?.clientMessageID
         let split = ChatDropFiles.split(urls)
@@ -2118,7 +2216,7 @@ final class TerminalModel {
             if card.isEditable { topicStart?.notice = TopicStartText.noProject }
             return TopicStartText.noProject
         }
-        guard canSendTopicStart else { return card.notice ?? "보낼 수 없어요" }
+        guard canSendTopicStart else { return topicStartWarning ?? card.notice ?? "보낼 수 없어요" }
         if let session = recallChat {
             await routeRecallChat(session)
             return nil
@@ -2132,7 +2230,7 @@ final class TerminalModel {
     /// 보내지 않고 기한 안내로 바꾼 뒤 주제 목록 첫 쪽을 한 번 다시 읽는다(카드에는 `닫기`만 남는다).
     func retryTopicStart() async -> String? {
         guard presentation.mode == .full || lightReady, let card = topicStart, card.phase == .unknownResult else { return nil }
-        if let warning = newTopicHeadWarning { topicStart?.notice = warning; return warning }
+        if let topicStartWarning { return topicStartWarning }
         guard let request = topicStart?.beginRetry(now: now()) else {
             if topicStart?.phase == .expired { await topicsLoader?.reload() }
             return topicStart?.notice
@@ -2152,7 +2250,7 @@ final class TerminalModel {
             outcome = .success(try await plugin.startTopic(
                 projectID: request.projectID, text: request.text, to: request.to,
                 attachments: request.files.map { TopicStartAttachment(name: $0.name, mime: $0.mime, data: $0.data) },
-                clientMessageID: key, financeContext: context))
+                clientMessageID: key, financeContext: context, secret: request.secret))
             financeContextSent(context)
         } catch let failure as TopicStartFailure {
             outcome = .failure(failure)
@@ -2223,8 +2321,9 @@ final class TerminalModel {
 
     // MARK: 입력창 설정
 
-    func retryLightComposerSettings() {
-        guard lightReady, let profile = composer.profile, selectedTopicID != nil else { return }
+    /// 입력창 설정을 다시 읽는다(설정을 읽지 못했을 때의 [다시 읽기]).
+    func retryComposerSettings() {
+        guard let profile = composer.profile else { return }
         composerKey = nil
         composerTargetChanged(profile: profile)
     }
@@ -2335,10 +2434,15 @@ final class TerminalModel {
         return changedHeadWarning(previous: owner, recipient: composerRecipient)
     }
 
-    var newTopicHeadWarning: String? {
-        guard let owner = topicStartHead, topicStart?.hasContent == true else { return nil }
-        guard let warning = changedHeadWarning(previous: owner, recipient: topicStartRecipient) else { return nil }
-        return topicStart?.phase == .unknownResult ? "헤드가 바뀌어 재전송할 수 없어요. 이전 요청 결과를 확인하세요." : warning
+    /// 질문창에 쓰던 글을 지금 보낼 수 없는 까닭. 한 번 보낸 요청은 프로젝트가 정해져 있어 헤드만 본다.
+    var topicStartWarning: String? {
+        guard let card = topicStart else { return nil }
+        // 시크릿 모드를 켜기 전에 붙인 파일은 뺄 때까지 막는다. 가져오기를 고르던 파일도 같다.
+        if card.isEditable, card.secret, !card.attachments.isEmpty || recallChat != nil { return TopicStartText.secretFiles }
+        guard card.hasContent else { return nil }
+        if card.isEditable, let opened = card.projectID, let selectedProjectID, opened != selectedProjectID { return TopicStartText.otherProject }
+        guard let owner = card.head, let warning = changedHeadWarning(previous: owner, recipient: topicStartRecipient) else { return nil }
+        return card.phase == .unknownResult ? "헤드가 바뀌어 재전송할 수 없어요. 이전 요청 결과를 확인하세요." : warning
     }
 
     private func changedHeadWarning(previous: String, recipient: RecipientDisplay) -> String? {
@@ -2432,6 +2536,7 @@ final class TerminalModel {
         let make = makeClientMessageID
         var clientID = ""
         mutateDraft(topicID) { clientID = $0.tracker.id(for: fingerprint, make: make) }
+        let isResend = snapshot.tracker.clientMessageID == clientID
         snapshot = draft
         let defaultProfile = selectedTopic?.defaultRecipient?.profile
         let targets = recipients ?? [defaultProfile].compactMap { $0 }
@@ -2452,8 +2557,9 @@ final class TerminalModel {
         let local = OutgoingMessage(
             id: clientID, topicID: topicID, snapshot: snapshot, message: message, before: steers ? streamingReplies(of: targets) : [])
         outgoing.add(local)
+        // 다시 이어지면 쓰던 글은 남아도 처음 보낼 때의 사본은 없다. 다시 보내는 글에 지금 보이는 승인을 붙이지 않는다.
         dependencies.pushSigning?.sending(
-            clientID: clientID, offers: selectedTopic?.offers ?? [], notices: selectedTopic?.offerMessages ?? [:])
+            clientID: clientID, offers: isResend ? [] : selectedTopic?.offers ?? [], notices: selectedTopic?.offerMessages ?? [:])
         mutateDraft(topicID) { $0.didSend(snapshot) }
         financeContextSent(finance)
         let quote = artifact == nil ? nil : artifacts.takeQuote()
@@ -2502,7 +2608,7 @@ final class TerminalModel {
     private func sendQueued(topicID: String) async {
         while let next = sendQueues[topicID]?.first {
             let sent = await deliver(next, topicID: topicID)
-            // 그 사이 연결이 바뀌었거나 주제를 지웠으면 `dropSends`가 이미 정리했다.
+            // 그 사이 쓰던 것을 비웠거나 주제를 지웠으면 `dropSends`가 이미 정리했다.
             guard sendQueues[topicID]?.first?.id == next.id else { return }
             if sent {
                 sendQueues[topicID]?.removeFirst()
@@ -2532,12 +2638,11 @@ final class TerminalModel {
                 outgoing.add(OutgoingMessage(id: local.id, topicID: topicID, snapshot: local.snapshot, message: local.message, before: before))
             }
         }
-        let connection = pluginClient?.connectionID
         let result = await post(
             text: item.text, to: item.recipients, topicID: topicID, mode: mode, attachments: item.attachments, clientMessageID: item.id,
             financeContext: item.finance, artifactContext: item.artifact)
         let early = earlyDeliveries.removeValue(forKey: item.id)
-        guard pluginClient?.connectionID == connection, sendQueues[topicID]?.first?.id == item.id,
+        guard sendQueues[topicID]?.first?.id == item.id,
               let deliveries = early ?? result?.deliveries else { return false }
         // 이벤트로 받은 전달은 그 뒤의 소식까지 담고 있어 응답보다 새것이다.
         // 응답은 놓쳤지만 새 글 이벤트로 서버가 받았음을 알았다.
@@ -2614,7 +2719,7 @@ final class TerminalModel {
         if next != outgoing { outgoing = next }
     }
 
-    /// 보내기를 기다리던 글을 버린다. 연결이 바뀌면 전부, 주제를 지우면 그 주제만.
+    /// 보내기를 기다리던 글을 버린다. 쓰던 것을 비우면 전부, 주제를 지우면 그 주제만.
     private func dropSends(topicID: String? = nil) {
         let dropped = topicID.map { [sendQueues.removeValue(forKey: $0) ?? []] } ?? Array(sendQueues.values)
         if let topicID {
@@ -2677,18 +2782,22 @@ final class TerminalModel {
     /// 읽어 둔 파일을 올린다. 한도(개당 16MB·이미지 10개·전체 20개)를 넘는 것은 올리지 않고 `notice`로 알린다.
     /// 칩은 올리는 동안 `uploading`이고 보내기는 막힌다.
     func attach(_ files: [PendingFile]) async {
-        if holdRecall(files, start: false) { return }
+        if refuseSecretFiles(start: false) || holdRecall(files, start: false) { return }
         await uploadOrdinary(files)
     }
 
     /// 앱이 만든 파일(아티팩트)을 붙인다. 사용자가 고른 파일이 아니므로 기억 가져오기로 해석하지 않는다.
-    func attachGenerated(_ file: PendingFile) async { await uploadOrdinary([file]) }
+    func attachGenerated(_ file: PendingFile) async {
+        if refuseSecretFiles(start: false) { return }
+        await uploadOrdinary([file])
+    }
 
     /// 브라우저 큰 화면의 사진을 그 주제의 초안에 붙인다. 보내지는 않는다. 성공하면 `nil`, 못 붙이면 이유를 돌려주고 실패한 칩은 남기지 않는다.
     func attachBrowserPhoto(_ file: PendingFile, topicID: String) async -> String? {
         guard clients != nil, selectedTopicID == topicID, let topic = selectedTopic, !topic.archived, !isHeadSpaceReadOnly else {
             return "지금은 이 대화에 사진을 붙일 수 없어요."
         }
+        if topic.secret { return TopicStartText.secretFiles }
         if let rejection = AttachmentRules.check(name: file.name, mime: file.mime, size: file.data.count, existing: draft.attachments) {
             return rejection.text
         }
@@ -2756,14 +2865,14 @@ final class TerminalModel {
             }
         }
         let added = accepted.map(\.chip.id)
-        for (chip, file) in accepted {
-            guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return added }
+        // 칩을 뺐거나, 주제를 지웠거나, 쓰던 것을 비웠으면 그 파일은 더 올리거나 알리지 않는다.
+        func isKept(_ chip: AttachmentChip) -> Bool { drafts[topicID]?.attachments.contains { $0.id == chip.id } == true }
+        for (chip, file) in accepted where isKept(chip) {
             do {
                 let uploaded = try await plugin.uploadAttachment(topicID: topicID, name: file.name, mime: file.mime, data: file.data)
-                guard pluginClient?.connectionID == plugin.connectionID else { return added }
                 setChipState(topicID: topicID, chipID: chip.id, .uploaded(uploaded))
             } catch {
-                guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return added }
+                guard isKept(chip) else { continue }
                 setChipState(topicID: topicID, chipID: chip.id, .failed(TerminalErrorText.text(error)))
                 if topicID == selectedTopicID { notice = "\(file.name): \(TerminalErrorText.text(error))" }
             }
@@ -2773,7 +2882,7 @@ final class TerminalModel {
 
     /// 파일 경로로 첨부한다(＋ 파일 선택·끌어 놓기·Finder에서 복사한 파일 붙여넣기). 읽기는 화면 밖에서 한다.
     func attach(urls: [URL]) async {
-        if holdRecall(urls, start: false) { return }
+        if refuseSecretFiles(start: false) || holdRecall(urls, start: false) { return }
         await readOrdinary(urls)
     }
 
@@ -2826,10 +2935,10 @@ final class TerminalModel {
         await updateSettings(SettingsUpdate(reasoning: SettingsCycle.nextReasoning(current: composer.settings?.reasoning.value)))
     }
 
-    /// ⇧Tab: 다음 허용 정도.
+    /// ⇧Tab: 다음 허용 정도. 지금 값을 모르면 아무것도 보내지 않는다.
     func cyclePermission() async {
-        guard composer.profile != nil else { return }
-        await updateSettings(SettingsUpdate(permission: SettingsCycle.nextPermission(current: composer.settings?.permission.value)))
+        guard let current = composer.settings?.permission.value else { return }
+        await updateSettings(SettingsUpdate(permission: SettingsCycle.nextPermission(current: current)))
     }
 
     // MARK: 입력창 상태 보관(메모리)
@@ -3364,7 +3473,9 @@ final class TerminalModel {
     func requestUndo(messageID: String) async -> Bool {
         guard let message = messages.items.first(where: { $0.id == messageID }), message.state == .cancelled,
               let profile = message.authorProfile, !undoRequested.contains(messageID) else { return false }
-        let sent = await send(text: UndoRequest.text, to: [profile], topicID: message.topicID, mode: isRunning ? .queue : nil)
+        // 답을 받지 못해 다시 눌러도 같은 요청이 두 번 남지 않게 같은 번호를 쓴다.
+        let sent = await send(
+            text: UndoRequest.text, to: [profile], topicID: message.topicID, mode: isRunning ? .queue : nil, clientMessageID: "undo-" + messageID)
         if sent { undoRequested.insert(messageID) }
         return sent
     }
@@ -3395,6 +3506,7 @@ final class TerminalModel {
     private func deselectProject() {
         if selectedProjectID != nil { beltUsage.selectProject(nil) }
         selectedProjectID = nil
+        generalReturn = GeneralSelection()
         observers["topics"]?.cancel()
         topicsLoader = nil
         topicsGeneration = -1
@@ -3420,8 +3532,8 @@ final class TerminalModel {
                 eventStream = .live
                 if reconnecting {
                     voiceCall.eventsRestarted()
-                    await refreshHead()
-                    guard !Task.isCancelled else { return }
+                    // 헤드 읽기가 늦거나 실패해도 이벤트는 바로 읽는다.
+                    Task { [weak self] in await self?.refreshHead() }
                 }
                 if needsReloadOnOpen || (attempt > 0 && !pendingLoaded) {
                     needsReloadOnOpen = false
@@ -3793,7 +3905,7 @@ extension TerminalModel: TopicDeletionObserver {
         let address = currentAddress
         var confirming = false
         return TopicDeletionTarget(
-            id: topic.id, title: topic.title, detail: topic.flightCode,
+            id: topic.id, title: topic.title, detail: topic.flightCode, secret: topic.secret,
             note: { [weak self] in await self?.keptArtifactsText(topicIDs: [topic.id]) }
         ) { [weak self] in
             guard !confirming else { return }
@@ -4100,7 +4212,9 @@ extension TerminalModel {
               recipient.primaryProfile == session.owner.profile,
               recipient.explicitRecipients.map({ $0 == [session.owner.profile] }) ?? true,
               session.start == (topicStart != nil) else { return false }
-        if session.start { return topicStart?.isEditable == true && topicStart?.attachments.isEmpty == true }
+        if session.start {
+            return topicStart?.isEditable == true && topicStart?.attachments.isEmpty == true && topicStart?.secret == false
+        }
         return session.topicID == selectedTopicID && selectedTopic?.archived == false
             && selectedTopic?.projectID == selectedProjectID && draft.attachments.isEmpty
     }

@@ -94,4 +94,63 @@ struct AppAdaptersTests {
         #expect(ToolsetState.help(description: " 웹 검색 ", configured: true) == "웹 검색")
         #expect(ToolsetState(name: "x", enabled: false, configured: false, description: "설명").help == "설명\n" + connect)
     }
+
+    // MARK: 보관한 주제
+
+    /// 프로젝트 둘(둘째는 둘째 쪽)과 관제실이 있는 서버. 첫 프로젝트의 주제 51개 가운데 마지막 하나가 둘째 쪽에 보관돼 있다.
+    private func archiveServer() -> MockHejoServer {
+        let server = MockHejoServer()
+        server.plugin("GET", "/projects") { request in
+            request.query["after"] == "cur_p2"
+                ? .ok(Fixture.page([Fixture.project("proj_b", "둘째")], before: "cur_p1"))
+                : .ok(Fixture.page([Fixture.project("proj_a", "첫째")], after: "cur_p2"))
+        }
+        server.plugin("GET", "/projects/proj_a/topics") { request in
+            request.query["after"] == "cur_t2"
+                ? .ok(Fixture.page([Fixture.topic("topic_51", title: "51번째", no: 51, archived: true)], before: "cur_t1"))
+                : .ok(Fixture.page((1...50).map { Fixture.topic("topic_\($0)", title: "주제", no: $0) }, after: "cur_t2"))
+        }
+        server.plugin("GET", "/projects/proj_b/topics", .ok(Fixture.page([
+            Fixture.topic("topic_b", project: "proj_b", title: "둘째 쪽 프로젝트", no: 52, archived: true)])))
+        ControlRoomScene.install(server)
+        server.plugin("GET", "/projects/\(ControlRoomScene.projectID)/topics", .ok(Fixture.page([
+            Fixture.topic("topic_h", project: ControlRoomScene.projectID, title: "관제실 주제", no: 53, archived: true)])))
+        return server
+    }
+
+    private func settingsAPI(_ server: MockHejoServer) -> PluginSettingsAPI {
+        PluginSettingsAPI(plugin: { PluginClient(transport: server) }, hermesStatus: { nil })
+    }
+
+    @Test("보관한 주제: 둘째 쪽의 주제와 프로젝트, 관제실까지 읽고, after가 없으면 더 읽지 않는다")
+    func archivedTopicsReadsEveryPage() async throws {
+        let server = archiveServer()
+        #expect(try await settingsAPI(server).archivedTopics() == [
+            ArchivedTopic(id: "topic_51", title: "51번째", projectName: "첫째", flightCode: "HJ051"),
+            ArchivedTopic(id: "topic_b", title: "둘째 쪽 프로젝트", projectName: "둘째", flightCode: "HJ052"),
+            ArchivedTopic(id: "topic_h", title: "관제실 주제", projectName: "관제실", flightCode: "HJ053"),
+        ])
+        #expect(server.sent("GET", "/projects").map(\.query) == [["limit": "50"], ["limit": "50", "after": "cur_p2"]])
+        #expect(server.sent("GET", "/projects/proj_a/topics").map(\.query) == [
+            ["limit": "50", "include_archived": "true"], ["limit": "50", "include_archived": "true", "after": "cur_t2"],
+        ])
+        #expect(server.sent("GET", "/projects/proj_b/topics").count == 1)
+        #expect(server.sent("GET", "/projects/\(ControlRoomScene.projectID)/topics").count == 1)
+    }
+
+    @Test("보관한 주제: 가계부는 앱이 공간의 id를 알 때만 읽고, 모르면 가계부 요청을 보내지 않는다")
+    func archivedTopicsReadsFinanceOnlyWhenKnown() async throws {
+        let server = archiveServer()
+        server.plugin("GET", "/projects/proj_fin", .ok(Fixture.project("proj_fin", "가계부")))
+        server.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page([
+            Fixture.topic("topic_f", project: "proj_fin", title: "가계부 주제", no: 54, archived: true)])))
+        var api = settingsAPI(server)
+        #expect(try await !api.archivedTopics().contains { $0.projectName == "가계부" })
+        #expect(!server.requests.contains { $0.path.contains("finance") || $0.path.contains("proj_fin") })
+
+        api.financeProjectID = { "proj_fin" }
+        #expect(try await api.archivedTopics().last
+            == ArchivedTopic(id: "topic_f", title: "가계부 주제", projectName: "가계부", flightCode: "HJ054"))
+        #expect(!server.requests.contains { $0.path.contains("finance") })
+    }
 }

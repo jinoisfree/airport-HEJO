@@ -262,7 +262,7 @@ struct HeadMemoryPanel: View {
                     HeadMemoryStatChip(label: "마지막 자동 정리", value: HeadMemoryText.time(memory.lastSummaryAt))
                     HeadMemoryStatChip(label: "마지막 정리 시간", value: HeadMemoryText.time(memory.lastConsolidatedAt))
                     HeadMemoryStatChip(label: "정리 방식 세대", value: "\(memory.gen)")
-                    HeadMemoryStatChip(label: "정리 담당", value: head.memoryProfile.isEmpty ? "헤드 자신" : head.memoryProfile)
+                    HeadMemoryStatChip(label: "정리 담당", value: head.memoryProfile.isEmpty ? ControlRoomSettingsText.automaticMemory : head.memoryProfile)
                     if memory.paused {
                         HeadMemoryStatChip(label: "일시 정지", value: HeadMemoryText.pauseReason(memory.pauseReason), warning: true)
                     }

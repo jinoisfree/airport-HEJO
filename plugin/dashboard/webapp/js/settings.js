@@ -150,11 +150,19 @@ export function currentChoice(settings, models) {
   return {
     model, isModelPicked: picked !== null, modelBase,
     modelTitle: (model ? modelName(model.id) + (picked ? '' : DEFAULT_MARK) : '모델') + unapplied(settings?.model),
-    reasoning: level, reasoningBase: baseLevel ?? 'Hermes 기본', reasoningTitle: levelTitle + unapplied(settings?.reasoning),
+    reasoning: level, level: level ?? baseLevel, reasoningTitle: levelTitle + unapplied(settings?.reasoning),
     permission: settings?.permission.value ?? null,
     permissionTitle: settings ? settings.permission.value + unapplied(settings.permission) : '미확인',
+    isApplied: settings?.model.applied !== false && settings?.reasoning.applied !== false,
   };
 }
+
+/** 입력창 아래 칩의 글자와 읽는 이름. 적용되지 않은 값이 있으면 추론 자리에 그것만 알린다. 어느 값인지는 이름과 창이 말한다. */
+export const chipFace = ({ model, level, isApplied, modelTitle, reasoningTitle, permissionTitle }) => ({
+  model: model ? modelName(model.id) : '모델',
+  level: isApplied ? level ?? '추론 기본' : '미적용',
+  name: `모델 ${modelTitle}, 추론 ${reasoningTitle}, 허용 ${permissionTitle}`,
+});
 
 const isSame = (a, b) => a !== null && b !== null && a.provider === b.provider && a.id === b.id;
 const entriesOf = (sections) => sections.flatMap((section) => [...section.latest, ...section.previous]);
@@ -175,7 +183,7 @@ export function openedFamily(models, current) {
 // ---- 선택 창의 줄 ----
 // {id, kind: 'section'|'text'|'toggle'|'option', title, …}. option의 change는 PUT 본문 그대로다.
 
-const RESET_TITLE = '프로필 기본으로 되돌리기';
+export const RESET_TITLE = '직원 기본값으로';
 
 /** @param {Set<string>} expanded 이전 모델을 펼친 구역 */
 export function modelRows(models, choice, query, expanded) {
@@ -212,29 +220,22 @@ export function modelRows(models, choice, query, expanded) {
   return rows;
 }
 
-const REASONING = [['Low', '짧게 생각'], ['Medium', '보통'], ['High', '깊게 생각'], ['Max', '최대한 깊게']];
-
-export function reasoningRows(choice) {
-  const rows = REASONING.map(([value, detail]) => ({
-    id: `reasoning:${value}`, kind: 'option', group: 'reasoning', value, glyph: 'brain', title: value, detail,
-    isCurrent: value === choice.reasoning, change: { reasoning: value },
-  }));
-  if (choice.reasoning !== null) {
-    rows.push({ id: 'reasoning:default', kind: 'option', group: 'reasoning', value: 'default', glyph: 'undo', title: RESET_TITLE, detail: choice.reasoningBase, isCurrent: false, change: { reasoning: null } });
-  }
-  return rows;
-}
+/** 추론 막대의 단계. 왼쪽부터다. */
+export const REASONING = Object.freeze([
+  { value: 'Low', detail: '짧게 생각' }, { value: 'Medium', detail: '보통' }, { value: 'High', detail: '깊게 생각' }, { value: 'Max', detail: '최대한 깊게' },
+]);
 
 const PERMISSION = [
   ['Ask', '명령·파일 쓰기마다 허락 요청'], ['Accept edits', '파일 수정은 자동, 명령은 허락'],
   ['Plan', '계획만 세우고 실행 안 함'], ['Bypass', '허락 없이 모두 실행'],
 ];
 
-export const permissionGlyph = (mode) => ({ 'Accept edits': 'shield', Plan: 'shield', Bypass: 'shield-off' }[mode] ?? 'shield-check');
+const permissionGlyph = (mode) => ({ 'Accept edits': 'shield', Plan: 'shield', Bypass: 'shield-off' }[mode] ?? 'shield-check');
 
-/** 읽기 전에는 지금 값을 모르므로 고를 수 없다. */
+/** 읽기 전에는 지금 값을 모르므로 고를 수 없다. 고른 줄은 적용되지 않은 것도 이름에 보인다. */
 export const permissionRows = (choice) => PERMISSION.map(([value, detail]) => ({
-  id: `permission:${value}`, kind: 'option', group: 'permission', value, glyph: permissionGlyph(value), title: value, detail,
+  id: `permission:${value}`, kind: 'option', group: 'permission', value, glyph: permissionGlyph(value), detail,
+  title: value === choice.permission ? choice.permissionTitle : value,
   isCurrent: value === choice.permission, isDisabled: choice.permission === null, change: { permission: value },
 }));
 
@@ -302,7 +303,7 @@ export function createSettings({ api, store, session, ui }) {
   const shown = ({ base, sending, queued }) => base && Object.entries({ ...sending, ...queued })
     .reduce((value, [name, picked]) => ({ ...value, [name]: { value: picked, applied: true } }), base);
 
-  /** `quiet`는 뒤에서 새로 읽는 것이다. 실패해도 보이던 값을 두고, 저장 실패 안내를 지우지 않는다. */
+  /** `quiet`는 뒤에서 새로 읽는 것이다. 실패해도 보이던 값이 있으면 그대로 두고, 저장 실패 안내를 지우지 않는다. */
   async function load(topicId, profile, { quiet = false } = {}) {
     const book = bookOf(topicId, profile);
     const run = ++book.run;
@@ -314,7 +315,7 @@ export function createSettings({ api, store, session, ui }) {
     // 읽는 사이 저장이 끝났으면 저장의 응답이 더 새 값이다.
     if (result.ok && saves === book.saves) book.base = result.value;
     const { error } = store.get().settings[book.key];
-    const isKept = quiet && (!result.ok || error?.step === 'save');
+    const isKept = quiet && (error?.step === 'save' || (!result.ok && book.base !== null));
     patch('settings', book.key, { loading: false, value: shown(book), error: isKept ? error : readError(result) });
   }
 
@@ -416,7 +417,11 @@ export function createSettings({ api, store, session, ui }) {
     patch('context', key, { compressing: true, error: null });
     const result = await session.request(() => api.compress(topicId, profile));
     if (result.stale) return { ok: false, error: null, value: null };
-    if (!result.ok) return fail(result.error);
+    if (!result.ok) {
+      // 시크릿 대화의 압축은 직원의 설정 때문에 거절될 수 있다. 진짜 오류와 코드가 같아 둘 다에 맞는 글을 보인다.
+      const isSecret = result.error.code === 'hermes_error' && session.topicOf(topicId)?.secret;
+      return fail(isSecret ? { ...result.error, code: 'secret_compress' } : result.error);
+    }
     const { compressed, ...value } = result.value;
     nextRun(contextRuns, key); // 압축 전에 읽기 시작한 값이 덮지 않게 한다.
     patch('context', key, { value, loading: false, compressing: false, error: null });

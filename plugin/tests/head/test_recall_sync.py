@@ -88,6 +88,63 @@ def test_daily_backup_and_restart(service):
         assert len(service.backups.names()) == 1
 
 
+@pytest.mark.parametrize("broken", ["data", "conversations"])
+def test_one_failing_job_neither_stops_nor_reaches_the_other(service, broken):
+    sync = service.sync
+
+    async def run():
+        ran = {name: asyncio.Event() for name in ("data", "conversations")}
+
+        def work(name):
+            async def tick():
+                ran[name].set()
+                if name == broken:
+                    raise RuntimeError
+            return tick
+
+        with patch.object(service.data, "tick", work("data")), patch.object(sync, "tick", work("conversations")):
+            sync.start()
+            try:
+                await asyncio.wait_for(asyncio.gather(*(event.wait() for event in ran.values())), timeout=3)
+            finally:
+                await sync.stop()
+
+        tries = []
+
+        async def failing():
+            tries.append(1)
+            if len(tries) == 3:
+                sync._stop.set()
+            raise RuntimeError
+
+        sync._stop = asyncio.Event()
+        await asyncio.wait_for(sync._run(failing, 0), timeout=3)
+        assert len(tries) == 3
+
+    asyncio.run(run())
+
+
+def test_data_backup_runs_while_conversations_are_off(tmp_path, mem, clock, monkeypatch):
+    monkeypatch.delenv("HEJO_RECALL_VOLUME_UUID", raising=False)
+    service = RecallService(tmp_path, mem, clock)
+    assert not service.enabled
+
+    async def run():
+        ran = asyncio.Event()
+
+        async def tick():
+            ran.set()
+
+        with patch.object(service.data, "tick", tick):
+            service.sync.start()
+            try:
+                await asyncio.wait_for(ran.wait(), timeout=3)
+            finally:
+                await service.sync.stop()
+
+    asyncio.run(run())
+
+
 def test_background_shutdown_waits_for_storage(service):
     async def run():
         service.clock.now.return_value = SUNDAY

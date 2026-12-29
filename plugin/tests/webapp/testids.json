@@ -201,6 +201,14 @@
    "profile"
   ]
  },
+ "newtopic-secret": {
+  "branch": "NEW",
+  "data": []
+ },
+ "newtopic-guide": {
+  "branch": "NEW",
+  "data": []
+ },
  "newtopic-attach": {
   "branch": "NEW",
   "data": []
@@ -218,6 +226,10 @@
   "data": []
  },
  "newtopic-notice": {
+  "branch": "NEW",
+  "data": []
+ },
+ "newtopic-place": {
   "branch": "NEW",
   "data": []
  },
@@ -496,14 +508,6 @@
   "branch": "SET",
   "data": []
  },
- "setting-reasoning": {
-  "branch": "SET",
-  "data": []
- },
- "setting-permission": {
-  "branch": "SET",
-  "data": []
- },
  "setting-context": {
   "branch": "SET",
   "data": []
@@ -514,17 +518,27 @@
    "value"
   ]
  },
- "reasoning-option": {
-  "branch": "SET",
-  "data": [
-   "value"
-  ]
- },
  "permission-option": {
   "branch": "SET",
   "data": [
    "value"
   ]
+ },
+ "agent-model": {
+  "branch": "SET",
+  "data": []
+ },
+ "agent-back": {
+  "branch": "SET",
+  "data": []
+ },
+ "agent-reasoning": {
+  "branch": "SET",
+  "data": []
+ },
+ "agent-reasoning-reset": {
+  "branch": "SET",
+  "data": []
  },
  "context-usage": {
   "branch": "SET",

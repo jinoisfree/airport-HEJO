@@ -368,15 +368,10 @@ struct EventReducerTests {
     @Test func internalProfileFallback() throws {
         let reason = "internal_profile_unavailable"
         let memory = HeadMemoryStatus(items: 0, queued: 0, failed: 0, gen: 1, paused: false, fallbackReason: reason)
-        let hire = HireResult(profile: HiredProfile(name: "mira", displayName: "미라"), fallbackReason: reason)
-        func check<T: Codable & Equatable>(_ value: T) throws {
-            let data = try JSONEncoder().encode(value)
-            let object = try JSONDecoder().decode([String: JSONValue].self, from: data)
-            #expect(object["fallback_reason"] == .string(reason))
-            #expect(try JSONDecoder().decode(T.self, from: data) == value)
-        }
-        try check(memory)
-        try check(hire)
+        let data = try JSONEncoder().encode(memory)
+        let object = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        #expect(object["fallback_reason"] == .string(reason))
+        #expect(try JSONDecoder().decode(HeadMemoryStatus.self, from: data) == memory)
     }
 
     @Test("메시지: 아래쪽에 안 불러온 메시지가 남아 있으면 새 메시지를 끼워 넣지 않는다")

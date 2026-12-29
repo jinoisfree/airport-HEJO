@@ -63,7 +63,7 @@ async def test_staff_live_turn_only(scenario):
     runner.vault_requests = Mock()
     runner.vault_requests.staff_turn.return_value = lambda name, live, **kwargs: accepted.append((name, live))
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
-                              delivery_id="delivery", attachments=(), context_block="", text="test", voice_turn=False)
+                              delivery_id="delivery", attachments=(), context_block="", text="test", voice_turn=False, resumed=False)
     events = [event async for event in runner.run_turn(request)]
     assert events[-1]["type"] == "completed"
     if scenario == "wrong_receipt":
@@ -86,7 +86,7 @@ async def test_staff_live_turn_only(scenario):
 
 @pytest.mark.parametrize("tool,recovery", [
     ("hejo_vault_request", "snapshot"), ("hejo_vault_wait", "snapshot"),
-    ("hejo_vault_wait", "exhausted"), ("hejo_vault_wait", "replay"), ("read_file", "snapshot"),
+    ("hejo_vault_wait", "unreachable"), ("hejo_vault_wait", "replay"), ("read_file", "snapshot"),
     *[("hejo_vault_wait", case) for case in (
         "missing", "session_id", "admission_id", "execution_generation", "replay_epoch", "seq",
         "nested", "no_start", "bad_receipt", "empty", "status", "late", "delayed_tool",
@@ -97,11 +97,11 @@ async def test_staff_live_turn_only(scenario):
 async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch, tool, recovery):
     from hejo_app.adapter import GatewayRunner
 
-    monkeypatch.setattr("hejo_app.adapter.RECONNECT_BACKOFF_SECONDS", (0,))
+    monkeypatch.setattr("hejo_app.adapter.WATCH_BACKOFF_SECONDS", (0,))
     identity = dict(session_id="worker", admission_id="original", execution_generation=2, replay_epoch="epoch")
 
     class Pool:
-        submissions = 0
+        submissions = recoveries = 0
 
         async def wait(self, task):
             return await task
@@ -126,9 +126,10 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
                         ref=dict(session_id="other" if recovery == "bad_receipt" else "worker"))
 
         async def recover(self, profile, stored, state):
-            if recovery == "exhausted":
-                self.send(dict(type="_disconnected"))
-            elif recovery == "snapshot":
+            self.recoveries += 1
+            if recovery == "unreachable":
+                raise unavailable("끊김", "gateway_disconnected")
+            if recovery == "snapshot":
                 # 금고 도구의 차례는 끝난 기록이 없고 앞 질문의 답만 남아 있다.
                 answers = [("dlv_previous", "previous"), ("dlv_current", "current" if tool == "read_file" else "")]
                 return dict(running=False, pending=[], messages=[row for delivery, text in answers for row in (
@@ -176,11 +177,11 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
 
     runner = GatewayRunner(Pool())
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
-                              delivery_id="dlv_current", attachments=(), context_block="", text="test", voice_turn=False)
+                              delivery_id="dlv_current", attachments=(), context_block="", text="test", voice_turn=False, resumed=False)
     async with asyncio.timeout(2):
         events = [event async for event in runner.run_turn(request)]
     end, = [event for event in events if event["type"] == "completed"]
-    assert runner.pool.submissions == 1
+    assert runner.pool.submissions == runner.pool.recoveries == 1  # 금고 도구를 쓴 답은 다시 붙기를 되풀이하지 않는다
     if recovery in ("replay", "late", "foreign_then_current") or tool == "read_file":
         assert end["status"] == "complete" and end["text"] == "current"
     else:

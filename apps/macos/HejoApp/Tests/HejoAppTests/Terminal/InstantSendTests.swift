@@ -82,16 +82,16 @@ final class SendConversation: @unchecked Sendable {
         }
     }
 
-    /// 답에 한 글자를 잇고 그 `message.delta`와 이어진 글을 돌려준다.
-    func extend(_ id: String) -> (event: String, text: String) {
+    /// 답에 글(정하지 않으면 한 글자)을 잇고 그 `message.delta`와 이어진 글을 돌려준다.
+    func extend(_ id: String, by piece: String = "·") -> (event: String, text: String) {
         lock.withLock {
             var text = ""
             for index in entries.indices where entries[index].id == id {
-                entries[index].text += "·"
+                entries[index].text += piece
                 text = entries[index].text
             }
             return (
-                #"{"topic_id":"\#(topicID)","message_id":"\#(id)","delivery_id":"dlv_\#(id)","author_profile":"\#(profile)","index":\#(eventCount),"text":"·"}"#,
+                #"{"topic_id":"\#(topicID)","message_id":"\#(id)","delivery_id":"dlv_\#(id)","author_profile":"\#(profile)","index":\#(eventCount),"text":"\#(Self.escaped(piece))"}"#,
                 text)
         }
     }

@@ -95,6 +95,9 @@ class Book:
         self.store.run("UPDATE push_subscriptions SET last_ok_at = ?, last_error = NULL WHERE id = ?", (self._now(), id))
 
     def failed(self, id: str, word: str) -> None:
+        """이유를 적는다. 바로 앞의 이유도 거절이면 등록을 지운다. 그 사이 보냈거나 닿지 못했으면 적힌 이유가 달라 새로 센다."""
+        if word == "rejected":
+            self.store.run("DELETE FROM push_subscriptions WHERE id = ? AND last_error = ?", (id, word))
         self.store.run("UPDATE push_subscriptions SET last_error = ? WHERE id = ?", (word, id))
 
     # -- 지우기 ---------------------------------------------------------------------------------------------------

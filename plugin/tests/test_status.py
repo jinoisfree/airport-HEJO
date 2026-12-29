@@ -47,6 +47,28 @@ async def test_statuses_from_database_facts_follow_the_rank_order(hermes_home):
         assert (await env.ok(await get("/projects/proj_example_4")))["members"][0]["status"] == "STANDBY"
 
 
+@pytest.mark.parametrize("profile, state, error_code, expected", [
+    ("mira", "done", None, "DEPARTED"),
+    ("mira", "failed", "hermes_error", "DELAYED"),
+    ("mira", "running", None, "BOARDING"),
+    ("mira", "failed", "interrupted", "DEPARTED"),  # 다시 시도한 답을 사용자가 중단했다
+    ("atlas", "done", None, "DELAYED"),  # 다른 직원의 성공은 실패를 가리지 않는다
+])
+@async_test
+async def test_delay_counts_only_the_last_delivery_of_each_agent(hermes_home, profile, state, error_code, expected):
+    """같은 글에서 mira의 전달이 실패한 뒤에 만든 전달이 `profile`·`state`일 때."""
+    async with make_env(hermes_home) as env:
+        seed = Seeder(env.runtime)
+        seed.project("p", "프로젝트", members=[("mira", "Mira", None), ("atlas", "Atlas", None)])
+        seed.topic("t", "p", 1, "주제")
+        seed.user_message("m", "t", 1, "해줘", ["mira", "atlas"])
+        for name in ("mira", "atlas"):
+            seed.session(f"s_{name}", "t", name)
+        seed.delivery("first", "m", "t", "p", "mira", "s_mira", "failed", error_code="hermes_error")
+        seed.delivery("later", "m", "t", "p", profile, f"s_{profile}", state, error_code=error_code)
+        assert (await env.ok(await env.get("/topics/t")))["status"] == expected
+
+
 @async_test
 async def test_archived_topics_do_not_count_in_project_status_or_topic_count(hermes_home):
     async with make_env(hermes_home) as env:

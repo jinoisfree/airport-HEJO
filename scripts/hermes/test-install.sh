@@ -14,10 +14,15 @@ for profile in kai mei; do
   touch "$HERMES_HOME/profiles/$profile/config.yaml"
 done
 mkdir -p "$HERMES_HOME/profiles/empty"
-# kai는 전체 사본, mei는 금고 도구만 든 작은 설치를 가진다.
+# kai는 전체 사본, mei는 금고 도구만 든 작은 설치를 가진다. lee는 복사하다 끊겨 설치 기록이 없고, jun은 바꿔 끼우다 끊겨 준비 폴더만 있다.
+DEST="$HERMES_HOME/plugins/hejo_app"
 KAI="$HERMES_HOME/profiles/kai/plugins/hejo_app" MEI="$HERMES_HOME/profiles/mei/plugins/hejo_app"
-mkdir -p "$KAI" "$MEI"
+LEE="$HERMES_HOME/profiles/lee/plugins/hejo_app" JUN="$HERMES_HOME/profiles/jun/plugins/hejo_app"
+JUN_NEXT="$HERMES_HOME/profiles/jun/plugins/.install-hejo_app"
+mkdir -p "$KAI" "$MEI" "$LEE/dashboard" "$JUN_NEXT"
 echo old > "$KAI/.installed-commit"; echo cli > "$KAI/.vault-staff-v1"; touch "$KAI/removed.py" "$MEI/plugin.yaml"
+echo toolsets > "$JUN_NEXT/.vault-staff-v1"; touch "$JUN_NEXT/removed.py"
+COMMIT=$(git -C "$HERE" rev-parse HEAD) OLD_COMMIT=$(git -C "$HERE" rev-parse HEAD~1)
 cat > "$HERMES_BIN" <<'STUB'
 #!/bin/bash
 set -eu
@@ -48,6 +53,10 @@ case "$*" in
   "-p "*' plugins list --json') echo '[{"name":"hejo","status":"enabled"},{"name":"conduit_push","status":"enabled"}]' ;;
   "-p default plugins disable hejo") exit 0 ;;
   "-p kai plugins disable hejo") exit "${DISABLE_RC:-0}" ;;
+  "-p default gateway restart --detach")
+    # 게이트웨이가 켜질 때 새 판은 제자리에 있고 본체의 설치 기록은 아직 없어야 한다.
+    [ -f "$HERMES_HOME/plugins/hejo_app/plugin.yaml" ] && [ ! -e "$HERMES_HOME/plugins/hejo_app/.installed-commit" ] || exit 11
+    exit "${RESTART_RC:-0}" ;;
   *) exit 10 ;;
 esac
 STUB
@@ -85,24 +94,46 @@ if bash "$HERE/install.sh" > "$T/out" 2>&1 &&
    [ -f "$HERMES_HOME/plugins/hejo/plugin.yaml" ] && [ -d "$HERMES_HOME/plugins/conduit_push" ]; then
   echo "통과: 기본·이름 있는 프로필에서 활성 hejo만 끄고 파일 보존"
 else echo "실패: 설치·프로필별 비활성화"; fail=1; fi
-if diff -r -x .vault-staff-v1 "$HERMES_HOME/plugins/hejo_app" "$KAI" > /dev/null &&
-   [ "$(cat "$KAI/.vault-staff-v1")" = cli ] && [ ! -e "$HERMES_HOME/plugins/hejo_app/.vault-staff-v1" ] &&
+# installed <사본> <커밋> : 설치 기록까지 그 커밋의 plugin/과 같은가
+installed() {
+  rm -rf "$T/want"; mkdir "$T/want"
+  git -C "$HERE/../.." archive "$2" plugin | tar -x -C "$T/want"; echo "$2" > "$T/want/plugin/.installed-commit"
+  diff -r -x .vault-staff-v1 "$T/want/plugin" "$1" > /dev/null
+}
+if installed "$DEST" "$COMMIT" && installed "$KAI" "$COMMIT" &&
+   [ "$(cat "$KAI/.vault-staff-v1")" = cli ] && [ ! -e "$DEST/.vault-staff-v1" ] &&
    [ "$(ls -A "$MEI")" = plugin.yaml ] && [ ! -e "$HERMES_HOME/profiles/empty/plugins" ]; then
   echo "통과: 직원의 전체 사본만 본체와 같은 커밋으로 교체"
 else echo "실패: 직원 사본 교체"; fail=1; fi
+if installed "$LEE" "$COMMIT" && installed "$JUN" "$COMMIT" && [ "$(cat "$JUN/.vault-staff-v1")" = toolsets ] &&
+   [ -z "$(find "$HERMES_HOME" -name '.install-*')" ]; then
+  echo "통과: 끊긴 직원 사본을 다시 설치하고 준비 폴더를 남기지 않음"
+else echo "실패: 끊긴 직원 사본"; fail=1; fi
+# 옛 커밋을 줘도 같은 길로 본체와 직원 사본이 모두 그 커밋이 된다.
+if bash "$HERE/install.sh" "$(git -C "$HERE" rev-parse --short "$OLD_COMMIT")" > "$T/out" 2>&1 &&
+   installed "$DEST" "$OLD_COMMIT" && installed "$KAI" "$OLD_COMMIT" && installed "$LEE" "$OLD_COMMIT" && installed "$JUN" "$OLD_COMMIT"; then
+  echo "통과: 옛 커밋으로 본체와 직원 사본을 함께 되돌림"
+else echo "실패: 옛 커밋 설치"; fail=1; fi
 # 직원 사본 하나가 링크면 본체도 바꾸지 않고 멈춘다.
 mkdir -p "$HERMES_HOME/profiles/mei-link/plugins"; ln -s "$KAI" "$HERMES_HOME/profiles/mei-link/plugins/hejo_app"
-echo before > "$HERMES_HOME/plugins/hejo_app/.installed-commit"
+echo before > "$DEST/.installed-commit"
 if ! bash "$HERE/install.sh" > "$T/out" 2>&1 && grep -q '심볼릭 링크' "$T/out" &&
-   [ "$(cat "$HERMES_HOME/plugins/hejo_app/.installed-commit")" = before ]; then
+   [ "$(cat "$DEST/.installed-commit")" = before ]; then
   echo "통과: 직원 사본이 링크면 아무것도 바꾸지 않고 중단"
 else echo "실패: 링크인 직원 사본 확인"; fail=1; fi
 rm -r "$HERMES_HOME/profiles/mei-link"
 rc=0
 DISABLE_RC=7 bash "$HERE/install.sh" > "$T/out" 2>&1 || rc=$?
-if [ "$rc" -ne 7 ] || grep -q 'service.sh install' "$T/out"; then
+if [ "$rc" -ne 7 ] || [ -e "$DEST/.installed-commit" ] || grep -q 'service.sh install' "$T/out"; then
   echo "실패: 비활성화 실패가 설치 성공으로 표시됨"; fail=1
 else echo "통과: 비활성화 실패 시 설치 중단"; fi
+# 게이트웨이를 다시 켜지 못하면(답하는 중이라 거절한 때 포함) 실패로 끝나고, 같은 명령을 다시 돌리면 끝난다.
+rc=0
+RESTART_RC=1 bash "$HERE/install.sh" > "$T/out" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$DEST/.installed-commit" ] && grep -q '게이트웨이를 다시 켜지 못했다' "$T/out" && ! grep -q 'service.sh install' "$T/out" &&
+   bash "$HERE/install.sh" > "$T/out" 2>&1 && installed "$DEST" "$COMMIT"; then
+  echo "통과: 게이트웨이 재시작 실패 시 설치 기록 없이 중단"
+else echo "실패: 게이트웨이 재시작 실패 처리"; fail=1; fi
 if HOST_MARKER=forbidden bash "$HERE/e2e-gate.sh" > "$T/out" 2>&1 && grep -qx swift "$CALLS"; then
   echo "통과: 임시 홈·임의 포트의 게이트웨이에서 게이트 확인 후 Swift 호출"
 else echo "실패: 임시 게이트웨이 호출"; fail=1; fi

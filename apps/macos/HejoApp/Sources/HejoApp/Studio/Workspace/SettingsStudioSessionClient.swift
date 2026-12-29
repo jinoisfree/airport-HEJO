@@ -18,6 +18,7 @@ struct SettingsStudioSessionClient: StudioSessionClient {
     }
 
     func deletionConnectionID() async -> UUID? { await resolve()?.connectionID }
+    func dbEpoch() async throws -> String { try await server().dbEpoch() }
     func keptArtifactsText(topicID: String) async -> String? {
         // `nil`은 '남는 것이 없다'는 답이다. 서버를 얻지 못한 때와 섞지 않는다.
         guard let server = try? await server() else { return TerminalModel.keptArtifactsUnknown }

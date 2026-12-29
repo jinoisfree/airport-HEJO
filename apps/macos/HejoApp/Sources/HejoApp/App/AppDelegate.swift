@@ -67,7 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let api = PluginSettingsAPI(
             plugin: { await MainActor.run { model.pluginClient } },
-            hermesStatus: { await MainActor.run { model.connectedStatus } })
+            hermesStatus: { await MainActor.run { model.connectedStatus } },
+            financeProjectID: { await MainActor.run { model.financeProject?.id } })
         let pet = self.pet
         // 앱 자체 업데이트(정보 탭·메뉴 막대). 터미널의 연결·창·보내기 상태를 보고 확인·받기·설치한다.
         let store = SettingsStore()

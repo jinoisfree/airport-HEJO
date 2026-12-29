@@ -234,7 +234,7 @@ class SettingsDesk:
                 raise Refused("없는 프로젝트입니다.")
             return row["name"]
         row = self._topic(at.topic_id)
-        if row is None:
+        if row is None or row["secret"]:  # 헤드에게 시크릿 대화는 없는 주제다
             raise Refused("없는 주제입니다.")
         return row["title"]
 

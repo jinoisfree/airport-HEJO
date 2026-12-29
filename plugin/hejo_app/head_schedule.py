@@ -27,6 +27,7 @@ from .schedules.maker import project_folder
 log = logging.getLogger("hejo_app")
 
 INTERNAL_NAME = "hejo-recall"  # HEJO가 쓰는 예약의 이름 앞머리
+NO_HEAD_TOOL = "이 예약에서는 hejo_head 도구를 쓸 수 없으니 쓰지 말고 하세요."
 
 BAD_WHEN = ("일정은 cron식 다섯 칸(0 9 * * 1-5), ISO-8601 날짜와 시각(2026-01-05T09:00), 주기(every 3h) 가운데 하나로 적어야 "
             "합니다.")
@@ -47,7 +48,7 @@ MAKE_UNCONFIRMED = ("예약이 만들어졌는지 확인하지 못했습니다. 
 TOPIC_REASONS = {
     "topic_not_found": "결과를 받을 주제를 찾을 수 없습니다.",
     "topic_archived": "보관된 주제로는 예약 결과를 받을 수 없습니다.",
-    "conflict": "고객 채널과 금융 공간의 주제로는 예약 결과를 받을 수 없습니다. 다른 주제의 topic_id를 주세요.",
+    "conflict": "고객 채널, 금융 공간, 시크릿 대화의 주제로는 예약 결과를 받을 수 없습니다. 다른 주제의 topic_id를 주세요.",
     "invalid_value": "그 직원이 이 프로젝트의 구성원이 아니라 이 주제로 결과를 받을 수 없습니다. 그 직원이 있는 프로젝트나 관제실 주제의 "
                      "topic_id를 주세요.",
 }
@@ -71,6 +72,11 @@ def read_when(when: str) -> tuple[str, str | None]:
     if at is None:
         raise Refused(BAD_WHEN)
     return in_zone(parse_ts(at), HEAD_TIMEZONE).isoformat(), at
+
+
+def _with_note(prompt: str) -> str:
+    """예약은 주제 세션이 아니라서 헤드 도구가 거절된다(계약 1.12절). 할 일 끝에 그 안내를 한 번만 붙인다."""
+    return prompt if NO_HEAD_TOOL in prompt else f"{prompt}\n\n{NO_HEAD_TOOL}"
 
 
 @contextmanager
@@ -138,7 +144,7 @@ class HeadSchedule:
                 check_topic(self.service, topic_id, profile)
             except ApiError as exc:
                 raise Refused(TOPIC_REASONS.get(exc.code, REJECTED)) from None
-        draft = CronDraft(name, prompt, schedule, timezone=HEAD_TIMEZONE, workdir=project_folder(self.service.store, topic_id))
+        draft = CronDraft(name, _with_note(prompt), schedule, timezone=HEAD_TIMEZONE, workdir=project_folder(self.service.store, topic_id))
         with _refusals("add"):
             made = schedules.make(key, profile=profile, draft=draft, topic_id=topic_id, owner="head")
         row = schedules.book.by_key(key)
@@ -156,7 +162,7 @@ class HeadSchedule:
             _check_name(name)
             changes["name"] = name
         if prompt is not None:
-            changes["prompt"] = prompt
+            changes["prompt"] = _with_note(prompt)
         if when is not None:
             changes["schedule"], at = read_when(when)
             changes["timezone"] = HEAD_TIMEZONE  # 다른 시간대로 만든 예약도 말한 시각(한국 시간)에 돌게 한다

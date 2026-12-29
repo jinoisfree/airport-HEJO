@@ -196,6 +196,27 @@ async def test_failed_toolset_switch_keeps_the_previous_lead_and_turns_the_new_t
 
 
 @async_test
+async def test_unreadable_toolsets_of_the_previous_lead_fail_before_anything_is_turned_on(hermes_home):
+    fake = tool_fake()
+    async with make_env(hermes_home, fake=fake) as env:
+        project_id = await assign(env, "nova")
+        original = fake.list_toolsets
+
+        def failing(profile):
+            if profile == "nova":
+                raise HermesError("도구 목록을 읽지 못했습니다.")
+            return original(profile)
+
+        fake.list_toolsets = failing
+        response = await env.post("/finance", {"action": "chat_assign", "revision": "1", "profile": "mira"})
+        assert response.status_code == 502 and response.json()["error"]["code"] == "hermes_error"
+        head, _ = await chat_state(env)
+        assert (head["profile"], head["revision"]) == ("nova", "1")
+        assert [m["profile"] for m in (await project(env, project_id))["members"]] == ["nova"]
+        assert toolset_calls(fake) == [("nova", True)]  # 처음 지정 때 켠 것뿐이다
+
+
+@async_test
 async def test_designation_stored_by_the_previous_version_is_kept_and_members_follow_it(hermes_home):
     old = {"profile": "nova", "revision": 17, "pairs": [{"id": "q1", "month": "2026-01", "user": "예산?", "assistant": "답"}],
            "requests": {"q1": "f" * 64}}

@@ -139,7 +139,6 @@ struct SettingsHireResult: Equatable, Sendable {
     var profile: String
     var displayName: String
     var needsConnection: [String]
-    var fallbackReason: String?
 }
 
 struct ArchivedTopic: Equatable, Sendable, Identifiable {

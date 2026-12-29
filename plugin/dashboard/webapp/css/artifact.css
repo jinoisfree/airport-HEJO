@@ -41,3 +41,6 @@ button.artifact-chip:active { background: var(--field); }
 .artifact-file-name { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
 .artifact-file .btn { flex: none; }
 .artifact-file .error-text { flex: 1 0 100%; }
+/* 사진은 파일 이름과 '원본 저장' 아래에 남은 높이만큼이다. 스크롤하지 않는다 */
+.artifact-body:has(> .attach-stage) { display: flex; flex-direction: column; }
+.artifact-body > .attach-stage { flex: 1 1 0; min-height: 0; height: auto; margin: 0 -12px; }

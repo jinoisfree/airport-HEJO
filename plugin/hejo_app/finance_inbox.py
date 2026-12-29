@@ -130,13 +130,20 @@ def _record(state, item, kind, account, via):
     item.update(status="posted", reason="", transaction_id=row["id"])
 
 
-def _route(state, item):
+def _by_currency(state, item):
+    # 계좌 원장은 원화만 받는다. 은행·페이가 아닌 알림이 외화이거나 계좌로 등록하지 않은 출처면 통화별 장부에 적는다.
     source = item["source"]
-    bank, pay = finance_bank.is_bank(source), finance_pay.is_pay(source)
-    if not bank and not pay and (item.get("currency", "KRW") != "KRW" or not any(
-            a["source"] == source for a in state.get("accounts", []))):
+    return (not finance_bank.is_bank(source) and not finance_pay.is_pay(source)
+            and (item.get("currency", "KRW") != "KRW"
+                 or not any(a["source"] == source for a in state.get("accounts", []))))
+
+
+def _route(state, item):
+    if _by_currency(state, item):
         _post(state, item)
         return
+    source = item["source"]
+    bank, pay = finance_bank.is_bank(source), finance_pay.is_pay(source)
     item["status"] = "review"
     if not bank and not item["reason"]:
         item["reason"] = "계좌와 중복 거래를 확인해 주세요."
@@ -231,8 +238,7 @@ def change(state, cmd: dict, now_ts: str) -> list[dict]:
     if action == "read" and cmd.get("read") in ("true", "false"):
         item["read"] = cmd["read"]
     elif action == "retry" and item["status"] in ("failed", "review"):
-        if (not finance_bank.is_bank(item["source"]) and not finance_pay.is_pay(item["source"])
-                and not any(a["source"] == item["source"] for a in state.get("accounts", []))):
+        if _by_currency(state, item):
             _post(state, item)
     else:
         raise ValueError

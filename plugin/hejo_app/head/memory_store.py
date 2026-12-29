@@ -35,10 +35,12 @@ from .types import (
     DELEGATION_REPORTING,
     DELEGATION_SENT,
     DELEGATION_SKIPPED,
+    JOB_CONSOLIDATE,
     JOB_DONE,
     JOB_FAILED,
     JOB_QUEUED,
     JOB_RUNNING,
+    JOB_SUMMARIZE,
     KINDS,
     RELATIONS,
     REMIND_FAILED,
@@ -88,10 +90,18 @@ _PROACTIVE_KEYS = ("enabled", "daily_limit", "quiet_start", "quiet_end")  # `sav
 _REMIND_COLS = "r.memory_id, r.due_at, r.state, r.requested, r.attempts, r.wake_id, r.sent_at"
 _REMIND_KEY = "(CASE WHEN r.requested != 0 THEN 0 ELSE 1 END)"  # 정렬 키의 첫 자리(부탁한 것 먼저)
 
-# 끝난 대화 글: 사용자 글 또는 완료된 직원 답, 지워지지 않았고 비어 있지 않은 것
-_DONE_MSG = ("cleared = 0 AND text != '' AND (author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed'))")
-# 출처 범위 안의 글. 직원 답의 `cleared`는 지움이 아니라 사용자가 허락한 일의 도장(계약 5절 Message)이라 거르지 않는다
-_SOURCE_MSG = "(author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed'))"
+
+def _open_topic(topic_id: str = "topic_id") -> str:
+    """그 열의 주제가 헤드·개발팀장·기억 정리에 보이는 주제인가(SQL 조건, 계약 6절 **시크릿 대화**). 글을 읽는 조건은 모두 이것을 쓴다.
+    시크릿 주제는 거짓이고, 주제 행이 없으면 시크릿이었는지 알 수 없으므로 NULL이라 역시 보이지 않는다."""
+    return f"(SELECT secret FROM topics WHERE topics.id = {topic_id}) = 0"
+
+
+# 끝난 대화 글: 사용자 글 또는 완료된 직원 답, 지워지지 않았고 비어 있지 않으며 보이는 주제의 글인 것
+_DONE_MSG = ("cleared = 0 AND text != '' AND (author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed')) "
+             f"AND {_open_topic()}")
+# 출처 범위 안의 글(보이는 주제만). 직원 답의 `cleared`는 지움이 아니라 사용자가 허락한 일의 도장(계약 5절 Message)이라 거르지 않는다
+_SOURCE_MSG = f"(author_kind = 'user' OR (author_kind = 'agent' AND state = 'completed')) AND {_open_topic()}"
 _MSG_COLS = "id, topic_id, seq, author_kind, author_profile, recipients, text, created_at, written_by"
 _MSG_COLS_NO_TEXT = _MSG_COLS.replace(" text,", " '' AS text,")
 # 미리보기를 줄 수 있는 전달. 상태는 묻지 않되 대기 중인 전달, 끼워 넣은 전달, 답이 아직 없는 후속 전달은 뺀다.
@@ -194,7 +204,7 @@ class MemoryStore:
                            "ON CONFLICT(profile) DO UPDATE SET managed = excluded.managed, updated_at = excluded.updated_at",
                            (profile, int(managed), self.now()))
 
-    # -- 대화 읽기 ----------------------------------------------------------------------------------------
+    # -- 대화 읽기(시크릿 주제는 없는 것으로 본다) ---------------------------------------------------------
     def _project_info(self, row: Any) -> ProjectInfo:
         members = tuple(r["profile"] for r in self.store.all(
             "SELECT profile FROM project_members WHERE project_id = ? ORDER BY joined_at, rowid", (row["id"],)))
@@ -215,22 +225,23 @@ class MemoryStore:
                          last_message_at=row["last_message_at"])
 
     def topics(self, project_id: str | None = None, *, include_archived: bool = True) -> list[TopicInfo]:
-        where, params = [], []
+        where, params = ["t.secret = 0"], []
         if project_id is not None:
             where.append("t.project_id = ?")
             params.append(project_id)
         if not include_archived:
             where.append("t.archived = 0")
-        sql = f"SELECT {_TOPIC_COLS} FROM topics t LEFT JOIN projects p ON p.id = t.project_id"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY t.last_message_at IS NULL, t.last_message_at DESC, t.seq DESC"
+        sql = (f"SELECT {_TOPIC_COLS} FROM topics t LEFT JOIN projects p ON p.id = t.project_id WHERE {' AND '.join(where)} "
+               "ORDER BY t.last_message_at IS NULL, t.last_message_at DESC, t.seq DESC")
         return [self._topic_info(r) for r in self.store.all(sql, params)]
 
     def topic(self, topic_id: str) -> TopicInfo | None:
-        row = self.store.one(f"SELECT {_TOPIC_COLS} FROM topics t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?",
-                             (topic_id,))
+        row = self.store.one(f"SELECT {_TOPIC_COLS} FROM topics t LEFT JOIN projects p ON p.id = t.project_id "
+                             "WHERE t.id = ? AND t.secret = 0", (topic_id,))
         return self._topic_info(row) if row else None
+
+    def secret_topic(self, topic_id: str) -> bool:
+        return self.topic(topic_id) is None
 
     @staticmethod
     def _conv(row: Any) -> ConvMessage:
@@ -668,6 +679,17 @@ class MemoryStore:
             return int(self.store.run("UPDATE head_jobs SET state = ?, updated_at = ? WHERE state = ?",
                                       (JOB_QUEUED, self.now(), JOB_RUNNING)).rowcount)
 
+    def requeue_failed(self) -> int:
+        with self.store.txn():
+            topics = [r["target"] for r in self.store.all(
+                "SELECT target FROM head_jobs WHERE kind = ? AND state = ? GROUP BY target ORDER BY MIN(seq)",
+                (JOB_SUMMARIZE, JOB_FAILED))]
+            self.store.run("DELETE FROM head_jobs WHERE kind IN (?, ?) AND state = ?",
+                           (JOB_SUMMARIZE, JOB_CONSOLIDATE, JOB_FAILED))
+            for topic_id in topics:
+                self.enqueue(JOB_SUMMARIZE, topic_id)
+        return len(topics)
+
     def job_counts(self) -> dict[str, int]:
         counts = {JOB_QUEUED: 0, JOB_RUNNING: 0, JOB_FAILED: 0}
         for r in self.store.all("SELECT state, COUNT(*) AS n FROM head_jobs WHERE state IN (?, ?, ?) GROUP BY state",
@@ -1026,8 +1048,11 @@ class MemoryStore:
             "AND a.name IN ('hejo_vault_request', 'hejo_vault_wait')) AS has_vault_activity, "
             "(SELECT COUNT(*) FROM pending p WHERE p.delivery_id = d.id AND p.kind = 'approval' AND p.resolved_by = 'user' "
             "AND json_extract(p.resolution, '$.choice') = 'deny') AS denied, "
-            "(SELECT COUNT(*) FROM pending p WHERE p.delivery_id = d.id AND p.resolved_by = 'timeout') AS timed_out "
-            "FROM deliveries d LEFT JOIN messages m ON m.id = d.reply_message_id WHERE d.id = ?", (delivery_id,))
+            "(SELECT COUNT(*) FROM pending p WHERE p.delivery_id = d.id AND p.resolved_by = 'timeout' "
+            "AND NOT EXISTS (SELECT 1 FROM pending again WHERE again.delivery_id = p.delivery_id "  # 다시 시작한 뒤 다시 물은 것
+            "AND again.hermes_request_id = p.hermes_request_id AND again.seq > p.seq)) AS timed_out "
+            f"FROM deliveries d LEFT JOIN messages m ON m.id = d.reply_message_id WHERE d.id = ? AND {_open_topic('d.topic_id')}",
+            (delivery_id,))
         if row is None or row["state"] not in ("done", "failed"):
             return None
         return ReplyInfo(state=row["state"], text=row["text"] or "", error_code=row["error_code"],
@@ -1182,11 +1207,11 @@ class MemoryStore:
                                (REMIND_SENT, now, now, REMIND_SENDING, wake_id))
                 self._set_meta(constants.HEAD_WAKE_RETRY_META_KEY, None)
                 return SETTLE_SENT
-            # 실패했거나 전달이 없다. 오른쪽 식의 attempts는 바꾸기 전 값이다
+            # 실패했거나 전달이 없다. 부탁한 알림은 닫지 않는다(한도에 닿으면 정해진 글로 알린다). 오른쪽 식의 attempts는 바꾸기 전 값이다
             self.store.run(
                 "UPDATE head_reminders SET attempts = attempts + 1, "
-                "state = CASE WHEN attempts + 1 >= ? THEN ? ELSE ? END, "
-                "wake_id = CASE WHEN attempts + 1 >= ? THEN wake_id ELSE NULL END, updated_at = ? "
+                "state = CASE WHEN requested = 0 AND attempts + 1 >= ? THEN ? ELSE ? END, "
+                "wake_id = CASE WHEN requested = 0 AND attempts + 1 >= ? THEN wake_id ELSE NULL END, updated_at = ? "
                 "WHERE state = ? AND wake_id = ?",
                 (int(max_attempts), REMIND_FAILED, REMIND_PENDING, int(max_attempts), now, REMIND_SENDING, wake_id))
             self._set_meta(constants.HEAD_WAKE_RETRY_META_KEY, retry_at)

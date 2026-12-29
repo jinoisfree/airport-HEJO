@@ -15,6 +15,7 @@
 // 목록이 다음에 갱신될 때(사용자 스크롤 포함) 한 번 적용돼 위로 올린 목록을 맨 아래로 되돌렸다(정착 재시도, 높이 변화 없는 따라가기).
 // 고침: 애니메이션 없이 맨 아래로 내리는 호출은 다음 런루프에서 실제 거리를 읽어 이미 맨 아래(거리 ≤ 1pt)면 부르지 않는다.
 // 거리 = 기준선(맨 아래 표식의 아래 끝) − 보이는 영역 아래 끝. 목록 하단 여백은 넣지 않는다(코드가 내린 직후 0, 문서 끝 −12).
+// 정착한 뒤에는 `scrollTo`를 쓰지 않고 `ListFollow`가 실제 스크롤 뷰를 내린다. 사용자가 위로 올렸는지도 그쪽이 정한다.
 //
 // 맨 아래 고정(REQ-01~03): '맨 아래에 붙어 있는가'는 표식 가시성이 아니라 실제 스크롤 위치로 정하고, 내용이 길어진 것만으로는 풀리지 않는다.
 //
@@ -137,30 +138,6 @@ enum MessageScrollPolicy {
     /// 맨 아래를 잃었는가: 맨 아래에 고정돼 있는데 지난 글 자리가 비었다(`ChatViewport.isBlank`). 끝까지 내린 직후 게으른 목록이 전체 높이를
     /// 크게 잘못 어림하면 빈 자리만 남는다. 지난 글이 보이면(활동 단계를 펼친 때 등) 끌어내리지 않는다.
     static func lostBottom(pinnedToBottom: Bool, isBlank: Bool) -> Bool { pinnedToBottom && isBlank }
-
-    /// '따라갈 것 남음'이 켜진 동안 스크롤 위치나 내용 높이가 바뀌었을 때 할 일.
-    enum FollowStep: Equatable {
-        /// 그대로 둔다(맞추기가 진행 중이면 그쪽이 끝낸다).
-        case wait
-        /// 표시를 지우고 진행 중인 맞추기도 그만둔다.
-        case stop
-        /// 맞추기를 다시 시작한다.
-        case resume
-    }
-
-    /// 따라가는 동안 사용자가 위로 올렸는가: 위쪽 좌표가 줄고 맨 아래에서 벗어났다. 코드 스크롤은 아래로만 움직이고,
-    /// 내용이 줄어 당겨질 때는 거리가 허용값 안이다.
-    static func userScrolledUp(previousTop: CGFloat?, top: CGFloat?, distance: CGFloat?) -> Bool {
-        guard let previousTop, let top, let distance else { return false }
-        return top < previousTop && distance > bottomTolerance
-    }
-
-    /// 사용자가 위로 올렸거나 이미 맨 아래에 닿았으면 그만두고, 맞추기가 끝난 뒤 위쪽은 그대로인데 늦은 배치로 높이만 늘었으면 다시 맞춘다.
-    static func followStep(latestRequested: Bool, pinnedToBottom: Bool, previousTop: CGFloat?, top: CGFloat, distance: CGFloat) -> FollowStep {
-        if distance <= bottomTolerance { return latestRequested ? .wait : .stop }
-        if userScrolledUp(previousTop: previousTop, top: top, distance: distance) { return .stop }
-        return !latestRequested && pinnedToBottom && previousTop == top ? .resume : .wait
-    }
 
     /// 목록 끝에 새 마지막 메시지가 붙었을 때 맨 아래로 갈까: 정착 뒤, 맨 아래에 고정 중이거나 사용자 자신이 보낸 메시지일 때만.
     /// 위로 올려 읽는 중 직원의 새 메시지가 와도 자리를 지킨다(REQ-03).

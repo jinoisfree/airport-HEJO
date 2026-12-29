@@ -134,15 +134,51 @@ struct HeadDevRoomsTests {
         #expect(kept(m.devRooms, "topic_a", "L") === session)
     }
 
-    @Test(arguments: [true, false])
-    func newConnectionAndShutdownDropRooms(shutdown: Bool) async {
+    @Test func reconnectingToTheSameServerKeepsRooms() async {
         let h = await TerminalHarness.make()
         defer { h.model.shutdown(); h.cleanup() }
         let session = devSession()
         _ = h.model.devRooms.session(topicID: "topic_a", jobID: "L") { session }
-        if shutdown { h.model.shutdown() } else { await h.model.connectAndLoad() }
+        await h.model.connectAndLoad()
+        #expect(session.workspace.visible)
+        #expect(kept(h.model.devRooms, "topic_a", "L") === session)
+    }
+
+    @Test(arguments: [true, false])
+    func anotherServerAndShutdownDropRooms(shutdown: Bool) async {
+        let h = await TerminalHarness.make()
+        defer { h.model.shutdown(); h.cleanup() }
+        let session = devSession()
+        _ = h.model.devRooms.session(topicID: "topic_a", jobID: "L") { session }
+        if shutdown {
+            h.model.shutdown()
+        } else {
+            h.server.plugin("GET", "/health", .ok(Fixture.health(epoch: "b2")))
+            await h.model.connectAndLoad()
+        }
         #expect(!session.workspace.visible)
         #expect(kept(h.model.devRooms, "topic_a", "L") == nil)
+    }
+
+    /// 개발실 창은 따로 연결하지만 로그아웃은 터미널에서 한다. 다시 이어질 때는 비우지 않는다.
+    @Test func shutdownEmptiesTheStudioOfThatServerOnly() async {
+        let h = await TerminalHarness.make()
+        defer { h.model.shutdown(); h.cleanup() }
+        let mine = await studio(epoch: h.server.epoch), other = await studio(epoch: UUID().uuidString)
+        await h.model.connectAndLoad()
+        #expect(mine.hasUnsentWork && other.hasUnsentWork)
+        h.model.shutdown()
+        #expect(!mine.hasUnsentWork && mine.jobs.isEmpty && other.hasUnsentWork)
+    }
+
+    private func studio(epoch: String) async -> StudioWorkspaceModel {
+        let fake = FakeStudioSessionClient()
+        await fake.setEpoch(.success(epoch))
+        await fake.setJobs([StudioFixture.job("j1")])
+        let model = StudioWorkspaceModel(client: fake)
+        await model.configure(developer: "dev", server: "http://127.0.0.1:9119")
+        model.text = "쓰던 지시"
+        return model
     }
 
     @Test func deletedTopicDropsOnlyItsRoom() async throws {

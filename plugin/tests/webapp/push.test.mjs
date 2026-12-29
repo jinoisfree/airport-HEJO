@@ -160,6 +160,7 @@ function openApp(server, device, { supported = true, installed = true, hash = ''
     },
     closeArtifact: () => { calls.push(['closeArtifact']); store.update((state) => ({ ...state, artifact: null })); },
     openFromLink: (link) => calls.push(['openFromLink', link]),
+    topicOf: (id) => store.get().recents.items.find((topic) => topic.id === id) ?? null,
   };
   for (const name of ['onEvent', 'onLive', 'onForget', 'onBeforeLogout']) fakeSession[name] = (fn) => { hooks[name] = fn; return () => {}; };
 
@@ -227,6 +228,95 @@ const completed = (id, topicId = 't2', extra = {}) => ['message.completed', {
   message: { id, topic_id: topicId, author_kind: 'agent', author_profile: 'atlas', state: 'completed', text: '비밀 답', card: null, completed_at: '2026-01-01T00:00:00Z', ...extra },
 }];
 
+/**
+ * 고객 카드 → 알림 [kind, 제목, 본문]의 사례 표(계약 6절). test_push.py가 이 배열을 JSON으로 읽어 서버도 같은 표로 시험한다.
+ * sections의 항목은 [badge·divider 또는 role, 글]이고, 모양이 어긋난 카드는 card에 그대로 적는다. topic은 주제 제목이고 없으면 '고객 A'다.
+ */
+const CARD_CASES = [
+  {"name": "승인 대기", "next": ["승인", "거절", "의견", "종결"],
+    "sections": [[["badge", "승인 대기"], ["caption", "인스타그램 DM · 고객 A"]], [["caption", "고객 (1개)"], ["body", "배송은 언제 시작되나요?"]],
+      [["divider", null], ["caption", "보낼 답장"], ["body", "이틀 안에 보내요"]], [["caption", "근거: 배송 안내"]]],
+    "want": ["approval", "atlas · 승인 대기", "고객 A: 배송은 언제 시작되나요?"]},
+  {"name": "못 보냄도 승인을 묻는다", "next": ["승인", "거절", "의견", "종결"],
+    "sections": [[["badge", "못 보냄"], ["caption", "톡톡 · 고객 A"]], [["divider", null], ["caption", "보낼 답장"], ["body", "이틀 안에 보내요"]]],
+    "want": ["approval", "atlas · 못 보냄", "고객 A: 톡톡 · 고객 A"]},
+  {"name": "확인 필요", "next": ["의견", "종결"],
+    "sections": [[["badge", "확인 필요"], ["caption", "14:02 · 인스타그램"]], [["caption", "고객 (2개)"], ["body", "단체도 되나요?"], ["divider", null], ["body", "열 명이에요"]],
+      [["divider", null], ["caption", "질문"], ["heading", "단체 예약을 받을까요?"]]],
+    "want": ["question", "atlas · 확인 필요", "고객 A: 단체도 되나요?"]},
+  {"name": "고객 칸이 여러 구획으로 나뉨", "next": ["의견", "종결"],
+    "sections": [[["badge", "확인 필요"], ["caption", "14:02 · 인스타그램"]],
+      [["caption", "고객 (4개)"], ["body", "첫 글"], ["divider", null], ["body", "둘째 글"], ["divider", null], ["body", "셋째 글"]], [["divider", null], ["body", "넷째 글"]]],
+    "want": ["question", "atlas · 확인 필요", "고객 A: 첫 글"]},
+  {"name": "고객 칸의 이름만 구획 끝에 있음", "next": ["의견"],
+    "sections": [[["badge", "확인 필요"], ["caption", "고객"]], [["body", "첫 글"]]], "want": ["question", "atlas · 확인 필요", "고객 A: 첫 글"]},
+  {"name": "배운 원칙 보고는 소식이어도 의견을 묻는다", "next": ["학습승인", "학습거절", "의견"], "topic": "배운 원칙",
+    "sections": [[["badge", "소식"], ["caption", "오늘 배운 원칙 2개"]]], "want": ["question", "atlas · 소식", "배운 원칙: 오늘 배운 원칙 2개"]},
+  {"name": "소식", "next": [], "topic": "인스타그램 소식", "sections": [[["badge", "소식"], ["caption", "예약한 글을 올렸어"]]],
+    "want": ["completed", "atlas · 소식", "인스타그램 소식: 예약한 글을 올렸어"]},
+  {"name": "장애", "next": [], "topic": "인스타그램 소식", "sections": [[["badge", "장애"], ["caption", "새 글을 읽지 못하고 있어"]]],
+    "want": ["failed", "atlas · 장애", "인스타그램 소식: 새 글을 읽지 못하고 있어"]},
+  {"name": "상황을 고르는 단추만 있는 확인 필요", "next": ["오늘 상황 준비중"], "topic": "CCTV 알림", "sections": [[["badge", "확인 필요"], ["caption", "공연 준비가 보여"]]],
+    "want": ["question", "atlas · 확인 필요", "CCTV 알림: 공연 준비가 보여"]},
+  {"name": "새 초안 뒤에 늦게 온 못 보냄", "next": [], "sections": [[["badge", "못 보냄"], ["caption", "인스타그램"]], [["caption", "보낸 답장"], ["body", "답장"]]],
+    "want": ["failed", "atlas · 못 보냄", "고객 A: 인스타그램"]},
+  {"name": "보냄", "next": [], "sections": [[["badge", "보냄"], ["caption", "톡톡"]], [["caption", "보낸 답장"], ["body", "답장"]]], "want": null},
+  {"name": "자동 전송", "next": [], "sections": [[["badge", "자동 전송"], ["caption", "톡톡"]]], "want": null},
+  {"name": "거절함", "next": [], "sections": [[["badge", "거절함"], ["caption", "톡톡"]]], "want": null},
+  {"name": "종결함", "next": [], "sections": [[["badge", "종결함"], ["caption", "톡톡"]]], "want": null},
+  {"name": "직접 답장", "next": [], "sections": [[["badge", "직접 답장"], ["caption", "톡톡"]]], "want": null},
+  {"name": "문의", "next": [], "sections": [[["badge", "문의"], ["caption", "톡톡"]], [["caption", "고객 (1개)"], ["body", "안녕하세요"]]], "want": null},
+  {"name": "알림", "next": [], "sections": [[["badge", "알림"], ["caption", "톡톡"]]], "want": null},
+  {"name": "카드가 없는 가져온 글", "card": null, "want": null},
+  {"name": "버튼 글자는 정확히 같아야 한다", "next": ["승인 ", "학습승인", "의견 주기"], "sections": [[["badge", "문의"]]], "want": null},
+  {"name": "표지 글자는 정확히 같아야 한다", "next": [], "sections": [[["badge", "소식 "], ["caption", "글"]]], "want": null},
+  {"name": "객체에 본래 있는 이름의 표지", "next": [], "sections": [[["badge", "constructor"], ["caption", "글"]]], "want": null},
+  {"name": "첫 표지만 본다", "next": [], "sections": [[["badge", "보냄"], ["badge", "소식"], ["caption", "글"]]], "want": null},
+  {"name": "사장의 글", "message": {"author_kind": "user", "author_profile": null}, "next": ["승인"], "sections": [[["badge", "승인 대기"]]], "want": null},
+  {"name": "전달이 있는 답", "message": {"delivery_id": "dlv_1"}, "next": ["승인"], "sections": [[["badge", "승인 대기"]]], "want": null},
+  {"name": "next가 없음", "card": {"cards": [{"sections": [{"items": [{"kind": "badge", "text": "승인 대기"}]}]}]}, "want": null},
+  {"name": "next가 없는 소식", "card": {"cards": [{"sections": [{"items": [{"kind": "badge", "text": "소식"}]}]}]}, "want": ["completed", "atlas · 소식", "고객 A"]},
+  {"name": "next가 글", "card": {"cards": [], "next": "승인"}, "want": null},
+  {"name": "next가 표", "card": {"cards": [], "next": {"승인": true}}, "want": null},
+  {"name": "next에 글이 아닌 것이 섞임", "card": {"cards": [], "next": [null, 1, {"a": 1}, ["승인"], "의견"]}, "want": ["question", "atlas · 고객 카드", "고객 A"]},
+  {"name": "카드가 글", "card": "승인", "want": null},
+  {"name": "카드가 배열", "card": ["승인"], "want": null},
+  {"name": "표지 없음", "next": ["승인"], "sections": [[["caption", "톡톡"]], [["caption", "고객 (1개)"], ["body", "안녕하세요"]]],
+    "want": ["approval", "atlas · 고객 카드", "고객 A: 안녕하세요"]},
+  {"name": "표지보다 앞의 설명은 쓰지 않는다", "next": ["승인"], "sections": [[["caption", "앞"], ["badge", "승인 대기"], ["caption", ""], ["caption", "뒤"]]],
+    "want": ["approval", "atlas · 승인 대기", "고객 A: 뒤"]},
+  {"name": "고객 칸 없음", "next": ["승인"], "sections": [[["badge", "승인 대기"], ["caption", "톡톡"]], [["caption", "고객님께"], ["body", "답장"]]],
+    "want": ["approval", "atlas · 승인 대기", "고객 A: 톡톡"]},
+  {"name": "앞부분 없음", "next": ["승인"], "sections": [[["badge", "승인 대기"]], [["body", "답장"]]], "want": ["approval", "atlas · 승인 대기", "고객 A"]},
+  {"name": "주제 제목을 모름", "next": ["승인"], "topic": null, "sections": [[["badge", "승인 대기"], ["caption", "톡톡"]]], "want": ["approval", "atlas · 승인 대기", "톡톡"]},
+  {"name": "둘 다 없음", "next": ["승인"], "topic": null, "sections": [], "want": ["approval", "atlas · 고객 카드", "대화를 열어 확인하세요"]},
+  {"name": "모양이 어긋난 칸은 건너뛰고 읽은 만큼 넣는다", "topic": "고객 B",
+    "card": {"next": ["승인"], "cards": [null, 7, "글", [], {"sections": "글"}, {"sections": [null, "글", {"items": {"kind": "badge"}},
+      {"items": [null, 3, "글", {"kind": "badge"}, {"kind": "badge", "text": 5}, {"kind": "badge", "text": "못 보냄"}, {"role": "caption", "text": ["고객"]},
+        {"role": ["caption"], "text": "글"}, {"kind": "text", "role": "caption", "text": "고객 ("}, {"kind": "text", "role": "body", "text": null},
+        {"kind": "text", "role": "body", "text": " \n "}, {"kind": "text", "role": "body", "text": "안녕"}]}]}]},
+    "want": ["approval", "atlas · 못 보냄", "고객 B: 안녕"]},
+  {"name": "빈칸과 줄바꿈은 한 칸이 된다", "next": ["승인"],
+    "sections": [[["badge", "승인\n대기"]], [["caption", "고객 (1개)"], ["body", "\n\u3000안녕하세요\r\n\n  예약\u00a0\u2028\u200b\u0085되나요?\t "]]],
+    "want": ["approval", "atlas · 승인 대기", "고객 A: 안녕하세요 예약 되나요?"]},
+  {"name": "빈칸이 아닌 글자는 그대로 둔다", "next": ["승인"], "sections": [[["badge", "승인 대기"]], [["caption", "고객 (1개)"], ["body", "가\u001f나\ufeff다"]]],
+    "want": ["approval", "atlas · 승인 대기", "고객 A: 가\u001f나\ufeff다"]},
+  {"name": "140자까지 넣고 이모지를 가르지 않는다", "next": ["승인"],
+    "sections": [[["badge", "승인 대기"]], [["caption", "고객 (1개)"],
+      ["body", "😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차가나다라마바사아자😀끝"]]],
+    "want": ["approval", "atlas · 승인 대기", "고객 A: 😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차😀나다라마바사아자차가나다라마바사아자😀"]}
+];
+
+/** 고객 채널에서 가져온 글의 message.created. */
+const imported = (id, card, topicId = 't2', extra = {}) => ['message.created', {
+  topic_id: topicId, deliveries: [],
+  message: { id, topic_id: topicId, author_kind: 'agent', author_profile: 'atlas', delivery_id: null, state: 'completed', text: '카드의 글', card, completed_at: '2026-01-01T00:00:00Z', ...extra },
+}];
+const itemOf = ([kind, text]) => (kind === 'badge' ? { kind, text } : kind === 'divider' ? { kind } : { kind: 'text', role: kind, text });
+const cardOf = (label, next, sections = []) => ({
+  cards: [{ type: 'composed', sections: [[['badge', label], ['caption', '톡톡']], ...sections].map((items) => ({ items: items.map(itemOf) })) }], next, markdown: '',
+});
+
 // ---- 문구 ----
 
 test('종류와 문구, 조용한 답의 표시는 맥 원본과 같다', () => {
@@ -267,6 +357,16 @@ test('알림거리가 아닌 것: 멈춘 답, 쓰는 중, 이미 끝난 허락, 
     ['message.created', completed('x')[1]], ['topic.updated', {}]];
   for (const [type, data] of events) assert.equal(noticeOf({ type, data }), null);
   assert.equal(noticeOf({ type: 'message.completed', data: completed('x', 't2', { author_profile: null })[1] }).title, 'atlas · 답이 끝났어요');
+});
+
+test('고객 카드는 사례 표대로 알린다', () => {
+  for (const { name, message, next, sections, card, topic = '고객 A', want } of CARD_CASES) {
+    const board = card === undefined ? { cards: [{ type: 'composed', sections: sections.map((items) => ({ items: items.map(itemOf) })) }], next, markdown: '' } : card;
+    const [type, data] = imported('m1', board, 't2', message);
+    const isAsking = Array.isArray(board?.next) && board.next.some((label) => label === '승인' || label === '의견');
+    const expected = want && { id: 'card:m1', kind: want[0], title: want[1], body: want[2], topicId: 't2', at: '2026-01-01T00:00:00Z', isAsking };
+    assert.deepEqual(noticeOf({ type, data }, topic), expected, name);
+  }
 });
 
 // ---- 상태 표 ----
@@ -1005,6 +1105,69 @@ test('다른 곳에서 답한 허락의 배너는 사라진다', async () => {
   assert.ok(env.state.banner);
   env.emit('approval.resolved', { pending_id: 'p1' });
   assert.equal(env.state.banner, null);
+});
+
+test('고객 카드의 배너는 아는 주제의 제목을 붙이고, 끈 종류·숨은 동안·보고 있는 대화의 것은 보이지 않는다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server, ['approval', 'failed'])).login();
+  const { recents } = env.store.get();
+  await env.patch({ recents: { ...recents, items: [{ id: 't2', title: '고객 A' }] } });
+  env.emit(...imported('m1', cardOf('승인 대기', ['승인', '의견'])));
+  assert.deepEqual(env.state.banner, { id: 'card:m1', kind: 'approval', title: 'atlas · 승인 대기', body: '고객 A: 톡톡', topicId: 't2', isAsking: true });
+  env.emit(...imported('m2', cardOf('장애', []), 't3'));
+  assert.deepEqual([env.state.banner.id, env.state.banner.body], ['card:m2', '톡톡']);
+  env.push.dismissBanner();
+
+  env.emit(...imported('m1', cardOf('승인 대기', ['승인', '의견']))); // 이어받기로 다시 온 이벤트
+  env.emit(...imported('m3', cardOf('확인 필요', ['의견'])));
+  env.emit(...imported('m4', cardOf('소식', [])));
+  assert.equal(env.state.banner, null);
+  await env.patch({ topicId: 't2' });
+  env.emit(...imported('m5', cardOf('승인 대기', ['승인'])));
+  assert.equal(env.state.banner, null);
+  await env.look('hidden');
+  env.emit(...imported('m6', cardOf('승인 대기', ['승인']), 't3'));
+  assert.equal(env.state.banner, null);
+});
+
+test('돌아오기 직전에 쓰여 돌아온 뒤에 도착한 고객 카드는 배너로 보인다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server)).login();
+  const at = (seconds) => ({ completed_at: `2026-01-01T00:00:${seconds}Z` });
+  await env.look('hidden');
+  await env.advance(59000);
+  await env.look('visible');
+  env.emit(...imported('m1', cardOf('승인 대기', ['승인']), 't9', at('30'))); // 숨은 동안 아이폰 알림으로 갔다.
+  assert.equal(env.state.banner, null);
+  env.emit(...imported('m2', cardOf('승인 대기', ['승인']), 't9', at('58')));
+  assert.equal(env.state.banner.id, 'card:m2');
+});
+
+test('답을 기다리는 고객 카드의 배너는 뒤에 글이 오거나 주제를 보관하면 사라진다', async () => {
+  const env = await openApp(createServer(), createDevice()).login();
+  const user = (id, topicId) => imported(id, null, topicId, { author_kind: 'user', author_profile: null });
+  const updated = (id, archived) => ['topic.updated', { topic: { id, archived } }];
+  const kept = [user('u1', 't9'), updated('t2', false), updated('t9', true), ['approval.resolved', { pending_id: 'p1' }]];
+  const ends = [user('u2', 't2'), updated('t2', true), imported('m8', cardOf('보냄', []))];
+  for (const [index, end] of ends.entries()) {
+    for (const [label, next] of [['승인 대기', ['승인']], ['확인 필요', ['의견']]]) {
+      const card = imported(`m-${index}-${label}`, cardOf(label, next));
+      env.emit(...card);
+      for (const event of [card, ...kept]) env.emit(...event);
+      assert.equal(env.state.banner?.id, `card:m-${index}-${label}`);
+      env.emit(...end);
+      assert.equal(env.state.banner, null, `${end[0]} ${label}`);
+    }
+  }
+  env.emit(...imported('m1', cardOf('승인 대기', ['승인'])));
+  env.emit(...imported('m2', cardOf('확인 필요', ['의견']))); // 새 카드의 배너가 앞 카드를 대신한다.
+  assert.equal(env.state.banner.id, 'card:m2');
+
+  for (const [id, label, next] of [['m3', '장애', []], ['m4', '확인 필요', ['오늘 상황 준비중']]]) { // 승인·의견을 고르지 않는 카드는 그대로 둔다.
+    env.emit(...imported(id, cardOf(label, next)));
+    for (const event of [user(`u-${id}`, 't2'), imported(`n-${id}`, cardOf('알림', [])), updated('t2', true)]) env.emit(...event);
+    assert.equal(env.state.banner.id, `card:${id}`);
+  }
 });
 
 test('꺼짐 안내는 닫을 때까지 남고 그 사이 온 알림이 잠시 앞선다', async () => {

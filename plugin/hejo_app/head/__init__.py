@@ -25,7 +25,7 @@ from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_p
 from .claude_memory import ClaudeMemoryReader
 from .browser_preview import BrowserPreview
 from .claude_api import ClaudeMemoryApi
-from .connect import Connector
+from .connect import BRIEF_HEADER, Connector
 from .consolidate import Consolidator
 from .files import HeadFiles
 from .learning import Learning
@@ -110,10 +110,11 @@ class Head:
 
     # -- engine 접점. 어느 것도 예외를 밖으로 내지 않는다(헤드 쪽 고장이 일반 전달을 막지 않는다) -----------------------------
     def delivery_block(self, topic_session_id: str, profile: str, text: str, brief: str | None, *,
-                       message: Any = None) -> tuple[str, RecallPlan | None]:
+                       message: Any = None, secret: bool = False) -> tuple[str, RecallPlan | None]:
         """이 전달의 `context_block` 앞에 둘 글(없으면 "")과, 턴이 받아들여진 뒤 `delivered`에 넘길 계획.
         `message`(그 전달의 사용자 글 행)를 주면 헤드의 전달에서 그 글의 첨부를 헤드 저장소에 넣고 저장소 줄을 붙인다
-        (계약 6절 **헤드 저장소**, 9.7절 7번). 보고 전달은 `message` 없이 부른다."""
+        (계약 6절 **헤드 저장소**, 9.7절 7번). 보고 전달은 `message` 없이 부른다. `secret`이면 목차와 관련 기억만 준다
+        (계약 6절 **시크릿 대화**). 이때도 `message` 없이 부른다."""
         parts: list[str] = []
         plan: RecallPlan | None = None
         is_head = False
@@ -124,7 +125,7 @@ class Head:
                 self.learning.before_delivery(topic_session_id)
                 flags = self.mem.session_flags(topic_session_id)  # 압축된 세션이면 위에서 표시가 지워졌다
                 if flags is not None:
-                    plan = self.recall.plan(flags, text)
+                    plan = self.recall.plan(flags, text, secret=secret)
                     if plan.block:
                         parts.append(plan.block)
         except Exception:  # noqa: BLE001
@@ -151,10 +152,8 @@ class Head:
                     f"{secure_input_tool.INPUT_GUIDANCE}"
                     f"{PHOTO_GUIDANCE}"
                 )
-        if brief:
-            rendered = self.connector.delivery_brief(brief)
-            if rendered:
-                parts.append(rendered)
+        if brief or (message is not None and message["head_route"]):
+            parts.append(self.connector.delivery_brief(brief or "") or BRIEF_HEADER)
         return "\n\n".join(parts), plan
 
     @staticmethod
@@ -231,6 +230,8 @@ class Head:
 
     def wake_text(self, wake_id: str) -> str | None:
         """깨우기 전달의 턴 글. 만들 수 없으면 `None`(엔진은 그 전달을 실패로 닫는다)."""
+        if wake_id.startswith(PREFIXES["note"]):
+            return None  # 남기다 끊긴 정해진 글은 AI 턴으로 돌리지 않는다. 다음 확인 때 다시 남긴다
         try:
             return self._waker(wake_id).text(wake_id)
         except Exception as exc:  # noqa: BLE001 - 본문을 로그에 남기지 않는다
@@ -258,8 +259,8 @@ class Head:
         self.relay.stopped(delivery_id, stopped)
 
     def catch_up(self) -> int:
-        """시작 복구(`engine.recover` 뒤, 이벤트 루프 안): 저장된 상태만 보고 빠진 보고를 만들고, 보내는 중인 깨우기를 정산한다
-        (엔진이 끊긴 깨우기 전달을 `failed`로 닫은 뒤라 실패 정산이 된다)."""
+        """시작 복구(`engine.recover` 뒤, 이벤트 루프 안): 저장된 상태만 보고 빠진 보고를 만들고, 보내는 중이던 깨우기를 정산한다
+        (엔진이 이어 듣는 깨우기는 그대로 둔다)."""
         made = self.relay.catch_up()
         self.reminders.recover()  # 예외를 내지 않는다
         return made
@@ -299,7 +300,7 @@ class HeadDesk:
             touched=lambda target, active: service.secure_inputs.manual_touched(target, active)
         )
         self._assignment_lock = asyncio.Lock()
-        self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(첫 요청 때 걸린다). 도구 스레드의 연결 전송에 쓴다
+        self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(본체가 켜질 때 걸린다). 도구 스레드의 연결 전송에 쓴다
 
     # -- 헤드 지정 ---------------------------------------------------------------------------------------------------------
     async def _tool(self) -> str:
@@ -412,10 +413,11 @@ class HeadDesk:
         # 툴셋: 새 헤드에 켜고 이전 헤드에서 끈 뒤 지정을 바꾼다(금융 총괄 지정과 같은 순서). 툴셋 표면이 없으면 건너뛴다.
         turned_on = turned_off = False
         if profile != previous:
+            # 두 목록을 모두 읽은 뒤에 켠다. 어느 쪽이든 읽지 못하면 아무것도 바꾸지 않고 거절된다
+            turned_off = bool(previous) and previous in known and await self._listed(previous)
             turned_on = bool(profile) and await self._listed(profile)
             if turned_on:
                 await svc._hermes(svc.admin.set_toolset, profile, HEAD_TOOLSET, True)
-            turned_off = bool(previous) and previous in known and await self._listed(previous)
             if turned_off:
                 try:
                     await svc._hermes(svc.admin.set_toolset, previous, HEAD_TOOLSET, False)
@@ -678,21 +680,43 @@ class HeadDesk:
         (없거나 지워졌거나 보관됐으면 새로 만들고 헤드가 쓴 안내 글 한 건을 넣는다) (2) 헤드의 (주제, 직원) 세션 행을 맞추고
         (3) 헤드에게 가는 `queued` 전달(`message_id` = 그 주제의 가장 최근 글, `head_wake` = 깨우기 id)을 넣고 (4) 고른 알림 상태를
         보내는 중으로 바꾼다(`counted`면 오늘 수 +1). 헤드 미지정·관제실 없음·고른 항목이 더는 대기가 아님이면 아무것도 만들지 않고
-        `None`. 새 사용자 메시지와 사용자 `message.created`는 만들지 않는다. 그 턴의 글은 엔진이 `Head.wake_text`로 만든다."""
+        `None`. 새 사용자 메시지와 사용자 `message.created`는 만들지 않는다. 그 턴의 글은 엔진이 `Head.wake_text`로 만든다.
+        `text`가 있으면 헤드 차례를 예약하지 않고 그 글을 바로 남긴다."""
         mem = self.head.mem
 
         def claim() -> bool:
             mem.wake_claim(request.wake_id, list(request.memory_ids), request.counted, request.day)
             return bool(mem.wake_items(request.wake_id))  # 그 사이 항목이 대기가 아니게 됐으면 전달·주제를 남기지 않는다
 
-        return self._wake_delivery(request.wake_id, claim) if request.memory_ids else None
+        delivery = self._wake_delivery(request.wake_id, claim) if request.memory_ids else None
+        if delivery is None:
+            return None
+        if request.text is None:
+            self.service.engine.schedule_retry(delivery)  # 사용자 글 이벤트 없이 상태만 알리고 `queue` 규칙대로 시작한다
+        else:
+            self.service.engine.say(delivery, request.text)
+        return delivery
 
     def wake_sms(self, wake_id: str) -> str | None:
         """문자 알림의 깨우기 전달(계약 6절 **헤드 문자**). 묶음은 `sms/watch.py`가 이미 적어 두었다."""
-        return self._wake_delivery(wake_id, lambda: True)
+        delivery = self._wake_delivery(wake_id, lambda: True)
+        if delivery is not None:
+            self.service.engine.schedule_retry(delivery)
+        return delivery
+
+    def leave_note(self, text: str) -> None:
+        """`챙길 일`에 **정해진 글**(계약 6절 **먼저 말 걸기**)을 헤드의 글로 남긴다. 헤드가 없거나, 조용한 시간이거나, 그 주제에
+        똑같은 글이 이미 있으면 아무것도 하지 않는다. 그래서 부르는 쪽은 조건이 참인 동안 매 주기 불러도 된다."""
+        if self.head.reminders.quiet() or self.service.store.scalar(
+                "SELECT 1 FROM messages WHERE topic_id = ? AND text = ? LIMIT 1", (self.head.mem.wake_topic_id(), text)):
+            return
+        delivery = self._wake_delivery(new_id("note"), lambda: True)
+        if delivery is not None:
+            self.service.engine.say(delivery, text)
 
     def _wake_delivery(self, wake_id: str, claim: Callable[[], bool]) -> str | None:
-        """`챙길 일` 주제·세션·전달을 한 트랜잭션으로 맞춘다. `claim`이 거짓이면 모두 되돌리고 `None`."""
+        """`챙길 일` 주제·세션·`queued` 전달을 한 트랜잭션으로 맞춘다. 헤드가 없거나 `claim`이 거짓이면 아무것도 남기지 않고 `None`.
+        전달을 시작하거나 닫는 것은 부르는 쪽이 한다."""
         svc = self.service
         store = svc.store
         mem = self.head.mem
@@ -735,7 +759,6 @@ class HeadDesk:
             return None
         if created:
             svc.announcer.topic(topic_id)
-        svc.engine.schedule_retry(new_delivery)  # 사용자 글 이벤트 없이 상태만 알리고 `queue` 규칙대로 시작한다
         return new_delivery
 
     # -- 채팅 자연어 제어(확인 흐름은 `natural_control`) ----------------------------------------------------------------------

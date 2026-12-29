@@ -647,15 +647,17 @@ async def test_restart_between_notice_and_report_keeps_one_of_each(hermes_home, 
             runtime._attach_local_studio(again)
             again.service.studio_chat.loop = asyncio.get_running_loop()
             again.head_catch_up()
-            for _ in range(2):
-                await ended(env, lead, head, origin)
-                await env.idle()
+            await ended(env, lead, head, origin)
+            gate.open()                                                     # 이어 듣던 팀장의 답이 끝난다
+            await env.idle()
+            await ended(env, lead, head, origin)
+            await env.idle()
             assert notices(env, lead) == 1
             (row,) = delegations(env)
             assert (row["state"], row["origin_message_id"]) == ("reported", origin)
             assert [r["state"] for r in reports(env)] == ["done"]
             (text,) = told(env)
-            assert (ANSWER in text) is answered                             # 끊긴 답은 실패로 보고된다
+            assert ANSWER in text
         finally:
             await again.shutdown()
 

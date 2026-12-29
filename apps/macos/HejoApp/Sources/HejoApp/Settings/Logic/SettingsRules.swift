@@ -1,5 +1,6 @@
 // HEJO v1 7단계 신규(갈래 S). 설정 값 검사 규칙(순수 함수).
 import Foundation
+import HejoCore
 
 /// S5 동작 줄이기. 활주로·비행기·펫 움직임을 멈출지.
 enum MotionPolicy {
@@ -25,7 +26,7 @@ enum PetMenuPolicy {
 
 /// S22 승인 시간 제한(초).
 enum ApprovalTimeoutRule {
-    static let range = 10...86_400
+    static let range = ContractConstants.approvalTimeoutMin...ContractConstants.approvalTimeoutMax
     static let defaultSeconds = 300
 
     /// 입력 글을 정수로 읽고 범위를 검사한다. 맞지 않으면 `nil`.

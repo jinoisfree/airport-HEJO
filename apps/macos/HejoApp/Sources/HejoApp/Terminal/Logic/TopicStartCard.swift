@@ -13,8 +13,14 @@ enum TopicStartText {
     static let unknownResult = "결과를 확인하지 못했어요"
     static let expired = "시간이 지나 다시 보낼 수 없어요. 안내판에서 주제가 만들어졌는지 확인해 주세요"
     static let noProject = "프로젝트를 먼저 골라 주세요"
+    static let otherProject = "다른 프로젝트에서 쓰던 글이라 여기서는 보내지 않아요. 글을 복사해 그 프로젝트에서 새 주제를 열어 주세요."
     static let inputLabel = "할 일 입력"
     static let inputIdentifier = "topicstart.input"
+    static let secret = "시크릿 모드"
+    static let secretGuide = "이미 아는 기억은 쓰지만 이 대화는 새로 기억하지 않아요. 대화와 웹 검색만 되고, 파일과 사진은 붙일 수 없어요."
+    static let secretFiles = "시크릿 대화에는 파일과 사진을 붙일 수 없어요."
+    /// `secret`을 모르는 옛 서버가 거절했을 때.
+    static let secretUnsupported = "서버의 HEJO를 업데이트하면 쓸 수 있어요. 글은 보내지 않았어요."
 
     /// 입력칸 자리표시(받는 직원 미리 보기).
     static func placeholder(_ recipient: RecipientDisplay) -> String {
@@ -70,10 +76,16 @@ struct TopicStartCard: Equatable, Sendable {
         var to: [String]?
         var files: [TopicStartFile]
         var clientMessageID: String
+        var secret: Bool
     }
 
+    /// 카드를 연 프로젝트와, 관제실이면 그때의 헤드. 다시 이어진 뒤 다른 곳이 골라져 있으면 쓰던 글을 보내지 않는다.
+    let projectID: String?
+    let head: String?
     var text = ""
     private(set) var attachments: [TopicStartFile] = []
+    /// 시크릿 대화로 시작한다. 새 카드에서는 늘 꺼져 있다.
+    private(set) var secret = false
     /// 카드에 보이는 안내 한 줄(확정된 거절의 이유, 첨부를 받지 않은 이유, 결과 모름·기한 지남 안내).
     var notice: String?
     private(set) var phase: Phase = .editing
@@ -83,8 +95,10 @@ struct TopicStartCard: Equatable, Sendable {
     private(set) var firstSentAt: Date?
     private(set) var sentRequest: Request?
 
-    init(clientMessageID: String) {
+    init(clientMessageID: String, projectID: String? = nil, head: String? = nil) {
         self.clientMessageID = clientMessageID
+        self.projectID = projectID
+        self.head = head
     }
 
     // MARK: 읽기
@@ -120,6 +134,13 @@ struct TopicStartCard: Equatable, Sendable {
     mutating func edit(_ newText: String) {
         guard isEditable else { return }
         text = newText
+    }
+
+    /// 시크릿 모드를 바꾼다. 붙인 파일은 그대로 두고, 앞선 안내는 지운다.
+    mutating func setSecret(_ on: Bool) {
+        guard isEditable else { return }
+        secret = on
+        notice = nil
     }
 
     /// 파일 하나를 받을 수 있는지 본다. 개수(이미지 10, 전체 20)·하나의 크기는 채팅 입력창 규칙(`AttachmentRules.check`) 그대로이고,
@@ -159,7 +180,7 @@ struct TopicStartCard: Equatable, Sendable {
     mutating func beginSend(projectID: String, to: [String]?, now: Date) -> Request? {
         guard isEditable, hasSendableText else { return nil }
         let request = Request(
-            projectID: projectID, text: trimmedText, to: to, files: attachments, clientMessageID: clientMessageID)
+            projectID: projectID, text: trimmedText, to: to, files: attachments, clientMessageID: clientMessageID, secret: secret)
         if firstSentAt == nil { firstSentAt = now }
         sentRequest = request
         notice = nil

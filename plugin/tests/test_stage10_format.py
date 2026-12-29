@@ -118,12 +118,12 @@ def test_registration_failure_only_warns_and_keeps_the_plugin_starting(failure, 
 # -- 첫 전달 서식 안내 ---------------------------------------------------------------------------------------------
 def test_guide_text_fits_the_contract_limits():
     lines = format_guide.GUIDE_TEXT.splitlines()
-    assert lines[0].startswith(constants.FORMAT_GUIDE_MARKER) and len(lines) <= constants.FORMAT_GUIDE_MAX_LINES == 8
-    assert f"skill_view('{constants.FORMAT_SKILL_NAME}')" in format_guide.GUIDE_TEXT
-    # 계약 9.4절 3항: (a) 서식 요약, (b) 스킬 이름과 '안 보이면 요약만', (c) 같은 줄의 금지 문장
+    assert lines[0].startswith(constants.FORMAT_GUIDE_MARKER) and len(lines) + 1 <= constants.FORMAT_GUIDE_MAX_LINES == 8  # 스킬 줄까지
+    # 계약 9.4절 3항: (a) 서식 요약, (b) 스킬 이름과 '안 보이면 요약만'(그 스킬이 있는 직원에게만), (c) 같은 줄의 금지 문장
     for item in ("제목", "굵게", "인라인 코드", "목록", "인용", "표", "코드 블록", "글자 색", "안내 상자"):
         assert item in format_guide.GUIDE_TEXT, item
-    assert "안 보이면 이 요약만 따릅니다" in format_guide.GUIDE_TEXT
+    assert "skill_view" not in format_guide.GUIDE_TEXT and "\n" not in format_guide.SKILL_LINE
+    assert f"skill_view('{constants.FORMAT_SKILL_NAME}')" in format_guide.SKILL_LINE and "안 보이면 이 요약만 따릅니다" in format_guide.SKILL_LINE
     assert any("고객에게 보내는 글" in line and "쓰지 않" in line and "외부 전송" in line and "파일" in line for line in lines)
 
 
@@ -157,6 +157,23 @@ async def test_guide_is_attached_to_the_first_delivery_only_and_marked(hermes_ho
         assert runs(fake, "atlas") == [format_guide.GUIDE_TEXT + "\n\n" + attached(runs(fake, "atlas")[0])]
         # 사용자 본문은 그대로
         assert [c["text"] for c in fake.calls_of("run_turn") if c["profile"] == "mira"] == ["첫 번째", "두 번째", "세 번째"]
+
+
+@async_test
+async def test_skill_line_goes_only_to_agents_that_have_the_full_plugin_copy(hermes_home, tmp_path, monkeypatch):
+    """스킬을 등록하지 않는 얇은 사본(`.installed-commit` 없음)이나 플러그인이 없는 직원에게는 부를 수 없는 스킬을 안내하지 않는다."""
+    monkeypatch.setattr(format_guide, "profile_home", lambda profile: tmp_path / profile)
+    for profile in ("mira", "atlas"):
+        (tmp_path / profile / "plugins" / "hejo_app").mkdir(parents=True)
+    (tmp_path / "mira" / "plugins" / "hejo_app" / ".installed-commit").write_text("0" * 40)
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, ("mira", "atlas", "nova"))
+        await send(env, tid, "안녕", ["mira", "atlas", "nova"])
+        await env.idle()
+        assert runs(fake, "mira")[0].startswith(f"{format_guide.GUIDE_TEXT}\n{format_guide.SKILL_LINE}\n\n")
+        for profile in ("atlas", "nova"):
+            assert runs(fake, profile)[0].startswith(f"{format_guide.GUIDE_TEXT}\n\n") and "skill_view" not in runs(fake, profile)[0]
 
 
 @async_test

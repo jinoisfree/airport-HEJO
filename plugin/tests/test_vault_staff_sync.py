@@ -95,6 +95,10 @@ async def test_new_hire_after_full_install_failure_and_revocation(team, monkeypa
         assert sync.allowed("mira") and sync.allowed("nova")
         assert json.loads(config.read_text())["toolsets"] == ["hejo_studio", "hejo_vault_request"]
 
+        (source / ".installed-commit").unlink()  # 설치가 게이트웨이를 다시 켜기를 기다린다
+        assert sync.allowed("mira")
+        (source / ".installed-commit").write_text("a" * 40 + "\n")
+
         (target / ".installed-commit").write_text("b" * 40 + "\n")
         assert not sync.allowed("mira")
         team.fake.add_profile("luna", "luna")

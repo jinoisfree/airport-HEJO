@@ -130,6 +130,44 @@ struct StudioWorkspaceTabTests {
         #expect(ids.count == 2 && ids[0] == ids[1])
     }
 
+    @Test func lostTabStopReusesRequestID() async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake, jobs: [F.workspaceJob("w", tabs: Self.threeTabs)])
+        await model.selectTab("s2")
+        await fake.script("tab_stop", .failure(F.lost))
+        await model.stop()
+        await fake.script("tab_stop", .success(F.workspaceJob("w", revision: 1, tabs: Self.threeTabs)))
+        await model.stop()
+        let calls = await fake.calls.filter { $0.command == "tab_stop" }
+        #expect(calls.count == 2 && calls[0] == calls[1])
+        #expect(await fake.calls.last?.command == "status")                   // 멈춘 뒤 그 탭을 다시 읽는다
+    }
+
+    /// 보내는 중에도, 보낸 뒤 상태를 읽는 중에도 다시 누르면 또 보내지 않는다.
+    @Test(arguments: ["m", "s3", "new"])
+    func pressingAgainSendsOnce(tab: String) async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake, jobs: [F.workspaceJob("w", tabs: Self.threeTabs)])
+        if tab == "new" { model.beginNewTab() } else { await model.selectTab(tab) }
+        let command = tab == "new" ? "tab_create" : "message"
+        model.text = "이어서 해 줘"
+        let sending = StudioGate(), reading = StudioGate()
+        await fake.hold(command, sending)
+        await fake.script(command, .success(F.workspaceJob("w", revision: 1, tabs: Self.threeTabs + [F.tab("tab-new")])))
+        await fake.script(command, .success(F.workspaceJob("w", revision: 2, tabs: Self.threeTabs + [F.tab("tab-new")])))
+        let first = Task { await model.send() }
+        #expect(await waitFor { await fake.count(command) == 1 })
+        await model.send()
+        await fake.hold(tab == "m" ? "status:w" : "status:w#" + (tab == "new" ? "tab-new" : tab), reading)
+        await sending.open()
+        #expect(await waitFor { await fake.calls.last?.command == "status" })
+        #expect(model.text.isEmpty && !model.hasUnsentWork)
+        await model.send()
+        await reading.open()
+        await first.value
+        #expect(await fake.count("message") + fake.count("tab_create") == 1)
+    }
+
     @Test func otherTabStatusNotFoundReturnsToMainTab() async {
         let fake = FakeStudioSessionClient()
         let model = await make(fake, jobs: [F.workspaceJob("w", tabs: Self.threeTabs)])
@@ -157,12 +195,13 @@ struct StudioWorkspaceTabTests {
         await fake.script("tab_create", .failure(F.lost))
         await model.send()
         #expect(model.composingNewTab && model.text == "문서도 정리해 줘")       // 결과를 모르면 그대로 남긴다
+        model.chooseModel("model-b")
         let withNew = Self.threeTabs + [F.tab("s9", title: "문서")]
         await fake.script("tab_create", .success(F.workspaceJob("w", revision: 1, tabs: withNew)))
         await fake.scriptCreatedTab("s9")
         await model.send()
         let calls = await fake.calls.filter { $0.command == "tab_create" }
-        #expect(calls.count == 2 && calls[0].requestID == calls[1].requestID)  // 같은 요청은 같은 request_id
+        #expect(calls.count == 2 && calls[0] == calls[1])                      // 모델을 바꿔도 처음 요청 그대로다
         #expect(calls[1].text == "문서도 정리해 줘" && calls[1].model == "model-a")
         #expect(!model.composingNewTab)
         #expect(model.selectedTab == "s9" && model.otherTab?.id == "s9")

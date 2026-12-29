@@ -369,11 +369,7 @@ extension PluginClient {
         try Task.checkCancellation()
         let response: HTTPResponse
         do {
-            if let transport = core.transport as? URLSessionTransport {
-                response = try await transport.sendVault(request)
-            } else {
-                response = try await core.transport.send(request)
-            }
+            response = try await core.transport.sendVault(request)
         } catch {
             throw HejoError.fromTransport(error)
         }

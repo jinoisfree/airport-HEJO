@@ -36,7 +36,7 @@ import time
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from .constants import FOLLOW_UP_WATCH_HOURS
 from .joined_turns import JoinedTurns
@@ -46,10 +46,16 @@ GATEWAY_PROTOCOL = "hermes-gateway-v1"
 ATTACH_TIMEOUT_SECONDS = 30.0      # `hermes gateway attach --json` 한 번(발견·티켓 발급 각 5초 + 프로세스 기동)
 CONNECT_TIMEOUT_SECONDS = 15.0     # WebSocket 연결과 `gateway.ready`
 RPC_TIMEOUT_SECONDS = 120.0        # 요청 하나의 응답 대기
-GATEWAY_RECONNECT_ATTEMPTS = 3     # 턴 도중 끊긴 연결을 다시 붙는 최대 횟수(계약 2절). 넘으면 그 턴을 실패로 끝낸다
-RECONNECT_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
-WATCH_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 15.0, 30.0)  # 쉬는 세션 감시가 다시 붙기 전 대기. 마지막 값이 상한이다
+COMPRESS_TIMEOUT_SECONDS = 660.0   # 대화 압축 요청의 응답 대기(Hermes 데스크톱과 같은 값)
+WATCH_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 15.0, 30.0)  # 쉬는 세션 감시와 끊긴 턴이 다시 붙기 전 대기. 마지막 값이 상한이다
 UNKNOWN_METHOD = -32601
+SECRET_SOURCE = "tool"             # 시크릿 세션의 출처. Hermes의 과거 대화 검색에서 빠진다
+NO_SECRET = "이 Hermes에서는 도구를 제한하거나 기록을 지울 수 없어 시크릿 대화를 시작하지 않았습니다."
+# 세션 생성의 거절이 가리키는 칸 → 사용자에게 보일 이유
+SECRET_REFUSED = {
+    "toolsets": "이 직원의 Hermes 설정(agent.disabled_toolsets)이 되묻기나 검색을 막아 두어 시크릿 대화를 시작하지 않았습니다.",
+    "request_id": "처음 열 때와 직원의 도구 설정이나 작업 폴더가 달라져 이 시크릿 대화를 시작하지 않았습니다. 새 시크릿 대화를 시작해 주세요.",
+}
 # Hermes가 "이 연결의 주인이 재시작 중이니 새로 붙어라"로 답하는 거절 사유(`hermes_cli.gateway_owner_restart.OWNER_RESTART_REASONS`와 같다).
 OWNER_RESTART_REASONS = frozenset({"runtime_draining", "runtime_retired"})
 SURFACE_PATH = Path(__file__).with_name("hermes_surface.json")
@@ -93,6 +99,12 @@ class RpcError(HermesError):
     def owner_restarting(self) -> bool:
         """이 연결의 게이트웨이 주인이 재시작 중이거나 물러났다(다시 붙으면 후임이 받는다, 접수된 것 없음)."""
         return self.reason in OWNER_RESTART_REASONS or self.message in OWNER_RESTART_REASONS
+
+    @property
+    def in_doubt(self) -> bool:
+        """처리됐는지 알 수 없거나 잠시 뒤면 되는 거절: 재시작, 저장소 바쁨, 내부 오류(-32603), 새 연결이 아직 이 세션을 듣지 않음."""
+        return (self.owner_restarting or self.reason == "storage_unavailable" or self.code == -32603
+                or (self.reason == "permission_denied" and self.data.get("field") == "subscription"))
 
 
 def unavailable(message: str, reason: str) -> HermesUnavailable:
@@ -737,15 +749,33 @@ class GatewayPool:
         return True
 
     # -- 세션 ------------------------------------------------------------------------------------------------
-    async def create_session(self, profile: str, request_id: str, cwd: str | None) -> tuple[str, dict[str, Any]]:
+    async def create_session(self, profile: str, request_id: str, cwd: str | None,
+                             toolsets: Sequence[str] | None = None) -> tuple[str, dict[str, Any]]:
+        """`toolsets`가 있으면 시크릿 세션이다. 같은 `request_id`로 이미 연 세션은 출처와 도구까지 같은 요청일 때만 돌아온다
+        (다르면 Hermes가 `invalid_params`로 거절한다)."""
         conn = await self.connection(profile)
-        parameters = set((conn.describe.get("session_create") or {}).get("parameters") or [])
+        create = conn.describe.get("session_create") or {}
+        parameters = set(create.get("parameters") or [])
         params: dict[str, Any] = {"source": self.compat.surface.get("gateway", {}).get("session_source", "gui"), "request_id": request_id}
         if cwd:
             params["cwd"] = cwd
         if "client" in parameters:
             params["client"] = {"name": "hejo"}
-        snapshot = await self.rpc(profile, "session.create", params)
+        if toolsets is not None:
+            if "toolsets" not in parameters or SECRET_SOURCE not in (create.get("sources") or []):
+                raise HermesUnsupported(NO_SECRET)
+            params.update(source=SECRET_SOURCE, toolsets=list(toolsets))
+            try:
+                await self.rpc(profile, "session.prune", {"ids": []})  # 나중에 지울 수 있는지 먼저 본다. 아무것도 지우지 않는다
+            except HermesUnsupported as exc:
+                raise HermesUnsupported(NO_SECRET) from exc
+        try:
+            snapshot = await self.rpc(profile, "session.create", params)
+        except RpcError as exc:
+            reason = SECRET_REFUSED.get(str(exc.data.get("field"))) if toolsets is not None else None
+            if reason is not None:
+                raise HermesUnsupported(reason) from exc
+            raise
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         stored = str(snapshot.get("session_id") or "")
         if not stored:
@@ -795,6 +825,16 @@ class GatewayPool:
             raise
         return state, snapshot
 
+    def listen(self, profile: str, stored_id: str, sink: Callable[[dict[str, Any]], None]) -> SessionState:
+        """붙지 않고 들을 곳만 건다. 이어 듣는 턴이 이것으로 시작해 `recover()`로 붙는다. 연결 계층 루프에서 부른다."""
+        self._used.setdefault(profile, {})[stored_id] = self.clock()
+        state = self._states.setdefault((profile, stored_id), SessionState(stored_id, stored_id=stored_id))
+        if not state.sinks:
+            state.missed = None  # 이 턴이 듣기 전의 빈틈이다
+        state.sinks.append(sink)
+        state.resumed_unseen = True  # 이어 듣는 턴은 토큰 시작값과 도구 진행 모드를 정하지 않는다
+        return state
+
     async def unsubscribe(self, profile: str, stored_id: str, sink: Callable[[dict[str, Any]], None]) -> None:
         state = self._states.get((profile, stored_id))
         if state is not None and sink in state.sinks:
@@ -838,20 +878,21 @@ class GatewayPool:
         used = self._used.setdefault(profile, {})
         added = stored_id not in used
         used[stored_id] = self.clock()
-        if not self._heard(profile, stored_id):
+        if not self.heard(profile, stored_id):
             self.kick(profile, now=added)
 
-    def _heard(self, profile: str, stored_id: str) -> bool:
+    def heard(self, profile: str, stored_id: str) -> bool:
+        """지금 살아 있는 연결이 그 세션을 듣고 있는가(놓친 것을 잇는 중이면 아직 아니다). 연결 계층 루프에서 부른다."""
         conn = self._conns.get(profile)
         state = conn.state(stored_id) if conn is not None and conn.alive else None
-        return state is not None and state.subscribed
+        return state is not None and state.subscribed and not state.gate.locked()
 
     def _unheard(self, profile: str) -> list[str]:
         """감시가 다시 이을 세션. 턴이 듣고 있는 세션은 빼고, 기한이 지난 세션은 감시에서 지운다."""
         out: list[str] = []
         for stored_id, used in list(self._used.get(profile, {}).items()):
             state = self._states.get((profile, stored_id))
-            if (state is not None and state.sinks) or self._heard(profile, stored_id):
+            if (state is not None and state.sinks) or self.heard(profile, stored_id):
                 continue
             resuming = state is not None and state.gate.locked()  # 다른 호출이 지금 잇는 중이면 지우지 않는다
             if self.clock() - used > self.watch_seconds and not resuming:
@@ -899,7 +940,7 @@ class GatewayPool:
         ok = True
         for stored_id in self._unheard(profile):
             state = self._states.get((profile, stored_id))
-            if (state is not None and state.sinks) or self._heard(profile, stored_id):
+            if (state is not None and state.sinks) or self.heard(profile, stored_id):
                 continue  # 앞 세션을 잇는 동안 턴이 시작했거나 다른 호출이 이었다
             try:
                 await self.ensure_session(profile, stored_id)
@@ -917,7 +958,8 @@ class GatewayPool:
                     break
         return ok
 
-    async def mutate(self, profile: str, stored_id: str, request_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def mutate(self, profile: str, stored_id: str, request_id: str, operation: str, payload: dict[str, Any],
+                     timeout: float = RPC_TIMEOUT_SECONDS) -> dict[str, Any]:
         """`session.mutate`. `revision_conflict`·`stale_generation`이면 거절 `data`의 새 값으로 한 번만 다시 보낸다."""
         conn, state, _ = await self.ensure_session(profile, stored_id)
         for attempt in range(2):
@@ -926,7 +968,7 @@ class GatewayPool:
             if state.generation is not None:
                 params["expected_generation"] = state.generation
             try:
-                result = await self.rpc(profile, "session.mutate", params)
+                result = await self.rpc(profile, "session.mutate", params, timeout)
             except RpcError as exc:
                 if attempt == 0 and exc.reason in ("revision_conflict", "stale_generation"):
                     conn.note_fence(stored_id, exc.data)

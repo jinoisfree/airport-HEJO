@@ -228,7 +228,10 @@ class Push:
                 log.warning("아이폰 알림을 준비하지 못했습니다: %s", type(exc).__name__)
 
     def _on_event(self, event: Event) -> None:
-        notice = rules.notice(event.type, event.data)
+        title = None
+        if event.type == "message.created":
+            title = self.store.scalar("SELECT title FROM topics WHERE id = ?", (event.data["topic_id"],))
+        notice = rules.notice(event.type, event.data, title)
         if notice is None or notice.id in self._handled:
             return
         self._handled.append(notice.id)
@@ -276,11 +279,15 @@ class Push:
         return not (news.done() and news.result())
 
     def _still_wanted(self, id: str, notice: Notice) -> Device | None:
-        """보내기 직전 확인. 그 사이 끈 등록·종류와 이미 답한 대기의 알림은 버린다."""
+        """보내기 직전 확인. 그 사이 끈 등록·종류와 이미 답한 대기·고객 카드의 알림은 버린다."""
         device = self.book.get(id)
         if device is None or notice.kind not in device.kinds:
             return None
         if notice.pending_id and self.store.scalar("SELECT state FROM pending WHERE id = ?", (notice.pending_id,)) != "pending":
+            return None
+        if notice.card_id and not self.store.scalar(
+                "SELECT 1 FROM messages m JOIN topics t ON t.id = m.topic_id WHERE m.id = ? AND t.archived = 0 "
+                "AND m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = m.topic_id)", (notice.card_id,)):
             return None
         return device
 
@@ -301,11 +308,12 @@ class Push:
         outcome = _outcome(status)
         if outcome == "sent":
             self.book.sent(device.id)
-        elif outcome == "gone":
-            self.book.drop(device.id)
-            self._sync()
         else:
-            self.book.failed(device.id, outcome)
+            if outcome == "gone":
+                self.book.drop(device.id)
+            else:
+                self.book.failed(device.id, outcome)  # 두 번 이어진 거절이면 등록이 사라진다
+            self._sync()
         return outcome, _seconds(retry_after)
 
     async def _post(self, url: str, headers: dict[str, str], body: bytes) -> tuple[int, str | None]:

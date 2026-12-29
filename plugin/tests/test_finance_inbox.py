@@ -1,20 +1,33 @@
 """가상 수신부터 실제 파서와 장부까지의 경계."""
 
+import copy
 import json
 
 import pytest
 
+from finance_agent_util import finance, ledger, rejected
+from harness import async_test, make_env
 from hejo_app.finance_inbox import change, ingest
+from hejo_app.finance_store import state_for
 
 
 NOW = "2026-01-01T03:00:00Z"
 DEMO = dict(event_id="demo-event", source="현대카드", occurred_at=NOW,
             text="현대카드 승인 8,400원 일시불 구름별문구")
+FOREIGN = dict(DEMO, text="현대카드 해외 승인 USD 12.34 구름별문구")
+CARD = dict(name="카드", kind="credit", source=DEMO["source"], opening="0", opened_at=NOW, close_day="20", due_day="5")
 
 
 @pytest.fixture
 def state():
     return dict(inbox=[], transactions=[], rules={"구름별문구": "문구"}, receipts={})
+
+
+def booked(state):
+    """거래마다 다른 번호를 뺀 장부. 취소가 가리키는 원거래는 줄 순서로 적는다."""
+    ids = [row["id"] for row in state["transactions"]]
+    return [dict(row, id="", inbox_id="", original_id=row["original_id"] and ids.index(row["original_id"]))
+            for row in state["transactions"]]
 
 
 def test_registration_never_backfills_ambiguous_or_old_receipts(state):
@@ -52,10 +65,11 @@ def test_card_movement_and_refund_without_legacy_duplicate(state):
     from hejo_app.finance_accounts import save
 
     state.update(accounts=[], movements=[])
-    save(state, dict(name="카드", kind="credit", source=DEMO["source"], opening="0",
-                     opened_at=NOW, close_day="20", due_day="5"))
+    save(state, CARD)
     assert ingest(state, "phone", DEMO)["status"] == "posted"
-    assert ingest(state, "phone", dict(DEMO, event_id="again"))["status"] == "review"
+    again = ingest(state, "phone", dict(DEMO, event_id="again"))
+    assert again["status"] == "review"
+    assert change(state, dict(action="retry", id=again["id"]), NOW)[0]["status"] == "review"
     refund = dict(DEMO, event_id="refund", text="현대카드 취소 8,400원 구름별문구")
     assert ingest(state, "phone", refund)["status"] == "posted"
     assert [m["delta"] for m in state["movements"]] == ["8400", "-8400"]
@@ -152,6 +166,55 @@ def test_retry_after_original_arrives(state):
     assert reversal["original_id"] == original["id"] and reversal["category"] == "문구"
     with pytest.raises(ValueError):
         change(state, cmd, NOW)
+
+
+def test_foreign_payment_on_a_registered_card_is_retried_like_the_first_time(state):
+    from hejo_app.finance_accounts import save
+
+    state.update(accounts=[], movements=[])
+    save(state, CARD)
+    first = copy.deepcopy(state)
+    cancel = dict(FOREIGN, event_id="cancel", text="현대카드 해외 취소 USD 2.00 구름별문구")
+    for body in (FOREIGN, cancel):
+        assert ingest(first, "phone", body)["status"] == "posted"
+
+    waiting = ingest(state, "phone", cancel)  # 취소가 원거래보다 먼저 왔다
+    cmd = dict(action="retry", id=waiting["id"])
+    for _ in range(2):
+        assert change(state, cmd, NOW)[0]["status"] == "review" and not state["transactions"]
+    assert ingest(state, "phone", FOREIGN)["status"] == "posted"
+    item, = change(state, cmd, NOW)
+    assert (item["status"], item["reason"]) == ("posted", "")
+    assert item["transaction_id"] == state["transactions"][1]["id"]
+    assert booked(state) == booked(first)
+    assert [(r["kind"], r["amount"], r["currency"], r["category"]) for r in state["transactions"]] == [
+        ("approve", "1234", "USD", "문구"), ("cancel", "200", "USD", "문구")]
+
+    twin = ingest(state, "tablet", FOREIGN)  # 다른 기기가 같은 결제를 또 보냈다
+    for _ in range(2):
+        assert change(state, dict(action="retry", id=twin["id"]), NOW)[0]["status"] == "review"
+    settled = copy.deepcopy(state)
+    with pytest.raises(ValueError):
+        change(state, cmd, NOW)
+    assert ingest(state, "phone", cancel) == waiting
+    assert state == settled and booked(state) == booked(first) and not state["movements"]
+
+
+@async_test
+async def test_deleted_foreign_payment_is_posted_again_only_once(hermes_home):
+    async with make_env(hermes_home) as env:
+        await finance(env, "account", **CARD)
+        with state_for(env.runtime.store) as state:
+            receipt = ingest(state, "phone", FOREIGN)
+        before = ledger(env)
+        await finance(env, "delete", id=before["transactions"][0]["id"])
+        assert ledger(env)["transactions"] == []
+        item, = await finance(env, "retry", id=receipt["id"])
+        after = ledger(env)
+        assert item["status"] == "posted" and item["transaction_id"] == after["transactions"][0]["id"]
+        assert booked(after) == booked(before) and len(after["transactions"]) == 1 and after["movements"] == []
+        await rejected(env, "retry", id=receipt["id"])
+        assert ledger(env) == after
 
 
 @pytest.mark.parametrize(("text", "status"), [("별도 알림", "failed"), ("승인 8,400원", "review")])

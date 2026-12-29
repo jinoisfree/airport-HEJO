@@ -60,12 +60,14 @@ struct LightTopicList: View {
     private func row(_ topic: Topic, focused: Bool) -> some View {
         let unread = model.hasUnreadReply(topic.id)
         let selected = model.selectedTopicID == topic.id
+        let status = TopicWaiting.status(for: topic, hasPending: !model.pending.items(forTopic: topic.id).isEmpty)
         return Button { select(topic) } label: {
             HStack(spacing: 7) {
                 Circle().fill(unread ? palette.accent : .clear).frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(topic.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    Text("\(topic.flightCode) · \(topic.status.rawValue)").font(.mono(11)).foregroundStyle(palette.dim)
+                    Text(CustomerOriginText.line("\(topic.flightCode) · \(status.rawValue)", topic: topic))
+                        .font(.mono(11)).foregroundStyle(palette.dim)
                 }
                 Spacer(minLength: 0)
                 if selected { Image(systemName: "checkmark").foregroundStyle(palette.ok) }
@@ -75,7 +77,9 @@ struct LightTopicList: View {
         }
         .buttonStyle(.hejo(.row))
         .onHover { if $0 { highlighted = topic.id } }
-        .accessibilityLabel("\(topic.title), \(topic.flightCode), \(topic.status.rawValue)\(unread ? ", 읽지 않은 답" : "")")
+        .accessibilityLabel(
+            CustomerOriginText.accessibilityLabel("\(topic.title), \(topic.flightCode), \(status.rawValue)", topic: topic)
+                + (unread ? ", 읽지 않은 답" : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .help(topic.title)
     }

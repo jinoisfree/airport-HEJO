@@ -422,6 +422,35 @@ def test_lost_response_no_reexecution(env, outcome):
     assert sum(1 for p in env.pushes if p["approval_id"] == record["approval_id"]) == 1
 
 
+def test_watch_reads_the_remote_anew_in_the_checkout_of_the_job(env):
+    """결과를 모르는 푸시는 주기 감시가 작업의 사본에서 원격을 새로 읽어 정한다. 그 자리의 설정이 다른 저장소로 바뀌었으면 단정하지 않는다."""
+    job = create(env)
+    push = prepared(env, job)["push"]
+    env.push = "lost"
+    assert approve(env, push["approval"])["push"]["state"] == "unknown"
+    git(env.repo, "push", "-q", str(env.bare), "main")                 # 늦게 닿았다. 주소로 보내 사본의 추적 참조는 옛 값이다
+    assert landed(env.bare) == push["commit"] and git(env.repo, "rev-parse", "refs/remotes/origin/main") == env.base
+
+    other = env.repo.with_name("skill")
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    commit(other, "README.md", "other\n")
+    origin(other)
+    tool = env.targets["tool"]
+
+    def watched(checkout):
+        env.targets["tool"] = SimpleNamespace(**{**vars(tool), "checkout": str(checkout)})
+        env.clock[0] += 60
+        env.service.tick()
+        env.targets["tool"] = tool
+        return env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]
+
+    checked = watched(other)                                           # 다른 저장소에 없는 것으로는 '올라가지 않음'이 아니다
+    assert (checked["state"], checked["capabilities"]) == ("waiting", ["status"])
+    checked = watched(env.repo)
+    assert (checked["state"], checked["completed"]) == ("completed", True) and len(env.pushes) == 1
+
+
 def test_expired_signature_and_approval(env):
     job = create(env)
     record = prepared(env, job)["push"]["approval"]

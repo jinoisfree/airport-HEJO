@@ -588,9 +588,16 @@ def break_pair(env, path):
         run(env, job_of(env), "archive", "req_archive")
         run(env, status(env, rows(env)[0])["job"], "unarchive", "req_back")
     elif path == "paseo":
-        for value in (True, False):                                           # Paseo에서 직접 보관했다가 푼다
-            env.connector.archived_of = lambda targets: dict.fromkeys(targets, value)
-            env.service.tick()
+        # Paseo에서 직접 보관했다가 푼다. 보관은 주기 처리가 알아채고, 푼 것은 상태 조회가 알아챈다(주기 처리는 보관된 작업 때문에
+        # Paseo에 접속하지 않는다. 계약 6절 **보관**의 양방향).
+        env.connector.archived_of = lambda targets: dict.fromkeys(targets, True)
+        env.service.tick()
+        assert rows(env)[0]["archived"] == 1
+        env.connector.archived_of = lambda targets: dict.fromkeys(targets, False)
+        env.service.tick()
+        assert rows(env)[0]["archived"] == 1                                  # 주기 처리는 보관된 작업을 읽지 않는다
+        status(env, rows(env)[0])
+        assert rows(env)[0]["archived"] == 0
         del env.connector.archived_of
     elif path == "replaced":
         run(env, job_of(env), "complete", "req_done")

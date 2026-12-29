@@ -755,6 +755,18 @@ private let baseCases: [String: ExampleCase] = [
                 clientMessageID: "cmid_example_3")
         })
     },
+    "topics-start-secret.json": .plugin { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(projectID: "proj_example_3", text: "다음 주에 할 이야기를 미리 정리해 보고 싶어", secret: true)
+        })
+    },
+    "topics-start-secret-attachment.json": .plugin(.invalidRequest) { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(
+                projectID: "proj_example_3", text: "이 화면을 봐 줘",
+                attachments: [TopicStartAttachment(name: "a.png", mime: "image/png", data: Data(base64Encoded: "iVBORw0KGgo=")!)], secret: true)
+        })
+    },
     "topics-start-no-recipient.json": .plugin(.noRecipient) { client in
         .model(try await rejectedAsHejoError { try await client.startTopic(projectID: "proj_example_2", text: "이번 달 지출을 정리해줘") })
     },
@@ -2093,7 +2105,7 @@ let hermesPluginNotEnabledCase = ExampleCase.plugin(.pluginNotEnabled) { .model(
 /// 계약 1.8절: 게이트 모드에서 만료된 세션 쿠키로 플러그인을 부르면 401(session_expired)이고 자격 문제(.unauthorized)로 구별된다.
 let hermesGatedSessionExpiredCase = ExampleCase.plugin(.unauthorized) { .model(try await $0.health()) }
 
-/// HermesClient가 부르지 않아 시험에서 이름으로 제외하는 `hermes/` 예시(36개): 모두 `ws-*`, 공유 게이트웨이 `hermes-gateway-v1` 프레임.
+/// HermesClient가 부르지 않아 시험에서 이름으로 제외하는 `hermes/` 예시(37개): 모두 `ws-*`, 공유 게이트웨이 `hermes-gateway-v1` 프레임.
 /// 플러그인(B)이 `HermesRunner`·`HermesAdmin` 뒤에서 쓰고 C는 부르지 않는다(계약 1.1·1.5절).
 let excludedHermesExamples: Set<String> = [
     "ws-approval-respond-error.json", "ws-approval-respond.json", "ws-clarify-respond.json",
@@ -2101,7 +2113,8 @@ let excludedHermesExamples: Set<String> = [
     "ws-file-attach.json", "ws-gateway-ready.json", "ws-image-attach-bytes.json",
     "ws-model-options.json", "ws-profiles-configure.json", "ws-profiles-create-error.json",
     "ws-profiles-create.json", "ws-profiles-describe.json", "ws-profiles-list.json",
-    "ws-projects-create.json", "ws-prompt-cancel.json", "ws-prompt-submit.json", "ws-push-approval-request.json",
+    "ws-projects-create.json", "ws-prompt-cancel.json", "ws-prompt-resolve-unknown.json", "ws-prompt-submit.json",
+    "ws-push-approval-request.json",
     "ws-push-approval-settled.json", "ws-push-clarify-request.json", "ws-push-message-complete.json",
     "ws-push-message-delta.json", "ws-push-message-start.json", "ws-runtime-describe.json",
     "ws-session-create.json", "ws-session-events-since.json", "ws-session-interrupt.json",
@@ -2366,7 +2379,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 454개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 456개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2376,7 +2389,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 454)
+        #expect(checked == 456)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2395,27 +2408,27 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 477 + 이벤트 19 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 480 + 이벤트 19 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
-        #expect(onDisk.count == 498)
+        #expect(onDisk.count == 500)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 19)
-        #expect(pluginCases.count == 454)
+        #expect(pluginCases.count == 456)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
 
-    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(81 = 30 + 제외 36 + 예약 15)")
+    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(82 = 30 + 제외 37 + 예약 15)")
     func hermesFolderIsFullyAccountedFor() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "hermes"))
         let tested = Set(hermesCases.keys).union(["plugin-not-enabled-404.json", "gated-session-expired-401.json"])
-        #expect(onDisk.count == 81)
+        #expect(onDisk.count == 82)
         #expect(tested.count == 30)
-        #expect(excludedHermesExamples.count == 36)
+        #expect(excludedHermesExamples.count == 37)
         #expect(tested.isDisjoint(with: excludedHermesExamples))
         #expect(tested.union(excludedHermesExamples).union(scheduleHermesExamples) == onDisk,
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")

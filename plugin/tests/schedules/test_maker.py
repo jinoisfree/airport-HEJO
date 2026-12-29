@@ -705,6 +705,18 @@ async def test_cancel_keeps_a_result_not_read_yet(hermes_home, unread):
         assert w.book.by_key("msg:1") is None
 
 
+@pytest.mark.parametrize("started, kept", [(0, True), (-1, False)])
+@async_test
+async def test_cancel_waits_for_a_run_started_in_the_same_second_as_the_link(hermes_home, started, kept):
+    """대화에 넣는 실행(연결한 시각이나 그 뒤에 시작한 것)과 같은 기준으로 기다린다."""
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        job_id = w.make().job_id
+        w.clock.advance(started)
+        w.cron.finish("mira", job_id, "정리했어요")
+        w.maker.cancel(w.book.by_key("msg:1"))
+        assert (w.book.by_key("msg:1") is not None) == kept
+
+
 @async_test
 async def test_deleting_the_topic_removes_only_chat_reservations(hermes_home):
     async with world(hermes_home, "2026-01-05T07:00:00") as w:

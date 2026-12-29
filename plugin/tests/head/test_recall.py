@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
 
+from hejo_app.artifacts.intake import file_fences
 from hejo_app.constants import (
     HEAD_FILES_MARKER, HEAD_GUIDE_MARKER, HEAD_INDEX_MARKER, HEAD_RECALL_MARKER, HEAD_RECALL_MAX_CHARS,
     HEAD_RECALL_MAX_ITEMS, HEAD_RECALL_REPEAT_TURNS, HEAD_RELAY_MARKER, HEAD_WAKE_MARKER,
@@ -105,6 +107,15 @@ def test_guide_text_explains_delegation_flow():
         assert phrase in GUIDE_TEXT
     assert HEAD_RELAY_MARKER == "[HEJO 위임 결과]" and HEAD_FILES_MARKER == "[HEJO 헤드 저장소]"
     assert "http" not in GUIDE_TEXT and "$HERMES_HOME" not in GUIDE_TEXT
+
+
+def test_guide_text_explains_long_commands_and_attaching_stored_files():
+    """server-6·server-2: 오래 걸리는 명령, 저장소 파일을 대화에 붙이는 펜스. 안내한 모양 그대로 쓰면 파일 펜스로 읽힌다."""
+    assert "몇 분 넘게 걸릴 명령은 뒤에서 돌리고, 시작했다고 먼저 알립니다" in GUIDE_TEXT
+    assert "file_save로 넣은 파일을 이 대화에 붙이려면" in GUIDE_TEXT and "hwp는 PDF로 바꿔 넣습니다" in GUIDE_TEXT
+    opening = re.search(r'````hejo-artifact [^\n]*?path="[^"]*"', GUIDE_TEXT).group()
+    fence, = file_fences(opening.replace("받은 file_id", "hfile_0123456789ab") + "\n````")
+    assert (fence.kind, fence.path, fence.content) == ("file", "hfile_0123456789ab", "")
 
 
 def test_guide_text_explains_when_to_send_to_the_dev_room():

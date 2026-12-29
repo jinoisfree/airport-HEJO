@@ -9,11 +9,12 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from contextlib import asynccontextmanager
 
 import pytest
 
 from fake_hermes import Complete, Delta, Gate, Raise, Wait
-from harness import send, wait_for
+from harness import make_env, send, wait_for
 from head.test_acceptance_delegation import HEAD, rows
 from hejo_app.runner import HermesError, HermesUnavailable
 from stage6_util import ok_message, wait_running
@@ -72,7 +73,20 @@ class Trial:
         """수혜 직원이 답하는 중에 사용자가 글을 끼워 넣고, Hermes가 받았는지(거절·모름 포함)가 정해졌다. 그 글의 전달을 준다."""
         sent = await ok_message(self.env, self.topic, text=f"{asked} 물어요", to=[self.who], mode="steer")
         await wait_for(lambda: not self.env.runtime.engine._steer_pending)
-        return rows(self.env, "SELECT * FROM deliveries WHERE id = ?", (sent["deliveries"][0]["id"],))[0]
+        return self.delivery(sent["deliveries"][0]["id"])
+
+    def delivery(self, delivery_id):
+        return rows(self.env, "SELECT * FROM deliveries WHERE id = ?", (delivery_id,))[0]
+
+    @asynccontextmanager
+    async def restarted(self):
+        """같은 DB와 Hermes로 서버를 다시 켠다. 안에서는 새 서버를 본다."""
+        await self.env.runtime.engine.shutdown()
+        async with make_env(self.env.home, fake=self.env.fake, clock=self.env.clock) as env:
+            self.env = self.w.env = self.lead.env = env
+            self.store, self.lead.head = env.runtime.store, env.runtime.head
+            self.w.attach()
+            yield
 
     def notices(self):
         """합쳐진 답을 보내지 않았다고 팀장에게 간 글."""
@@ -321,6 +335,91 @@ async def test_a_question_that_came_too_late_to_be_steered_in_does_not_hold_the_
     await t.env.idle()
     expected = only("과제대답", out=("끼운대답",))
     assert await t.reached(*expected) == expected and t.notices() == []
+
+
+@world
+async def test_a_refused_question_gets_its_own_turn_after_the_answer(w):
+    """Hermes가 거절한 글은 그 답 뒤에 자기 차례로 간다. 줄 선 동안에는 어느 답에 한 말인지 남는다. 과제의 답은 그 차례까지 끝난 뒤에 가고, 그
+    글의 답은 가지 않는다."""
+    gate, own = Gate(), Gate()
+    t = await Trial(w).open(Wait(gate), Complete(text="과제대답 시트는 둘입니다"))
+    [running] = t.deliveries()
+    await wait_running(t.env, running["id"])
+    t.env.fake.steer_error = REFUSED
+    t.env.fake.script("mira", Wait(own), Complete(text="끼운대답 입니다"))
+    waiting = await t.steer("끼운물음")
+    assert (waiting["state"], waiting["steer_of"], waiting["started_at"]) == ("queued", running["id"], None)
+    gate.open()
+    await wait_running(t.env, waiting["id"])
+    started = t.delivery(waiting["id"])
+    assert started["steer_of"] is None and started["started_at"] and t.deliveries()[0]["state"] == "done"
+    await t.drain()
+    assert w.told(t.job, "과제대답") == []
+    own.open()
+    await t.env.idle()
+    expected = only("과제대답", out=("끼운대답", "끼운물음"))
+    assert await t.reached(*expected) == expected and t.notices() == []
+
+
+@world
+async def test_a_question_that_may_have_been_lost_is_tried_again_apart_from_the_answer(w):
+    """받았는지 모르는 글은 자기 답으로 실패하고 다시 시도할 수 있다. 앞 답은 합쳐졌을 수 있으므로 안내만 가고, 다시 시도한 답은 가지 않는다."""
+    gate = Gate()
+    t = await Trial(w).open(Wait(gate), Complete(text=MERGED))
+    [running] = t.deliveries()
+    await wait_running(t.env, running["id"])
+    t.env.fake.steer_error = UNHEARD
+    lost = await t.steer("끼운물음")
+    assert (lost["state"], lost["error_code"], lost["steer_of"]) == ("failed", "hermes_unavailable", running["id"])
+    assert lost["started_at"] and lost["reply_message_id"] not in (None, t.deliveries()[0]["reply_message_id"])
+    gate.open()
+    await t.env.idle()
+    t.env.fake.script("mira", Complete(text="다시한대답 입니다"))
+    await t.env.ok(await t.env.post(f"/deliveries/{lost['id']}/retry"), 201)
+    await t.env.idle()
+    expected = only(out=("과제대답", "끼운대답", "고객표식", "다시한대답"))
+    assert await t.reached(*expected) == expected and t.notices() == [NOTICE]
+
+
+@pytest.mark.parametrize("sent", [True, False], ids=["sent", "not sent"])
+def test_a_restart_does_not_change_what_the_answer_holds(isolated_home, tmp_path, sent):
+    """답하는 중에 서버가 다시 켜져 그 답을 이어 듣는다. 보낸 글은 그 답과 합쳐진 것이고, 보내기 전이었던 글은 답 뒤에 자기 차례로 간다."""
+    @world
+    async def body(w):
+        gate = Gate()
+        t = await Trial(w).open(Wait(gate), Complete(text=MERGED if sent else "과제대답 시트는 둘입니다"))
+        [running] = t.deliveries()
+        await wait_running(t.env, running["id"])
+        if sent:
+            steered = (await t.steer("끼운물음"))["id"]
+        else:
+            t.env.fake.script("mira", Complete(text="끼운대답 입니다"))
+            t.env.runtime.engine._run_steer = lambda _: asyncio.Event().wait()          # 보내기 전에 꺼진다
+            steered = (await ok_message(t.env, t.topic, text="끼운물음", to=["mira"], mode="steer"))["deliveries"][0]["id"]
+        async with t.restarted():
+            row = t.delivery(steered)
+            assert (row["state"], row["steer_of"], bool(row["started_at"])) == ("running" if sent else "queued", running["id"], sent)
+            gate.open()
+            await t.env.idle()
+            assert (t.delivery(steered)["state"], t.delivery(steered)["steer_of"]) == ("done", running["id"] if sent else None)
+            assert len(t.deliveries()) == 1 and len(t.env.fake.calls_of("resume_turn")) == 1
+            expected = only(out=("과제대답", "끼운대답")) if sent else only("과제대답", out=("끼운대답",))
+            assert await t.reached(*expected) == expected and t.notices() == ([NOTICE] if sent else [])
+
+    body(isolated_home, tmp_path)
+
+
+@world
+async def test_a_refused_question_left_by_the_previous_version_leaves_the_answer_as_it_was(w):
+    """이전 판은 거절된 글을 다시 보내지 않고 `hermes_error`로 끝냈다. 그 줄은 DB에 직접 남긴다."""
+    gate = Gate()
+    t = await Trial(w).open(Wait(gate), Complete(text="과제대답 시트는 둘입니다"))
+    await wait_running(t.env, t.deliveries()[0]["id"])
+    old = await t.steer("끼운물음")
+    t.store.run("UPDATE deliveries SET state = 'failed', error_code = 'hermes_error', error_message = '거부됨' WHERE id = ?", (old["id"],))
+    gate.open()
+    await t.env.idle()
+    assert await t.reached("과제대답") == only("과제대답") and t.notices() == []
 
 
 @world

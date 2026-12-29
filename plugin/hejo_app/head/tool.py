@@ -11,7 +11,7 @@
   files(`files.HeadFiles`, 헤드 저장소. 없으면 저장소 동작은 UNAVAILABLE).
 - 저장소 파일 행은 `{file_id, name, mime, size, source, created_at}`이고 디스크 경로를 넣지 않는다(handoff 4.5절).
 - (V7.8) `note`의 `record`·`remind_at`·`requested`와 `remind`로 다시 볼 날짜를 적는다. 깨우기 전달이 실행 중인 턴에서는
-  `WAKE_ACTIONS`(읽기)만 받는다(계약 1.9.1절 **다시 볼 날짜**·**깨우기 턴의 거절**).
+  `WAKE_ACTIONS`(읽기)만 받는다(계약 1.9.1절 **다시 볼 날짜**·**깨우기 턴의 거절**). 시크릿 주제에서도 같다(계약 6절 **시크릿 대화**).
 - `note`의 `dev`와 `zone`은 개발팀장이 읽을 수 있는 「HEJO 개발」 구역에 기억을 넣고 뺀다. 판정은 `scope.dev_zone` 하나이고, 넣지 못하면
   이유 코드(`reason`)를 함께 준다. `zone`은 설정과 같은 턴 조건으로만 받는다. `index`의 끝에 구역의 건수 한 줄이 붙는다(계약 1.9.1절
   **개발 기억 구역**).
@@ -305,6 +305,7 @@ REJECTED = "적을 수 없는 내용입니다. 지시문이나 민감한 값을 
 BAD_REMIND_AT = "다시 볼 날짜는 ISO-8601 시각이어야 합니다."
 NOT_REMINDABLE = "이 종류의 기억에는 다시 볼 날짜를 붙일 수 없습니다."
 WAKE_TURN = "먼저 말을 거는 턴에서는 이 동작을 할 수 없습니다. 알리는 글만 쓰세요."
+SECRET_TOPIC = "시크릿 대화에서는 기억을 읽기만 할 수 있어 이 동작은 할 수 없습니다. 일반 대화에서 부탁해 달라고 사용자에게 알리세요."
 PHOTO_NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 사진을 붙일 수 없습니다."
 PHOTO_RELAY_TURN = "직원 보고에 답하는 턴에서는 사진을 찍을 수 없습니다."
 
@@ -399,7 +400,7 @@ DEV_TELL_ROW = ("topic_id", "flight", "title", "reopened")
 DEV_SHIP_ROW = ("state", "approval_id", "flight", "title", "commit", "branch")
 
 NOTE_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY, KIND_RECORD)
-# 깨우기 턴(계약 1.9.1절 **깨우기 턴의 거절**)에서 받는 읽기 action
+# 깨우기 턴(계약 1.9.1절 **깨우기 턴의 거절**)과 시크릿 주제(계약 6절 **시크릿 대화**)에서 받는 읽기 action
 WAKE_ACTIONS = ("index", "search", "read", "files")
 SMS_WAKE_ACTIONS = ("sms_read", "sms_send", "sms_remind")  # 문자 알림 턴(`HEAD_SMS_WAKE_PREFIX`)에서 더 받는 action
 SMS_READ_ACTIONS = ("sms_chats", "sms_read", "sms_search")
@@ -598,7 +599,9 @@ class HeadOps:
             if flags is None:
                 return refuse(NOT_ALLOWED)
             action, fields = _parse(args)
-            if action not in WAKE_ACTIONS:  # 깨우기 턴은 읽기만(아무것도 만들거나 바꾸지 않는다). 문자 알림 턴은 SMS_WAKE_ACTIONS도
+            if action not in WAKE_ACTIONS:  # 시크릿 주제와 깨우기 턴은 읽기만(아무것도 만들거나 바꾸지 않는다). 문자 알림 턴은 SMS_WAKE_ACTIONS도
+                if self.mem.secret_topic(flags.topic_id):
+                    return refuse(SECRET_TOPIC)
                 turn = self.mem.answering_turn(flags.topic_session_id)
                 woken = turn is not None and bool(turn.wake_id)
                 if woken and not (action in SMS_WAKE_ACTIONS and turn.wake_id.startswith(HEAD_SMS_WAKE_PREFIX)):

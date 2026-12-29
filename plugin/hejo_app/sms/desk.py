@@ -47,7 +47,8 @@ class SmsDesk:
         self.service = service
         self._guard_ready = guard_ready
         self.link = link or Link(Path(service.store.path).parent / SOCKET_NAME)
-        self.watch = Watch(service.store, self.link, service.clock, ready=self._ready, quiet=self._quiet, post=self._post)
+        self.watch = Watch(service.store, self.link, service.clock, ready=self._ready, quiet=self._quiet, post=self._post,
+                           tell=self._tell)
         self.cards = Cards(service.store, self.link, self._head, self.watch.enabled)
 
     # -- 헤드 도구(별도 스레드) ------------------------------------------------------------------------------------------
@@ -191,6 +192,13 @@ class SmsDesk:
         except concurrent.futures.TimeoutError:
             future.cancel()
             return self.service.store.scalar("SELECT id FROM deliveries WHERE head_wake = ?", (wake_id,))  # 만든 뒤에 늦었을 수 있다
+
+    def _tell(self, text: str) -> None:
+        """알림 틱의 스레드에서 불린다. 정해진 글은 이벤트 루프에서 남긴다."""
+        async def leave() -> None:
+            self._safe("문자를 읽지 못한다는 안내", lambda: self.service.head_desk.leave_note(text))
+
+        self._on_loop(leave())
 
     # -- 이벤트 ---------------------------------------------------------------------------------------------------------
     def _on_loop(self, work: Awaitable[Any]) -> concurrent.futures.Future | None:

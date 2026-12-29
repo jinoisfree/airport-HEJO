@@ -8,8 +8,8 @@ import asyncio
 
 import pytest
 
-from fake_hermes import Complete, Delta, FakeHermes, Gate, ToolStart, Wait
-from harness import TestClock, async_test, make_env, messages, new_topic, settle, wait_for
+from fake_hermes import Complete, Delta, FakeHermes, Gate, Raise, ToolStart, Wait
+from harness import TestClock, async_test, make_env, messages, new_topic, run_counts, settle, wait_for
 from hejo_app.runner import HermesError, HermesUnavailable
 from stage6_util import agent_replies, delivery_state, ok_message, post_message, stored_events, upload, wait_running
 
@@ -334,33 +334,91 @@ async def test_steer_decision_is_per_recipient(hermes_home):
 
 
 @async_test
-async def test_steer_failure_fails_only_the_steered_delivery_and_the_reply_continues(hermes_home):
+async def test_refused_steer_is_sent_once_after_the_running_reply(hermes_home):
     fake = FakeHermes.with_team()
     async with make_env(hermes_home, fake=fake) as env:
         _, tid = await new_topic(env)
-        gate = Gate()
-        fake.script("mira", Wait(gate), Delta("계속"), Complete())
-        a = await ok_message(env, tid, text="A", to=["mira"])
-        await wait_running(env, a["deliveries"][0]["id"])
+        a, reply, gate = await streaming(env, tid, "A", "mira")
+        fake.script("mira", Delta("B 답"), Complete())
         fake.steer_error = HermesError("거부됨")
-        b = await ok_message(env, tid, text="B", to=["mira"], mode="steer")
-        await wait_for(lambda: delivery_state(env, b["deliveries"][0]["id"]) == "failed")
-        row = env.runtime.store.one("SELECT * FROM deliveries WHERE id = ?", (b["deliveries"][0]["id"],))
-        assert row["error_code"] == "hermes_error"
-        assert delivery_state(env, a["deliveries"][0]["id"]) == "running"  # 진행 중인 답은 그대로
+        b = (await ok_message(env, tid, text="B", to=["mira"], mode="steer"))["deliveries"][0]["id"]
+        await wait_for(lambda: delivery_state(env, b) == "queued")
+        assert delivery_state(env, a) == "running"  # 진행 중인 답은 그대로
         gate.open()
         await env.idle()
-        assert delivery_state(env, a["deliveries"][0]["id"]) == "done"
+        assert delivery_state(env, a) == delivery_state(env, b) == "done"
+        assert [(r["id"] == reply, r["delivery_id"], r["text"]) for r in await agent_replies(env, tid)] == [
+            (True, a, "mira 답"), (False, b, "B 답")]
+        assert run_counts(env) == [1, 1]
+
+
+@async_test
+async def test_steer_with_a_lost_connection_fails_in_its_own_reply_and_can_be_tried_again(hermes_home):
+    """전해졌는지 알 수 없는 끼워 넣기는 저절로 다시 보내지 않는다. 진행 중인 답은 그대로 이어진다."""
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env)
+        a, reply, gate = await streaming(env, tid, "A", "mira")
         fake.steer_error = HermesUnavailable("끊김")
-        fake.script("mira", Wait(Gate()), Complete())  # 다음 턴은 열리지 않는 문(아래에서 중단한다)
-        c = await ok_message(env, tid, text="C", to=["mira"])
-        await wait_running(env, c["deliveries"][0]["id"])
-        d = await ok_message(env, tid, text="D", to=["mira"], mode="steer")
-        await wait_for(lambda: delivery_state(env, d["deliveries"][0]["id"]) == "failed")
-        assert env.runtime.store.scalar("SELECT error_code FROM deliveries WHERE id = ?", (d["deliveries"][0]["id"],)) == "hermes_unavailable"
-        fake.steer_error = None
-        await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
+        b = (await ok_message(env, tid, text="B", to=["mira"], mode="steer"))["deliveries"][0]["id"]
+        await wait_for(lambda: delivery_state(env, b) == "failed")
+        assert delivery_state(env, a) == "running"
+        replies = {r["delivery_id"]: r for r in await agent_replies(env, tid)}
+        assert replies[a]["id"] == reply and replies[a]["state"] == "streaming"
+        assert replies[b]["state"] == "failed"
+        assert (replies[b]["error"]["code"], replies[b]["error"]["message"]) == (
+            "hermes_unavailable", "연결이 끊겨 전해졌는지 확인하지 못했어요. 다시 시도해 주세요.")
+        assert (await env.ok(await env.get(f"/topics/{tid}")))["status"] == "BOARDING"  # 진행 중인 답이 있다
+        gate.open()
         await env.idle()
+        assert delivery_state(env, a) == "done" and run_counts(env) == [1]
+        again = await retry(env, b)
+        await env.idle()
+        assert delivery_state(env, again["id"]) == "done" and run_counts(env) == [1, 1]
+
+
+async def retry(env, delivery_id: str) -> dict:
+    """다시 시도를 누른다. 돌려받은 전달."""
+    (delivery,) = (await env.ok(await env.post(f"/deliveries/{delivery_id}/retry", {}), 201))["deliveries"]
+    return delivery
+
+
+@async_test
+async def test_retry_pressed_twice_returns_the_same_delivery_and_runs_once(hermes_home):
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env)
+        fake.script("mira", Raise(HermesError("오류")))
+        gate = Gate()
+        fake.script("mira", Wait(gate), Complete())
+        failed = (await ok_message(env, tid, text="A", to=["mira"]))["deliveries"][0]["id"]
+        await env.idle()
+        first = await retry(env, failed)
+        assert first["id"] != failed and (await retry(env, failed))["id"] == first["id"]
+        await wait_running(env, first["id"])
+        assert (await retry(env, failed))["state"] == "running"
+        gate.open()
+        await env.idle()
+        done = await retry(env, failed)  # 답이 온 뒤에 눌러도 새로 만들지 않는다
+        await env.idle()
+        assert (done["id"], done["state"]) == (first["id"], "done")
+        assert [c["delivery_id"] for c in fake.calls_of("run_turn")] == [failed, first["id"]]
+
+
+@async_test
+async def test_retry_after_the_retry_failed_makes_a_new_delivery(hermes_home):
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env)
+        fake.script("mira", Raise(HermesError("오류")))
+        fake.script("mira", Raise(HermesError("또 오류")))
+        failed = (await ok_message(env, tid, text="A", to=["mira"]))["deliveries"][0]["id"]
+        await env.idle()
+        first = await retry(env, failed)
+        await env.idle()
+        second = await retry(env, failed)
+        await env.idle()
+        assert len({failed, first["id"], second["id"]}) == 3 and delivery_state(env, second["id"]) == "done"
 
 
 @async_test
@@ -527,29 +585,32 @@ async def test_a_moved_reply_stays_when_hermes_refuses_the_steer(hermes_home):
         _, reply, gate = await streaming(env, tid, "첫째", "mira")
         env.fake.steer_error = HermesError("거부됨")
         b = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
-        await wait_for(lambda: delivery_state(env, b["deliveries"][0]["id"]) == "failed")
+        await wait_for(lambda: delivery_state(env, b["deliveries"][0]["id"]) == "queued")
         gate.open()
         await env.idle()
         assert seq_of(env, reply) == b["moved"][0]["seq"]
-        assert await order(env, tid) == ["첫째", "둘째", "@mira"]
+        assert await order(env, tid) == ["첫째", "둘째", "@mira", "@mira"]  # 거절된 글의 답은 그 아래에 따로 붙는다
         assert created_event(env, b["message"]["id"])["moved"] == b["moved"]
 
 
 @pytest.mark.parametrize("how", ["interrupt", "restart"])
 @async_test
 async def test_a_moved_reply_stays_when_it_is_stopped_or_the_plugin_restarts(hermes_home, how):
-    async with make_env(hermes_home) as env:
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
         _, tid = await new_topic(env)
-        _, reply, _gate = await streaming(env, tid, "첫째", "mira")
+        _, reply, gate = await streaming(env, tid, "첫째", "mira")
         b = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
-        await wait_for(lambda: env.fake.calls_of("steer") != [])
+        await wait_for(lambda: fake.calls_of("steer") != [])
         if how == "interrupt":
             await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
-        else:  # 실행 중인 채 다시 시작된 것처럼 복구만 부른다
-            env.runtime.engine.recover()
+    async with make_env(hermes_home, fake=fake) as env:
+        gate.open()
+        await env.idle()
         assert await order(env, tid) == ["첫째", "둘째", "@mira"]
         (row,) = await agent_replies(env, tid)
-        assert (row["id"], row["seq"], row["state"]) == (reply, b["moved"][0]["seq"], "cancelled")
+        assert (row["id"], row["seq"], row["state"]) == (
+            reply, b["moved"][0]["seq"], "cancelled" if how == "interrupt" else "completed")
         assert {e["data"]["message"]["seq"] for e in stored_events(env, "message.completed")} == {row["seq"]}
 
 
@@ -760,7 +821,7 @@ async def test_interrupt_race_completed_event_first_still_reports_and_closes_pen
 
 @async_test
 async def test_failed_interrupt_leaves_the_delivery_running_and_the_queued_one_starts_after_it(hermes_home):
-    """중단 호출 실패(503): 전달은 진행 중으로 남고 중단 표시도 남지 않는다. 그 턴이 스스로 끝나면 대기하던 전달이 정상 시작한다."""
+    """Hermes가 중단을 거절하면(502) 전달은 진행 중으로 남고 중단 표시도 남지 않는다. 그 턴이 스스로 끝나면 대기하던 전달이 시작한다."""
     fake = FakeHermes.with_team()
     async with make_env(hermes_home, fake=fake) as env:
         _, tid = await new_topic(env)
@@ -771,9 +832,9 @@ async def test_failed_interrupt_leaves_the_delivery_running_and_the_queued_one_s
         await wait_running(env, a)
         b = (await ok_message(env, tid, text="B", to=["mira"]))["deliveries"][0]["id"]
         await wait_for(lambda: delivery_state(env, b) == "queued")
-        fake.interrupt_error = HermesUnavailable("끊김")
+        fake.interrupt_error = HermesError("거부됨")
         response = await env.post(f"/topics/{tid}/interrupt", {})
-        assert response.status_code == 503 and response.json()["error"]["code"] == "hermes_unavailable"
+        assert response.status_code == 502 and response.json()["error"]["code"] == "hermes_error"
         assert delivery_state(env, a) == "running" and delivery_state(env, b) == "queued"
         assert env.runtime.engine._interrupting == set()
         gate.open()
@@ -807,23 +868,20 @@ async def test_interrupt_errors_missing_topic_and_bad_profiles(hermes_home):
 
 
 @async_test
-async def test_interrupt_when_hermes_is_unreachable_reports_503_and_leaves_the_delivery_running(hermes_home):
+async def test_interrupt_when_hermes_is_unreachable_stops_on_the_screen_and_frees_the_session(hermes_home):
     fake = FakeHermes.with_team()
     async with make_env(hermes_home, fake=fake) as env:
         _, tid = await new_topic(env)
-        gate = Gate()
-        fake.script("mira", Wait(gate), Complete())
-        sent = await ok_message(env, tid, text="A", to=["mira"])
-        dlv = sent["deliveries"][0]["id"]
-        await wait_running(env, dlv)
+        dlv, _reply, _gate = await streaming(env, tid, "A", "mira")
+        waiting = (await ok_message(env, tid, text="B", to=["mira"]))["deliveries"][0]["id"]
         fake.interrupt_error = HermesUnavailable("끊김")
-        response = await env.post(f"/topics/{tid}/interrupt", {})
-        assert response.status_code == 503 and response.json()["error"]["code"] == "hermes_unavailable"
-        assert delivery_state(env, dlv) == "running"
-        fake.interrupt_error = None
         assert await env.ok(await env.post(f"/topics/{tid}/interrupt", {})) == {"interrupted": [dlv]}
+        (reply,) = [r for r in await agent_replies(env, tid) if r["delivery_id"] == dlv]
+        assert reply["state"] == "cancelled"
+        assert (reply["error"]["code"], reply["error"]["message"]) == ("interrupted", "Hermes에 연결되지 않아 화면에서만 멈췄습니다.")
+        await env.idle()  # 그 답의 문은 열리지 않았다: 듣던 작업이 끝나 줄 선 글이 시작한다
+        assert delivery_state(env, waiting) == "done" and run_counts(env) == [1, 1]
         assert await env.ok(await env.post(f"/topics/{tid}/interrupt", {})) == {"interrupted": []}  # 두 번째는 대상 없음
-        await env.idle()
 
 
 @async_test

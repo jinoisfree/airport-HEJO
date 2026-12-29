@@ -11,10 +11,12 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import sqlite3
 import threading
-from typing import Any, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -75,10 +77,22 @@ class HejoRoute(APIRoute):
         return handler
 
 
+@asynccontextmanager
+async def _start_with_web_service(_app: Any) -> AsyncIterator[None]:
+    """HEJO 웹 서비스(launchd)가 켜질 때 본체를 켠다. 게이트웨이 같은 다른 프로세스에서는 첫 플러그인 요청이 켠다.
+    웹 서비스가 띄운 명령도 같은 이름을 물려받을 수 있어, 파일을 읽을 때가 아니라 서버가 켜지는 여기서만 본다."""
+    if os.environ.get("XPC_SERVICE_NAME") == "app.hejo.hermes-web":  # `scripts/hermes/lib.sh`의 HEJO_SERVICE_LABEL
+        try:
+            runtime.get_runtime()
+        except Exception as exc:  # noqa: BLE001 - 예외가 새면 웹 서비스 전체가 뜨지 못한다. 첫 요청이 다시 켠다
+            log.warning("웹 서비스와 함께 켜지 못했습니다: %s", type(exc).__name__)
+    yield
+
+
 # 경로 변수 이름에 `profile`을 쓰지 않는다: Hermes가 플러그인 라우트마다 붙이는 범위 의존성(`_plugin_route_secret_scope(profile=…)`)이
 # 같은 이름의 경로 변수를 프로필 범위로 읽어, 직원 이름을 프로필 범위로 바꾸고 그 프로필에서 플러그인이 꺼져 있으면 404를 낸다(v1.0.2 실행 확인).
 # URL 모양은 계약 그대로다(`/agents/<직원>/config`). 계약 표의 `{profile}`은 이 `{agent_profile}`이다.
-router = APIRouter(route_class=HejoRoute)
+router = APIRouter(route_class=HejoRoute, lifespan=_start_with_web_service)
 
 
 def _svc():

@@ -60,7 +60,7 @@ async def test_turn_started_after_mine_ended_is_delivered_once(fake_gateway, gat
                             Complete("결과", total=150), kind=kind)
     await listener.finished(1)
     (turn,), (events,) = listener.turns, listener.events
-    assert (turn.session, turn.after, turn.at, turn.resumed) == (ref, "dlv_1", None, False)
+    assert (turn.session, turn.after, turn.at) == (ref, "dlv_1", None)
     assert [e["type"] for e in events] == ["started", "delta", "activity", "activity", "delta", "usage", "completed"]
     assert events[-1] == {"type": "completed", "status": "complete", "text": "결과", "error": None,
                           "usage": {"used": 1000, "limit": 128000}, "tokens": 50}

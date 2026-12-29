@@ -232,15 +232,16 @@ final class ArtifactLibrary: ArtifactScreenModel {
         do {
             async let claimed = Self.readUnread(server, wanted: plain.isUnfiltered)
             let first = try await server.artifacts(sent, limit: Self.pageSize, after: nil)
+            let unread = try await claimed
+            let onBelt = Set(unread.map(\.id))
             var found = first.items
             var after = first.page.after
-            // 펼쳐 둔 목록이 줄어들지 않게 그만큼 이어 읽는다. 중간에 실패하면 읽은 데까지 보인다.
-            while let next = after, found.count < depth, generation == listGeneration,
+            // 펼쳐 둔 목록이 줄어들거나 모두 벨트에 가려 비지 않게 이어 읽는다. 중간에 실패하면 읽은 데까지 보인다.
+            while let next = after, found.count < depth || found.allSatisfy({ onBelt.contains($0.id) }), generation == listGeneration,
                   let page = try? await server.artifacts(sent, limit: Self.pageSize, after: next) {
                 found += page.items
                 after = page.page.after
             }
-            let unread = try await claimed
             guard generation == listGeneration else { return }
             loadedQuery = plain
             sentQuery = sent

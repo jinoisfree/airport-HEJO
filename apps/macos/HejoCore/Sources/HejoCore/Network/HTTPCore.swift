@@ -14,6 +14,7 @@ struct HTTPCore: Sendable {
     let baseURL: URL
     /// 경로 앞에 붙는 마운트 접두(플러그인은 `/api/plugins/hejo_app`, Hermes 표준 API는 빈 문자열).
     let mountPath: String
+    /// 연결할 때의 인증. 연결된 뒤 바뀐 쿠키는 `SessionTransport`가 요청에 다시 싣는다.
     let credential: HermesCredential?
     let transport: any HTTPTransport
 

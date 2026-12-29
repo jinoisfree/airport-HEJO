@@ -145,11 +145,6 @@ extension StudioWorkspaceModel {
         if photoDrafts[key]?.isEmpty == true { photoDrafts[key] = nil }
     }
 
-    /// 같은 요청 판정용 열쇠 조각. 사진이 다르면 다른 요청이다.
-    nonisolated static func photoKey(_ photos: [StudioPhoto]) -> String {
-        photos.isEmpty ? "" : "|photos:" + photos.map(\.id).joined(separator: ",")
-    }
-
     // MARK: 기록 사진
 
     /// 기록 사진의 축소본. 지금 보는 탭(다른 탭이면 그 탭, 아니면 주 세션)에서 읽는다. 실패하면 nil.

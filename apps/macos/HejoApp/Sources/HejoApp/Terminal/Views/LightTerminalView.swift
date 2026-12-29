@@ -29,17 +29,12 @@ struct LightTerminalView: View {
             if model.overlay == .newTopic, model.lightReady {
                 ZStack {
                     Color.black.opacity(0.6).onTapGesture { model.submit(.tapOverlayBackground) }
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let warning = model.newTopicHeadWarning {
-                            Text(warning).font(.system(size: 12)).foregroundStyle(TerminalPalette.error)
-                        }
-                        TopicStartCardView(model: model)
-                    }
-                    .padding(16)
-                    .frame(maxWidth: TopicStartCardView.width)
-                    .foregroundStyle(palette.cardInk)
-                    .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
-                    .padding(12)
+                    TopicStartCardView(model: model)
+                        .padding(16)
+                        .frame(maxWidth: TopicStartCardView.width)
+                        .foregroundStyle(palette.cardInk)
+                        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
+                        .padding(12)
                 }
                 .padding(.top, 56)
             } else if model.overlay != nil && model.lightReady {

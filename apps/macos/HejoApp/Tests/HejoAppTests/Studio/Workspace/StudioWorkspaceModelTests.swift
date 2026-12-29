@@ -49,11 +49,12 @@ struct StudioWorkspaceModelTests {
         #expect(model.text.isEmpty)
     }
 
-    @Test func retryAfterLostResponseReusesRequestID() async throws {
+    @Test(arguments: [F.lost, F.unavailable])
+    func createWithUnknownResultReusesRequestID(failure: any Error) async throws {
         let fake = FakeStudioSessionClient()
         let model = await make(fake)
         startDraft(model)
-        await fake.script("create", .failure(F.lost))
+        await fake.script("create", .failure(failure))
         await fake.script("create", .success(F.job("j2")))
         await model.send()
         #expect(model.error != nil)
@@ -89,6 +90,209 @@ struct StudioWorkspaceModelTests {
         #expect(model.selectedID == "j2")
         #expect(!model.hasUnsentWork)
         #expect(await fake.count("create") == 1)
+    }
+
+    // MARK: 결과를 모르는 보내기
+
+    /// 그사이 작업의 revision이 오르거나 모델을 바꿔도 처음 요청이 그대로 다시 간다.
+    @Test(arguments: [F.lost, F.unavailable, HejoError.databaseUnavailable(ServerMessage())])
+    func messageWithUnknownResultIsRepeatedAsIs(failure: any Error) async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake)
+        model.text = "고쳐 줘"
+        await fake.script("message", .failure(failure))
+        await model.send()
+        #expect(model.error != nil && model.text == "고쳐 줘")
+        await fake.setJobs([F.job("j1", revision: 1)])
+        await model.reload()
+        model.chooseModel("model-b")
+        await fake.script("message", .success(F.job("j1", revision: 2)))
+        await model.send()
+        #expect(model.error == nil && model.text.isEmpty)
+
+        model.text = "이어서"
+        await fake.script("message", .success(F.job("j1", revision: 3)))
+        await model.send()
+        let calls = await fake.calls.filter { $0.command == "message" }
+        #expect(calls.count == 3 && calls[0] == calls[1])
+        #expect(calls[0].model == "model-a" && calls[0].revision == 0)
+        #expect(calls[2].requestID != calls[0].requestID && calls[2].model == "model-b" && calls[2].revision == 2)
+    }
+
+    @Test func refusedMessageIsSentAsNewRequest() async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake)
+        model.text = "고쳐 줘"
+        await fake.script("message", .failure(F.conflict))
+        await model.send()
+        await fake.script("message", .success(F.job("j1", revision: 1)))
+        await model.send()
+        let ids = await fake.calls.filter { $0.command == "message" }.map(\.requestID)
+        #expect(ids.count == 2 && ids[0] != ids[1])
+    }
+
+    /// 글을 고치거나, 비웠다가 같은 글을 다시 쓰면 새 지시다.
+    @Test(arguments: [["계속해 줘"], ["", "계속해"]])
+    func editedTextIsSentAsNewRequest(edits: [String]) async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake)
+        model.text = "계속해"
+        await fake.script("message", .failure(F.lost))
+        await model.send()
+        edits.forEach { model.text = $0 }
+        await fake.script("message", .success(F.job("j1", revision: 1)))
+        await model.send()
+        let calls = await fake.calls.filter { $0.command == "message" }
+        #expect(calls.map(\.text) == ["계속해", edits.last])
+        #expect(calls.count == 2 && calls[0].requestID != calls[1].requestID)
+    }
+
+    /// 받는 쪽을 다시 골라도 같은 쪽이면 같은 요청이고, 다른 쪽이면 새 요청이다.
+    @Test func changedRecipientIsSentAsNewRequest() async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake, jobs: [F.leadJob("L", session: "ses-1")])
+        model.text = "진행해 줘"
+        await fake.script("message", .failure(F.lost))
+        await model.send()
+        model.chooseRecipient("lead")
+        await fake.script("message", .failure(F.lost))
+        await model.send()
+        model.chooseRecipient("paseo")
+        await fake.script("message", .success(F.leadJob("L", revision: 1, session: "ses-1")))
+        await model.send()
+        let calls = await fake.calls.filter { $0.command == "message" }
+        #expect(calls.map(\.to) == ["lead", "lead", "paseo"])
+        #expect(calls.count == 3 && calls[0] == calls[1] && calls[2].requestID != calls[0].requestID)
+    }
+
+    @Test func answerForAnotherJobIsUnknown() async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake)
+        model.text = "고쳐 줘"
+        await fake.script("message", .success(F.job("j9")))
+        await model.send()
+        #expect(model.error?.contains("확인하지 못했어요") == true)
+        #expect(model.text == "고쳐 줘" && model.jobs.map(\.jobID) == ["j1"])
+        await fake.script("message", .success(F.job("j1", revision: 1)))
+        await model.send()
+        let calls = await fake.calls.filter { $0.command == "message" }
+        #expect(calls.count == 2 && calls[0] == calls[1] && model.text.isEmpty)
+    }
+
+    // MARK: 다시 연결
+
+    private let photo = StudioPhoto(id: "p1", name: "화면.png", mime: "image/png", data: Data([1]), preview: nil)
+
+    /// 연결 번호만 바뀌면 글·사진·결과를 모르는 요청이 남고 목록만 다시 읽는다.
+    @Test func reconnectingToTheSameServerKeepsWork() async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake, jobs: [F.paseo("j1")])
+        model.text = "쓰던 글"
+        model.photoDrafts["j1"] = [photo]
+        await fake.script("message", .failure(F.lost))
+        await model.send()
+        let generation = model.generation
+        await fake.setJobs([F.paseo("j1", revision: 1), F.paseo("j2")])
+        await fake.reconnect()
+        await model.tick()
+        #expect(model.jobs.map(\.jobID) == ["j1", "j2"] && model.generation == generation && model.error == nil)
+        #expect(model.selectedID == "j1" && model.text == "쓰던 글" && model.photos == [photo])
+        await fake.script("message", .success(F.paseo("j1", revision: 2)))
+        await model.send()
+        let calls = await fake.calls.filter { $0.command == "message" }
+        #expect(calls.count == 2 && calls[0] == calls[1])
+        #expect(!model.hasUnsentWork)
+    }
+
+    /// 다른 서버면 비우고, 앞 서버에서 쓰던 글을 보내지 않는다.
+    @Test(arguments: [true, false])
+    func reconnectingToAnotherServerDropsWork(sending: Bool) async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake)
+        startDraft(model)
+        model.photoDrafts["j1"] = [photo]
+        await fake.setJobs([F.job("other")])
+        await fake.setEpoch(.success("epoch-2"))
+        await fake.reconnect()
+        if sending { await model.send() } else { await model.tick() }
+        #expect(await fake.count("create") == 0)
+        #expect(!model.hasUnsentWork && model.drafts.isEmpty && model.inFlight.isEmpty)
+        #expect(model.jobs.map(\.jobID) == ["other"] && model.selectedID == "other")
+    }
+
+    /// 같은 서버인지 읽지 못하면 비우지도 보내지도 않고, 읽히면 보낸다.
+    @Test(arguments: ["create", "message"])
+    func unreadableServerNeitherDropsNorSends(command: String) async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake)
+        if command == "create" { startDraft(model, "쓰던 글") } else { model.text = "쓰던 글" }
+        let selected = model.selectedID, lists = await fake.count("list")
+        await fake.setEpoch(.failure(F.lost))
+        await fake.reconnect()
+        await model.configure(developer: "dev", server: "server-1")
+        await model.tick()
+        await model.send()
+        #expect(await fake.count(command) == 0)
+        #expect(await fake.count("list") == lists)
+        #expect(model.text == "쓰던 글" && model.selectedID == selected && model.inFlight.isEmpty && !model.loading)
+        #expect(model.error != nil)
+
+        await fake.setEpoch(.success("epoch-1"))
+        await fake.script(command, .success(F.job(command == "create" ? "j2" : "j1", revision: 1)))
+        await model.send()
+        #expect(await fake.count(command) == 1)
+        #expect(!model.hasUnsentWork && model.error == nil)
+    }
+
+    /// 보내는 중에 다시 연결돼도 서버가 받았다고 답했으면 보낸 것이다.
+    @Test func answerAcrossReconnectCountsAsSent() async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake)
+        model.text = "고쳐 줘"
+        let gate = StudioGate()
+        await fake.hold("message", gate)
+        await fake.script("message", .success(F.job("j1", revision: 1)))
+        let sending = Task { await model.send() }
+        #expect(await waitFor { await fake.count("message") == 1 })
+        await fake.reconnect()
+        await model.tick()
+        await gate.open()
+        await sending.value
+        #expect(!model.hasUnsentWork && model.selectedJob?.revision == 1 && model.inFlight.isEmpty)
+    }
+
+    /// 답을 잃은 생성이 다시 연결한 목록에 있으면 또 만들지 않는다.
+    @Test func lostCreateIsAdoptedWhenSendingAfterReconnect() async throws {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake)
+        startDraft(model)
+        await fake.script("create", .failure(F.lost))
+        await model.send()
+        let requestID = try #require(await fake.calls.first { $0.command == "create" }?.requestID)
+        await fake.setJobs([F.job("j2", requestID: requestID), F.job("j1")])
+        await fake.reconnect()
+        await model.send()
+        #expect(await fake.count("create") == 1)
+        #expect(model.selectedID == "j2" && model.drafts.isEmpty && !model.hasUnsentWork && model.inFlight.isEmpty)
+    }
+
+    /// 연결을 끊으며 비운 뒤에는 같은 서버에 다시 연결해도 돌아오지 않는다.
+    @Test func dropWorkForgetsDraftsAndUnknownSends() async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake)
+        model.text = "계속해"
+        await fake.script("message", .failure(F.lost))
+        await model.send()
+        model.dropWork()
+        #expect(!model.hasUnsentWork && model.jobs.isEmpty && model.selectedID == nil)
+        await fake.reconnect()
+        await model.tick()
+        #expect(model.selectedID == "j1" && model.text.isEmpty)
+        model.text = "계속해"
+        await fake.script("message", .success(F.job("j1", revision: 1)))
+        await model.send()
+        let ids = await fake.calls.filter { $0.command == "message" }.map(\.requestID)
+        #expect(ids.count == 2 && ids[0] != ids[1])
     }
 
     // MARK: 초안·선택

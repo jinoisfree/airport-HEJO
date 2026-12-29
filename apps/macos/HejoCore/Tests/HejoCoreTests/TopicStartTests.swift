@@ -74,6 +74,27 @@ struct TopicStartTests {
         #expect(server.requests.last?.bodyJSON == .object(["text": .string("글")]))
     }
 
+    // 시크릿 대화: 켰을 때만 `secret: true`를 싣고(꺼져 있으면 키가 없다), 주제의 `secret`은 참일 때만 읽고 다시 내보낸다.
+    @Test func secretIsSentAndReadOnlyWhenOn() async throws {
+        let server = MockServer()
+        let example = try ExampleFiles.load("plugin", "topics-start-secret.json")
+        server.stub(.json(201, String(decoding: try JSONEncoder().encode(example.response), as: UTF8.self)))
+        let result = try await client(server).startTopic(projectID: "proj_example_3", text: "글", secret: true)
+        #expect(server.requests.first?.bodyJSON == .object(["text": .string("글"), "secret": .bool(true)]))
+        #expect(result.topic.secret && result.topic.title == "시크릿 대화")
+
+        server.stub(.json(201, try okBody()))
+        let plain = try await client(server).startTopic(projectID: "proj_example_3", text: "글", secret: false)
+        #expect(server.requests.last?.bodyJSON == .object(["text": .string("글")]))
+        #expect(!plain.topic.secret)
+
+        func keys(_ topic: Topic) throws -> Set<String> {
+            Set(try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(topic)) as? [String: Any]).keys)
+        }
+        #expect(try keys(result.topic).contains("secret"))
+        #expect(try !keys(plain.topic).contains("secret"))
+    }
+
     // 확정된 거절: 4xx + 계약 오류 본문. 값은 기존 분류 그대로다.
     @Test func t03_01_fourHundredsWithContractErrorBodyAreRejections() async throws {
         let cases: [(Int, String)] = [

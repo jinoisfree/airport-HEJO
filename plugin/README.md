@@ -105,12 +105,12 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
 - 통화는 Hermes v1.0.4 이상과 HTTPS 주소가 필요하다. 화면을 잠그거나 다른 앱으로 넘어가면 끝난다.
 - 브라우저 표준 ES 모듈과 CSS만 쓴다. `js/main.js`가 `api.js`(통신)·`xhr.js`·`events.js`(SSE)·`store.js`와 `session.js`(상태·동기화)·`outbox.js`(전송·재시도)와 기능별 동작 모듈(`attach`·`newtopic`·`settings`·`commands`·`secure`·`securescreen`·`voice/`·`push`), `views/`(화면)를 조립하고, `artifacts.js`가 답에서 결과물을 찾는다. 자료 모양은 `js/contract.js`에 있다.
 - 대화·인증 정보를 브라우저에 저장하지 않고, 본문은 DOM 노드와 글자로만 그린다(`tests/test_webapp_static.py`가 검사).
-- 시험: `node --test plugin/tests/webapp/*.test.mjs`(단위), `HEJO_TEST_BROWSER=<시험용 Chromium> … pytest tests/test_webapp_browser.py tests/test_webapp_light.py tests/test_webapp_drawer.py`(실제 라우터 + 가짜 Hermes), `tests/test_webapp_smooth.py`(끊김 측정, 혼자 돌린다), `scripts/webapp/`(WebKit 확인).
+- 시험: `node --test plugin/tests/webapp/*.test.mjs`(단위), `HEJO_TEST_BROWSER=<시험용 Chromium> … pytest tests/test_webapp_browser.py tests/test_webapp_light.py tests/test_webapp_drawer.py tests/test_webapp_days.py tests/test_webapp_photo.py tests/test_webapp_newbutton.py`(실제 라우터 + 가짜 Hermes), `tests/test_webapp_smooth.py`(끊김 측정, 혼자 돌린다), `scripts/webapp/`(WebKit 확인).
 - 브라우저를 띄우는 시험은 `tests/chromium_process.py`의 `running`으로만 띄운다. 시험이 강제로 끝나도 브라우저가 함께 끝난다. 직접 띄우면 `tests/test_chromium_process.py`가 실패한다.
 
 ### 아이폰 알림
 
-- iOS 16.4 이상에서 **홈 화면에 추가한 앱**으로 열고, 이름 칸(직원 이름 · 연결됨) → 알림 → '알림 켜기'를 누른다. 허락 대기, 질문, 답 완료, 실패를 알리며 대화 내용은 넣지 않는다. 소리와 진동은 아이폰 설정을 따른다.
+- iOS 16.4 이상에서 **홈 화면에 추가한 앱**으로 열고, 이름 칸(직원 이름 · 연결됨) → 알림 → '알림 켜기'를 누른다. 허락 대기, 질문, 답 완료, 실패를 알리며 대화 내용은 넣지 않는다. 고객 채널의 카드만 고객 이름과 글 앞부분을 함께 넣는다(아래 고객 채널 절). 소리와 진동은 아이폰 설정을 따른다.
 - 꺼진 알림은 저절로 켜지지 않는다. 그 아이폰에서 '다시 켜기'를 눌러야 한다. 아이폰을 잃어버렸으면 다른 기기의 웹앱에서 '모든 기기 알림 끄기'를 누른다.
 - 서명 열쇠는 `$HERMES_HOME/hejo_app/push_vapid.pem`(권한 600)이고 처음 필요할 때 만들어진다. 백업에 들어가지 않는다. 지우면 새로 만들어지고 모든 아이폰에서 다시 켜야 한다.
 - '서버에서 알림을 쓸 수 없어요'가 보이면 `scripts/hermes/check-deps.sh`로 `httpx`와 `cryptography`를 확인하고, 열쇠 파일이 일반 파일이고 소유자가 Hermes를 돌리는 사용자이며 권한이 600인지 본다. 파일은 저절로 덮어쓰지 않는다. 내용이 깨졌으면 파일을 다른 곳으로 옮기고 Hermes를 다시 시작한 뒤 아이폰에서 다시 켠다.
@@ -140,9 +140,13 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
   고객 채널이 턴 밖에서 붙인 카드·글(`display_metadata.customer_delivery_id`가 있는 assistant 행)을 직원 메시지로 가져온다(`messages.hermes_message_uid`로 중복 방지).
   **연결 시점 기준(보완 1)**: 서버가 연결할 때 정한 `connected_at`(`projects.customer_connected_at`) 이후(`timestamp ≥ connected_at`)의 고객 행이 하나 이상 있는 세션만 주제가 되고, 그 시각 이후의 행만 가져온다.
   같은 프로필의 재PUT은 값을 옮기지 않고, 프로필 변경·끊은 뒤 재연결은 새로 정한다. 열은 시작할 때마다 열 유무로 보고 더한다(`Store._ensure_customer_connected_at`).
-- 주기 작업은 이벤트 루프 안에서 도는 asyncio 작업이다. 실제 어댑터 경로에서는 `get_runtime()`을 이벤트 루프 안에서 처음 부르는 순간(= 첫 요청) 시작하며 바로 한 번 돌고
+- 주기 작업은 이벤트 루프 안에서 도는 asyncio 작업이다. 실제 어댑터 경로에서는 HEJO 웹 서비스가 켜질 때(그 밖의 프로세스에서는 첫 플러그인 요청 때) 시작하며 바로 한 번 돌고
   그 뒤 주기로 돈다. 읽기는 스레드(`asyncio.to_thread`)에서, 플러그인 DB 쓰기·이벤트 방출은 루프 스레드에서 `await` 없이 한다. 한 주기·한 프로젝트·한 주제의 실패는 가둔다.
 - 사장의 글·버튼은 기존 `POST /topics/{id}/messages` 그대로다. 묶인 (주제, 직원) 세션은 어댑터가 그 프로필의 게이트웨이 연결에서 `session.resume {session_id: <뿌리 id>}`로 이어 쓴다.
+- **고객 세션은 세션 id의 앞부분(`<출처>_`)으로 찾는다.** HEJO에서 답하면 Hermes가 그 세션의 `source`를 `desktop`으로 바꾸기 때문이다. 조회에 `desktop`을 더하고, 계보를 읽기 전에 id로 거른다.
+- **고객 카드 대기는 '마지막으로 가져온 메시지'로 판정한다**(`status.py`, 계약 8절). 사장이 글을 보낸 뒤 결과 카드가 오지 않으면 `CUSTOMER_RESULT_GRACE_SECONDS`(60초) 뒤에 '내 답 필요'로 돌아오고, 카드가 온 지 `CUSTOMER_WAIT_RETURN_DAYS`(7일)가 지나면 돌아오지 않는다. 시간이 지나 바뀐 상태는 이 주기 작업이 알린다.
+- 카드 단추와 똑같은 글은 앞에 다른 직원의 발화를 붙이지 않고 그대로 보낸다(`engine.py`, 계약 9.3절). 고객 채널의 도구가 단추 글자와 똑같은 글만 선택으로 받기 때문이다.
+- **아이폰 알림**(`push/rules.py`, 계약 6절): `next`에 `승인`이 있으면 허락 대기, `의견`이 있으면 질문, 첫 표지가 `장애`면 실패, `소식`이면 답 완료 종류로 보낸다. 나머지 카드는 알리지 않는다. 승인·의견 카드는 보내기 직전에 아직 마지막 메시지인지 다시 본다.
 - 로그에는 고객 이름·제목·글을 쓰지 않는다(세션 id 앞 8자·행 id·개수·사유 코드만).
 
 ## 서식 안내와 공용 서식 스킬(10단계 추가 7) 동작 요약
@@ -204,8 +208,8 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests/test_contr
 | 역할 | 프로필 | 정하는 곳 | 지정하지 않으면 |
 | --- | --- | --- | --- |
 | 헤드 | Hermes 기본 프로필(`default`). 가장 좋은 모델을 둔다 | `PUT /head`의 `profile` | 헤드 기능이 꺼져 있다 |
-| 고용 템플릿 | 새 직원이 복제할 깨끗한 프로필 | `PUT /hire-template {profile}` | 기본 프로필을 복제한다. 그러면 헤드의 성격·기억이 새 직원에게 복사된다 |
-| 정리 담당 | 기억 정리 턴만 도는 프로필. Hermes에서 빠른 모델, 도구 끔, 턴 뒤 자동 검토 끔(`auxiliary.background_review.enabled: false`), 기본 기억 끔으로 둔다 | `PUT /head`의 `memory_profile` | 헤드 프로필에서 돈다. 정리 세션이 헤드의 대화 검색에 보이고 가장 비싼 모델을 쓴다 |
+| 고용 템플릿 | 새 직원이 복제할 깨끗한 프로필 | `PUT /hire-template {profile}` | 기억·성격·담당 전용 도구를 비운 전용 프로필 `hejo-hire`를 복제한다. 준비하지 못하면 고용이 실패하고 새 직원을 만들지 않는다 |
+| 정리 담당 | 기억 정리 턴만 도는 프로필. Hermes에서 빠른 모델, 도구 끔, 턴 뒤 자동 검토 끔(`auxiliary.background_review.enabled: false`), 기본 기억 끔으로 둔다 | `PUT /head`의 `memory_profile` | 전용 프로필 `hejo-memory`를 만들어 쓴다. 준비하지 못하거나 답하지 못하면 헤드 프로필에 묻는다 |
 
 - 고용 템플릿과 정리 담당 프로필은 직원 목록·구성원 추가·받는 직원·헤드 관리 범위에 나오지 않는다. 프로젝트 구성원이나 다른 역할(헤드·금융 총괄·개발팀장)인 프로필은 지정할 수 없다.
 - 지정한 프로필이 Hermes에서 사라지면 고용은 `hire_template_missing`으로 거절되고, 정리는 일시 정지된다(`GET /head`에 사유). 다른 프로필로 대신 돌리지 않는다.

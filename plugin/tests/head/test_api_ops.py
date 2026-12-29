@@ -23,8 +23,10 @@ from hejo_app.head.types import (
     STATUS_REMOVED,
     STATUS_STALE,
     STATUS_SUPERSEDED,
+    FormatError,
     HeadState,
     MemorySource,
+    ModelError,
 )
 
 from .test_worker import office  # noqa: F401 - 고정 장치다
@@ -646,6 +648,25 @@ async def test_consolidate_and_revert(mem, clock, seed):
         await api.consolidate({"dry_run": True})
     assert _err(ei) == (409, "head_not_assigned", None)
     assert cons.calls == [False, True, False]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("failure, status, code, message", [
+    (ModelError("hermes_unavailable"), 503, "hermes_unavailable", "Hermes 표준 API에 연결할 수 없습니다."),
+    (ModelError("hermes_error"), 502, "hermes_error", "Hermes가 오류로 응답했습니다."),
+    (ModelError("rate_limit"), 502, "hermes_error", "Hermes가 오류로 응답했습니다."),
+    (FormatError("not_json"), 502, "hermes_error", "Hermes가 오류로 응답했습니다."),
+])
+@async_test
+async def test_consolidate_failure_is_502_or_503_without_the_cause(env, monkeypatch, dry_run, failure, status, code, message):
+    async def run(*, dry_run=False):
+        raise failure
+
+    monkeypatch.setattr(env.api.consolidator, "run", run)
+    with pytest.raises(ApiError) as ei:
+        await env.api.consolidate({"dry_run": dry_run})
+    assert ei.value.status == status
+    assert ei.value.body() == {"error": {"code": code, "message": message}}
 
 
 # -- 개발 기억 구역(계약 1.9.1절) -------------------------------------------------------------------------------------------

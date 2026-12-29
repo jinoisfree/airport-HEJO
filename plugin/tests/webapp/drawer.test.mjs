@@ -8,6 +8,7 @@ const WIDTH = 328;
 
 class FakeNode {
   constructor() { this.childNodes = []; this.parentNode = null; }
+  get children() { return this.childNodes.filter((node) => node instanceof FakeElement); }
   get firstChild() { return this.childNodes[0] ?? null; }
   get parentElement() { return this.parentNode instanceof FakeElement ? this.parentNode : null; }
   get nextSibling() { return this.parentNode?.childNodes[this.parentNode.childNodes.indexOf(this) + 1] ?? null; }
@@ -110,9 +111,13 @@ document.activeElement = document.body;
 globalThis.window = Object.assign(new FakeElement('window'), {
   document, setTimeout: () => 0, clearTimeout() {}, getSelection: () => null, getComputedStyle: () => ({ overflowX: 'visible' }),
   requestAnimationFrame: (fn) => { window.frame = fn; return 1; }, cancelAnimationFrame: () => { window.frame = null; },
+  matchMedia: () => ({ matches: false }), ResizeObserver: class { observe() {} disconnect() {} },
 });
 
 const { badgeOf, mountDrawer, whenText } = await import('../../dashboard/webapp/js/views/drawer.js');
+const { mountHeader } = await import('../../dashboard/webapp/js/views/header.js');
+const { sheets: { topicmenu } } = await import('../../dashboard/webapp/js/views/chathead.js');
+const { sheets: { waiting: waitingSheet } } = await import('../../dashboard/webapp/js/views/topics.js');
 const { createStore } = await import('../../dashboard/webapp/js/store.js');
 const { createUi } = await import('../../dashboard/webapp/js/ui.js');
 
@@ -147,6 +152,8 @@ function setup(t, { items = FIVE, ...own } = {}) {
     findTopics: note('findTopics', ({ projectId = null, q = '' }) => patch({ found: { projectId, q, items: [], truncated: false, loading: true, error: null } })),
     clearFound: note('clearFound', () => patch({ found: null })),
     readRecents: note('readRecents'), refreshHead: note('refreshHead'), wake: note('wake'), logout: note('logout'),
+    topicOf: (id) => [...store.get().topics.items, ...store.get().recents.items].find((item) => item.id === id) ?? null,
+    deleteTopic: note('deleteTopic', async () => ({ ok: true, error: null })),
   };
   const room = new FakeElement('div');
   const root = new FakeElement('div');
@@ -520,6 +527,31 @@ test('자모가 풀린 붙여넣기도 모아서 찾고, 모두 지우면 바로
   assert.equal(lab.named('findTopics').length, 1, '빈칸만으로는 찾지 않는다');
 });
 
+test('검색어를 넣은 동안에는 새 주제 단추가 없고, 지우면 보던 프로젝트의 것으로 다시 나온다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  const names = () => lab.all('drawer-new').map((node) => node.getAttribute('aria-label'));
+  assert.deepEqual(names(), ['관제실에 새 주제']);
+  lab.type('보고');
+  lab.pass(250);
+  assert.deepEqual(names(), []);
+  await lab.found({ items: [topic('b', 8, { project_id: 'web' })] });
+  assert.deepEqual(names(), [], '결과가 와도 없다');
+  lab.type('');
+  assert.deepEqual(names(), ['관제실에 새 주제']);
+  lab.all('project-item')[1].click();
+  lab.type('보고');
+  lab.pass(250);
+  assert.deepEqual(names(), []);
+  lab.type('');
+  assert.deepEqual(names(), ['랜딩 페이지에 새 주제']);
+  lab.type('보고');
+  lab.pass(250);
+  await lab.close();
+  await lab.open();
+  assert.deepEqual(names(), ['관제실에 새 주제'], '검색한 채 닫았다 다시 열었다');
+});
+
 test('Enter는 첫 결과를 연다. 한글 조합을 끝내는 Enter는 무시한다', async (t) => {
   const lab = setup(t);
   await lab.open();
@@ -809,4 +841,74 @@ test('계정을 누르면 이름과 로그아웃이 나오고, 로그아웃하�
   lab.one('drawer-account').click();
   assert.equal(lab.one('logout').disabled, false);
   assert.equal(lab.one('logout').textContent, '로그아웃');
+});
+
+// ── 시크릿 대화 ──
+
+const LONG = '아주 긴 주제 이름 '.repeat(8).trim();
+const byTestid = (node, id) => [...within(node)].filter((item) => item.dataset.testid === id && isShown(item));
+
+test('서랍: 시크릿 주제의 줄에만 제목 옆과 접근성 이름에 "시크릿"이 있다 (AC-7.3)', async (t) => {
+  const items = [topic('a', 0, { title: LONG, secret: true }), topic('b', 8), topic('c', 20, { secret: true, status: 'HOLDING' })];
+  const lab = setup(t, { items });
+  const mark = (id) => [...within(lab.row(id))].filter((node) => node.classList.contains('drawer-secret') && isShown(node)).map((node) => node.textContent);
+  assert.deepEqual(['a', 'b', 'c'].map(mark), [['시크릿'], [], ['시크릿']]);
+  assert.deepEqual(['a', 'b', 'c'].map((id) => lab.row(id).getAttribute('aria-label')),
+    [`${LONG}, 시크릿, 관제실, 방금`, '주제 b, 관제실, 8분 전', '주제 c, 시크릿, 관제실, 20분 전, 확인 필요']);
+  await lab.open('right');
+  await lab.found({ items });
+  assert.deepEqual(['a', 'b', 'c'].map(mark), [['시크릿'], [], ['시크릿']], '프로젝트 안의 목록');
+});
+
+test('대화 머리: 시크릿 주제의 상태 글과 접근성 이름에 "시크릿"이 있고, 일반 주제로 옮기면 사라진다 (AC-7.3)', async (t) => {
+  const web = { project_id: 'web' };
+  const lab = setup(t, { items: [topic('a', 0, { title: LONG, secret: true }), topic('b', 8), topic('c', 20, { ...web, secret: true, status: 'BOARDING' }), topic('d', 20, web)] });
+  const [bar, tools, call] = [0, 1, 2].map(() => new FakeElement('div'));
+  t.after(mountHeader({ bar, tools, call }, { ...lab, window }, { office: { onStatus(fn) { fn({ text: '커피 마시는 중', motion: 'coffee' }); return () => {}; } } }));
+  const look = () => [byTestid(bar, 'stream-state')[0].textContent, byTestid(bar, 'header-open')[0].getAttribute('aria-label')];
+  assert.deepEqual(look(), ['시크릿 · 커피 마시는 중', `${LONG}, 시크릿 · 커피 마시는 중. 대화 목록 열기`]);
+  await lab.change({ stream: 'reconnecting' });
+  assert.equal(look()[0], '시크릿 · 재연결 중', '연결이 끊겨도 남는다');
+  await lab.change({ stream: 'live', topicId: 'b' });
+  assert.deepEqual(look(), ['커피 마시는 중', '주제 b, 커피 마시는 중. 대화 목록 열기']);
+  await lab.change({ projectId: 'web', topicId: 'c' });
+  assert.equal(look()[0], '랜딩 페이지 · 시크릿 · 작업 중');
+  await lab.change({ topicId: 'd' });
+  assert.equal(look()[0], '랜딩 페이지 · 쉬는 중');
+});
+
+test('확인 필요 목록: 읽은 주제와 다른 프로젝트의 줄 모두 시크릿이면 "시크릿"이 있다 (AC-7.3)', (t) => {
+  const away = topic('c', 20, { project_id: 'web', secret: true });
+  const lab = setup(t, {
+    items: [away], topics: { ...listed([topic('a', 0, { status: 'HOLDING', secret: true }), topic('b', 8, { status: 'HOLDING' })]) },
+    cardTopicIds: ['a', 'b', 'c'], cardProjects: { a: 'head', b: 'head', c: 'web' },
+  });
+  const body = new FakeElement('div');
+  t.after(waitingSheet.mount(body, null, lab));
+  assert.deepEqual(byTestid(body, 'pending-topic').map((node) => node.getAttribute('aria-label')),
+    ['주제 a, 시크릿, HJ-a, HOLDING', '주제 b, HJ-b, HOLDING', '랜딩 페이지, 시크릿, 답할 것이 있어요']);
+  assert.match(byTestid(body, 'pending-topic')[0].textContent, /^주제 a시크릿 · HJ-a/);
+});
+
+test('삭제 확인 글: 시크릿 주제는 Hermes 기록까지 지운다고, 일반 주제는 원본이 남는다고 말한다 (AC-7.4)', async (t) => {
+  const lab = setup(t, { items: [topic('a', 0, { secret: true }), topic('b', 8)] });
+  const askedBody = (topicId) => {
+    const body = new FakeElement('div');
+    const close = topicmenu.mount(body, { topicId }, { ...lab, window });
+    byTestid(body, 'topicmenu-delete')[0].click();
+    close();
+    return lab.store.get().confirm.body;
+  };
+  const kept = 'Hermes·Paseo 원본과 작업 폴더는 그대로 남습니다.';
+  const erased = 'Hermes에 있는 대화 기록까지 지웁니다. Hermes가 꺼져 있으면 다시 연결될 때 지웁니다. AI 모델 회사에 남는 기록은 지울 수 없습니다.';
+  const secret = askedBody('a');
+  assert.ok(secret.includes(erased));
+  assert.ok(!secret.includes('그대로 남습니다'));
+  lab.ui.answer(true);
+  await lab.settle();
+  assert.deepEqual(lab.named('deleteTopic'), [['a']]);
+  const plain = askedBody('b');
+  assert.ok(plain.includes(kept));
+  assert.ok(!plain.includes('기록까지 지웁니다'));
+  lab.ui.answer(false);
 });

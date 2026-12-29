@@ -240,7 +240,7 @@ async def test_replay_after_disconnect_cannot_open_secure_input(gateway, pool, m
 
     runner.secure_input_listener = listener
     stored, _ = await pool.wait(pool.create_session("mira", "request", None))
-    turn = runner.run_turn(TurnRequest(SessionRef("mira", stored), "delivery", "test"))
+    turn = runner.run_turn(TurnRequest(SessionRef("mira", stored), "dlv_1", "test"))
     async with asyncio.timeout(5):
         assert (await anext(turn))["type"] == "started"
         for _ in range(3):
@@ -278,7 +278,7 @@ async def test_search_evidence_requires_unbroken_live_subscription(gateway, pool
 
     monkeypatch.setattr(gateway, "_call", submit)
     stored, _ = await pool.wait(pool.create_session("mira", "request", None))
-    stream = GatewayRunner(pool).run_turn(TurnRequest(SessionRef("mira", stored), "delivery", "test"))
+    stream = GatewayRunner(pool).run_turn(TurnRequest(SessionRef("mira", stored), "dlv_1", "test"))
     async with asyncio.timeout(5):
         assert (await anext(stream))["type"] == "started"
         assert (await anext(stream))["state"] == "running"

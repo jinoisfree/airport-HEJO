@@ -272,10 +272,11 @@ class Scope:
         return messages is not None and all(_place(m, links) == _AT_LEAD for m in messages)
 
     def lead_texts(self, messages: list[ConvMessage], links: DevLinks | None) -> list[ConvMessage]:
-        return lead_texts(messages, links, self._withheld_fn(links))
+        hidden = cache(self._mem.secret_topic)  # 여기 오는 글은 개발실이 읽은 것이라 `MemoryStore`의 글 조건을 거치지 않았다
+        return lead_texts([m for m in messages if not hidden(m.topic_id)], links, self._withheld_fn(links))
 
     def private_answers(self, topic_id: str, profile: str) -> bool:
-        return self._private_session(topic_id, profile, unknown=True)
+        return self._mem.secret_topic(topic_id) or self._private_session(topic_id, profile, unknown=True)
 
     def _withheld_fn(self, links: DevLinks | None) -> Callable[[ConvMessage], str | None]:
         """글 하나를 팀장에게 줄 수 없는 이유(없으면 None)를 답하는 함수. 기억의 출처(`dev_zone`)와 팀장 대화의 글(`lead_texts`)이 이것

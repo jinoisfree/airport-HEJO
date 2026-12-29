@@ -1,7 +1,7 @@
 """고객 카드 대기를 `HOLDING`으로(hejo-v1-4 인계서 8절 T-P1~T-P8, T-P10, T-P11, customer-waits AC-1.1~1.4).
 
-**고객 카드 대기**(계약 8절): 주제의 마지막 메시지(가장 큰 seq)의 `card.next`에 `승인`이나 `의견`이 정확히 있다. 임시 HERMES_HOME과
-대역(`FakeCustomerSessions`·`FakeHermes`)으로만 돈다.
+**고객 카드 대기**(계약 8절) 가운데 카드가 주제의 마지막 메시지(가장 큰 seq)인 1번을 본다. 사장이 글을 쓴 뒤에도 처리되지 않은
+2번은 `test_customer_wait_return.py`가 본다. 임시 HERMES_HOME과 대역(`FakeCustomerSessions`·`FakeHermes`)으로만 돈다.
 """
 
 from __future__ import annotations

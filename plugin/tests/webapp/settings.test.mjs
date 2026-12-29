@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 import {
-  contextSummary, createSettings, currentChoice, modelDetail, modelGlyph, modelName, modelRows, modelSections, openedFamily,
-  permissionRows, reasoningRows, settingErrorText,
+  REASONING, RESET_TITLE, chipFace, contextSummary, createSettings, currentChoice, modelDetail, modelGlyph, modelName, modelRows, modelSections,
+  openedFamily, permissionRows, settingErrorText,
 } from '../../dashboard/webapp/js/settings.js';
 import { sheets } from '../../dashboard/webapp/js/views/settings.js';
 
@@ -113,6 +113,23 @@ test('칩의 이름은 주제에 고른 값, 직원 기본값, Hermes의 현재 
   assert.equal(currentChoice(example('settings-put-unsupported').response, list).permissionTitle, 'Plan (미적용)');
 });
 
+test('칩은 모델과 추론의 값만 쓰고, 적용되지 않은 값이 있으면 추론 자리에 미적용이라고만 쓴다', () => {
+  const opus = ref('claude-opus-5-6');
+  const face = (options, config = { model: opus, reasoning: 'high' }, unapplied = []) => {
+    const settings = settingsOf(options);
+    for (const name of unapplied) settings[name].applied = false;
+    const { model, level, name } = chipFace(currentChoice(settings, listOf([], { config })));
+    return [`${model} · ${level}`, name];
+  };
+  assert.deepEqual(face(), ['Opus 5.6 · High', '모델 Opus 5.6 (기본), 추론 High (기본), 허용 Ask']);
+  assert.deepEqual(face({ model: opus, reasoning: 'High' }), ['Opus 5.6 · High', '모델 Opus 5.6, 추론 High, 허용 Ask']);
+  assert.equal(face({}, { model: opus, reasoning: 'xhigh' })[0], 'Opus 5.6 · Extra High');
+  assert.deepEqual(face({}, { model: opus, reasoning: null }), ['Opus 5.6 · 추론 기본', '모델 Opus 5.6 (기본), 추론 Hermes 기본, 허용 Ask']);
+  assert.deepEqual(face({ model: opus, reasoning: 'Max' }, undefined, ['model']), ['Opus 5.6 · 미적용', '모델 Opus 5.6 (미적용), 추론 Max, 허용 Ask']);
+  assert.deepEqual(face({ model: opus, reasoning: 'Max' }, undefined, ['reasoning']), ['Opus 5.6 · 미적용', '모델 Opus 5.6, 추론 Max (미적용), 허용 Ask']);
+  assert.deepEqual(face({ permission: 'Plan' }, undefined, ['permission']), ['Opus 5.6 · High', '모델 Opus 5.6 (기본), 추론 High (기본), 허용 Plan (미적용)']);
+});
+
 test('모델 칩의 기호는 보이는 목록에 있는 모델만 제공자 모양이다', () => {
   const list = listOf([...claude('claude-opus-5-5'), ...codex('gpt-5.6')]);
   assert.equal(modelGlyph(list, ref('claude-opus-5-5')), 'claude');
@@ -135,7 +152,7 @@ test('모델 창의 줄은 맥과 같은 차례이고 고를 값은 PUT 본문 �
   // 고른 모델이 목록 밖이면 맨 위에 글로만 보인다. 고른 값이 있을 때만 되돌리는 줄이 있다.
   const outside = rows(settingsOf({ model: ref('claude-sonnet-5-5', 'example-provider') }));
   assert.equal(describeRows(outside)[0], '현재: Sonnet 5.5');
-  assert.deepEqual([outside.at(-1).title, outside.at(-1).detail, outside.at(-1).change], ['프로필 기본으로 되돌리기', 'Opus 5.5', { model: null }]);
+  assert.deepEqual([outside.at(-1).title, outside.at(-1).detail, outside.at(-1).change], ['직원 기본값으로', 'Opus 5.5', { model: null }]);
   assert.equal(openedFamily(list, ref('claude-opus-5-1')), 'claude');
   assert.equal(openedFamily(list, ref('claude-opus-5-5')), null);
 });
@@ -148,23 +165,28 @@ test('모델 목록이 없을 때 읽는 중·구독 없음·실패를 가린다
   assert.deepEqual(rows(listOf([], { error: { kind: 'network' } })), []);
 });
 
-test('추론과 허용의 줄, 되돌리기와 읽기 전의 잠금', () => {
+test('추론의 단계와 되돌리기 글, 허용의 줄과 읽기 전의 잠금', () => {
   const unset = currentChoice(settingsOf(), undefined);
-  assert.deepEqual(describeRows(reasoningRows(unset)), ['Low', 'Medium', 'High', 'Max']);
-  const high = reasoningRows(currentChoice(settingsOf({ reasoning: 'High' }), undefined));
-  assert.deepEqual(describeRows(high), ['Low', 'Medium', 'High ✓', 'Max', '프로필 기본으로 되돌리기']);
-  assert.deepEqual([high[0].change, high.at(-1).change], [{ reasoning: 'Low' }, { reasoning: null }]);
+  assert.deepEqual(REASONING.map(({ value }) => value), ['Low', 'Medium', 'High', 'Max']);
+  assert.equal(RESET_TITLE, '직원 기본값으로');
   assert.deepEqual(permissionRows(unset).map((row) => [row.title, row.detail, row.glyph, row.isDisabled]), [
     ['Ask', '명령·파일 쓰기마다 허락 요청', 'shield-check', false], ['Accept edits', '파일 수정은 자동, 명령은 허락', 'shield', false],
     ['Plan', '계획만 세우고 실행 안 함', 'shield', false], ['Bypass', '허락 없이 모두 실행', 'shield-off', false],
   ]);
   assert.ok(permissionRows(currentChoice(null, undefined)).every((row) => row.isDisabled && !row.isCurrent));
+  // 저장만 된 값은 고른 줄에만 표시가 붙고, 고르는 값은 그대로다.
+  const plan = permissionRows(currentChoice(example('settings-put-unsupported').response, undefined));
+  assert.deepEqual(describeRows(plan), ['Ask', 'Accept edits', 'Plan (미적용) ✓', 'Bypass']);
+  assert.deepEqual(plan[2].change, { permission: 'Plan' });
 });
 
-test('추론과 허용은 저마다 창이 있고 둘을 묶은 창은 없다', () => {
-  assert.deepEqual(Object.entries(sheets).map(([name, { title, kind }]) => [name, title, kind]), [
-    ['model', 'AI 모델', 'popover'], ['reasoning', '추론 능력', 'popover'], ['permission', '허용 정도', 'popover'], ['context', '컨텍스트', 'popover'],
-  ]);
+test('모델, 추론, 허용은 직원 이름이 붙은 창 하나에 있다', () => {
+  assert.deepEqual(Object.entries(sheets).map(([name, { kind }]) => [name, kind]), [['agent', 'sheet'], ['context', 'popover']]);
+  assert.equal(sheets.context.title, '컨텍스트');
+  const state = { ...initialState(), projects: [{ id: 'p1', members: [{ profile: 'atlas', display_name: '아틀라스' }, { profile: 'nova', display_name: null }] }] };
+  state.topics = { ...state.topics, items: [{ id: 't1', project_id: 'p1' }] };
+  const titleOf = (profile) => sheets.agent.title({ topicId: 't1', profile }, { store: { get: () => state } });
+  assert.deepEqual([titleOf('atlas'), titleOf('nova')], ['아틀라스 설정', 'nova 설정']);
 });
 
 test('사용량은 percent를 먼저 쓰고 모르는 값은 알 수 없음이다', () => {
@@ -218,6 +240,7 @@ function setup() {
       return { ...result, stale: state.epoch !== epoch };
     },
     onEvent: (fn) => { listeners.event.push(fn); }, onForget: (fn) => { listeners.forget.push(fn); },
+    topicOf: (id) => state.topics.items.find((item) => item.id === id),
   };
   const ui = {
     toast: (text, { tone = 'info' } = {}) => env.toasts.push([text, tone]),
@@ -307,6 +330,20 @@ test('저장에 실패하면 앞의 값으로 돌아가고 이유를 알린다',
   assert.equal(env.setting.error.step, 'save');
   await env.open();
   assert.equal(env.setting.error, null);
+});
+
+test('보이던 값이 없으면 뒤에서 읽다 실패해도 이유를 알린다', async () => {
+  const env = setup();
+  env.settings.load('t1', 'atlas');
+  env.settings.load('t1', 'atlas', { quiet: true }); // 첫 답이 오기 전에 창을 열었다
+  await env.call('get', 1).fail('server');
+  await env.call('get', 0).ok(settingsOf());
+  assert.deepEqual([env.setting.value, env.setting.loading, env.setting.error?.step], [null, false, 'load']);
+  // 보이던 값이 있으면 그대로 두고 알리지 않는다.
+  await env.open();
+  env.settings.load('t1', 'atlas', { quiet: true });
+  await env.call('get').fail('server');
+  assert.deepEqual([env.setting.value.permission.value, env.setting.error], ['Ask', null]);
 });
 
 test('다시 고른 항목의 앞 실패는 알리지 않고, 다른 항목의 실패는 뒤의 성공이 지우지 않는다', async () => {
@@ -445,6 +482,19 @@ test('서버의 agent_busy는 열린 사용량 창에만 보이고, 압축할 �
   env.settings.compress('t1', 'atlas');
   await env.call('compress').ok({ ...example('agent-compress-ok').response, compressed: false });
   assert.deepEqual([env.context.error, env.toasts], [null, [['압축할 대화가 아직 없어요.', 'info']]]);
+});
+
+test('시크릿 대화의 압축 거절은 다시 해 보라고 하지 않고 직원의 설정 때문일 수 있다고 알린다', async () => {
+  const env = setup();
+  const shown = async (topic, code = 'hermes_error') => {
+    env.set({ topics: { ...env.store.get().topics, items: [{ id: 't1', ...topic }] } });
+    env.settings.compress('t1', 'atlas');
+    await env.call('compress').fail('server', code);
+    return env.toasts.at(-1)[0];
+  };
+  assert.match(await shown({ secret: true }), /^압축하지 못했어요\. 이 직원의 설정으로는 시크릿 대화를/);
+  assert.match(await shown({}), /^Hermes에서 오류가 났어요/);
+  assert.doesNotMatch(await shown({ secret: true }, 'hermes_unavailable'), /시크릿/);
 });
 
 test('로그아웃한 뒤의 늦은 답은 다음 사용자의 상태에 들어가지 않는다', async () => {

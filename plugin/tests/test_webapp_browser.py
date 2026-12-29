@@ -349,6 +349,7 @@ async def test_input_stays_visible_with_keyboard_notch_and_home_bar(browser, her
         for number in range(12):
             await send(server.env, world.topic_id, f"긴 대화 {number}")
         await server.env.idle()
+        await page.tap(css("banner-close"))
         await open_topic(page, world.topic_id)
         await page.shows(MESSAGE_TEXT, "긴 대화 11")
         await assert_head(page, HEAD_BOTTOM)
@@ -623,8 +624,12 @@ def fence(slug: str, kind: str, title: str, content: str = "", extra: str = "") 
 
 async def answer(server: WebappServer, page: Page, text: str, ask: str = "정리해 줘") -> None:
     """직원이 `text`로 답을 끝낸다. 결과물은 실제 플러그인이 저장한다."""
+    def received() -> list[int | None]:
+        return [r.status for r in server.requests if r.method == "POST" and r.path.endswith("/messages")]
     server.fake.script("mira", Complete(text=text))
+    before = len(received())
     await write(page, ask)
+    await wait_for(lambda: all(received()[before:]) and len(received()) > before, 10)  # 글을 받기 전에는 할 일이 없어 idle이 바로 끝난다
     await server.env.idle()
 
 
@@ -727,8 +732,9 @@ async def test_every_kind_of_artifact_is_shown_without_running_it(browser, herme
             await page.shot(f"21-artifact-{'web' if content is web else 'image'}")
             await close_view(page)
 
-        await open_chip(page, "사진", "미리 볼 수 없는 파일이에요")
+        await open_chip(page, "사진", "사진을 열 수 없어요")
         await page.shows(BODY, "PNG 파일, 2KB")
+        assert await page.count(css("photo-retry")) == 0
         await close_view(page)
         await open_chip(page, "보고서", "report.csv")
         assert await page.evaluate("[...document.querySelectorAll('.artifact-paper td')].map((cell) => cell.textContent)") == ["이름", "값", "가", "1"]
@@ -970,7 +976,8 @@ async def test_a_press_while_new_rows_push_the_chat_up_still_counts(browser, her
 
         await page.until(moving, "대화가 밀려 올라가는 중")
         box = await page.box(CHIP)
-        await page._touch("touchStart", box["left"] + box["width"] / 2, box["bottom"] - 14)  # 위로 올라가므로 아래쪽 끝이 먼저 빠져나간다
+        # 자리를 잰 뒤에도 버튼은 올라간다. 아래쪽 끝을 누르면 바쁜 컴퓨터에서 손가락이 닿기 전에 빠져나가므로 가운데를 누른다.
+        await page._touch("touchStart", box["left"] + box["width"] / 2, box["top"] + box["height"] / 2)
         await asyncio.sleep(2.5)
         await page._touch("touchEnd")
         await page.shows(BODY, "첫째 내용")

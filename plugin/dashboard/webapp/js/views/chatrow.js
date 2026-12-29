@@ -188,13 +188,13 @@ function mountMine(node, body, deps) {
     return [h('span', { class: 'chatrow-tower' }, '↘ TWR'), h('span', { class: 'chatrow-caption' }, caption),
       h('button', { class: 'chatrow-origin press tap', type: 'button', testid: 'message-delegation', data: { topicId: origin }, on: { click: () => session.selectTopic(origin) } }, '원래 대화 보기')];
   });
-  const drawReceipt = slot(receipt, (isVoice, delivered, isRead) => {
-    const text = delivered ? ' · 읽음' : '읽음';
+  const drawReceipt = slot(receipt, (isVoice, sent, isRead) => {
+    const text = sent ? ' · 읽음' : '읽음';
     const isNew = wasRead === false && isRead;
     wasRead = isRead;
     return [
       isVoice && h('span', { class: 'chatrow-voice', testid: 'message-voice', role: 'img', 'aria-label': '음성으로 보냄' }, icon('waveform'), '음성'),
-      h('span', { class: 'chatrow-delivery' }, delivered,
+      h('span', { class: 'chatrow-delivery' }, sent,
         // 아직 읽지 않았어도 자리를 비워 둔다. 나중에 나타나도 줄이 움직이지 않는다.
         isRead ? h('span', { class: isNew ? 'chatrow-read chatrow-read-new' : 'chatrow-read', testid: 'message-read' }, text)
           : h('span', { class: 'chatrow-unread', 'aria-hidden': 'true' }, text)),
@@ -205,7 +205,8 @@ function mountMine(node, body, deps) {
     update(message, context) {
       drawRoute(message.route?.origin_topic_id ?? null, message.route?.authored === 'head');
       files.update(message);
-      drawReceipt(Boolean(message.voice), receiverText(message, context), isRead(context.deliveries));
+      const sent = [shortTime(message.created_at, new Date(message.created_at)), receiverText(message, context)].filter(Boolean).join(' · ');
+      drawReceipt(Boolean(message.voice), sent, isRead(context.deliveries));
     },
     destroy: files.destroy,
   };
@@ -246,7 +247,7 @@ function mountAgent(node, body, deps, profile, card) {
   const tools = h('span', { class: 'chatrow-tools' }, rating, copy);
   // 지난 답에서만 시각을 감싼다. 말풍선을 누를 수 없는 화면 낭독기와 키보드가 도구를 꺼내는 길이다.
   const toggle = h('button', { class: 'chatrow-when press tap', type: 'button', on: { click: () => fold(!isOpen) } });
-  const toggleHint = h('span', { class: 'sr-only' }, ' 답 평가와 복사');
+  const toggleHint = h('span', { class: 'sr-only' });
   const tail = h('div', { class: 'chatrow-tail' }, time, deep, tools);
   const state = h('div', { class: 'chatrow-slot' });
   const stamp = h('div', { class: 'chatrow-slot' });
@@ -360,7 +361,8 @@ function mountAgent(node, body, deps, profile, card) {
     setText(time, shortTime(message.created_at, new Date(message.created_at)));
     time.setAttribute('datetime', message.created_at);
     deep.hidden = message.voice?.route !== 'deep';
-    rating.hidden = message.state === 'streaming';
+    rating.hidden = message.state === 'streaming' || context.isSecret;
+    setText(toggleHint, context.isSecret ? ' 답 복사' : ' 답 평가와 복사');
     const value = ratingOf(message, context);
     for (const [choice, button] of Object.entries(rates)) {
       button.disabled = Boolean(context.rating?.saving);

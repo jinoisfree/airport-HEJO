@@ -231,7 +231,7 @@ def test_connection_opened_by_another_call_resumes_idle_sessions_at_once(gateway
 # -- 턴과의 공존 ------------------------------------------------------------------------------------------------------
 @async_test
 async def test_running_turn_and_idle_session_recover_side_by_side(gateway, pool, heard, monkeypatch):
-    monkeypatch.setattr("hejo_app.adapter.RECONNECT_BACKOFF_SECONDS", (0.05,))
+    monkeypatch.setattr("hejo_app.adapter.WATCH_BACKOFF_SECONDS", (0.05,))
     stored, _ = await pool.wait(pool.create_session("mira", "r1", None))
     idle, _ = await pool.wait(pool.create_session("mira", "r2", None))
     gateway.script("mira", Delta("one"), Drop(), Delta("two"), Complete(text="done"))
@@ -245,7 +245,7 @@ async def test_running_turn_and_idle_session_recover_side_by_side(gateway, pool,
 
     pool.on_event = both
     async with asyncio.timeout(WAIT):
-        events = [e async for e in runner.run_turn(TurnRequest(SessionRef("mira", stored), "d1", "hi"))]
+        events = [e async for e in runner.run_turn(TurnRequest(SessionRef("mira", stored), "dlv_1", "hi"))]
     assert [e["text"] for e in events if e["type"] == "delta"] == ["one", "two"]
     assert events[-1]["type"] == "completed" and events[-1]["text"] == "done"
     await asyncio.to_thread(heard.wait, lambda: heard.recovered(idle) and heard.recovered(stored))

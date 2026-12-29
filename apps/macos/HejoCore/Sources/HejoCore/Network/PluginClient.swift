@@ -13,6 +13,10 @@ public struct PluginClient: Sendable {
     /// 같은 연결을 공유하는 창은 복사된 클라이언트의 식별자를 유지한다. 재연결하면 새로 발급한다.
     public let connectionID = UUID()
     let core: HTTPCore
+    /// 압축을 기다리는 시간(초). 서버가 먼저 답하도록 서버의 상한(705초)보다 길게 둔다.
+    static let compressTimeout: TimeInterval = 720
+    /// 고용을 기다리는 시간(초). 서버가 프로필을 복제하고 비우는 명령을 차례로 부른다.
+    static let hireTimeout: TimeInterval = 60
 
     public init(
         baseURL: URL = HermesDiscovery.defaultBaseURL,
@@ -169,9 +173,11 @@ public struct PluginClient: Sendable {
     /// 실패는 **`TopicStartFailure`로만** 던진다: 4xx + 계약 오류 본문은 `.rejected`, 그 밖(응답 없음·본문 없는 4xx·모든 5xx·
     /// 2xx 해석 실패·취소)은 `.unknown`.
     /// `financeContext`(V7.4)는 내장 금융 공간에서 시작할 때만 싣는다. `nil`이면 키가 없다.
+    /// `secret`은 참일 때만 키를 싣는다. 모르는 서버는 `400`(`details.field: "secret"`)으로 거절하고 아무것도 만들지 않는다.
     public func startTopic(
         projectID: String, text: String, to: [String]? = nil, attachments: [TopicStartAttachment] = [],
-        clientMessageID: String? = nil, financeContext: FinanceContext? = nil, artifactContext: ArtifactContext? = nil
+        clientMessageID: String? = nil, financeContext: FinanceContext? = nil, artifactContext: ArtifactContext? = nil,
+        secret: Bool = false
     ) async throws -> TopicStartResult {
         struct File: Encodable {
             let name: String
@@ -189,8 +195,9 @@ public struct PluginClient: Sendable {
             let clientMessageID: String?
             let financeContext: FinanceContext?
             let artifactContext: ArtifactContext?
+            let secret: Bool?
             enum CodingKeys: String, CodingKey {
-                case text, to, attachments
+                case text, to, attachments, secret
                 case clientMessageID = "client_message_id"
                 case financeContext = "finance_context"
                 case artifactContext = "artifact_context"
@@ -201,7 +208,8 @@ public struct PluginClient: Sendable {
         do {
             body = try HTTPCore.encodeBody(Body(
                 text: text, to: (to?.isEmpty ?? true) ? nil : to, attachments: files.isEmpty ? nil : files,
-                clientMessageID: clientMessageID, financeContext: financeContext, artifactContext: artifactContext))
+                clientMessageID: clientMessageID, financeContext: financeContext, artifactContext: artifactContext,
+                secret: secret ? true : nil))
         } catch {
             // 요청을 보내기 전의 실패다(서버는 아무것도 받지 않았다).
             throw TopicStartFailure.rejected((error as? HejoError) ?? .unexpected("요청 본문을 만들지 못했다"))
@@ -418,7 +426,8 @@ public struct PluginClient: Sendable {
     public func compress(topicID: String, profile: String) async throws -> CompressResult {
         struct Body: Encodable {}
         return try await core.sendJSON(
-            CompressResult.self, method: "POST", path: settingsPath(topicID, profile, "compress"), body: Body())
+            CompressResult.self, method: "POST", path: settingsPath(topicID, profile, "compress"), body: Body(),
+            timeout: Self.compressTimeout)
     }
 
     // MARK: agents · 설정 창(7단계)
@@ -550,7 +559,8 @@ public struct PluginClient: Sendable {
         }
         return try await core.sendJSON(
             HireResult.self, method: "POST", path: "/hire",
-            body: Body(template: template, name: name, displayName: displayName, projectID: projectID))
+            body: Body(template: template, name: name, displayName: displayName, projectID: projectID),
+            timeout: Self.hireTimeout)
     }
 
     /// 프로젝트의 토큰 사용량 합계(계약 6절 `GET /projects/{project_id}/usage`): `since` 이후(같은 시각 포함)에 끝난 전달의 토큰 합과 수.
@@ -611,7 +621,9 @@ public struct PluginClient: Sendable {
                 do {
                     for try await chunk in chunks {
                         for message in parser.feed(chunk) {
-                            let event = try HejoEvent.decode(name: message.event ?? "message", data: Data(message.data.utf8))
+                            let name = message.event ?? "message"
+                            // 읽을 수 없는 모양은 건너뛰되 `id`는 넘긴다. 던지면 다시 연결할 때마다 같은 이벤트에서 끊긴다.
+                            let event = (try? HejoEvent.decode(name: name, data: Data(message.data.utf8))) ?? .unknown(name: name)
                             continuation.yield(StreamedEvent(id: message.id, event: event))
                         }
                     }

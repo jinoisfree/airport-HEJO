@@ -81,9 +81,15 @@ async def _hermes(service: Any, profile: str, work: Callable[..., Any], *args: A
 
 
 # -- 연결 정보 ---------------------------------------------------------------------------------------------------------
+def _link(schedules: Any, row: Any) -> dict[str, Any]:
+    """계약 5절 **ScheduleLink**. `unread_since`는 결과를 30분 넘게 읽지 못했을 때만 있다."""
+    since = schedules.results.unread_since(row.profile, row.job_id)
+    return {**row.link(), **({"unread_since": since} if since else {})}
+
+
 async def get_schedules(request: Request, service: Any) -> Response:
     schedules = service.schedules
-    return JSONResponse({"schedules": [row.link() for row in schedules.book.links()], "moving": schedules.maker.moving()})
+    return JSONResponse({"schedules": [_link(schedules, row) for row in schedules.book.links()], "moving": schedules.maker.moving()})
 
 
 def check_topic(service: Any, topic_id: str, profile: str) -> None:
@@ -92,6 +98,8 @@ def check_topic(service: Any, topic_id: str, profile: str) -> None:
     kind = kind_of(service.store, topic["project_id"])
     if kind == FINANCE_PROJECT_KIND or _customer_topic(service.store, topic_id):
         raise errors.conflict("고객 채널과 금융 공간의 대화로는 예약 결과를 받을 수 없습니다.")
+    if topic["secret"]:
+        raise errors.conflict("시크릿 대화로는 예약 결과를 받을 수 없습니다.")
     if kind != HEAD_PROJECT_KIND and profile not in routing.project_members(service.store, topic["project_id"]):
         raise errors.invalid_value("이 직원이 구성원인 프로젝트의 대화를 골라 주세요.", "topic_id")
     if topic["archived"]:
@@ -117,7 +125,7 @@ async def put_schedule(request: Request, service: Any) -> Response:
         _text(changes["seen_execution_id"], "seen_execution_id")
     if changes.get("topic_id") is not None:
         check_topic(service, _text(changes["topic_id"], "topic_id"), profile)
-    return JSONResponse(service.schedules.book.put(profile, job_id, changes).link())
+    return JSONResponse(_link(service.schedules, service.schedules.book.put(profile, job_id, changes)))
 
 
 # -- 메모장 ------------------------------------------------------------------------------------------------------------

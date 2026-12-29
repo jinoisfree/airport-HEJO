@@ -32,7 +32,7 @@ from ..head.remind import in_quiet
 from ..head.types import Refused
 from ..ids import new_id
 from ..store import Store
-from . import ALERTS_NEED_SMS, HELP, NOT_IN_ALERT, SMS_OFF
+from . import ALERTS_NEED_SMS, HELP, NOT_IN_ALERT, SMS_OFF, TROUBLE
 from .client import Link, LinkError
 
 log = logging.getLogger("hejo_app")
@@ -64,9 +64,11 @@ _CODE_NUMBER = re.compile(r"(?<!\d)(?<!\d-)\d{4,8}(?!-?\d)")  # 전화번호나 
 
 class Watch:
     def __init__(self, store: Store, link: Link, clock: Clock, *, ready: Callable[[], bool],
-                 quiet: Callable[[], tuple[str, str]], post: Callable[[str], str | None]) -> None:
+                 quiet: Callable[[], tuple[str, str]], post: Callable[[str], str | None], tell: Callable[[str], None]) -> None:
         self.store, self.link, self.clock = store, link, clock
         self.ready, self.quiet, self.post = ready, quiet, post
+        self.tell = tell                                # 정해진 글을 남기는 쪽. 같은 글은 그쪽이 한 번만 남긴다
+        self.trouble: tuple[str, datetime] | None = None  # 새 문자를 읽지 못하는 (까닭, 처음 시각)
         self._sent: tuple[str, str, str] | None = None  # (깨우기 id, 알림 글, 보낸 사람 이름들)
         self._posting: str | None = None                # 전달을 만드는 중인 깨우기 id. 전달이 아직 없어도 정산하지 않는다
 
@@ -96,6 +98,7 @@ class Watch:
                 if not self.enabled():
                     raise Refused(ALERTS_NEED_SMS)
                 self._save(alerts=1, cursor=latest["rowid"], generation=latest["generation"])
+                self.trouble = None  # 끄기 전의 고장을 이어 세지 않는다
                 return
             self._save(alerts=0, cursor=None, batch=None, attempts=0, retry_at=None)
             self.store.run("DELETE FROM head_sms_reminders WHERE requested = 0")
@@ -179,7 +182,15 @@ class Watch:
         fresh: list[dict[str, Any]] = []
         end: int | None = None
         if state["alerts"]:
-            read = self._read(state)
+            try:
+                read = self._read(state)
+            except LinkError as exc:
+                self.trouble = (exc.code, self.trouble[1] if self.trouble else now)
+                if now - self.trouble[1] > timedelta(minutes=10):
+                    since = in_zone(self.trouble[1], HEAD_TIMEZONE).strftime("%Y-%m-%d %H:%M")
+                    self.tell(TROUBLE.format(since=since, help=HELP[exc.code]))
+                raise
+            self.trouble = None
             if read is None:
                 return None
             messages, end = read

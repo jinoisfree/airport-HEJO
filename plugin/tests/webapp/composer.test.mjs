@@ -340,7 +340,7 @@ function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 �
   };
 }
 
-test('더하기를 누르면 네 가지가 지금 값과 함께 나오고 초점은 입력칸에 남는다', () => {
+test('더하기를 누르면 첨부와 지난 글이 나오고 초점은 입력칸에 남는다', () => {
   const { list, get, press, input, view } = composer();
   const plus = get('composer-plus');
   assert.deepEqual([list.hidden, plus.attributes['aria-haspopup'], plus.attributes['aria-expanded']], [true, 'menu', 'false']);
@@ -348,7 +348,6 @@ test('더하기를 누르면 네 가지가 지금 값과 함께 나오고 초점
   assert.deepEqual([list.hidden, list.attributes.role, plus.attributes['aria-expanded'], page.activeElement === input], [false, 'menu', 'true', true]);
   assert.deepEqual(list.children.map((row) => [row.dataset.testid, row.attributes.role, row.textContent, row.disabled]), [
     ['composer-attach', 'menuitem', '파일 첨부', false], ['composer-recall', 'menuitem', '지난 글 불러오기', false],
-    ['setting-reasoning', 'menuitem', '추론 능력High', false], ['setting-permission', 'menuitem', '허용 정도Smart', false],
   ]);
   press(plus);
   assert.deepEqual([list.hidden, plus.attributes['aria-expanded']], [true, 'false']);
@@ -378,15 +377,14 @@ test('지난 글은 목록을 연 채 이어 눌러 더 앞의 글로 간다. �
   assert.equal(get('composer-recall').disabled, true, '쓰던 글을 덮지 않는다');
 });
 
-test('추론과 허용은 그 직원의 창을 더하기 버튼 옆에 열고 목록을 닫는다', () => {
+test('모델·추론 칩은 그 직원의 설정 창을 열고 더하기 목록을 닫는다', () => {
   const { list, get, press, log } = composer();
-  for (const name of ['reasoning', 'permission']) {
-    press(get('composer-plus'));
-    press(get(`setting-${name}`));
-    assert.deepEqual(log.opened.pop(), [name, { topicId: 't1', profile: 'atlas', from: get('composer-plus') }]);
-    assert.equal(list.hidden, true);
-  }
+  press(get('composer-plus'));
+  press(get('setting-model'));
+  assert.deepEqual(log.opened, [['agent', { topicId: 't1', profile: 'atlas' }]]);
+  assert.equal(list.hidden, true);
   assert.deepEqual(log.reads, [['load', 't1', 'atlas'], ['context', 't1', 'atlas'], ['models', 'atlas']], '설정은 한 번만 읽는다');
+  assert.deepEqual([get('setting-model').textContent, get('setting-model').attributes['aria-label']], ['모델 · High', '모델 모델, 추론 High, 허용 Smart']);
 });
 
 test('바깥을 누르거나 Esc를 누르거나 주제가 바뀌면 닫힌다. 목록의 여백을 누르면 그대로다', () => {
@@ -406,30 +404,34 @@ test('바깥을 누르거나 Esc를 누르거나 주제가 바뀌면 닫힌다. 
 });
 
 test('키보드로 열면 첫 줄로 가고 화살표는 막힌 줄을 건너뛰며, 닫으면 초점이 있던 곳으로 돌아온다', () => {
-  const { list, get, key } = composer({ items: [] });
-  const plus = get('composer-plus');
-  plus.focus();
-  plus.click();
   const focused = () => page.activeElement.dataset.testid;
-  const seen = [focused()];
-  for (const name of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp']) {
-    key(name);
-    seen.push(focused());
-  }
-  assert.deepEqual(seen, ['composer-attach', 'setting-reasoning', 'setting-permission', 'composer-attach', 'setting-permission']);
-  key('Tab');
-  assert.deepEqual([list.hidden, focused()], [true, 'composer-plus']);
+  const walk = (options) => {
+    const { list, get, key } = composer(options);
+    const plus = get('composer-plus');
+    plus.focus();
+    plus.click();
+    const seen = [focused()];
+    for (const name of ['ArrowDown', 'ArrowDown', 'ArrowUp']) {
+      key(name);
+      seen.push(focused());
+    }
+    key('Tab');
+    assert.deepEqual([list.hidden, focused()], [true, 'composer-plus']);
+    return seen;
+  };
+  assert.deepEqual(walk(), ['composer-attach', 'composer-recall', 'composer-attach', 'composer-recall']);
+  assert.deepEqual(walk({ items: [] }), Array(4).fill('composer-attach'), '지난 글이 없으면 그 줄은 막혀 있다');
 });
 
 test('보관된 주제와 받을 직원이 없는 주제에서는 할 수 없는 줄만 막힌다', () => {
   const blocked = (options) => {
     const { list, get, press } = composer(options);
     press(get('composer-plus'));
-    return list.children.filter((row) => row.disabled).map((row) => row.dataset.testid);
+    return [...list.children, get('setting-model')].filter((row) => row.disabled).map((row) => row.dataset.testid);
   };
   assert.deepEqual(blocked({ topic: { ...TOPIC, archived: true } }), ['composer-attach', 'composer-recall']);
   assert.deepEqual(blocked({ items: [] }), ['composer-recall']);
-  assert.deepEqual(blocked({ topic: { ...TOPIC, default_recipient: null }, members: [ATLAS, NOVA] }), ['setting-reasoning', 'setting-permission']);
+  assert.deepEqual(blocked({ topic: { ...TOPIC, default_recipient: null }, members: [ATLAS, NOVA] }), ['setting-model']);
   assert.deepEqual(blocked({ head: { state: 'missing', projectId: 'p1', profile: null } }), ['composer-attach']);
 });
 

@@ -382,20 +382,19 @@ async def test_interrupt_stops_both_the_follow_up_and_my_waiting_question(hermes
         assert env.runtime.store.scalar("SELECT COUNT(*) FROM deliveries WHERE state = 'running'") == 0
 
 
-@pytest.mark.parametrize("how", ["shutdown", "crash"])
 @pytest.mark.parametrize("visible", [False, True])
 @async_test
-async def test_stop_or_restart_closes_follow_ups(hermes_home, how, visible):
-    async with make_env(hermes_home) as env:
+async def test_restart_closes_follow_ups(hermes_home, visible):
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
         tid, _, sid = await answered(env)
         env.fake.auto_turn(sid, *([Delta("하다가")] if visible else [Think()]), Wait(Gate()))
         await row_made(env)
         if visible:
             await wait_for(lambda: follow_rows(env)[0]["reply_message_id"] is not None)
-        if how == "shutdown":
-            await env.runtime.engine.shutdown()
-        else:  # 실행 중인 채 다시 시작된 것처럼 복구만 부른다
-            env.runtime.engine.recover()
+        await env.runtime.engine.shutdown()
+        assert [r["state"] for r in follow_rows(env)] == ["running"]  # 꺼질 때는 적지 않는다
+    async with make_env(hermes_home, fake=fake) as env:
         replies = await agent_replies(env, tid)
         if visible:
             (row,) = follow_rows(env)
@@ -406,14 +405,17 @@ async def test_stop_or_restart_closes_follow_ups(hermes_home, how, visible):
         assert env.runtime.store.scalar("SELECT COUNT(*) FROM deliveries WHERE state = 'running'") == 0
 
 
+@pytest.mark.parametrize("ending,why", [
+    ((), "Hermes 스트림이 완료 이벤트 없이 끝났습니다."), ((Complete(status="interrupted"),), "Hermes가 작업을 멈췄습니다")])
 @async_test
-async def test_visible_follow_up_that_breaks_is_closed_as_failed(hermes_home):
+async def test_visible_follow_up_that_breaks_is_closed_as_failed(hermes_home, ending, why):
     async with make_env(hermes_home) as env:
         tid, _, sid = await answered(env)
-        env.fake.auto_turn(sid, Delta("하다가"))  # 완료 이벤트 없이 끝남
+        env.fake.auto_turn(sid, Delta("하다가"), *ending)
         await env.idle()
         assert [(m["text"], m["state"]) for m in await agent_replies(env, tid)] == [("첫 답", "completed"), ("하다가", "failed")]
-        assert follow_rows(env)[0]["state"] == "failed"
+        (row,) = follow_rows(env)
+        assert (row["state"], row["error_code"], row["error_message"]) == ("failed", "hermes_error", why)
 
 
 @async_test

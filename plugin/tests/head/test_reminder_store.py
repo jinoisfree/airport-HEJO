@@ -306,6 +306,18 @@ def test_wake_settle_fails_at_max_attempts(mem, topic, claimed):
     assert mem.reminders_due(NOW, False, None, 10) == [] and mem.remind_dates([a, b]) == {}
 
 
+def test_wake_settle_keeps_requested_items_pending_at_max_attempts(mem, topic):
+    """한 깨우기에 섞여 있어도 부탁하지 않은 항목만 닫고, 부탁한 항목은 대기로 남긴다."""
+    asked, plain = _item(mem, topic, line="부탁한 일"), _item(mem, topic, line="부탁하지 않은 일")
+    mem.reminder_set(asked.id, "2026-01-03T00:00:00Z", True)
+    mem.reminder_set(plain.id, "2026-01-03T00:00:00Z", False)
+    for n in range(1, 4):
+        mem.wake_claim(f"wake_{n}", [asked.id, plain.id], False, "2026-01-10")
+        assert mem.wake_settle(f"wake_{n}", NOW, 3, "2026-01-10T00:30:00Z") == SETTLE_RETRY
+    assert _states(mem, [asked.id, plain.id]) == [(REMIND_PENDING, 3, None, None), (REMIND_FAILED, 3, "wake_3", None)]
+    assert [r.memory_id for r in mem.reminders_due(NOW, False, None, 10)] == [asked.id]
+
+
 def test_wake_settle_only_touches_its_wake(mem, topic, claimed):
     other = _item(mem, topic, line="다른 깨우기")
     mem.reminder_set(other.id, "2026-01-03T00:00:00Z", False)

@@ -26,6 +26,9 @@ from hejo_app.constants import (
     HEAD_RECALL_MARKER,
     HEAD_SUMMARY_DEBOUNCE_SECONDS,
 )
+from hejo_app.head.connect import BRIEF_HEADER
+from hejo_app.runner import HermesError
+from hejo_app.runtime import build_runtime
 
 HEAD = "default"
 SCRIBE = "scribe"   # 정리 담당 프로필(시험의 정리 턴 대본이 헤드의 대화 턴 대본과 섞이지 않게 따로 둔다)
@@ -163,6 +166,29 @@ async def test_claude_question_delta_and_selected_brief(tmp_path, hermes_home, m
     assert snapshot == {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
 
 
+@async_test
+async def test_a_message_passed_on_word_for_word_still_carries_the_brief_line(tmp_path):
+    """덧붙일 기억도 메모도 없이 넘긴 글도 사용자가 그 대화에 직접 쓴 글과 구별된다."""
+    async with make_env(tmp_path) as env:
+        await assign(env)
+        project, topic = await new_topic(env, members=(HEAD, "atlas"), lead="atlas")
+        target = (await env.ok(await env.post(f"/projects/{project}/topics", {"title": "작업"}), 201))["id"]
+        gate = Gate()
+        env.fake.script(HEAD, Wait(gate), Complete(text="전달했습니다"))
+        await send(env, topic, "승인", [HEAD])
+        try:
+            await wait_for(lambda: turns(env, HEAD) and turns(env, HEAD)[-1]["text"] == "승인")
+            linked = tool(env, head_session(env), action="connect", profile="atlas", topic_id=target)
+            assert linked["ok"]
+        finally:
+            gate.open()
+        await env.idle()
+        passed = turns(env, "atlas")[-1]
+        assert passed["text"] == "승인" and BRIEF_HEADER in passed["context_block"].split("\n\n")
+        await talk(env, target, "승인", ["atlas"])
+        assert HEAD_BRIEF_MARKER not in (turns(env, "atlas")[-1]["context_block"] or "")
+
+
 # -- REQ-HEAD-01 헤드 지정 ---------------------------------------------------------------------------------------------
 @async_test
 async def test_t01_1_assign_switches_toolset_and_revision(tmp_path):
@@ -189,6 +215,48 @@ async def test_t01_2_unknown_profile_and_stale_revision_change_nothing(tmp_path)
         now = await env.ok(await env.get("/head"))
         assert (now["profile"], now["revision"]) == ("default", 1)
         assert "hejo_head" not in env.fake.profile_toolsets.get("atlas", set())
+
+
+@async_test
+async def test_t01_2_unreadable_previous_head_changes_nothing(tmp_path, monkeypatch):
+    """head-11: 이전 헤드의 도구 목록만 읽지 못하면 새 헤드의 도구를 켜기 전에 거절한다."""
+    async with make_env(tmp_path) as env:
+        await assign(env, memory_profile="")
+        before = len(env.fake.calls_of("set_toolset"))
+        original = env.fake.list_toolsets
+
+        def unreadable(profile: str):
+            if profile == HEAD:
+                raise HermesError("목록을 읽지 못함")
+            return original(profile)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(env.fake, "list_toolsets", unreadable)
+            failed = await env.put("/head", {"profile": "atlas", "revision": 1})
+        assert (failed.status_code, failed.json()["error"]["code"]) == (502, "hermes_error")
+        assert len(env.fake.calls_of("set_toolset")) == before
+        now = await env.ok(await env.get("/head"))
+        assert (now["profile"], now["revision"]) == (HEAD, 1)
+
+
+@async_test
+async def test_new_guide_reaches_a_running_conversation_once(tmp_path):
+    """server-6: 옛 안내를 받은 대화에도 새 줄이 한 번 다시 붙는다."""
+    line = "몇 분 넘게 걸릴 명령은 뒤에서 돌리고, 시작했다고 먼저 알립니다"
+    async with make_env(tmp_path) as env:
+        await assign(env)
+        _, topic = await new_topic(env, members=(HEAD, "atlas"), lead="atlas")
+        await talk(env, topic, "첫 글", [HEAD])
+        env.runtime.store.run("UPDATE meta SET value = '10' WHERE key = 'head_guide_gen'")
+        upgraded = build_runtime(env.home, env.fake, env.fake, clock=env.clock)
+        rt_mod.install(upgraded)
+        for text in ("둘째 글", "셋째 글"):
+            await send(env, topic, text, [HEAD])
+            await asyncio.wait_for(upgraded.engine.idle(), timeout=10)
+        asked = turns(env, HEAD)
+        assert [(c["context_block"] or "").count(line) for c in asked] == [1, 1, 0]
+        assert len({c["session"] for c in asked}) == 1
+        await upgraded.shutdown()
 
 
 @async_test
@@ -979,16 +1047,57 @@ async def test_t11_5_6_resummarize_after_many_rewrites_and_retention(tmp_path, m
         assert done_job is not None and len(mem.history(target)) > 2
         env.clock.advance(31 * DAY)
         before = len(prompts(env))
-        env.fake.script(SCRIBE, reply(summary("원문 전체로 다시 쓴 요약")))
         env.fake.script(SCRIBE, Complete(text='{"ops": []}'))
+        env.fake.script(SCRIBE, reply(summary("원문 전체로 다시 쓴 요약")))
         report = await env.ok(await env.post("/head/memory/consolidations", {}))
         assert "resummarize" in [c["action"] for c in report["changes"]]
-        asked = prompts(env)[before]
+        asked = prompts(env)[before + 1]
         assert "[대화 전체]" in asked and "정산은 25일로 하자" in asked
         again = mem.get(target)
         assert (again.line, again.rewrites) == ("원문 전체로 다시 쓴 요약", 0)
         assert len(mem.history(target)) <= 2   # 오래된 이력 판은 지운다
         assert mem.job(done_job) is None       # 끝난 지 오래된 작업 기록은 지운다
+
+
+@async_test
+async def test_daily_run_fails_with_the_model_stage_but_not_with_one_resummary(tmp_path):
+    """H-02: 하루 정리를 작업기가 끝까지 돌린다. 모델 단계의 실패만 그 실행의 실패다."""
+    async with make_env(tmp_path) as env:
+        _, _, items = await _seeded(env)
+        head = env.runtime.head
+        jobs = lambda: [(r["state"], r["error_code"]) for r in env.runtime.store.all(  # noqa: E731
+            "SELECT state, error_code FROM head_jobs WHERE kind = 'consolidate' ORDER BY seq")]
+
+        async def daily() -> None:
+            head.worker._maybe_consolidate()
+            await head.worker.drain()
+
+        env.fake.script(SCRIBE, Complete(text='{"ops": []}'))
+        env.clock.advance(DAY)
+        await daily()
+        good = head.mem.state().last_consolidated_at
+        assert jobs() == [("done", None)] and good
+
+        env.clock.advance(DAY)
+        for wait in (0, 60, 300):
+            env.fake.script(SCRIBE, Complete(status="error", error="모델 오류"))
+            env.clock.advance(wait)
+            await daily()
+        assert jobs() == [("done", None), ("failed", "hermes_error")]
+        assert head.mem.state().last_consolidated_at == good
+        env.clock.advance(DAY - 1)
+        await daily()
+        assert len(jobs()) == 2
+
+        summary_id = items["정리 시간 요약"]["id"]
+        head.mem.update(summary_id, rewrites=21)
+        env.fake.script(SCRIBE, Complete(text='{"ops": []}'))
+        env.fake.script(SCRIBE, Complete(status="error", error="모델 오류"))
+        env.clock.advance(1)
+        await daily()
+        assert jobs() == [("done", None), ("done", None)]  # 성공하면 실패 기록을 지운다
+        assert head.mem.state().last_consolidated_at > good
+        assert head.mem.get(summary_id).line == "정리 시간 요약"
 
 
 # -- REQ-HEAD-12 채팅 자연어 제어 ---------------------------------------------------------------------------------------

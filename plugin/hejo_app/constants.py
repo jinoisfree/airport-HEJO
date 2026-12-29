@@ -92,6 +92,11 @@ CUSTOMER_CHANNEL_SOURCES = ("instagram", "naver_talk")
 CUSTOMER_TOOL_NAME = "conduit_show"                 # 고객 카드 도구 호출 이름(계약 1.9절)
 CUSTOMER_DELIVERY_KEY = "customer_delivery_id"      # 고객 채널이 턴 밖에서 붙인 행의 `display_metadata` 키(계약 1.9절)
 CUSTOMER_CARD_ASK_LABELS = ("승인", "의견")         # 고객 카드 대기(계약 8절)를 가르는 `card.next`의 버튼 글자. 하나라도 있으면 대기다
+CUSTOMER_RESULT_GRACE_SECONDS = 60                 # 사장의 글을 처리한 뒤 결과 카드를 기다리는 시간. 지나도 새 카드가 없으면 대기로 돌아온다(계약 8절)
+CUSTOMER_WAIT_RETURN_DAYS = 7                      # 처리되지 않은 카드가 대기로 돌아오는 기간(카드의 시각부터, 계약 8절)
+# `승인`·`의견` 버튼이 없어도 아이폰으로 알리는 카드의 첫 표지 → 알림 종류(계약 6절)
+CUSTOMER_CARD_ALERT_BADGES = {"확인 필요": "question", "못 보냄": "failed", "장애": "failed", "소식": "completed"}
+CUSTOMER_ALERT_MAX_CHARS = 140                     # 고객 채널 카드 알림에 넣는 앞부분의 글자 수(계약 6절)
 
 # 앱 자체 갱신(계약 3절·6절·10절)
 APP_RELEASE_MAX_BYTES = 209715200                  # 게시된 압축 파일 하나의 크기 상한(200 MiB)
@@ -105,7 +110,7 @@ APP_RELEASE_CHUNK_BYTES = 1024 * 1024              # 내려받기 본문 조각 
 # 헤드 에이전트와 헤드 기억(계약 1.9.1절·3절·6절·9.7절·10절)
 HEAD_TOOLSET = "hejo_head"                       # 도구·툴셋 이름(헤드로 지정된 프로필에만 켠다)
 HEAD_META_KEY = "head"                           # `meta`의 헤드 지정·정리 상태(JSON)
-HIRE_TEMPLATE_META_KEY = "hire_template"         # `meta`의 고용 템플릿 프로필 이름("" 또는 없음 = 기본 프로필 복제)
+HIRE_TEMPLATE_META_KEY = "hire_template"         # `meta`의 고용 템플릿 프로필 이름("" 또는 없음 = 전용 원본 `hejo-hire`)
 HEAD_GUIDE_MARKER = "[HEJO 헤드 안내]"           # 헤드 안내의 첫 줄(9.7절)
 HIRE_PROFILE = "hejo-hire"
 MEMORY_PROFILE = "hejo-memory"
@@ -120,7 +125,7 @@ SCHEDULE_NOTE_MAX_BYTES = 16384
 SCHEDULE_REASON_MAX_CHARS = 200
 SCHEDULE_MOVE_GUARD_MINUTES = 10                 # 예정 시각 앞뒤 이만큼은 매일 예약을 옮기지 않는다
 
-HEAD_GUIDE_GEN = 13                              # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
+HEAD_GUIDE_GEN = 14                              # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
 HEAD_GUIDE_GEN_META_KEY = "head_guide_gen"       # `meta`에 적어 두는, 마지막으로 맞춘 안내문 판 번호
 HEAD_SETTING_CARD_HOURS = 24                     # 헤드가 부탁받은 설정의 확인 카드가 유효한 시간. 맥에 보낸 실행의 결과를 기다리는 시간도 같다
 HEAD_SETTING_TIMEOUT_SECONDS = 60                # 도구 스레드가 설정 적용을 기다리는 상한(도구 통로 기한 90초보다 짧다)
@@ -174,6 +179,7 @@ HEAD_BACKFILL_TOPICS_PER_RUN = 10
 HEAD_TURNS_PER_HOUR_MAX = 60                     # 한 시간에 시작하는 정리 턴 수 상한
 HEAD_RETRY_BACKOFF_SECONDS = (60, 300, 1800)     # 시도 차수별 다음 시도까지의 대기
 HEAD_PAUSE_ON_RATE_LIMIT_MINUTES = 30
+HEAD_PAUSE_ON_UNAVAILABLE_MINUTES = 5            # Hermes에 연결되지 않거나 Hermes 쪽에서 끊겼을 때 정리를 쉬는 시간
 HEAD_RESUMMARIZE_AFTER_REWRITES = 20             # 마지막 전체 재요약 뒤 고쳐 쓴 횟수가 이 값을 넘으면 원문 전체로 다시 요약한다
 HEAD_JOBS_RETENTION_DAYS = 30
 HEAD_HISTORY_KEEP_VERSIONS = 10

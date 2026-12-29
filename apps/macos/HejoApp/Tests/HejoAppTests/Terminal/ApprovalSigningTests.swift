@@ -208,6 +208,13 @@ private final class OfferedTopic: @unchecked Sendable {
         model.pushTargetDisplayed(message, target: PushNoticeTarget(of: record))
     }
 
+    /// 쓰는 중인 답이 여러 문단 길어진다.
+    func grow(_ reply: String) async throws {
+        let piece = rig.talk.extend(reply, by: MessageFollowScrollTests.longText("이어 쓴 답")), model = model
+        rig.talk.emit("message.delta", piece.event, to: server)
+        try #require(await waitUntil { model.messages.items.first { $0.id == reply }?.text == piece.text }, "조각이 반영되지 않았다")
+    }
+
     /// 입력칸에서 글을 보내고 서버가 붙인 id를 돌려준다.
     func say(_ text: String) async throws -> String {
         #expect(await (try rig.press(text)).value)
@@ -316,6 +323,26 @@ private final class OfferedTopic: @unchecked Sendable {
         try await room.ask(message, shown.approvalID)
         try #require(await waitUntil { room.approvals.count == 1 })
         #expect(try room.isSigned(shown, message: message))
+    }
+
+    /// 다시 이어지면 쓰던 글은 남고 처음 보낼 때의 사본은 잊는다. 같은 글을 다시 보내도 그 사이 본 기록을 그 글의 것으로 삼지 않는다.
+    @Test func resendingAfterReconnectingDoesNotTakeALaterOffer() async throws {
+        let room = try await Room.open()
+        defer { room.close() }
+        let shown = try Offers.make("apr_1"), later = try Offers.make("apr_2", commit: "c")
+        try await room.show([shown])
+        let stored = try await room.sayLosingTheResponse("푸시해")
+        await room.model.connectAndLoad()
+        await room.rig.h.waitReady()
+        try await room.show([later])
+        room.model.setDraftText("푸시해")
+        #expect(await room.model.sendDraft())
+        let message = try room.storedID()
+        #expect(message == stored.messageID && Set(room.rig.postedIDs).count == 1, "다시 보낸 글은 같은 글이다")
+
+        for approval in [later, shown] { try await room.ask(message, approval.approvalID) }
+        #expect(room.model.notice == ApprovalSigning.unseenText)
+        try await room.expectOnly(0, thenSignsFor: "이제 푸시해")
     }
 
     /// 거절되거나 결과를 몰라도 다시 보내지 않고 창이나 안내를 띄우지 않는다. 까닭은 대화의 안내 글로 온다.
@@ -645,13 +672,53 @@ private final class OfferedTopic: @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(300))
         #expect(room.signs(shown), "보인 뒤에 화면 밖으로 나갔다")
 
-        screen.cover(true)
+        // 같은 서버로 다시 이어지면 읽던 자리에서 열린다. 그 아래에 있는 안내는 새 연결에서 아직 보이지 않았다.
         await room.model.connectAndLoad()
         await room.rig.h.waitReady()
+        try await Task.sleep(for: .milliseconds(700))
+        try #require(try #require(screen.distance) > 600, "장면 불성립: 읽던 자리에서 열리지 않았다")
         #expect(!room.signs(shown), "연결이 바뀐 뒤 다시 보이지 않았다")
-        screen.cover(false)
-        try await screen.reachBottom()
+        try await screen.bring(branch, below: -line.height - 2)
+        try await Task.sleep(for: .milliseconds(300))
         #expect(room.signs(shown), "새 연결에서 다시 보였다")
+    }
+
+    /// 답이 길어지는 사이에 온 안내. 맨 아래를 보고 있었으면 목록이 따라 내려가 두 줄이 보인다. 지난 글을 읽고 있었으면 그 자리가 움직이지
+    /// 않으므로, 내려가서 보기 전에는 보인 것이 아니다.
+    @Test(.oneWindow, arguments: [false, true]) func aNoticeArrivingWhileAReplyGrowsCountsWhereTheListIs(isReading: Bool) async throws {
+        // 움직임을 끄면 아래에 다른 글이 붙은 답은 따라가지 않으므로, 따라가는 경우는 켜고 본다.
+        let room = try await Room.open(history: 12), screen = ChatScreen(room.model, moves: !isReading), talk = room.rig.talk
+        defer { screen.close(); room.close() }
+        try await screen.reachBottom()
+        let reply = talk.addReply("쓰는 중", id: "msg_grow", state: "streaming")
+        talk.emit("message.created", talk.createdEvent(reply), to: room.server)
+        try await room.grow(reply)
+        try await screen.reachBottom()
+        if isReading {
+            try screen.scrollUp(by: 1500)
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        let place = try #require(screen.top), shown = try Offers.make(), branch = "대상 브랜치: \(shown.branch)"
+        try await room.show([shown], seen: false)
+        for _ in 0..<3 {
+            try await room.grow(reply)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+
+        if isReading {
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(abs(try #require(screen.top) - place) <= 1, "읽던 자리가 움직였다: \(place) → \(screen.top ?? -1)")
+            #expect(!room.signs(shown), "화면 아래에 있는 안내다")
+            let line = try await screen.bring(branch, below: 0)
+            try await screen.bring(branch, below: -line.height - 2)
+            try await Task.sleep(for: .milliseconds(300))
+        } else {
+            #expect(await waitUntil(timeout: .seconds(15)) {
+                guard let top = screen.top, top > place + 300, let line = screen.frame(of: branch), let area = screen.area else { return false }
+                return area.contains(line)
+            }, "목록이 안내까지 따라 내려가지 않았다: \(place) → \(screen.top ?? -1), 남은 거리 \(screen.distance ?? -1)")
+        }
+        #expect(room.signs(shown), "두 줄이 보이는데 서명하지 않는다")
     }
 
     /// 맨 아래를 보고 있을 때 온 안내는 올라오며 나타난다. 움직임이 끝나면 두 줄이 제자리에 온전히 보인 것이다. 창에 보이는 이름은 글자 그대로다.
@@ -730,6 +797,13 @@ private final class OfferedTopic: @unchecked Sendable {
         guard let list, let document = list.documentView else { return nil }
         let visible = list.documentVisibleRect
         return document.isFlipped ? document.frame.height - visible.maxY : visible.minY
+    }
+
+    /// 목록의 처음에서 보이는 자리까지의 거리.
+    var top: CGFloat? {
+        guard let list, let document = list.documentView else { return nil }
+        let visible = list.documentVisibleRect
+        return document.isFlipped ? visible.minY : document.frame.height - visible.maxY
     }
 
     /// 맨 아래에 닿아 그 자리의 행이 보일 때까지 기다린다.

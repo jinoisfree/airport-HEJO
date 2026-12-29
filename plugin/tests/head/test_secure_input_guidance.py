@@ -11,6 +11,7 @@ from hejo_app.head import secure_input_tool
 from hejo_app.runner import HermesError
 
 from .test_acceptance_delegation import HEAD, delegate, stage, turns
+from .test_head_toolset_keep import startup_task
 
 # 간접 호출(tool_call)에서 형식 확인이 탭 확인과 보안 입력 사이에 끼지 않게 하는 안내(AC-08).
 BRIDGE_ORDER = ("이 도구를 tool_call로 불러야 하면 형식 확인(tool_search·tool_describe)은 작업 탭 확인 전에 끝내고, "
@@ -206,7 +207,7 @@ async def test_startup_overlap_does_not_reenable_old_head(hermes_home, monkeypat
         monkeypatch.setattr(rt.service, "_toolsets", pause_first_listing)
         rt.auto_poll = True
         rt.ensure_background()
-        startup = rt.secure_toolset_task
+        startup = startup_task(rt)
         try:
             await asyncio.wait_for(listed.wait(), 2)
             pending = asyncio.create_task(env.put("/head", {"profile": profile, "revision": 1}))
@@ -222,4 +223,4 @@ async def test_startup_overlap_does_not_reenable_old_head(hermes_home, monkeypat
         assert transitions(env) == [*expected, ("atlas", False)]
         assert "hejo_secure_input" not in env.fake.profile_toolsets["atlas"]
         assert ("hejo_secure_input" in env.fake.profile_toolsets.get("mira", set())) == bool(profile)
-    assert rt.secure_toolset_task is None
+    assert rt.tasks == []

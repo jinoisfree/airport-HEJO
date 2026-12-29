@@ -4054,7 +4054,8 @@ class JobService:
                     with self._txn() as db:
                         # 팀장 대화 주제가 없는 짝은 첫 전달 도중 끊긴 것이다(_settle_start가 푼다).
                         rows = db.execute("""SELECT server_id, job_id FROM studio_jobs WHERE mode='lead'
-                            AND state<>'cancelled' AND (topic_id IS NOT NULL OR head_topic_id IS NOT NULL)
+                            AND state<>'cancelled' AND archived=0
+                            AND (topic_id IS NOT NULL OR head_topic_id IS NOT NULL)
                             ORDER BY updated_at""").fetchall()
                     for row in rows:
                         try:

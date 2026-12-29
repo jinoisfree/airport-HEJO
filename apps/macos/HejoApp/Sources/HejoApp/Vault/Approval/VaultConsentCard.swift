@@ -10,7 +10,6 @@ struct VaultConsentCard: View {
     let head: String
     let state: VaultApprovalState
     var displayName: @MainActor (String) -> String = { $0 }
-    @Local private var operation: Task<Void, Never>?
     // 화면은 카드마다 한 번만 그림으로 읽는다. 메모리에만 두고 카드가 사라지면 버린다.
     @Local private var screen: CGImage?
     @Local private var screenRead: String?
@@ -35,7 +34,6 @@ struct VaultConsentCard: View {
             state.discardExpired(at: Int(Date().timeIntervalSince1970))
         }
         .onDisappear {
-            operation?.cancel()
             screen = nil
             screenRead = nil
         }
@@ -93,12 +91,9 @@ struct VaultConsentCard: View {
         .accessibilityIdentifier("chat.vault.consent")
     }
 
+    /// 누르면 카드가 먼저 목록에서 빠지므로 보내기를 카드에 묶지 않는다. 두 번 누름은 `decideConsent`가 막는다.
     private func decide(_ decision: VaultApprovalState.Decision) {
-        guard operation == nil else { return }
-        operation = Task {
-            await state.decideConsent(item, decision, client: client, head: head)
-            operation = nil
-        }
+        Task { await state.decideConsent(item, decision, client: client, head: head) }
     }
 
     private static func decode(_ data: Data) -> CGImage? {

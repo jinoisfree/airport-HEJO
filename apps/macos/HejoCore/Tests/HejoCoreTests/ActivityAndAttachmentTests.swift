@@ -482,6 +482,18 @@ struct RenameAgentInfoRetryCompressTests {
         #expect(flat["compressed"] == .bool(true) && flat["used"] == .number(4200) && flat["profile"] == .string("atlas"))
     }
 
+    @Test("제한 시간: 압축은 720초, 고용은 60초, 나머지 변경은 15초")
+    func requestTimeouts() async throws {
+        let transport = ScheduleFakeTransport { _ in throw URLError(.notConnectedToInternet) }
+        let plugin = PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: transport)
+        _ = try? await plugin.compress(topicID: "topic_1", profile: "atlas")
+        _ = try? await plugin.hire(template: "researcher", name: "iris")
+        _ = try? await plugin.renameTopic(id: "topic_1", title: "새 제목")
+        _ = try? await plugin.retryDelivery(id: "dlv_1")
+        #expect(transport.requests.compactMap(\.url?.lastPathComponent) == ["compress", "hire", "topic_1", "retry"])
+        #expect(transport.requests.map(\.timeoutInterval) == [720, 60, 15, 15])
+    }
+
     @Test("compress: 세션이 없으면 compressed false와 null 값들")
     func compressNoSession() async throws {
         let json = """

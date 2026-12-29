@@ -1,4 +1,4 @@
-"""정리 시간(REQ-HEAD-11): 규칙 단계·전체 재요약·모델 단계(합치기·모순·사용자 사실·프로젝트 요약·연결)·원문 대조·보존 정리·되돌리기.
+"""정리 시간(REQ-HEAD-11): 규칙 단계·모델 단계(합치기·모순·사용자 사실·프로젝트 요약·연결)·원문 대조·전체 재요약·보존 정리·되돌리기.
 
 - 저장은 생성자로 받은 `MemoryStoreP`로만 한다(SQL 없음). 형제 모듈 구현은 생성자 인자로 받는다.
 - `user_confirmed` 항목은 어떤 단계에서도 바꾸지 않는다.
@@ -31,6 +31,7 @@ from ..constants import (
     HEAD_SUMMARY_INPUT_MAX_CHARS,
     HEAD_TIMEZONE,
 )
+from .summarizer import OP_UPSERT_SUMMARY
 from .types import (
     CURRENT_STATUSES,
     KIND_CONFLICT,
@@ -50,6 +51,7 @@ from .types import (
     ConvMessage,
     FormatError,
     MemoryItem,
+    MemoryOp,
     MemorySource,
     MemoryStoreP,
     ModelCaller,
@@ -194,8 +196,9 @@ class Consolidator:
         if not self.scope.head():
             return {"run_id": run_id, "dry_run": dry_run, "changes": changes}
         gone = self._rule_stage(run_id, dry_run, changes)
-        await self._resummarize_stage(run_id, dry_run, gone, changes)
+        # 모델 단계의 실패(ModelError·FormatError)는 이 실행의 실패다. 그대로 올려 last_consolidated_at을 적지 않는다
         await self._model_stage(run_id, dry_run, gone, changes)
+        await self._resummarize_stage(run_id, dry_run, gone, changes)
         if not dry_run:
             now = self.clock.now()
             self.mem.trim_history(HEAD_HISTORY_KEEP_VERSIONS, HEAD_REVERTIBLE_RUNS)
@@ -204,7 +207,7 @@ class Consolidator:
                 self.mem.save_state(replace(self.mem.state(), last_consolidated_at=format_ts(now)))
         return {"run_id": run_id, "dry_run": dry_run, "changes": changes}
 
-    # 1. 규칙 단계 -------------------------------------------------------------------------------------------------------
+    # 규칙 단계 ----------------------------------------------------------------------------------------------------------
     def _rule_stage(self, run_id: str, dry_run: bool, changes: list[dict[str, Any]]) -> set[str]:
         """오래 쓰이지 않은 항목을 낡음·보관으로. 보관한 id를 돌려준다(dry_run에서도 다음 단계가 빼도록)."""
         now = self.clock.now()
@@ -241,7 +244,7 @@ class Consolidator:
         values = [t for t in (_ts(updated), _ts(item.last_used_at)) if t is not None]
         return max(values) if values else None
 
-    # 2. 전체 재요약 -----------------------------------------------------------------------------------------------------
+    # 전체 재요약 --------------------------------------------------------------------------------------------------------
     async def _resummarize_stage(self, run_id: str, dry_run: bool, gone: set[str], changes: list[dict[str, Any]]) -> None:
         for s in self.mem.items(kinds=(KIND_TOPIC_SUMMARY,)):
             if s.id in gone or s.user_confirmed or not s.topic_id or s.rewrites <= HEAD_RESUMMARIZE_AFTER_REWRITES:
@@ -255,7 +258,7 @@ class Consolidator:
             if dry_run:
                 changes.append(_change(ACT_RESUMMARIZE, s.id, s.kind, s.line))
                 continue
-            changed = await self._resummarize_topic(topic, msgs, run_id)
+            changed = await self._resummarize_topic(s, topic, msgs, run_id)
             for mid in changed:
                 item = self.mem.get(mid)
                 if item is not None:
@@ -267,23 +270,25 @@ class Consolidator:
         srcs = self.mem.sources_of([i.id for i in items])
         return all(self.scope.visible(i, srcs.get(i.id, ())) for i in items)
 
-    async def _resummarize_topic(self, topic: TopicInfo, msgs: list[ConvMessage], run_id: str) -> list[str]:
-        changed: list[str] = []
+    async def _resummarize_topic(self, old: MemoryItem, topic: TopicInfo, msgs: list[ConvMessage], run_id: str) -> list[str]:
+        """묶음마다 고쳐 쓴 요약을 들고 있다가 끝까지 읽은 뒤 한 번 저장한다. 결정·남은 일·기록은 평소 정리가 이미 적었으므로 버린다."""
+        draft: MemoryOp | None = None
         for n, chunk in enumerate(_chunks(msgs, HEAD_SUMMARY_INPUT_MAX_CHARS)):
-            first = n == 0
             try:
-                text = await self.model(self.summarizer.prompt(topic, chunk, full=first))
+                text = await self.model(self.summarizer.prompt(topic, chunk, full=n == 0, draft=draft))
                 ops = self.summarizer.parse(text)
             except (FormatError, ModelError):
-                break  # 그 주제만 건너뛴다
-            source = MemorySource(topic_id=topic.id, seq_from=chunk[0].seq, seq_to=chunk[-1].seq,
-                                  profiles=tuple(self.scope.source_profiles(chunk)))
-            for mid in self.summarizer.apply(topic, ops, source, full=first, run_id=run_id):
-                if mid not in changed:
-                    changed.append(mid)
-        return changed
+                return []  # 그 주제만 건너뛴다. 옛 요약은 그대로다
+            for op in ops:
+                if op.op == OP_UPSERT_SUMMARY:
+                    draft = op
+        if draft is None or self.mem.get(old.id) != old:
+            return []  # 묻는 사이 주제가 지워졌거나 요약이 새로 바뀌었으면 저장하지 않는다
+        source = MemorySource(topic_id=topic.id, seq_from=msgs[0].seq, seq_to=msgs[-1].seq,
+                              profiles=tuple(self.scope.source_profiles(msgs)))
+        return self.summarizer.apply(topic, [draft], source, full=True, run_id=run_id)
 
-    # 3. 모델 단계 -------------------------------------------------------------------------------------------------------
+    # 모델 단계 ----------------------------------------------------------------------------------------------------------
     async def _model_stage(self, run_id: str, dry_run: bool, gone: set[str], changes: list[dict[str, Any]]) -> None:
         mem = self.mem
         cands = [i for i in mem.items(kinds=_MODEL_KINDS) if i.id not in gone]
@@ -306,11 +311,7 @@ class Consolidator:
         if not shown and not user_msgs:
             return
         asked = self._unmarked(shown, srcs)
-        prompt = self._prompt(shown, srcs, user_msgs, project_ids, asked)
-        try:
-            ops = await self._ask_ops(prompt)
-        except (FormatError, ModelError):
-            return  # 모델 단계만 건너뛴다(규칙 단계 결과는 유지)
+        ops = await self._ask_ops(self._prompt(shown, srcs, user_msgs, project_ids, asked))
         if not dry_run:
             self._mark(asked, srcs, ops)  # 합치기보다 먼저 적는다. 합친 항목의 소속은 재료의 소속으로 정한다
 
@@ -549,11 +550,7 @@ class Consolidator:
         for n, p in enumerate(targets, start=1):
             parts += ["", f"[변경 {n}] {p.kind}", f"새 한 줄: {p.line}", "새 본문:", p.body or "(없음)", "원문 발췌:"]
             parts.append(self._excerpt(p.sources) or "(없음)")
-        ok: set[int] = set()
-        try:
-            ok = _parse_verdicts(await self.model("\n".join(parts)))
-        except (FormatError, ModelError):
-            ok = set()
+        ok = _parse_verdicts(await self.model("\n".join(parts)))
         passed = {id(p) for n, p in enumerate(targets, start=1) if n in ok}
         return [p for p in plans if not p.checked or id(p) in passed]
 
@@ -791,7 +788,7 @@ def _parse_ops(text: Any) -> list[dict[str, Any]]:
 
 
 def _parse_verdicts(text: Any) -> set[int]:
-    """원문 대조 답에서 ok가 참인 번호. 형식이 아니면 FormatError(부르는 쪽이 모두 거짓으로 본다)."""
+    """원문 대조 답에서 ok가 참인 번호. 형식이 아니면 FormatError."""
     data = _load_json(text)
     if not isinstance(data, dict) or not isinstance(data.get("verdicts"), list):
         raise FormatError("no_verdicts")

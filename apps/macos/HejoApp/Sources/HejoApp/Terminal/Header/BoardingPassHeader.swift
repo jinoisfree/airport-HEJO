@@ -132,7 +132,7 @@ struct BoardingPassContent: Equatable {
         accessibilityLabel = Self.accessibilityLabel(flightCode: topic.flightCode, title: topic.title, status: status, originBadge: originBadge)
     }
 
-    /// `탑승권 HJ001, 제목, DEPARTED`, 고객 주제면 뒤에 `, 인스타`(`CustomerOriginText.accessibilityLabel`과 같은 형식).
+    /// `탑승권 HJ001, 제목, DEPARTED`, 뱃지가 있으면 뒤에 `, 인스타`·`, 시크릿`(`CustomerOriginText.accessibilityLabel`과 같은 형식).
     static func accessibilityLabel(flightCode: String, title: String, status: TopicStatus, originBadge: String?) -> String {
         let base = "탑승권 \(flightCode), \(title), \(status.rawValue)"
         guard let originBadge else { return base }

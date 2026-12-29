@@ -361,8 +361,9 @@ class ServiceChat:
             message_id = self._sent(topic_id, client_message_id)  # 이것도 모르면 맞는 전달이 없다
         # 보고·깨우기 전달은 그 글을 빌려 쓸 뿐 그 글의 답이 아니다. 후속 답의 전달에는 어느 글에서 시작한 일인지가 없으므로, 그 세션이
         # 그때까지 이 글 말고 받은 것이 없을 때만 이 글의 답으로 본다.
-        # 답에 끼워 넣은 글이 있으면 그 글의 답까지 합쳐진 것이다. Hermes가 거절한 글만 아니다: 그 전달은 자기 오류로 따로 끝난다
-        # (`Engine._run_steer`). 받았는지 모르는 글은 `hermes_unavailable`로 끝나거나, 답과 함께 닫히며 답의 오류를 그대로 물려받는다.
+        # 답에 끼워 넣은 글이 있으면(`steer_of`) 그 글의 답까지 합쳐진 것이다. 받았는지 모르는 글도 그렇게 본다. Hermes가 거절했거나 보내기
+        # 전에 답이 끝난 글은 자기 차례로 돌면서 `steer_of`가 지워진다(`Engine._run_steer`). 그 전에는 주제가 바빠서 여기까지 오지 않는다.
+        # 자기 오류를 가진 `hermes_error`는 거절된 글을 다시 보내지 않던 이전 판의 줄이다. 답과 함께 닫힌 글은 답의 오류를 그대로 물려받는다.
         rows = self.service.store.all(
             "SELECT m.seq, m.text, EXISTS (SELECT 1 FROM deliveries s WHERE s.steer_of = d.id AND NOT (s.error_code IS 'hermes_error' "
             "AND s.error_message IS NOT d.error_message)) AS merged "

@@ -53,7 +53,7 @@ Paseo와 [Duet](../../docs/duet-mcp.md)은 같은 [릴리스 지침](../../AGENT
 
 1. `bash scripts/release.sh status`로 소스 기준, HEAD, 원격 main, 태그와 공개 릴리스를 비교한다. 서버 응답이 없으면 게시 버전은 미확인이다. 태그 이후 커밋이나 설치본만으로 서버 버전을 정하지 않는다.
 2. [CHANGELOG.md](../../CHANGELOG.md)의 `## [Unreleased]`에 변경 내역을 적고 먼저 커밋한다. 전체 이력과 최신 main을 포함한 작업 사본에서 `bash scripts/release.sh prepare X.Y.Z`를 실행한다. 실제 번호는 소스와 기록, 로컬·원격 태그와 `release: HEJO X.Y.Z` 커밋 제목에 등장한 번호보다 커야 한다. 별도로 알려진 설치본과 서버 버전도 확인해 이미 쓴 번호를 피한다.
-3. `bash scripts/release.sh check`로 두 파일을 검사하고 결과를 검토한다. 프로젝트 검사 후 `release: HEJO X.Y.Z` 제목으로 커밋한다. 깨끗한 작업 사본에서 아래 서명 설정을 갖추고 `bash scripts/release.sh package`로 새 ZIP을 만든다.
+3. `bash scripts/release.sh check`로 두 파일을 검사하고 결과를 검토한다. 웹앱이 바뀌었으면 [웹앱 브라우저 시험](../webapp/README.md#브라우저-시험)도 돌린다. 기본 플러그인 시험은 이 시험을 건너뛴다. 프로젝트 검사 후 `release: HEJO X.Y.Z` 제목으로 커밋한다. 깨끗한 작업 사본에서 아래 서명 설정을 갖추고 `bash scripts/release.sh package`로 새 ZIP을 만든다.
 4. 승인된 절차로 해당 커밋을 원격에 반영하고 같은 커밋에 `vX.Y.Z` 태그와 정식 GitHub Release를 게시한다. 자산 이름은 `HEJO-<버전>-<빌드>.zip`으로 유지한다. 위의 운영자용 게시 명령을 사용할 수 있다.
 5. 서버에 아래 절차로 동일 파일을 게시한다. 권한이 있는 운영자가 받은 `GET /api/plugins/hejo_app/app/release`의 응답 본문만 저장소 밖 JSON 파일로 준비한다. 인증 헤더는 넣지 않는다. `bash scripts/release.sh verify --zip "$ZIP" --server "$SERVER_JSON"`으로 버전·빌드·커밋·크기·SHA256을 대조한다. 입력 파일은 그 응답 시점만 증명하므로 최신 상태를 확인할 때 다시 받는다.
 
@@ -72,11 +72,11 @@ Paseo와 [Duet](../../docs/duet-mcp.md)은 같은 [릴리스 지침](../../AGENT
 
 ### 서버에 게시(앱 자체 갱신)
 
-서버 Mac에도 인증된 `gh`와 릴리스 커밋을 체크아웃한 저장소가 필요하다. GitHub 정식 릴리스가 먼저 공개된 뒤 `bash scripts/package/publish-app.sh --zip "$ZIP"`으로 그 **원본 ZIP**을 게시한다. 게시 단계의 자동 압축과 `--out`은 폐지했다. 다시 압축하면 바이트가 달라질 수 있다. 태그·커밋·자산 이름·크기·SHA256이 다르거나 GitHub가 digest를 제공하지 않으면 중단한다. 이때 원본과 공개 자산을 다시 확인한다. `--force`와 `--allow-adhoc`으로 이 검사를 생략할 수 없다.
+서버 Mac에도 인증된 `gh`와 릴리스 커밋을 체크아웃한 저장소가 필요하다. GitHub 정식 릴리스가 먼저 공개된 뒤 서버에서 설치(`bash scripts/hermes/install.sh <앱 커밋>`, 게이트웨이도 다시 켠다) → 서비스 재시작(`bash scripts/hermes/service.sh restart`) → 게시 차례로 한다. 설치와 재시작은 [서버 안내](../hermes/README.md#hermes-업데이트-절차운영자)를 따른다. `bash scripts/package/publish-app.sh --zip "$ZIP"`으로 GitHub에 공개한 **원본 ZIP**을 게시한다. 게시 단계의 자동 압축과 `--out`은 폐지했다. 다시 압축하면 바이트가 달라질 수 있다. 태그·커밋·자산 이름·크기·SHA256이 다르거나 GitHub가 digest를 제공하지 않으면 중단한다. 이때 원본과 공개 자산을 다시 확인한다. `--force`와 `--allow-adhoc`으로 이 검사를 생략할 수 없다.
 
 게시 위치는 `$HERMES_HOME/hejo_app/app-releases/`이다. `--home`으로 홈을, `--source`로 소스 사본을 지정할 수 있다. 앱은 같은 로그인으로 `/api/plugins/hejo_app/app/release`를 조회해 더 큰 빌드가 있으면 받아 갱신한다. 자체 시험은 `bash scripts/package/publish-app.sh --self-test`로 실행한다.
 
-**게시 전 같은 커밋 확인.** 게시는 릴리스 폴더에 잠금을 걸거나 무엇이든 쓰기 전에 앱과 서버 플러그인이 **같은 커밋**인지 확인한다. 앱 쪽은 압축 파일의 `HejoBuildCommit`(짧은 해시)을 저장소(`--source`가 있으면 그 사본, 없으면 스크립트의 저장소)에서 `git rev-parse`로 푼 전체 해시 하나, 서버 쪽은 두 기록이다. (1) 설치 기록: `install.sh`가 남기는 `$HERMES_HOME/plugins/hejo_app/.installed-commit`의 첫 줄(40자리 16진수, 일반 파일). (2) 실행 기록: 플러그인이 마운트될 때(그 프로세스가 코드를 올릴 때) 적는 `$HERMES_HOME/hejo_app/running.json`, 정확히 `{"commit": 40자리 소문자 16진수 | null, "pid": 정수, "started_at": 문자열}`. 둘 다 읽기만 하고 링크를 따라가지 않으며, 확인 단계에서는 `hejo_app` 폴더를 만들지 않는다. 앱의 전체 해시가 설치 기록과, 이어서 실행 기록의 `commit`과 글자 그대로 같을 때만 게시하고 "설치 기록과 지금 도는 플러그인이 모두 이 앱과 같은 커밋"이라고 한 줄 알린다(`pid`가 살아 있는지는 보지 않는다). 그 밖에는 모두 거부한다(종료 6). 출력에는 앱의 짧은 해시와 사유 종류만 쓰고 기록의 값·경로·pid·시각은 쓰지 않는다. 거부는 쓰기 전이라 이미 게시된 `latest.json`과 zip은 그대로 남는다. 확인을 건너뛰는 옵션·환경 변수는 없다.
+**게시 전 같은 커밋 확인.** 게시는 릴리스 폴더에 잠금을 걸거나 무엇이든 쓰기 전에 앱과 서버 플러그인이 **같은 커밋**인지 확인한다. 앱 쪽은 압축 파일의 `HejoBuildCommit`(짧은 해시)을 저장소(`--source`가 있으면 그 사본, 없으면 스크립트의 저장소)에서 `git rev-parse`로 푼 전체 해시 하나, 서버 쪽은 두 기록이다. (1) 설치 기록: `install.sh`가 남기는 `$HERMES_HOME/plugins/hejo_app/.installed-commit`의 첫 줄(40자리 16진수, 일반 파일). (2) 실행 기록: HEJO 본체(웹 서비스)가 켜질 때 적는 `$HERMES_HOME/hejo_app/running.json`, 정확히 `{"commit": 40자리 소문자 16진수 | null, "pid": 정수, "started_at": 문자열}`. 둘 다 읽기만 하고 링크를 따라가지 않으며, 확인 단계에서는 `hejo_app` 폴더를 만들지 않는다. 앱의 전체 해시가 설치 기록과, 이어서 실행 기록의 `commit`과 글자 그대로 같을 때만 게시하고 "설치 기록과 지금 도는 플러그인이 모두 이 앱과 같은 커밋"이라고 한 줄 알린다(`pid`가 살아 있는지는 보지 않는다). 그 밖에는 모두 거부한다(종료 6). 출력에는 앱의 짧은 해시와 사유 종류만 쓰고 기록의 값·경로·pid·시각은 쓰지 않는다. 거부는 쓰기 전이라 이미 게시된 `latest.json`과 zip은 그대로 남는다. 확인을 건너뛰는 옵션·환경 변수는 없다.
 
 | 사유 종류 | 경우 | 조치 |
 | --- | --- | --- |
@@ -84,12 +84,12 @@ Paseo와 [Duet](../../docs/duet-mcp.md)은 같은 [릴리스 지침](../../AGENT
 | `app-commit-empty` | 앱의 `HejoBuildCommit`이 빈 값 | git 저장소에서 다시 빌드 → 같은 커밋 설치 → 다시 게시 |
 | `app-commit-unknown` | 짧은 해시가 저장소에 없거나 여러 커밋에 걸려 모호함 | `--source`(없으면 스크립트의 저장소)가 앱을 빌드한 저장소인지 확인 |
 | `repo-unreadable` | `--source`가 git 저장소가 아님 | 올바른 저장소 사본을 준다 |
-| `record-missing`·`record-link`·`record-invalid` | 설치 기록 없음·심볼릭 링크·40자리 16진수 아님 | `install.sh <앱 커밋>` → 서비스 다시 시작 → 다시 게시 |
+| `record-missing`·`record-link`·`record-invalid` | 설치 기록 없음(게이트웨이를 다시 켜지 못해 설치가 끝나지 않은 때 포함)·심볼릭 링크·40자리 16진수 아님 | `install.sh <앱 커밋>` → 서비스 다시 시작 → 다시 게시 |
 | `running-missing` | 실행 기록(또는 `hejo_app` 폴더) 없음: 서비스가 새 플러그인을 아직 올리지 않음 | `bash scripts/hermes/service.sh restart` → 다시 게시 |
 | `running-mismatch` | 실행 기록의 `commit`이 다른 커밋 또는 `null`: 설치는 맞지만 도는 코드가 옛 판 | `bash scripts/hermes/service.sh restart` → 다시 게시 |
 | `running-invalid` | 실행 기록이 심볼릭 링크(또는 `hejo_app`이 링크)·일반 파일 아님·JSON 아님·키 모양 오류·지나치게 큼 | `bash scripts/hermes/service.sh restart` → 다시 게시(그래도 같으면 `hejo_app` 폴더와 기록이 링크가 아닌 실제 폴더·파일인지 확인) |
 
-1차에 적었던 "설치 파일은 최신인데 서비스를 다시 시작하지 않은 경우는 잡히지 않는다" 한계는 이제 실행 기록으로 잡는다. 남는 한계: 옛 프로세스가 도는 채 다른 프로세스(보조 프로필 호스트 등)가 새 코드를 올려 실행 기록을 덮어쓰면 통과할 수 있고, 게시를 거치지 않고 직접 빌드한 앱은 이 확인을 지나지 않는다(앱의 "서버가 이 기능을 아직 지원하지 않아요" 안내가 마지막 안전망이다).
+남는 한계: 게시를 거치지 않고 직접 빌드한 앱은 이 확인을 지나지 않는다(앱의 "서버가 이 기능을 아직 지원하지 않아요" 안내가 마지막 안전망이다).
 
 **릴리스는 하나만 남는다.** 새 zip을 지금 기록과 다른 이름으로 둔 뒤 `latest.json`을 원자적으로 바꾸고, 폴더 바로 안의 일반 파일 중 `HEJO-<버전>-<빌드 12자리>[-<sha256 앞 8자>].zip` 이름인 이전 zip만 지운다. 그 밖의 항목은 건드리지 않고 개수만 알린다.
 
@@ -100,7 +100,7 @@ Paseo와 [Duet](../../docs/duet-mcp.md)은 같은 [릴리스 지침](../../AGENT
 | 빌드가 12자리 실제 UTC 날짜·시각이 아님, 또는 개발용 `0` (종료 1) | 비교할 수 없는 번호·개발 빌드가 퍼지지 않게 | 없음 |
 | 빌드가 지금 UTC 시각 + 10분보다 큼 (종료 1) | 시계 어긋남·오타로 미래 빌드가 게시되면 다시는 갱신되지 않는다 | 없음 |
 | 이미 더 큰 빌드가 게시됨 (종료 3) | 되돌리기는 의도할 때만 | `--force` |
-| 같은 빌드가 다른 바이트로 이미 게시됨 (종료 4, 같은 바이트면 바꾸지 않고 0) | 그 빌드를 받는 앱이 해시 불일치를 겪는다. 새 커밋으로 빌드한다 | `--force`(새 zip은 `-<sha8>`를 붙인 다른 이름) |
+| 같은 빌드가 다른 바이트로 이미 게시됨 (종료 4. 같은 바이트면 바꾸지 않고 0, 서버에 둔 파일이 깨졌으면 새로 올리고 0) | 그 빌드를 받는 앱이 해시 불일치를 겪는다. 새 커밋으로 빌드한다 | `--force`(새 zip은 `-<sha8>`를 붙인 다른 이름) |
 | 고정 인증서 서명이 없음(ad-hoc·서명 없음·깨짐) (종료 1) | 고정 서명으로 설치된 앱은 그 빌드를 받지 않는다 | `--allow-adhoc` |
 | 서버 플러그인이 이 앱과 같은 커밋이 아님: 설치 기록이 다름 (종료 6) | 앱과 맞지 않는 서버 코드로 새 앱이 퍼지면 새 기능이 서버에서 404·405가 된다. 위 '게시 전 같은 커밋 확인' | 없음(`install.sh <앱 커밋>` → 서비스 재시작 → 다시 게시) |
 | 설치는 같은 커밋이지만 지금 도는 플러그인이 그 커밋이 아님·확인 불가: 실행 기록 `running-*` (종료 6) | 설치만 하고 서비스를 다시 시작하지 않으면 서버는 옛 코드로 돈다. 위 '게시 전 같은 커밋 확인' | 없음(`bash scripts/hermes/service.sh restart` → 다시 게시) |

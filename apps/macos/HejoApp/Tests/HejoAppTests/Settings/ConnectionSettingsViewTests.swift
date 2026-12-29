@@ -35,6 +35,23 @@ import Testing
         #expect(rig.credentials.deletedAccounts.isEmpty)
     }
 
+    /// 사용 중인 서버를 지우면 이 Mac으로 옮긴다. 로그인 정보를 지우지 못해도 옮긴 결과가 화면에 보인다.
+    @Test func removingActiveServerShowsThisMacEvenWhenCredentialStays() async throws {
+        let (defaults, cleanup) = makeDefaults()
+        defer { cleanup() }
+        let rig = SettingsRig(defaults: defaults)
+        rig.store.savedServers = [remoteAddress]
+        rig.switching.currentAddress = remoteAddress
+        let connection = rig.connection()
+        #expect(connection.activeAddress == remoteAddress)
+        rig.credentials.failDelete = true
+        await connection.removeServer(remoteAddress)
+        #expect(connection.activeAddress == "http://127.0.0.1:9119")
+        #expect(connection.activeIsThisMac)
+        #expect(connection.servers.map(\.address) == ["http://127.0.0.1:9119", remoteAddress])
+        #expect(connection.message == "저장된 로그인 정보를 지우지 못했어요.")
+    }
+
     @Test func updateSearchShowsOneRowWithoutStartingUpdate() async throws {
         let (defaults, cleanup) = makeDefaults()
         defer { cleanup() }

@@ -24,7 +24,7 @@ const TEXT = Object.freeze({
   closed: '요청이 이미 닫혔습니다. 다시 보내지 마세요.',
   unconfirmed: '결과 불명: 전달됐는지 확인할 수 없습니다. 다시 보내지 마세요.',
   unknown: '결과 불명: 전달됐는지 확인할 수 없습니다. 새 화면에서 확인하세요.',
-  invalid: '입력 형식이 맞지 않아 보내지 않았습니다.',
+  invalid: '입력 형식이 맞지 않아 보내지 않았습니다. 글자는 한 번에 2,000자까지 보낼 수 있습니다.',
   sending: '보내는 중입니다. 결과를 기다려 주세요.',
 });
 
@@ -47,7 +47,7 @@ export function pointIn(point, size, box) {
 const isRatio = (value) => Number.isFinite(value) && value >= 0 && value < 1;
 const isId = (value) => typeof value === 'string' && /^[\x21-\x7e]{1,256}$/.test(value);
 const isLength = (value) => Number.isInteger(value) && value > 0;
-const isText = (value) => typeof value === 'string' && /^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]{1,64}$/u.test(value);
+const isText = (value) => typeof value === 'string' && /^(?:[\n\t]|[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]){1,2000}$/u.test(value);
 const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 
 function isOrigin(value) {
@@ -365,6 +365,7 @@ export function createScreen({ api, store, session, random, timers, now, window 
       const scroll = Math.max(-SCROLL_MAX, Math.min(SCROLL_MAX, Math.round(dy)));
       return isRatio(x) && isRatio(y) && Boolean(scroll) && input({ scroll, x, y });
     },
+    /** 거짓이면 보내지 않았다. 부른 쪽은 참일 때만 입력칸을 비운다. */
     text(value) {
       if (isText(value)) return input({ text: value });
       if (current) patch(current, { error: TEXT.invalid });
