@@ -201,7 +201,7 @@ class Admin:
             raise TimeoutError("down")
         return self.names.get(profile)
 
-    def check_lead(self, profile):
+    def check_lead(self, profile, db=None):
         pass                                             # 헤드와의 겹침은 test_head_lead_apart.py가 실제 조립으로 본다
 
     def set_toolset(self, profile, name, enabled):

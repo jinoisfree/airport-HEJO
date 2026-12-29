@@ -3233,6 +3233,12 @@ class JobService:
                              (server_id,)).fetchone()
         return dict(row) if row is not None else None
 
+    @staticmethod
+    def lead_in(db, server_id: str) -> str:
+        """그 연결의 트랜잭션이 보는 지정된 팀장, 없으면 빈 글. 헤드 지정이 저장하는 자리에서 다시 볼 때 쓴다."""
+        row = db.execute("SELECT profile FROM studio_leads WHERE server_id=?", (server_id,)).fetchone()
+        return row["profile"] if row is not None else ""
+
     def _designated(self, server_id) -> str | None:
         found = self._lead_row(server_id)
         return found["profile"] if found is not None else None
@@ -3260,6 +3266,8 @@ class JobService:
         return {"profile": found["profile"], "display_name": name}
 
     def _store_lead(self, db, server_id, profile, name):
+        """지정을 저장한다(부르는 쪽의 쓰기 트랜잭션 안). 앞선 확인 뒤에 그 직원이 헤드가 됐으면 409이고 아무것도 저장되지 않는다."""
+        self._admin("check_lead", profile, db)
         db.execute("""INSERT INTO studio_leads (server_id, profile, display_name, updated_at) VALUES (?,?,?,?)
             ON CONFLICT(server_id) DO UPDATE SET profile=excluded.profile, display_name=excluded.display_name,
             updated_at=excluded.updated_at""", (server_id, profile, name, _iso(self.clock())))
@@ -3286,20 +3294,31 @@ class JobService:
             self._admin("check_lead", profile)
             previous = self._designated(caller.server_id)
             self._admin("set_toolset", profile, leads.DEVROOM_TOOLSET, True)
-            if previous is not None and previous != profile:
+            replaced = previous if previous != profile else None
+            if replaced is not None:
                 try:
-                    self._admin("set_toolset", previous, leads.DEVROOM_TOOLSET, False)
+                    self._admin("set_toolset", replaced, leads.DEVROOM_TOOLSET, False)
                 except ApiError:
-                    try:                               # 지정을 바꾸지 못하므로 새로 켠 툴셋을 되돌린다
-                        self.admin.set_toolset(profile, leads.DEVROOM_TOOLSET, False)
-                    except Exception:
-                        pass
+                    self._revert_lead_tools(profile, None)
                     raise
-            with self._txn() as db:
-                self._store_lead(db, caller.server_id, profile, name)
-                db.execute("INSERT INTO studio_lead_requests (server_id, request_id, digest) VALUES (?,?,?)",
-                           (caller.server_id, body["request_id"], digest))
+            try:
+                with self._txn() as db:
+                    self._store_lead(db, caller.server_id, profile, name)
+                    db.execute("INSERT INTO studio_lead_requests (server_id, request_id, digest) VALUES (?,?,?)",
+                               (caller.server_id, body["request_id"], digest))
+            except BaseException:
+                self._revert_lead_tools(profile if previous != profile else None, replaced)
+                raise
         return {"lead": {"profile": profile, "display_name": name}}
+
+    def _revert_lead_tools(self, off, on) -> None:
+        """지정을 바꾸지 못했을 때 새로 켠 툴셋을 끄고 끈 툴셋을 다시 켠다(최선 노력)."""
+        for target, enabled in ((off, False), (on, True)):
+            if target is not None:
+                try:
+                    self.admin.set_toolset(target, leads.DEVROOM_TOOLSET, enabled)
+                except Exception:
+                    pass
 
     def adopt_hired_lead(self, server_id: str, profile: str) -> dict | None:
         """고용 템플릿 dev_lead로 새 직원을 만든 뒤 부른다. 지정된 팀장이 없을 때만 그 직원이 팀장이 된다.
