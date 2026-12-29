@@ -16,7 +16,8 @@ def _unique(pairs):
     return result
 
 
-async def dispatch(request, service):
+async def owner_body(request, limit):
+    """헤드 개인 자료를 읽는 앱 요청. 인증과 전송 조건을 먼저 확인한다."""
     h = request.headers
     local = (request.client and request.client.host in ("127.0.0.1", "::1")
              and request.url.hostname in ("localhost", "127.0.0.1", "::1")
@@ -32,14 +33,23 @@ async def dispatch(request, service):
     buf = bytearray()
     try:
         async for chunk in request.stream():
-            if len(buf) + len(chunk) > 48 * 1024 * 1024:
+            if len(buf) + len(chunk) > limit:
                 raise invalid()
             buf.extend(chunk)
-        body = json.loads(buf.decode(), object_pairs_hook=_unique)
-        return await asyncio.to_thread(service.handle, body)
+        return json.loads(buf.decode(), object_pairs_hook=_unique)
     except (TypeError, ValueError, RecursionError, OverflowError):
         raise invalid() from None
     except OSError:
         raise errors.db_unavailable() from None
     finally:
         buf.clear()
+
+
+async def dispatch(request, service):
+    body = await owner_body(request, 48 * 1024 * 1024)
+    try:
+        return await asyncio.to_thread(service.handle, body)
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        raise invalid() from None
+    except OSError:
+        raise errors.db_unavailable() from None

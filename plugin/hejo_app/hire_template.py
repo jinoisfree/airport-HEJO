@@ -19,6 +19,11 @@ def get(store: Store) -> str:
     return str(value or "")
 
 
+def source(store: Store) -> str:
+    """확인에 보일 복제 원본. 전용 프로필 준비는 고용할 때만 한다."""
+    return get(store) or HIRE_PROFILE
+
+
 def put(store: Store, profile: str) -> None:
     """고용 템플릿을 저장한다. ""이면 키를 지워 미지정으로 돌린다."""
     with store.txn():
@@ -51,10 +56,13 @@ def ensure_internal(
 
 
 def resolve_source(
-    store: Store, admin: HermesAdmin, known: Collection[str], conflicts: Collection[str],
+    store: Store, admin: HermesAdmin, known: Collection[str], conflicts: Collection[str], *, expected_source: str | None = None,
 ) -> str:
     """명시한 원본이 사라졌으면 409, 전용 원본을 준비하지 못하면 502다. 기본 직원을 대신 복제하지 않는다."""
     profile = get(store)
+    # 직원 목록을 기다리는 동안 바뀐 원본은 준비하거나 복제하지 않는다.
+    if expected_source is not None and expected_source != (profile or HIRE_PROFILE):
+        raise errors.setting_conflict("복제할 프로필이 바뀌었습니다. 고용을 다시 요청해 주세요.")
     if profile:
         if profile not in known:
             raise errors.hire_template_missing(profile)

@@ -25,17 +25,21 @@ function noticeOf(start, text, projectId, hasRefusedFiles) {
   return start?.state === 'failed' ? errorText(start.error) : '';
 }
 
-function mount(body, { projectId }, deps) {
+// 질문창과 입력창은 같은 프로젝트 초안과 같은 전송·재시도 절차를 쓴다.
+export function mountTopicStart(body, { projectId, inline }, deps) {
   const { store, session, starts, attach } = deps;
   const key = draftKey(projectId);
   const { head, drafts } = store.get();
-  const owner = head.projectId === projectId ? head.profile : null; // 쓰는 사이 헤드가 바뀌었는지 보는 기준
+  const owner = drafts[key]?.owner ?? (head.projectId === projectId ? head.profile : null);
+  let mounted = true;
+  const active = () => mounted && (!inline || inline.current());
   let composing = false;
+  if (inline) inline.isComposing = () => composing;
   let caret = 0;
   let shown = [];
   let refused = false; // 시크릿 모드에서 파일을 붙이려 했다. 글을 고치거나 시크릿을 바꾸거나 보내면 지운다
   // 시크릿만 켜고 닫은 카드를 새로 열면 꺼져 있다.
-  if (!hasContent(store.get(), projectId)) session.setDraft(key, null);
+  if (!inline && !hasContent(store.get(), projectId)) session.setDraft(key, null);
 
   const editable = () => isEditable(store.get(), projectId);
   const secret = () => isSecret(store.get(), projectId);
@@ -47,28 +51,41 @@ function mount(body, { projectId }, deps) {
   const recipient = h('p', { class: 'sr-only', testid: 'newtopic-recipient', role: 'status' });
   const chips = h('div', { class: 'newtopic-strip' });
   const input = h('textarea', {
-    class: 'newtopic-input', testid: 'newtopic-input', rows: 1, 'aria-label': '할 일 입력', enterkeyhint: 'enter',
+    class: inline ? 'composer-input' : 'newtopic-input', testid: 'newtopic-input', rows: 1,
+    'aria-label': inline ? 'New topic, 새 주제 첫 글' : '할 일 입력', enterkeyhint: 'enter',
     value: drafts[key]?.text || '',
   });
-  const field = h('div', { class: 'newtopic-field', data: { text: input.value } }, input);
+  const field = h('div', { class: inline ? 'composer-field' : 'newtopic-field', data: { text: input.value } }, input);
   const notice = h('p', { class: 'newtopic-line error-text', testid: 'newtopic-notice', role: 'status', hidden: true });
   // 스위치의 모양은 알림 창의 것이다(notify.css).
-  const secretButton = h('button', { class: 'notify-kind newtopic-secret press-row', type: 'button', role: 'switch', testid: 'newtopic-secret' },
-    '시크릿 모드', h('span', { class: 'notify-switch', 'aria-hidden': 'true' }));
+  const secretButton = h('button', { class: 'notify-kind newtopic-secret press-row', type: 'button', role: 'switch',
+    'aria-label': '시크릿 모드', testid: 'newtopic-secret' },
+    inline && icon('lock'), h('span', { class: 'secret-label' }, '시크릿 모드'), h('span', { class: 'notify-switch', 'aria-hidden': 'true' }));
   const secretGuide = h('p', { class: 'newtopic-line newtopic-guide', testid: 'newtopic-guide', role: 'status' });
-  const secretBox = h('div', {}, secretButton, secretGuide);
-  const attachButton = h('button', { class: 'newtopic-attach press tap', type: 'button', testid: 'newtopic-attach', 'aria-label': '파일 첨부' }, icon('plus'));
+  const secretBox = h('div', {}, secretButton, !inline && secretGuide);
+  const person = h('span', { class: 'composer-pill-text' });
+  const pill = h('button', { class: 'composer-pill press tap', type: 'button', 'aria-expanded': 'false' },
+    h('span', { class: 'composer-pill-label' }, '받는 직원'), person, icon('chevron-down'));
+  const picker = h('div', { class: 'composer-picker', role: 'group', 'aria-label': '직원 멘션 추가', hidden: true });
+  const recipients = inline && h('div', { class: 'composer-recipients' }, pill, secretBox);
+  const attachButton = h('button', { class: inline ? 'composer-plus press tap' : 'newtopic-attach press tap', type: 'button', testid: 'newtopic-attach', 'aria-label': '파일 첨부' }, icon('plus'));
   const spinner = h('span', { class: 'newtopic-spinner', role: 'status', hidden: true }, h('span', { class: 'sr-only' }, '보내는 중…'));
   const cancelButton = h('button', { class: 'btn', type: 'button', testid: 'newtopic-cancel' }, '취소');
-  const sendButton = h('button', { class: 'btn btn-primary', type: 'button', testid: 'newtopic-send' }, '보내기');
+  const sendButton = h('button', { class: inline ? 'composer-round composer-send press tap' : 'btn btn-primary',
+    type: 'button', testid: 'newtopic-send', 'aria-label': inline ? '새 주제에 보내기' : '보내기' }, inline ? icon('send') : '보내기');
   const retryButton = h('button', { class: 'btn btn-primary', type: 'button', testid: 'newtopic-retry', hidden: true }, '다시 보내기');
-  const actions = h('div', { class: 'newtopic-actions' }, attachButton, spinner, cancelButton, sendButton, retryButton);
-  const card = h('div', { class: 'newtopic', testid: 'newtopic' },
-    warning, h('h2', { class: 'newtopic-title' }, '무엇을 할까요?'), place, recipient, h('div', {}, chips, field), notice, secretBox, actions);
+  const slot = inline && h('div', { class: 'composer-side-slot' });
+  if (inline) inline.rows = { people: recipients, slot, secret: secretBox };
+  const actions = h('div', { class: inline ? 'composer-row' : 'newtopic-actions' },
+    attachButton, inline && h('span', { class: 'composer-default' }, icon('cpu'), '직원 기본 모델'),
+    slot, spinner, cancelButton, sendButton, retryButton);
+  const card = h('div', { class: inline ? 'composer-face composer-start' : 'newtopic', testid: 'newtopic' },
+    warning, !inline && h('h2', { class: 'newtopic-title' }, '무엇을 할까요?'), !inline && place,
+    recipient, recipients, inline && picker, inline && secretGuide, h('div', {}, chips, field), notice, !inline && secretBox, actions);
   body.append(card);
 
   const strip = mountStrip(chips, deps, () => key);
-  const menu = createMenu(field, {
+  const menu = createMenu(inline?.anchor ?? field, {
     read() {
       const { members } = recipientOf(input.value, project());
       return {
@@ -95,17 +112,45 @@ function mount(body, { projectId }, deps) {
 
   /** 글을 모두 지워도 시크릿 모드는 남는다. */
   function save(isOn) {
+    if (!active() || !editable()) return;
     const text = input.value;
     refused = false;
-    session.setDraft(key, text || isOn ? { text, to: [], ...(isOn && { secret: true }) } : null);
+    session.setDraft(key, text || isOn || store.get().uploads[key]?.length
+      ? { text, to: [], ...(owner && { owner }), ...(isOn && { secret: true }) } : null);
     render();
   }
 
   function changed() {
+    closePicker();
     field.dataset.text = input.value;
     save(secret());
     updateMenu();
   }
+
+  function closePicker() {
+    picker.hidden = true;
+    pill.setAttribute('aria-expanded', 'false');
+  }
+
+  // 기존 질문창과 같은 @멘션으로 지정한다. 이미 적은 다른 직원의 멘션은 지우지 않는다.
+  pill.addEventListener('click', () => {
+    if (!active() || !editable() || composing) return;
+    if (!picker.hidden) return closePicker();
+    menu.close();
+    const selected = recipientOf(input.value, project());
+    picker.replaceChildren(...project().members.map(({ profile, display_name }) => h('button', {
+      class: 'composer-chip', type: 'button',
+      disabled: selected.state === 'mentioned' && selected.members.some((m) => m.profile === profile),
+      on: { click: () => {
+        if (!active() || !editable() || composing || !project()?.members.some((m) => m.profile === profile)) return;
+        input.setRangeText(`@${profile} `, 0, 0, 'end');
+        input.focus({ preventScroll: true });
+        changed();
+      } },
+    }, display_name || profile)));
+    picker.hidden = false;
+    pill.setAttribute('aria-expanded', 'true');
+  });
 
   /** 시크릿 모드면 붙이지 않고 까닭을 보인다. */
   function refuseFiles() {
@@ -122,12 +167,13 @@ function mount(body, { projectId }, deps) {
 
   /** store의 알림은 한 프레임 늦다. 누른 순간의 상태로 막을지 정하고, 보낸 글은 곧바로 잠근다. */
   function submit(button, send) {
+    if (!active()) return;
     commitComposition();
     render();
-    if (button.disabled) return;
+    if (button.disabled || input.value !== store.get().drafts[key]?.text) return;
     menu.close();
     refused = false;
-    send(projectId);
+    send(projectId, inline?.current);
     render();
   }
 
@@ -140,12 +186,24 @@ function mount(body, { projectId }, deps) {
 
     const canEdit = editable();
     const isOn = secret();
+    // 전송 중 다른 면을 거쳐 돌아온 경우 이전 편집기가 보낸 글도 성공하면 비운다.
+    if (inline && !state.drafts[key] && input.value && !composing) {
+      input.value = '';
+      field.dataset.text = '';
+    }
+    // 글보다 먼저 파일만 붙인 뒤 입력면을 바꿔도 당시 헤드를 잊지 않는다.
+    if (owner && state.uploads[key]?.length && !state.drafts[key]) session.setDraft(key, { text: '', to: [], owner });
     const hasFiles = hasSecretFiles(state, projectId);
     const text = input.value;
     const { state: rule, members } = recipientOf(text, project());
     const isBlocked = canEdit && !members.length;
     const headChange = headWarning(state, projectId, owner);
 
+    if (inline) {
+      setText(person, namesOf(members) || '고르기');
+      pill.disabled = !canEdit || !project()?.members.length;
+      if (pill.disabled) closePicker();
+    }
     setText(placeName, project()?.name ?? '');
     place.hidden = !project();
     setText(warning, headChange || '');
@@ -173,6 +231,7 @@ function mount(body, { projectId }, deps) {
     attachButton.setAttribute('aria-disabled', String(isOn)); // 막혀 있어도 누르면 까닭을 보인다
     spinner.hidden = start?.state !== 'sending';
     setText(cancelButton, start?.state === 'expired' ? '닫기' : '취소');
+    if (inline) cancelButton.hidden = canEdit || start?.state === 'sending';
     sendButton.disabled = !canEdit || !isSendable(text) || !members.length || headChange !== null || !attach.ready(key) || hasFiles;
     retryButton.disabled = start?.state !== 'unknown' || headChange !== null;
     if (start?.state === 'sending') return; // 보내는 동안에는 누른 버튼을 그대로 둔다.
@@ -185,10 +244,14 @@ function mount(body, { projectId }, deps) {
   input.addEventListener('input', changed);
   input.addEventListener('keydown', (event) => {
     if (event.isComposing || composing || event.keyCode === 229) return;
-    if (menu.handleKey(event)) event.preventDefault();
+    if (!picker.hidden && event.key === 'Escape') {
+      event.preventDefault();
+      closePicker();
+    } else if (menu.handleKey(event)) event.preventDefault();
     else if (event.key === 'Escape') {
       event.preventDefault();
-      starts.cancel(projectId);
+      if (inline) inline.close();
+      else starts.cancel(projectId);
     } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       if (!event.repeat) submit(sendButton, starts.start);
@@ -200,7 +263,7 @@ function mount(body, { projectId }, deps) {
   input.addEventListener('paste', (event) => {
     const { files } = event.clipboardData;
     // 글이 함께 있으면 글을 붙인다(맥과 같다).
-    if (!editable() || !files.length || event.clipboardData.getData('text/plain')) return;
+    if (!active() || !editable() || !files.length || event.clipboardData.getData('text/plain')) return;
     event.preventDefault();
     if (!refuseFiles()) attach.add(key, [...files]);
   });
@@ -210,7 +273,11 @@ function mount(body, { projectId }, deps) {
 
   secretButton.addEventListener('click', () => save(!secret()));
   attachButton.addEventListener('click', () => { if (!refuseFiles()) strip.pick(); });
-  cancelButton.addEventListener('click', () => starts.cancel(projectId));
+  cancelButton.addEventListener('click', () => {
+    if (!active()) return;
+    starts.cancel(projectId);
+    inline?.close();
+  });
   sendButton.addEventListener('click', () => submit(sendButton, starts.start));
   retryButton.addEventListener('click', () => submit(retryButton, starts.retry));
   // 버튼을 눌러도 입력칸의 초점과 키보드를 유지한다.
@@ -221,9 +288,10 @@ function mount(body, { projectId }, deps) {
   }
 
   render();
-  if (editable()) input.focus({ preventScroll: true });
+  if (editable() && (!inline || inline.focusEditor)) input.focus({ preventScroll: true });
   const unsubscribe = store.subscribe(render);
   return () => {
+    mounted = false;
     unsubscribe();
     menu.destroy();
     strip.destroy();
@@ -232,7 +300,7 @@ function mount(body, { projectId }, deps) {
 
 export const sheets = {
   newtopic: {
-    title: '무엇을 할까요?', kind: 'sheet', head: false, mount,
+    title: '무엇을 할까요?', kind: 'sheet', head: false, mount: mountTopicStart,
     canClose: ({ store }, { projectId }) => !hasContent(store.get(), projectId),
     /** 쓴 글이 있으면 바깥을 눌러도 아무 일이 없다(맥과 같다). 보내는 중에만 이유를 알린다. */
     onBlocked({ store, ui }, { projectId }) {

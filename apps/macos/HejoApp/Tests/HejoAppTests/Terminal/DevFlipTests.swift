@@ -882,7 +882,7 @@ private struct FlipHost: View {
         let card = try slice(chat, from: "struct ChatView", to: "// MARK: 짝인 개발실")
         let back = try slice(card, from: "if side == .dev, let session, let link = devLink {", to: "towerSide(topic, session: session)")
         #expect(back.contains("DevRoomBackView(session: session, link: link, model: model)") && back.contains("} else {"))
-        #expect(count("DevRoomBackView(", in: chat) == 1 && count("ComposerView(", in: card) == 1 && count("MessageList(", in: card) == 1)
+        #expect(count("DevRoomBackView(", in: chat) == 1 && count("ChatComposer(", in: card) == 1 && count("MessageList(", in: card) == 1)
     }
 
     // AC-26: 앞면 요청 네 가지는 앞면이 카드를 그리는 조건과 같은 글로 판정한다.

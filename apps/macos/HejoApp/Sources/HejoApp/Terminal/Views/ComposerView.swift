@@ -13,6 +13,7 @@ import UniformTypeIdentifiers
 struct ComposerView: View {
     let model: TerminalModel
     let topic: Topic
+    let focusOnAppear: Bool
     private let connectionID: UUID?
     @Environment(\.isLightTerminal) private var isLight
     @Environment(\.palette) private var palette
@@ -22,9 +23,10 @@ struct ComposerView: View {
     @Local private var dismissedMentionStart: Int?
     @Local private var pickers: ComposerPickerSession
 
-    init(model: TerminalModel, topic: Topic) {
+    init(model: TerminalModel, topic: Topic, focusOnAppear: Bool = false) {
         self.model = model
         self.topic = topic
+        self.focusOnAppear = focusOnAppear
         connectionID = model.pluginClient?.connectionID
         _pickers = Local(wrappedValue: ComposerPickerSession(model: model))
     }
@@ -34,7 +36,7 @@ struct ComposerView: View {
 
     /// 파일 선택기나 편집기가 열린 뒤 연결·주제가 바뀔 수 있다.
     private var isCurrent: Bool {
-        model.pluginClient?.connectionID == connectionID && model.selectedTopicID == topic.id &&
+        model.overlay == nil && !model.writingNewTopic && model.pluginClient?.connectionID == connectionID && model.selectedTopicID == topic.id &&
             (model.presentation.mode == .full || model.lightReady)
     }
 
@@ -72,7 +74,8 @@ struct ComposerView: View {
             chooseReasoning: enabled ? { pickers.toggle(.reasoning) } : nil,
             choosePermission: enabled && model.composer.settings != nil ? { pickers.toggle(.permission) } : nil)
         SharedComposer(
-            bindings: bindings, editor: inputField(bindings), allowsQueuedSend: true, pickers: pickers,
+            bindings: bindings, editor: inputField(bindings), side: model.offersComposerSwitch ? .chat : nil,
+            allowsQueuedSend: true, pickers: pickers,
             notice: Self.nextTurnNotice(model), contextHelp: summary.helpText,
             sendHelp: ComposerSendHints.help(preferences, running: running)
         ) {
@@ -268,7 +271,8 @@ extension ComposerView {
             onCaretChange: { caret = $0 },
             onKeyAction: handle,
             onPasteImage: { file in if isCurrent { model.submit(.attach([file])) } },
-            onPasteURLs: { urls in if isCurrent { model.submit(.attachURLs(urls)) } })
+            onPasteURLs: { urls in if isCurrent { model.submit(.attachURLs(urls)) } },
+            focusOnAppear: focusOnAppear)
     }
 
     /// 키 규칙(`ComposerKeyPolicy`)이 정한 동작을 실행한다.

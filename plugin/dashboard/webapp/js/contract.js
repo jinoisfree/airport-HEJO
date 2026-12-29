@@ -173,7 +173,7 @@ export function errorText(error) {
  * @property {Object<string, true>} responding
  * @property {Object<string, string>} notices   대기 id → 알림 문구. 카드가 사라진 뒤에도 남고 session.dismissNotice나 주제 전환으로 지운다
  * @property {Send[]} sends
- * @property {Object<string, {text: string, to: string[], secret?: true}>} drafts   열쇠는 draftKey(주제 id 또는 'new:<projectId>').
+ * @property {Object<string, {text: string, to: string[], secret?: true, owner?: string}>} drafts   열쇠는 draftKey(주제 id 또는 'new:<projectId>'). owner는 새 초안을 시작할 때의 헤드다.
  *   secret은 새 주제 카드의 시크릿 모드
  *
  * 아래 가지는 적힌 모듈 하나만 쓴다.

@@ -22,7 +22,7 @@ extension AppUpdater {
         let model = terminal.model
         source = { model.pluginClient.map { PluginReleaseSource(client: $0) } }
         hasUnsentWork = {
-            Self.hasUnsentWork(
+            model.hasParkedStart || Self.hasUnsentWork(
                 isSending: model.isSending, inCall: model.voiceCall.phase.isInCall, drafts: Array(model.drafts.values),
                 newTopic: model.topicStart, artifact: model.artifacts.editing, newArtifact: model.artifactScreen.create.text,
                 inStudio: TopicDeletionNotice.studios.contains { $0.hasUnsentWork })

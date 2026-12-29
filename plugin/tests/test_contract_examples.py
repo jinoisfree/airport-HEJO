@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch as env_patch
 
 import pytest
 
@@ -51,7 +53,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
 # 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개, 말로 한 푸시 3개를 더했다.
 # 시크릿 대화 2개(시작·첨부 거절)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 480  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 482  # 기존 탭 연결 대기와 표시 전용 예시 포함
 # 개발 작업과 짝인 헤드 주제 예시와, 그 작업이 채우는 키(뒤의 셋은 있을 때만 있다).
 DEV_TOPIC_EXAMPLES = ("topics-get-dev.json", "topics-get-push-offer.json")
 DEV_TOPIC_KEYS = ("dev_link", "offers", "offer_messages", "sign_request")
@@ -143,10 +145,10 @@ def test_registered_routes_equal_contract_route_table():
     assert len(table) == 133  # 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
-        r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback"
+        r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|head/memo-world|messages/\{id\}/rating|ratings/summary|ratings/feedback"
         r"|recent-topics|unread-topics|topics/\{topic_id\}/read|push(?:/[a-z]+)?)) ",
         section, re.MULTILINE) for method in methods.split("·")}
-    assert len(extra) == 14
+    assert len(extra) == 15
     table |= extra
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
@@ -1076,6 +1078,15 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             async def gated(request, call_next):
                 request.state.session = object()
                 return await call_next(request)
+
+        if name.startswith("studio-jobs-post-hub-"):  # 지정한 관리자의 로그인만 받는다
+            login = {"HEJO_DEV_HUB_PROVIDER": "example-password", "HEJO_DEV_HUB_USER_ID": "owner"}
+
+            @env.app.middleware("http")
+            async def owner(request, call_next):
+                request.state.session = SimpleNamespace(provider="example-password", user_id="owner")
+                with env_patch.dict(os.environ, login):
+                    return await call_next(request)
 
         if name.startswith("vault-"):
             if name in ("vault-staff.json", "vault-v2-signing.json", "vault-consent.json", "vault-consent-head.json"):

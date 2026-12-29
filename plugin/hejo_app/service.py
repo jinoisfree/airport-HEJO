@@ -1928,7 +1928,7 @@ class Service:
             ]
         }
 
-    async def hire(self, body: Any) -> dict[str, Any]:
+    async def hire(self, body: Any, *, expected_source: str | None = None) -> dict[str, Any]:
         body = _require_object(body)
         _only_fields(body, {"template", "name", "display_name", "project_id"})
         template_id = body.get("template")
@@ -1954,7 +1954,7 @@ class Service:
         if name in _INTERNAL_ROLES:
             raise errors.invalid_request("내부 프로필 이름으로 직원을 고용할 수 없습니다.", "name")
         clone_from = await asyncio.to_thread(
-            hire_template.resolve_source, self.store, self.admin, known, self.internal_conflicts()
+            hire_template.resolve_source, self.store, self.admin, known, self.internal_conflicts(), expected_source=expected_source
         )
 
         # 이 이름의 직원은 아직 없다. 만든 뒤에는 어디서 실패해도 직원이 남고 다시 고용할 수 없으므로 만들기 전에 지운다.

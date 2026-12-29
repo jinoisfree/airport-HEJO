@@ -99,6 +99,7 @@ class RunnerSettings:
     model: ModelRef | None = None
     reasoning: Literal["low", "medium", "high", "max"] | None = None
     yolo: bool | None = None
+    inherited_model: bool = False  # 직원 기본값 복귀가 실패하면 엔진이 그 턴의 전송을 막는다
 
 
 @dataclass(frozen=True)
