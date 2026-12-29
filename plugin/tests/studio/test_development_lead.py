@@ -1344,6 +1344,19 @@ def test_commit_changed_while_waiting_is_told_again_and_ends_the_old_approval(en
     assert env.connector.invokes.count("workflow.push-execute") == 1
 
 
+def test_push_is_told_after_the_other_tabs_rest(env):
+    """다른 탭이 일하는 동안에는 커밋이 더 바뀔 수 있으니 푸시 준비를 알리지 않는다. 쉬면 한 번 알린다."""
+    pushing(env)
+    built(env)
+    side, main = dict(id="ses_side", state="running", pending=0), env.connector.tabs
+    env.connector.tabs = lambda workspace, *, include_archived=False: [*main(workspace, include_archived=True), side]
+    watched(env, 2)
+    assert titled(env, READY) == titled(env, BLOCKED) == []
+    side["state"] = "waiting"
+    watched(env, 2)
+    assert len(titled(env, READY)) == 1
+
+
 def test_blocked_push_is_told_once_for_each_reason(env):
     pushing(env)
     built(env)
