@@ -454,6 +454,29 @@ def test_list_models_marks_only_external_process_providers(fake_gateway, gateway
     assert [(m.id, m.external) for m in GatewayRunner(gateway_pool).list_models("mira")] == [("m1", False), ("m2", False), ("m3", True)]
 
 
+@pytest.mark.parametrize("slug,auth", [("anthropic", "oauth"), ("openai-codex", "oauth_external")])
+@pytest.mark.parametrize("usage", [None, {}, {"windows": []}])
+def test_subscription_route_accepts_explicit_oauth_before_usage_arrives(slug, auth, usage):
+    pool = Mock(spec=GatewayPool)
+    provider = model_provider(slug, auth_type=auth, usage=usage)
+    if usage is None:
+        del provider["usage"]
+    pool.call.return_value = {"providers": [provider]}
+    assert [m.subscription_route for m in GatewayRunner(pool).list_models("mira")] == [True, True]
+
+
+@pytest.mark.parametrize("fields", [
+    {"auth_type": "api_key"}, {"auth_type": None}, {"auth_type": "unknown"}, {"auth_type": "external_process"},
+    {"authenticated": False}, {"is_user_defined": True}, {"usage": {"unavailable": True}},
+    {"usage": {"provider": "openai-codex"}}, {"usage": {"windows": [{"used_percent": False}]}},
+])
+def test_subscription_route_does_not_guess_or_override_conflicts(fields):
+    pool = Mock(spec=GatewayPool)
+    provider = model_provider("anthropic", **{"auth_type": "oauth", "usage": {}, **fields})
+    pool.call.return_value = {"providers": [provider]}
+    assert [m.subscription_route for m in GatewayRunner(pool).list_models("mira")] == [False, False]
+
+
 def test_subscription_route_is_scoped_to_each_provider():
     pool = Mock(spec=GatewayPool)
     providers = [

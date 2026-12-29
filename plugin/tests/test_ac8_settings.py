@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import pytest
 
-from fake_hermes import Complete, Delta, FakeHermes, Usage
+from fake_hermes import Complete, Delta, FakeHermes, Usage, example
 from harness import async_test, make_env, new_topic, send, TestClock
-from hejo_app.runner import AppliedItem, ModelOption, ModelRef, RunnerSettings
+from hejo_app.adapter import GatewayRunner
+from hejo_app.runner import AppliedItem, HermesError, ModelOption, ModelRef, RunnerSettings
 from hejo_app.runtime import build_runtime
 from hejo_app.settings import view as settings_view
 
@@ -108,11 +109,196 @@ async def test_saved_settings_are_passed_to_hermes_before_the_next_turn(hermes_h
         await send(env, tid, "Plan", ["atlas"])
         await env.idle()
         last = fake.calls_of("apply_settings")[-1]["settings"]
-        assert last == RunnerSettings(model=None, reasoning="low", yolo=None)  # 미지원 허용 정도는 Hermes로 보내지 않는다
+        # 앞 턴에 지정한 모델 대신 직원 기본을 보내고, 미지원 허용 정도는 보내지 않는다.
+        assert last == RunnerSettings(model=ModelRef("example-provider", "model-example-1"), reasoning="low", yolo=None, inherited_model=True)
         await env.ok(await env.put(path(tid, "atlas", "settings"), {"permission": "Ask"}))
         await send(env, tid, "Ask", ["atlas"])
         await env.idle()
         assert fake.calls_of("apply_settings")[-1]["settings"].yolo is False
+
+
+@async_test
+async def test_reset_applies_the_latest_profile_model_to_the_same_gateway_session(hermes_home, fake_gateway, gateway_pool):
+    fake = FakeHermes.with_team()
+    fake.models["mira"] = [ModelOption("openai-codex", "gpt-5.6", "GPT", current=True)]
+    fake.main_models["mira"] = ModelRef("anthropic", "sonnet")
+    async with make_env(hermes_home, fake=fake) as env:
+        env.runtime.engine.runner = GatewayRunner(gateway_pool)
+        _, tid = await new_topic(env, ("mira",))
+        url = path(tid, "mira", "settings")
+        await env.ok(await env.put(url, {"model": {"provider": "openai-codex", "id": "gpt-5.6"}}))
+        await send(env, tid, "지정", ["mira"])
+        await env.idle()
+        (session,) = fake_gateway.sessions.values()
+        assert session.model == "gpt-5.6"
+        await env.ok(await env.put(url, {"model": None}))
+        assert session.model == "gpt-5.6"  # 진행 중인 세션에 즉시 변경을 보내지 않는다
+        for name in ("sonnet", "opus"):
+            fake.main_models["mira"] = ModelRef("anthropic", name)
+            await send(env, tid, "기본", ["mira"])
+            await env.idle()
+            assert session.model == name
+            assert (await env.ok(await env.get(url)))["model"] == {"value": None, "applied": True}
+        assert len(fake_gateway.sessions) == 1
+        assert [m["payload"] for m in fake_gateway.calls_of("session.mutate") if m["operation"] == "model"] == [
+            {"model": "gpt-5.6", "provider": "openai-codex"},
+            {"model": "sonnet", "provider": "anthropic"}, {"model": "opus", "provider": "anthropic"}]
+        assert [name for _, name, _ in fake_gateway.calls if name in ("session.mutate", "prompt.submit")] == [
+            "session.mutate", "prompt.submit"] * 3
+        assert fake_gateway.violations == []
+        fake_gateway.expensive.add("expensive")
+        fake.main_models["mira"] = ModelRef("anthropic", "expensive")
+        await send(env, tid, "확인이 필요한 기본값", ["mira"])
+        await env.idle()
+        payload = {"model": "expensive", "provider": "anthropic"}
+        assert [m["payload"] for m in fake_gateway.calls_of("session.mutate")[-2:]] == [
+            payload, {**payload, "confirm": "cfm-1"}]
+        assert len(fake_gateway.calls_of("prompt.submit")) == 4
+        assert session.model == "expensive"
+        assert (await env.ok(await env.get(url)))["model"] == {"value": None, "applied": True}
+        assert fake_gateway.violations == []
+
+
+@pytest.mark.parametrize("response", ["accepted", "another_challenge", "missing_confirm"])
+@async_test
+async def test_reset_after_large_context_switch_confirms_at_most_once(
+    hermes_home, fake_gateway, gateway_pool, monkeypatch, response,
+):
+    fake = FakeHermes.with_team()
+    fake.models["mira"] = [ModelOption("openai-codex", "gpt-5.6", "GPT", current=True)]
+    fake.main_models["mira"] = ModelRef("anthropic", "claude-example")
+    async with make_env(hermes_home, fake=fake) as env:
+        env.runtime.engine.runner = GatewayRunner(gateway_pool)
+        _, tid = await new_topic(env, ("mira",))
+        url = path(tid, "mira", "settings")
+        await env.ok(await env.put(url, {"model": {"provider": "openai-codex", "id": "gpt-5.6"}}))
+        await send(env, tid, "지정", ["mira"])
+        await env.idle()
+        (session,) = fake_gateway.sessions.values()
+        assert session.model == "gpt-5.6"
+        await env.ok(await env.put(url, {"model": None}))
+
+        exchange = example("hermes/ws-session-mutate-model.json")
+        challenge = exchange["response"]["result"]
+        confirm = challenge["confirm"]
+        if response == "missing_confirm":
+            del challenge["confirm"]
+        mutate = fake_gateway._mutate
+
+        def guard(ws, profile, params):
+            if params["operation"] == "model" and (
+                response == "another_challenge" or params["payload"].get("confirm") != confirm
+            ):
+                return challenge
+            return mutate(ws, profile, params)
+
+        monkeypatch.setattr(fake_gateway, "_mutate", guard)
+        offset = len(fake_gateway.calls)
+        sent = await send(env, tid, "직원 기본값으로 복귀", ["mira"])
+        await env.idle()
+        payload = exchange["request"]["body"]["params"]["payload"]
+        expected = [("session.mutate", payload)]
+        if response != "missing_confirm":
+            expected.append(("session.mutate", {**payload, "confirm": confirm}))
+        success = response == "accepted"
+        if success:
+            expected.append(("prompt.submit", None))
+        assert [(name, p.get("payload")) for _, name, p in fake_gateway.calls[offset:]
+                if name in ("session.mutate", "prompt.submit")] == expected
+        assert session.model == ("claude-example" if success else "gpt-5.6")
+        model = (await env.ok(await env.get(url)))["model"]
+        assert model["value"] is None and model["applied"] is success
+        state = env.runtime.store.scalar("SELECT state FROM deliveries WHERE id = ?", (sent["deliveries"][0]["id"],))
+        assert state == ("done" if success else "failed")
+        assert fake_gateway.violations == []
+
+
+@async_test
+async def test_legacy_applied_model_follows_default_until_session_rotation(hermes_home):
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, ("atlas",))
+        url = path(tid, "atlas", "settings")
+        await env.ok(await env.put(url, {"model": {"provider": "example-provider", "id": "model-example-2"}}))
+        await send(env, tid, "지정", ["atlas"])
+        await env.idle()
+        store = env.runtime.store
+        # 0.8.19가 남긴 성공 기록에는 세션 번호가 없다. 여러 번 저장해도 적용 이력을 놓치지 않는다.
+        store.run("UPDATE agent_settings SET apply_report = ? WHERE topic_id = ?",
+                  ('{"model":{"applied":true,"reason":null}}', tid))
+        await env.ok(await env.put(url, {"model": {"provider": "example-provider", "id": "model-example-1"}}))
+        await env.ok(await env.put(url, {"model": None}))
+        await send(env, tid, "기본", ["atlas"])
+        await env.idle()
+        assert fake.calls_of("apply_settings")[-1]["settings"].model == ModelRef("example-provider", "model-example-1")
+        env.runtime.engine.rotate_session(store.scalar("SELECT id FROM topic_sessions WHERE topic_id = ?", (tid,)))
+        await send(env, tid, "새 세션", ["atlas"])
+        await env.idle()
+        assert fake.calls_of("apply_settings")[-1]["settings"].model is None
+        assert len(fake.calls_of("run_turn")) == 3
+
+
+@pytest.mark.parametrize("failure", ["read", "apply", "missing", "no_result"])
+@async_test
+async def test_failed_reset_never_sends_to_previous_model_and_can_retry_after_restart(hermes_home, failure):
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, ("atlas",))
+        url = path(tid, "atlas", "settings")
+        await env.ok(await env.put(url, {"model": {"provider": "example-provider", "id": "model-example-2"}}))
+        await send(env, tid, "지정", ["atlas"])
+        await env.idle()
+        await env.ok(await env.put(url, {"model": None}))
+    async with make_env(hermes_home, fake=fake) as env:
+        if failure == "read":
+            fake.config_error = HermesError("기본값 조회 실패")
+        elif failure == "apply":
+            fake.apply_overrides["model"] = AppliedItem(False, "unsupported_by_hermes")
+        elif failure == "no_result":
+            fake.apply_overrides["model"] = None
+        else:
+            fake.profile_config["atlas"] = {"model": None}
+            fake.models["atlas"] = []
+        await send(env, tid, "실패", ["atlas"])
+        await env.idle()
+        assert len(fake.calls_of("run_turn")) == 1
+        failed = (await env.ok(await env.get(url)))["model"]
+        assert failed["value"] is None and failed["applied"] is False
+        fake.config_error = None
+        fake.apply_overrides.clear()
+        fake.profile_config["atlas"] = {"model": None}  # 지정이 없으면 /models의 current
+        fake.models.pop("atlas", None)
+        await send(env, tid, "재시도", ["atlas"])
+        await env.idle()
+        assert len(fake.calls_of("run_turn")) == 2
+        assert fake.calls_of("apply_settings")[-1]["settings"].model == ModelRef("example-provider", "model-example-1")
+        assert (await env.ok(await env.get(url)))["model"] == {"value": None, "applied": True}
+
+
+@async_test
+async def test_secret_reset_checks_the_actual_default_before_applying(hermes_home):
+    fake = FakeHermes.with_team()
+    fake.models["mira"] = [ModelOption("inside", "one", "A"), ModelOption("outside", "two", "B", external=True)]
+    fake.profile_config["mira"] = {"model": {"provider": "inside"}}
+    async with make_env(hermes_home, fake=fake) as env:
+        project, _ = await new_topic(env, ("mira",), lead="mira")
+        started = await env.ok(await env.post(f"/projects/{project}/topics/start", {"text": "시작", "secret": True}), 201)
+        await env.idle()
+        tid = started["topic"]["id"]
+        url = path(tid, "mira", "settings")
+        await env.ok(await env.put(url, {"model": {"provider": "inside", "id": "one"}}))
+        await send(env, tid, "지정", ["mira"])
+        await env.idle()
+        await env.ok(await env.put(url, {"model": None}))
+        fake.main_models["mira"] = ModelRef("outside", "two")  # 도구 확인 뒤 기본값이 바뀐 경우
+        await send(env, tid, "중단", ["mira"])
+        await env.idle()
+        assert len(fake.calls_of("run_turn")) == 2
+        assert len(fake.calls_of("apply_settings")) == 1
+        fake.main_models["mira"] = ModelRef("inside", "one")
+        await send(env, tid, "다시", ["mira"])
+        await env.idle()
+        assert len(fake.calls_of("run_turn")) == 3
 
 
 @async_test
@@ -157,13 +343,24 @@ async def test_applied_false_reported_by_hermes_is_reflected_in_the_response(her
 
 
 @async_test
+async def test_models_contract_examples_match_from_gateway_to_client(hermes_home, fake_gateway, gateway_pool):
+    fake_gateway.profiles["atlas"] = {"description": ""}
+    fake_gateway.providers = example("hermes/ws-model-options.json")["response"]["result"]["providers"]
+    async with make_env(hermes_home) as env:
+        env.runtime.service.runner = GatewayRunner(gateway_pool)
+        result = await env.ok(await env.get("/models", agent="atlas"))
+        assert result == example("plugin/models-ok.json")["response"]
+
+
+@async_test
 async def test_models_list_and_errors(hermes_home):
     fake = FakeHermes.with_team()
     async with make_env(hermes_home, fake=fake) as env:
         body = await env.ok(await env.get("/models", agent="atlas"))
         assert body["agent"] == "atlas" and body["current"] == {"provider": "example-provider", "id": "model-example-1"}
-        assert [(m["id"], m["context_window"], m["provider_name"]) for m in body["models"]] == [
-            ("model-example-1", 200000, "Example Provider"), ("model-example-2", None, "Example Provider")]
+        assert [(m["id"], m["context_window"], m["provider_name"], m["subscription_route"]) for m in body["models"]] == [
+            ("model-example-1", 200000, "Example Provider", False), ("model-example-2", None, "Example Provider", False),
+            ("claude-example", None, "Anthropic", False), ("codex-example", None, "OpenAI Codex", True)]
         assert (await env.get("/models")).json()["error"]["code"] == "invalid_request"
         assert (await env.get("/models", agent="ghost")).json()["error"] == {
             "code": "profile_not_found", "message": "Hermes에 없는 프로필입니다.", "details": {"profiles": ["ghost"]}}

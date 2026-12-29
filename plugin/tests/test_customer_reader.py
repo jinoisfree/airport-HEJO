@@ -25,6 +25,8 @@ from hejo_app.hermes_gateway import HermesCompat
 from hejo_app.runner import CustomerSessionsUnavailable
 from test_stage10_sync import connect, messages_of, sid, topics_of
 
+CARD_TOOL = "customer_card_show"  # 계약 1.9절. 읽기 구현과 별도로 고정한 입력이다.
+
 
 class PersistenceError(Exception):
     pass
@@ -156,7 +158,7 @@ def store(tmp_path, monkeypatch):
 
 
 def _card(uid: str) -> Row:
-    return Row(10, "assistant", None, uid, ({"id": f"call_{uid}", "type": "function", "function": {"name": "conduit_show", "arguments": "{\"cards\": []}"}},),
+    return Row(10, "assistant", None, uid, ({"id": f"call_{uid}", "type": "function", "function": {"name": CARD_TOOL, "arguments": "{\"cards\": []}"}},),
                {"customer_delivery_id": "cd_1"}, 200.0)
 
 
@@ -197,7 +199,7 @@ def test_answered_customers_of_a_source_that_is_not_connected_are_left_out(store
 async def test_an_answered_customer_comes_back_with_only_the_new_card_after_the_topic_is_deleted(store, tmp_path):
     def card(n: int, label: str) -> Row:
         call = {"id": f"call_{n}", "type": "function",
-                "function": {"name": "conduit_show", "arguments": json.dumps(card_board(label, next_buttons=()), ensure_ascii=False)}}
+                "function": {"name": CARD_TOOL, "arguments": json.dumps(card_board(label, next_buttons=()), ensure_ascii=False)}}
         return Row(n, "assistant", None, f"c{n}", (call,), {"customer_delivery_id": f"cd_{n}"}, 1767225630.0 + n)
 
     async with make_env(tmp_path / "h", customers=PersistenceCustomerSessions()) as env:
@@ -229,7 +231,7 @@ def test_history_walks_the_lineage_skips_summaries_and_dedupes_by_message_uid(st
     rows = PersistenceCustomerSessions().read_history("black-cow", "root")
     assert [(r.id, r.role, r.message_uid) for r in rows] == [(1, "user", "u1"), (2, "assistant", "a1"), (10, "assistant", "c1"), (11, "tool", None)]
     card = rows[2]
-    assert card.display_metadata == {"customer_delivery_id": "cd_1"} and card.tool_calls[0]["function"]["name"] == "conduit_show"
+    assert card.display_metadata == {"customer_delivery_id": "cd_1"} and card.tool_calls[0]["function"]["name"] == CARD_TOOL
     assert all(view.value == "display" for _, view in store.store.reads)  # 압축으로 보관된 행도 읽는다
 
 

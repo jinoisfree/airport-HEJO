@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindSwipe, judgeEnd, judgeStart, progressAt, rootOf, speedOf } from '../../dashboard/webapp/js/swipe.js';
+import { bindSwipe, composerSwipeLimit, judgeEnd, judgeStart, progressAt, rootOf, speedOf } from '../../dashboard/webapp/js/swipe.js';
 
 const WIDTH = 300;
+
+test('입력창은 폭의 20%를 밀어 전환한다. 최소 56px, 최대 76px', () => {
+  assert.deepEqual([260, 296, 336, 366, 406].map(composerSwipeLimit), [56, 59, 67, 73, 76]);
+});
 
 /** 요소 대역. `matches`는 `태그`, `[이름]`, `[이름="값"]`을 쉼표로 이은 것만 안다. */
 function node(tag, parentElement = null, { overflowX = 'visible', scrollWidth = 100, clientWidth = 100, ...attrs } = {}) {

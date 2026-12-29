@@ -442,6 +442,15 @@ test('값의 형식과 남은 시간', () => {
   assert.equal(isExpired({ mode: 'text', expires: NOW / 1000 }, NOW), true);
 });
 
+test('옛 서버의 정상 카드도 맥과 웹에서 취소를 권하지 않고 입력값 보호를 안내한다', () => {
+  const view = readFileSync(new URL('../../dashboard/webapp/js/views/secure.js', import.meta.url), 'utf8');
+  const privacy = view.match(/privacy: '([^']+)'/)[1];
+  assert.equal(readFileSync(MAC, 'utf8').includes(`privacyNote = "${privacy}"`), true);
+  assert.doesNotMatch(privacy, /취소/);
+  assert.match(privacy, /입력값을 AI에 전달하거나 대화에 저장하지 않습니다/);
+  assert.match(privacy, /사이트 화면에는 값이 보일 수 있습니다/);
+});
+
 test('안내 문구는 맥 원본과 같다', () => {
   const source = readFileSync(MAC, 'utf8');
   const texts = Object.values(NOTICE);

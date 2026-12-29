@@ -17,11 +17,13 @@ import hashlib
 import itertools
 import json
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from hejo_app import secret
+from hejo_app.adapter import GatewayRunner
 from hejo_app.gateway_frames import FrameTranslator
 from hejo_app.runner import (
     AgentConfigSnapshot,
@@ -250,6 +252,8 @@ class FakeHermes:
         # 프로필별 모델 목록
         self.models: dict[str, list[ModelOption]] = {}
         self._model_provider = (provider["slug"], provider["name"], list(provider["models"]), options["model"])
+        # 예시의 모든 제공자를 실제 어댑터의 변환으로 읽는다(구독 경로 판정을 대역이 따로 정하지 않는다)
+        self._listed_models = GatewayRunner(SimpleNamespace(call=lambda *_args: options)).list_models("atlas")
         # 툴셋: 이름 → configured. 이름은 예시(`profiles.describe`)에서 오고 연결 여부는 대역이 정한다
         # (연결 필요: browser, code_execution). 템플릿이 쓰는 이름을 더한다.
         base = {t["name"]: True for t in example("hermes/ws-profiles-describe.json")["response"]["result"]["toolsets"]}
@@ -666,13 +670,11 @@ class FakeHermes:
         self._check_up()
         if profile in self.models:
             return list(self.models[profile])
-        slug, name, ids, current = self._model_provider
-        ids = [*ids, *(m_id for prov, m_id in self.extra_models if prov == slug)]
-        # atlas는 첫 모델의 컨텍스트 한도를 안다(계약 예시 models-ok). 나머지 직원은 모른다(null).
-        return [
-            ModelOption(slug, mid, mid, 200000 if (profile == "atlas" and i == 0) else None, name, mid == current)
-            for i, mid in enumerate(ids)
-        ]
+        slug, name, _ids, _current = self._model_provider
+        extra = [ModelOption(slug, m_id, m_id, None, name) for prov, m_id in self.extra_models if prov == slug]
+        # atlas만 예시의 컨텍스트 한도를 안다(계약 예시 models-ok). 나머지 직원은 모른다(null).
+        listed = self._listed_models if profile == "atlas" else [replace(m, context_window=None) for m in self._listed_models]
+        return [*listed, *extra]
 
     # -- HermesAdmin --------------------------------------------------------------------------------------------
     def create_profile(self, name: str, *, description: str | None, clone_from: str = "default", soul: str | None = None) -> None:

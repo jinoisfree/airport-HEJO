@@ -13,8 +13,8 @@
         "expected_generation": 2,
         "operation": "model",
         "payload": {
-          "model": "model-example-2",
-          "provider": "example-provider"
+          "model": "claude-example",
+          "provider": "anthropic"
         }
       }
     }
@@ -27,7 +27,7 @@
       "status": "confirmation_required",
       "confirm_required": true,
       "confirm": "cfm_example_1",
-      "confirm_message": "이 모델은 비쌉니다. 계속할까요?"
+      "confirm_message": "대화 맥락이 큽니다. 모델을 바꿀까요?"
     }
   }
 }

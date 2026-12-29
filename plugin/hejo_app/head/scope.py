@@ -188,10 +188,29 @@ class Scope:
         # 출처를 바꾸는 쓰기도 판을 올린다. 출처가 원래 없던 메모도 같은 판이 남아 있을 때만 보인다.
         return self._mem.has_version(item.id, item.version)
 
-    def _all_managed(self, sources: tuple[MemorySource, ...]) -> bool:
+    def memo_items(self, items: list[MemoryItem], projects: dict[str, str], topics: dict[str, str]) -> list[MemoryItem]:
+        """같은 트랜잭션에서 읽은 목차와 출처. 판이 바뀔 수 없으므로 항목마다 다시 조회하지 않는다."""
+        sources = self._mem.sources_of([i.id for i in items])
+        managed = self._managed_fn()
+        result = []
+        for item in items:
+            if item.sensitive or item.status == STATUS_REMOVED:
+                continue
+            if item.project_id is not None and item.project_id not in projects:
+                continue
+            if item.topic_id is not None:
+                project = topics.get(item.topic_id)
+                if project is None or item.project_id not in (None, project):
+                    continue
+            refs = sources[item.id]
+            if all(s.topic_id in topics for s in refs) and self._all_managed(refs, managed):
+                result.append(item)
+        return result
+
+    def _all_managed(self, sources: tuple[MemorySource, ...], managed=None) -> bool:
         if not sources:
             return True
-        managed = self._managed_fn()
+        managed = managed or self._managed_fn()
         return all(managed(p) for s in sources for p in s.profiles)
 
     def purge_plan(self, profile: str) -> PurgePlan:

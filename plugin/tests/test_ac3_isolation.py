@@ -1,4 +1,4 @@
-"""AC3: 플러그인 id는 기존 `hejo`·`conduit_push`와 겹치지 않는 `hejo_app`이고, 모든 시험은 임시 HERMES_HOME에서만 돌며
+"""AC3: 플러그인 id는 `hejo_app`이고, 모든 시험은 임시 HERMES_HOME에서만 돌며
 실제 `~/.hermes`를 읽거나 쓰지 않는다(접근 시 실패하는 방어 시험 포함)."""
 
 from __future__ import annotations
@@ -80,10 +80,9 @@ def test_home_and_hermes_home_are_temporary(hermes_home, tmp_path):
 
 
 # -- 플러그인 id --------------------------------------------------------------------------------------------------
-def test_plugin_id_is_hejo_app_and_differs_from_existing_plugins():
+def test_plugin_id_is_hejo_app():
     manifest = json.loads((PLUGIN_ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["name"] == "hejo_app"
-    assert manifest["name"] not in {"hejo", "conduit_push"}
     plugin_yaml = (PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8")
     assert plugin_yaml.splitlines()[0] == "name: hejo_app"
     import hejo_app
@@ -98,7 +97,7 @@ async def test_health_reports_plugin_id_and_mount_prefix(hermes_home):
         assert body["plugin"] == "hejo_app"
         # 기존 플러그인 경로는 이 라우터에 없다
         assert (await env.request("GET", "/api/plugins/hejo/health")).status_code == 404
-        assert (await env.request("GET", "/api/plugins/conduit_push/health")).status_code == 404
+        assert (await env.request("GET", "/api/plugins/unrelated_plugin/health")).status_code == 404
 
 
 # -- DB는 임시 HERMES_HOME 아래에만 --------------------------------------------------------------------------------------
