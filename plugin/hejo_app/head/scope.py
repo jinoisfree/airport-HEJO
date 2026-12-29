@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import groupby
 
 from .. import hire_template
 from ..constants import MEMORY_PROFILE
@@ -131,14 +132,10 @@ class Scope:
 
     # -- 메시지 범위 ---------------------------------------------------------------------------------------------------
     def _in_scope(self, message: ConvMessage, managed) -> bool:
-        if message.author_kind == "agent":
-            if not managed(message.author_profile):
-                return False
-            # 개인 자료를 읽은 세션의 답은 재검색과 정리 모델 입력 양쪽에서 제외한다.
-            return not self._private_session(message.topic_id, message.author_profile)
-        if message.author_kind == "user":
-            return any(managed(p) for p in message.recipients)
-        return False
+        if not _from_managed(message, managed):
+            return False
+        # 개인 자료를 읽은 세션의 답은 재검색과 정리 모델 입력 양쪽에서 제외한다.
+        return message.author_kind != "agent" or not self._private_session(message.topic_id, message.author_profile)
 
     def _private_session(self, topic_id: str, profile: str) -> bool:
         """그 (주제, 직원) 세션이 개인 자료를 읽었는가."""
@@ -164,6 +161,15 @@ class Scope:
                 if p and managed(p):
                     out.add(p)
         return tuple(sorted(out))
+
+    def managed_parts(self, source: MemorySource) -> tuple[MemorySource, ...]:
+        """그 출처 범위에서 관리 밖의 글을 뺀 이어진 조각들(관련 직원은 그대로). 범위의 글이 남아 있지 않으면 나누지 않는다."""
+        managed, parts = self._managed_fn(), []
+        for inside, run in groupby(self._mem.source_messages(source, text=False) or (), key=lambda m: _from_managed(m, managed)):
+            if inside:
+                seqs = [m.seq for m in run]
+                parts.append(replace(source, seq_from=seqs[0], seq_to=seqs[-1]))
+        return tuple(parts) or (source,)
 
     # -- 기억 범위 -----------------------------------------------------------------------------------------------------
     def visible(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
@@ -216,7 +222,9 @@ class Scope:
             if found is None:
                 return WHY_SOURCE_GONE
             messages.extend(found)
-        if not self._all_managed(sources):
+        # 관련 직원 목록에는 정리 담당이 읽은 글의 직원만 있다. 범위 사이에 낀 관리 밖의 글은 글마다 봐야 안다
+        managed = self._managed_fn()
+        if not self._all_managed(sources) or not all(_from_managed(m, managed) for m in messages):
             return WHY_UNMANAGED
         answered = {(m.topic_id, m.author_profile) for m in messages if m.author_kind == "agent"}
         if any(self._private_session(topic_id, profile) for topic_id, profile in answered):
@@ -256,6 +264,13 @@ class Scope:
     def source_text_ok(self, source: MemorySource, links: DevLinks | None) -> bool:
         messages = self._mem.source_messages(source, text=False)
         return messages is not None and all(_place(m, links) == _AT_LEAD for m in messages)
+
+
+def _from_managed(message: ConvMessage, managed) -> bool:
+    """관리 켬인 직원의 답이거나, 관리 켬인 직원이 하나라도 받은 사용자 글인가(계약 6절 **헤드 관리 범위**의 범위 규칙)."""
+    if message.author_kind == "agent":
+        return managed(message.author_profile)
+    return message.author_kind == "user" and any(managed(p) for p in message.recipients)
 
 
 def _place(message: ConvMessage, links: DevLinks | None) -> str | None:

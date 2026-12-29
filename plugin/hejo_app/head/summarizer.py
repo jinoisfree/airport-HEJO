@@ -202,6 +202,14 @@ class Summarizer:
         return {i.line for i in self.mem.items(topic_id=topic.id, kinds=kinds, statuses=(STATUS_REMOVED,))}
 
     # 개발 기억 구역의 소속 ---------------------------------------------------------------------------------------------
+    def _sources(self, kept: tuple[MemorySource, ...], source: MemorySource, links: DevLinks | None) -> tuple[MemorySource, ...]:
+        """항목에 적을 출처: 있던 출처에 이번에 읽은 범위를 합친 것. 팀장 대화이면 정리 담당이 읽지 않은 관리 밖의 글을 빼고 나눈다
+        (그런 글이 든 범위는 구역 밖이다). 다른 대화의 출처는 헤드만 읽고, 읽을 때 글마다 범위를 거른다."""
+        *others, merged = _merge_sources(kept, source)
+        if links is None or source.topic_id not in links.lead_topics:
+            return *others, merged
+        return *others, *self.scope.managed_parts(merged)
+
     def _enter(self, item: MemoryItem, sources: tuple[MemorySource, ...], links: DevLinks | None, marked: bool) -> None:
         """구역 밖인 항목을 두 조건(연결과 표시)으로 보고, 맞으면 새 표로 넣는다."""
         if marked and links is not None and self.scope.dev_zone(item, sources, links, by=ZONE_AUTO, marked=True) is None:
@@ -234,12 +242,13 @@ class Summarizer:
         line, body, keywords = cleaned
         found = mem.items(topic_id=topic.id, kinds=(KIND_TOPIC_SUMMARY,), statuses=CURRENT_STATUSES + OLD_STATUSES)
         if not found:
+            sources = self._sources((), source, links)
             item = mem.add(kind=KIND_TOPIC_SUMMARY, line=line, body=body, keywords=keywords, **self._new_fields(topic),
-                           sources=(source,), run_id=run_id, reason=reason)
-            self._enter(item, (source,), links, isinstance(op, DevOp))
+                           sources=sources, run_id=run_id, reason=reason)
+            self._enter(item, sources, links, isinstance(op, DevOp))
             return [item.id]
         cur = found[0]
-        sources = (source,) if full else _merge_sources(mem.sources(cur.id), source)
+        sources = self._sources(() if full else mem.sources(cur.id), source, links)
         if cur.user_confirmed:
             self._rewrite(cur, sources, links, False, run_id=run_id, reason=reason)  # 본문은 그대로, 출처만 넓힌다
             return [cur.id]
@@ -264,10 +273,10 @@ class Summarizer:
             o = mem.get(op.replaces)
             if o is not None and o.kind == KIND_DECISION and o.topic_id == topic.id and o.status in CURRENT_STATUSES:
                 old = o
-        now = mem.now()
+        now, sources = mem.now(), self._sources((), source, links)
         item = mem.add(kind=kind, line=line, body=body, keywords=keywords, **self._new_fields(topic), valid_from=now,
-                       sources=(source,), run_id=run_id, reason=reason)
-        self._enter(item, (source,), links, isinstance(op, DevOp))
+                       sources=sources, run_id=run_id, reason=reason)
+        self._enter(item, sources, links, isinstance(op, DevOp))
         if old is None:
             return [item.id]
         mem.update(old.id, run_id=run_id, reason=reason, status=STATUS_SUPERSEDED, valid_to=now, superseded_by=item.id)

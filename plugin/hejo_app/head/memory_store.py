@@ -386,7 +386,9 @@ class MemoryStore:
             ids = [r["id"] for r in self.store.all(f"SELECT id FROM head_memory WHERE {where}", params)]
             if profile is not None:
                 sources = self.sources_of(ids)
-                ids = [i for i in ids if any(profile in s.profiles for s in sources[i])]
+                # 관리 밖이던 때 답한 직원은 관련 직원 목록에 없다. 범위의 글을 쓴 이도 본다
+                ids = [i for i in ids if any(profile in s.profiles or any(
+                    m.author_profile == profile for m in self.source_messages(s, text=False) or ()) for s in sources[i])]
             for i in ids:
                 self.store.run("UPDATE head_memory SET zone = '' WHERE id = ?", (i,))
             return len(ids)
