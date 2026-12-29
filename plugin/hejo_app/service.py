@@ -660,6 +660,7 @@ class Service:
 
     def delete_project(self, project_id: str) -> dict[str, Any]:
         from .head.memory_store import MemoryStore
+        from .head.scope import unmanaged_profiles
 
         builtin_space.reject_change(self._project_row(project_id))
         active, pending = self._busy_counts(project_id)
@@ -683,7 +684,7 @@ class Service:
             prefix = _start_key(project_id, "")
             self.store.run("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))  # 시작 멱등 기록
             mem = self.head.mem if self.head is not None else MemoryStore(self.store)
-            mem.out_zone(topic_ids=topics)  # 다른 프로젝트의 주제에도 걸친 기억은 개발 기억 구역에서 뺀다(출처 행이 지워지기 전에)
+            mem.out_zone(topic_ids=topics, unmanaged=unmanaged_profiles(mem))
             for row in self.store.all("SELECT id FROM topics WHERE project_id = ? AND secret = 1", (project_id,)):
                 self.bus.forget_topic(row["id"])  # 시크릿 대화의 글은 이벤트 기록에도 남기지 않는다
             # 외래 키 연쇄 삭제. 여기서 Hermes 세션은 지우지 않는다(시크릿 대화의 세션은 장부 `secret_sessions`를 보고 따로 지운다)
@@ -1059,6 +1060,7 @@ class Service:
     def delete_topic_in_transaction(self, topic_id: str) -> list[str]:
         """공통 삭제 트랜잭션 안에서 주제를 지우고 커밋 뒤 제거할 첨부 ID만 돌려준다."""
         from .head.memory_store import MemoryStore
+        from .head.scope import unmanaged_profiles
 
         row = self._topic_row(topic_id)
         mem = self.head.mem if self.head is not None else MemoryStore(self.store)
@@ -1074,7 +1076,7 @@ class Service:
         self._forget_topic_start(row["project_id"], topic_id)
         self.bus.forget_topic(topic_id)
         self.store.run("DELETE FROM topic_departures WHERE topic_id = ?", (topic_id,))
-        mem.out_zone(topic_ids=[topic_id])  # 다른 주제에도 걸친 기억은 개발 기억 구역에서 뺀다(출처 행이 지워지기 전에)
+        mem.out_zone(topic_ids=[topic_id], unmanaged=unmanaged_profiles(mem))
         self.store.run("DELETE FROM topics WHERE id = ?", (topic_id,))
         # 마지막 실패·성공이 사라지면 다음 상태 이벤트의 비교 기준도 달라진다.
         for recipient in recipients:

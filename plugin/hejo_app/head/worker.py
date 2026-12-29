@@ -12,7 +12,7 @@ import logging
 import secrets
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 from ..clock import Clock, format_ts, parse_ts
 from ..constants import (
@@ -132,9 +132,10 @@ class Worker:
         with self.mem.txn():
             self.mem.save_state(replace(self.mem.state(), **fields))
 
-    def _count_turn(self) -> None:
+    def _start_turn(self, before_submit: Callable[[], None]) -> None:
         key = _hour_key(self.clock.now())
         with self.mem.txn():
+            before_submit()
             s = self.mem.state()
             turns = s.hour_turns + 1 if s.hour_window == key else 1
             if turns > HEAD_TURNS_PER_HOUR_MAX:
@@ -232,6 +233,7 @@ class Worker:
     # -- 정리(summarize) -----------------------------------------------------------------------------------------------
     async def _summarize(self, job: Job) -> None:
         mem, scope = self.mem, self.scope
+        epoch = scope.approval_epoch
         topic = mem.topic(job.target)
         if topic is None:
             mem.finish(job.id)
@@ -264,21 +266,23 @@ class Worker:
             return
 
         prompt = self.summarizer.prompt(topic, batch)
-        reply = await self.call_model(prompt)
+        reply = await self.call_model(prompt, topic_ids=(topic.id,), epoch=epoch)
         try:
             ops = self.summarizer.parse(reply)
         except FormatError:
             if mem.topic(topic.id) is None:
                 mem.finish(job.id)
                 return
-            retry = await self.call_model(self.summarizer.RETRY_PROMPT, previous_prompt=prompt)
+            retry = await self.call_model(self.summarizer.RETRY_PROMPT, previous_prompt=prompt, topic_ids=(topic.id,), epoch=epoch)
             ops = self.summarizer.parse(retry)  # 두 번째 FormatError는 실패("format")
 
-        source = MemorySource(topic.id, batch[0].seq, batch[-1].seq, scope.source_profiles(batch))
         with mem.txn():
             if mem.topic(topic.id) is None:
                 mem.finish(job.id)
                 return
+            if epoch != scope.approval_epoch:
+                raise ModelError("interrupted")
+            source = MemorySource(topic.id, batch[0].seq, batch[-1].seq, scope.source_profiles(batch))
             self.summarizer.apply(topic, ops, source)
             mem.set_cursor(topic.id, end_seq)
             mem.save_state(replace(mem.state(), last_summary_at=format_ts(self.clock.now())))
@@ -362,12 +366,14 @@ class Worker:
             self.mem.requeue_failed()
 
     # -- 모델 호출 -----------------------------------------------------------------------------------------------------
-    async def call_model(self, prompt: str, *, previous_prompt: str | None = None) -> str:
+    async def call_model(self, prompt: str, *, previous_prompt: str | None = None, topic_ids: Collection[str] = (),
+                         epoch: int | None = None) -> str:
         """정리 담당에게 물음 한 건을 보내고 답 글자를 돌려준다. 실패는 `ModelError`.
         자동으로 고른 전용 프로필만 답하지 못하면 같은 물음을 헤드 프로필에 한 번 더 한다."""
         if not self.scope.head():
             raise ModelError("memory_profile_missing")
-        epoch = self.scope.approval_epoch  # 두 번 묻는 동안에도 처음 값 하나로 판정한다
+        if epoch is None:
+            epoch = self.scope.approval_epoch  # 두 번 묻는 동안에도 처음 값 하나로 판정한다
 
         def check_scope() -> None:
             # 지정이나 관리 범위가 바뀐 뒤에는 이전 물음을 보내거나 그 답을 저장하지 않는다.
@@ -376,14 +382,14 @@ class Worker:
 
         profile = await self._maintainer(check_scope, self._skip_dedicated)
         try:
-            return await self._call_once(profile, prompt, previous_prompt, check_scope)
+            return await self._call_once(profile, prompt, previous_prompt, check_scope, topic_ids)
         except ModelError as exc:
             chosen = self.mem.state().memory_profile  # 사용자가 직접 고른 담당은 다른 프로필로 바꾸지 않는다
             if profile != MEMORY_PROFILE or chosen or exc.code not in ("hermes_error", PAUSE_HERMES_UNAVAILABLE):
                 raise
         profile = await self._maintainer(check_scope, True)
         self._skip_dedicated = True  # 직원 목록은 다시 읽혔다: Hermes 전체가 아니라 전용 프로필의 문제다
-        return await self._call_once(profile, prompt, previous_prompt, check_scope)
+        return await self._call_once(profile, prompt, previous_prompt, check_scope, topic_ids)
 
     async def _maintainer(self, check_scope: Callable[[], None], skip_dedicated: bool) -> str:
         """물을 정리 담당을 정한다. 담당이 바뀌었거나 같은 이름으로 다시 만든 프로필이면 이전 정리 세션을 버린다."""
@@ -405,7 +411,8 @@ class Worker:
             self._drop_session(state.maint_session_id)
         return profile
 
-    async def _call_once(self, profile: str, prompt: str, previous_prompt: str | None, check_scope: Callable[[], None]) -> str:
+    async def _call_once(self, profile: str, prompt: str, previous_prompt: str | None, check_scope: Callable[[], None],
+                         topic_ids: Collection[str]) -> str:
         """`profile`의 정리 전용 세션에 물음 한 건을 보낸다."""
         session_id = self.mem.state().maint_session_id
         if not session_id:
@@ -422,10 +429,16 @@ class Worker:
             session_id = opened.hermes_session_id
             check_scope()
             self._update_state(maint_profile=profile, maint_session_id=session_id)
-        self._count_turn()
+
+        def before_submit() -> None:
+            # 연결 준비나 재연결 중 주제가 지워져도 관리 범위 판 번호는 바뀌지 않는다.
+            if topic_ids and not self.mem.topics_open(topic_ids):
+                raise ModelError("interrupted")
+            check_scope()
 
         ref = SessionRef(profile, session_id)
-        request = TurnRequest(session=ref, delivery_id="head-maint-" + secrets.token_hex(8), text=prompt)
+        request = TurnRequest(session=ref, delivery_id="head-maint-" + secrets.token_hex(8), text=prompt,
+                              before_submit=before_submit)
         chunks: list[str] = []
         tool_used = False
         rotate = False
@@ -434,6 +447,7 @@ class Worker:
         def over(used: Any, limit: Any) -> bool:
             return isinstance(used, int) and isinstance(limit, int) and limit > 0 and used * 100 > limit * HEAD_MAINT_ROTATE_PERCENT
 
+        self._start_turn(before_submit)
         stream = self.runner.run_turn(request)
         try:
             async for ev in stream:

@@ -55,6 +55,12 @@ _NOT_REMOVED = tuple(s for s in STATUSES if s != STATUS_REMOVED)
 _AT_LEAD, _AT_HEAD, _AT_OTHER = "lead", "head", "other"  # 출처 글이 이어진 곳(`_place`)
 
 
+def unmanaged_profiles(mem: MemoryStoreP) -> set[str]:
+    """헤드 자신은 직원 설정과 무관하게 늘 관리 중이다."""
+    head = mem.state().profile
+    return {p for p, managed in mem.scope_rows().items() if not managed and p != head}
+
+
 class Scope:
     """헤드 지정과 관리 켬/끔 판정."""
 
@@ -128,14 +134,10 @@ class Scope:
 
     def _managed_fn(self):
         """한 번 읽은 값으로 여러 직원을 판정하는 함수."""
-        rows, head = self._mem.scope_rows(), self.head()
+        outside = unmanaged_profiles(self._mem)
 
         def managed(profile: str | None) -> bool:
-            if not profile:
-                return False
-            if profile == head:
-                return True
-            return rows.get(profile, True)
+            return bool(profile) and profile not in outside
 
         return managed
 
@@ -180,9 +182,15 @@ class Scope:
 
     # -- 기억 범위 -----------------------------------------------------------------------------------------------------
     def visible(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
-        return item.status != STATUS_REMOVED and self._all_managed(sources)
+        if item.status == STATUS_REMOVED or not self._all_managed(sources):
+            return False
+        # 본문과 출처를 따로 읽는 사이 정리가 항목을 지우거나 같은 번호로 다시 쓸 수 있다.
+        # 출처를 바꾸는 쓰기도 판을 올린다. 출처가 원래 없던 메모도 같은 판이 남아 있을 때만 보인다.
+        return self._mem.has_version(item.id, item.version)
 
     def _all_managed(self, sources: tuple[MemorySource, ...]) -> bool:
+        if not sources:
+            return True
         managed = self._managed_fn()
         return all(managed(p) for s in sources for p in s.profiles)
 
@@ -194,13 +202,15 @@ class Scope:
         for item in items:
             sources = srcs.get(item.id, ())
             related = {p for s in sources for p in s.profiles}
-            if profile not in related:
+            # 가림을 위해 옮겨 적은 직원 때문에 다른 직원의 주제를 다시 정리하지 않는다.
+            matching = [s.topic_id for s in sources if profile in s.profiles and profile in self._mem.source_participants(s)]
+            if not matching:
                 continue  # 출처가 없거나 그 직원이 없는 항목은 건드리지 않는다
             if related == {profile}:
                 delete_ids.append(item.id)
                 continue
             # 섞인 항목: 그 항목의 주제(없으면 그 직원이 든 출처의 주제)를 다시 정리
-            tids = [item.topic_id] if item.topic_id else [s.topic_id for s in sources if profile in s.profiles]
+            tids = [item.topic_id] if item.topic_id else matching
             for tid in tids:
                 if tid not in topics:
                     topics.append(tid)

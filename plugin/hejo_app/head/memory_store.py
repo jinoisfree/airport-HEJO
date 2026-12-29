@@ -16,7 +16,7 @@ import re
 import secrets
 import sqlite3
 import stat
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, fields as dc_fields
 from datetime import datetime, timezone
@@ -73,6 +73,7 @@ from .types import (
     ReplyInfo,
     SessionFlags,
     TopicInfo,
+    carry_profiles,
     zone_parse,
 )
 
@@ -243,6 +244,11 @@ class MemoryStore:
     def secret_topic(self, topic_id: str) -> bool:
         return self.topic(topic_id) is None
 
+    def topics_open(self, topic_ids: Collection[str]) -> bool:
+        return not self.store.one(
+            "SELECT 1 FROM json_each(?) AS ids LEFT JOIN topics t ON t.id = ids.value "
+            "WHERE t.secret IS NOT 0 LIMIT 1", (json.dumps(list(topic_ids)),))
+
     @staticmethod
     def _conv(row: Any) -> ConvMessage:
         return ConvMessage(id=row["id"], topic_id=row["topic_id"], seq=int(row["seq"]), author_kind=row["author_kind"],
@@ -281,6 +287,17 @@ class MemoryStore:
         if any(r["cleared"] and r["author_kind"] == "user" for r in rows):
             return None
         return tuple(self._conv(r) for r in rows)
+
+    def source_participants(self, source: MemorySource) -> tuple[str, ...]:
+        """가림을 위해 다른 주제에서 옮겨 온 직원은 뺀다. 질문을 지웠어도 본문 없이 참여자를 대조할 수 있다."""
+        rows = self.store.all(
+            "SELECT DISTINCT author_profile, recipients FROM messages "
+            f"WHERE topic_id = ? AND seq BETWEEN ? AND ? AND {_SOURCE_MSG}",
+            (source.topic_id, source.seq_from, source.seq_to))
+        if not rows:
+            return source.profiles
+        participants = {p for row in rows for p in (row["author_profile"], *_json_list(row["recipients"]))}
+        return tuple(p for p in source.profiles if p in participants)
 
     def max_seq(self, topic_id: str) -> int:
         return int(self.store.scalar(f"SELECT MAX(seq) FROM messages WHERE topic_id = ? AND {_DONE_MSG}", (topic_id,), 0))
@@ -415,17 +432,29 @@ class MemoryStore:
                 self.store.run("UPDATE head_memory SET zone = '' WHERE id = ?", (i,))
             return len(ids)
 
-    def out_zone(self, *, topic_ids: Iterable[str]) -> int:
+    def out_zone(self, *, topic_ids: Iterable[str], unmanaged: Collection[str] = ()) -> int:
         """곧 영구 삭제할 주제들과 남는 주제에 함께 걸친 기억을 빼고(`out`) 바꾼 건수를 돌려준다. 주제 행을 지우기 **전에** 부른다.
         출처 행은 주제와 함께 사라지지만 본문에는 지운 주제의 내용이 남아, 남은 출처만으로 다시 판정하면 안 된다.
-        지운 뒤 출처가 하나도 남지 않는 기억은 그대로 둔다."""
-        gone = json.dumps(list(topic_ids))
+        남은 출처에 관련 직원을 이어 적을 때도 기억 자체의 판·시각·이력은 그대로 둔다."""
+        topics = set(topic_ids)
+        if not topics:
+            return 0
+        changed = 0
         with self.store.txn():
-            return self.store.run(
-                "UPDATE head_memory SET zone = ? WHERE zone != ? AND id IN ("
-                "SELECT memory_id FROM head_memory_sources WHERE topic_id IN (SELECT value FROM json_each(?)) INTERSECT "
-                "SELECT memory_id FROM head_memory_sources WHERE topic_id NOT IN (SELECT value FROM json_each(?)))",
-                (ZONE_OUT, ZONE_OUT, gone, gone)).rowcount
+            ids = [r["memory_id"] for r in self.store.all(
+                "SELECT DISTINCT memory_id FROM head_memory_sources WHERE topic_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(topics)),))]
+            for mid, sources in self.sources_of(ids).items():
+                kept, missing = carry_profiles(sources, tuple(s for s in sources if s.topic_id not in topics))
+                if kept:
+                    changed += self.store.run("UPDATE head_memory SET zone = ? WHERE id = ? AND zone != ?",
+                                              (ZONE_OUT, mid, ZONE_OUT)).rowcount
+                    if missing:
+                        self._write_sources(mid, kept)
+                elif not missing.isdisjoint(unmanaged):
+                    # 가림을 적을 출처가 없다. 이미 지운 표시는 남겨 재생성을 막는다.
+                    self.store.run("DELETE FROM head_memory WHERE id = ? AND status != ?", (mid, STATUS_REMOVED))
+            return changed
 
     def near_out(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
         return any(self.store.one(
@@ -437,6 +466,9 @@ class MemoryStore:
     def get(self, memory_id: str) -> MemoryItem | None:
         row = self.store.one("SELECT * FROM head_memory WHERE id = ?", (memory_id,))
         return self._item(row) if row else None
+
+    def has_version(self, memory_id: str, version: int) -> bool:
+        return self.store.one("SELECT 1 FROM head_memory WHERE id = ? AND version = ?", (memory_id, version)) is not None
 
     @staticmethod
     def _filters(kinds: tuple[str, ...] | None, statuses: tuple[str, ...], topic_id: str | None,
@@ -558,22 +590,29 @@ class MemoryStore:
         return tuple(self._entry(r) for r in self.store.all(
             "SELECT * FROM head_memory_history WHERE run_id = ? ORDER BY ord", (run_id,)))
 
-    def restore(self, entry: HistoryEntry) -> None:
+    def restore(self, entry: HistoryEntry, *, unmanaged: Collection[str] = ()) -> bool:
         snap = entry.snapshot
         with self.store.txn():
             if snap is None:
                 self.delete(entry.memory_id)
-                return
+                return True
             current = self.get(entry.memory_id)
             values = {k: snap[k] for k in _ITEM_FIELDS if k in snap and k not in _RESTORE_SKIP}
             # 사라진 주제·프로젝트를 가리키면 되살릴 수 없다(CASCADE로 함께 지워진 것)
             if values.get("topic_id") and self.topic(values["topic_id"]) is None:
-                return
+                return False
             if values.get("project_id") and self.project(values["project_id"]) is None:
-                return
-            sources = tuple(MemorySource(topic_id=s["topic_id"], seq_from=int(s["seq_from"]), seq_to=int(s["seq_to"]),
-                                         profiles=tuple(s.get("profiles") or ()))
-                            for s in snap.get("sources") or () if self.topic(s["topic_id"]) is not None)
+                return False
+            original = tuple(MemorySource(s["topic_id"], int(s["seq_from"]), int(s["seq_to"]), tuple(s.get("profiles") or ()))
+                             for s in snap.get("sources") or ())
+            gone = {s.topic_id for s in original if self.topic(s.topic_id) is None}
+            sources, missing = carry_profiles(original, tuple(s for s in original if s.topic_id not in gone))
+            if not missing.isdisjoint(unmanaged) and values.get("status") != STATUS_REMOVED:
+                if not sources:
+                    return False
+                # 이미 관리 안의 출처만으로 다시 쓴 본문은 관리 밖의 옛 본문으로 덮지 않는다.
+                if current and not any(p in unmanaged for s in self.sources(entry.memory_id) for p in s.profiles):
+                    return False
             now = self.now()
             if current is None:
                 # 지워진 항목을 되살린다(id는 사진 그대로). 되살린 판의 이력은 snapshot None(다시 되돌리면 없어진다)
@@ -584,8 +623,9 @@ class MemoryStore:
                 self.store.run(f"INSERT INTO head_memory({', '.join(cols)}) VALUES ({','.join('?' * len(cols))})", params)
                 self._write_sources(entry.memory_id, sources)
                 self._history(entry.memory_id, version, None, None, "revert")
-                return
+                return True
             self.update(entry.memory_id, reason="revert", sources=sources, **values)
+            return True
 
     def trim_history(self, keep_versions: int, keep_runs: int) -> int:
         with self.store.txn():

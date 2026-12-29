@@ -150,7 +150,7 @@ class Office(World):
             fields.setdefault("project_id", self.mem.topic(fields["topic_id"]).project_id)
         return super().add(line, *sources, kind=kind, **fields)
 
-    async def model(self, prompt: str, *, previous_prompt: str | None = None) -> str:
+    async def model(self, prompt: str, *, previous_prompt: str | None = None, topic_ids=(), epoch=None) -> str:
         self.asked.append(prompt)
         answer = self.answers.pop(0) if self.answers else []
         answer = answer(prompt) if callable(answer) else answer

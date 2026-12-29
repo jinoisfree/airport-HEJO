@@ -15,8 +15,8 @@ import hashlib
 import json
 import re
 import secrets
-from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Collection, Iterable, Mapping, Protocol
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Collection, Iterable, Mapping, Protocol
 
 # -- 값 집합 -----------------------------------------------------------------------------------------------------------
 KIND_TOPIC_SUMMARY = "topic_summary"      # 주제마다 한 건. 고쳐 쓴다(덧붙이지 않는다)
@@ -175,12 +175,23 @@ class MemoryItem:
 @dataclass(frozen=True)
 class MemorySource:
     """기억의 출처: 주제의 메시지 번호 범위와 관련 직원. `profiles`는 그 범위의 **범위 안** 메시지에서 답한 직원과
-    받는 직원 가운데 그때 관리 켬이던 직원이다(`ScopeP.source_profiles`가 만든다)."""
+    받는 직원 가운데 그때 관리 켬이던 직원과, 이전 본문에서 이어진 직원이다."""
 
     topic_id: str
     seq_from: int
     seq_to: int
     profiles: tuple[str, ...] = ()
+
+
+def carry_profiles(previous: tuple[MemorySource, ...],
+                   sources: tuple[MemorySource, ...]) -> tuple[tuple[MemorySource, ...], set[str]]:
+    """이전 본문의 관련 직원 중 새 출처에서 빠진 직원을 돌려주고 첫 출처에 한 번만 적는다. 관리 여부는 읽을 때 본다."""
+    missing = {p for s in previous for p in s.profiles}
+    missing.difference_update(p for s in sources for p in s.profiles)
+    if sources and missing:
+        profiles = tuple(sorted(missing.union(sources[0].profiles)))
+        sources = (replace(sources[0], profiles=profiles), *sources[1:])
+    return sources, missing
 
 
 @dataclass(frozen=True)
@@ -528,8 +539,11 @@ class ConnectResult:
 
 
 # -- 호출 모양 ---------------------------------------------------------------------------------------------------------
-ModelCaller = Callable[[str], Awaitable[str]]
-"""정리 전용 세션에 물음 한 건을 보내고 답 글자를 돌려주는 함수(`worker.Worker.call_model`). 실패는 `ModelError`."""
+class ModelCaller(Protocol):
+    """정리 전용 세션에 보내기 직전 물음에 쓰인 주제들을 확인한다. 실패는 `ModelError`."""
+
+    async def __call__(self, prompt: str, *, topic_ids: Collection[str], epoch: int) -> str: ...
+
 
 ConnectSender = Callable[[ConnectRequest], ConnectResult]
 """통합 코드가 주는 전송 함수(동기). 도구 스레드에서 불리며 안에서 대시보드 이벤트 루프로 넘긴다."""
@@ -628,6 +642,9 @@ class MemoryStoreP(Protocol):
         """최근 활동 순(last_message_at 내림차순, 없으면 뒤)."""
         ...
     def topic(self, topic_id: str) -> TopicInfo | None: ...
+    def topics_open(self, topic_ids: Collection[str]) -> bool:
+        """모든 주제가 남아 있고 시크릿이 아닌가."""
+        ...
     def secret_topic(self, topic_id: str) -> bool:
         """시크릿 주제인가. 지워졌거나 없는 주제는 시크릿이었는지 알 수 없으므로 참이다."""
         ...
@@ -637,6 +654,9 @@ class MemoryStoreP(Protocol):
     def message(self, message_id: str) -> ConvMessage | None: ...
     def source_messages(self, source: MemorySource, *, text: bool = True) -> tuple[ConvMessage, ...] | None:
         """그 출처 범위의 사용자 글과 완료된 직원 답(seq 오름차순). 지워진 글이 있으면 None. `text`가 거짓이면 본문을 읽지 않고 비워 둔다."""
+        ...
+    def source_participants(self, source: MemorySource) -> tuple[str, ...]:
+        """출처의 관련 직원 가운데 그 범위에서 답했거나 글을 받은 직원."""
         ...
     def max_seq(self, topic_id: str) -> int:
         """그 주제의 끝난 글 가운데 가장 큰 seq(없으면 0)."""
@@ -669,14 +689,17 @@ class MemoryStoreP(Protocol):
         """구역 소속(`dev:`)을 미분류로 되돌리고 지운 건수를 돌려준다(`out`은 둔다). `profile`은 그 직원이 출처의 관련 직원에 들었거나
         출처 범위 안에서 답한 모든 항목, `memory_id`는 그 항목. 둘 다 없으면 `ValueError`. 부르는 쪽 트랜잭션 안에서도 쓸 수 있다."""
         ...
-    def out_zone(self, *, topic_ids: Iterable[str]) -> int:
+    def out_zone(self, *, topic_ids: Iterable[str], unmanaged: Collection[str] = ()) -> int:
         """곧 영구 삭제할 주제들과 남는 주제에 함께 걸친 기억을 `out`으로 적고 바꾼 건수를 돌려준다(이미 `out`인 것은 세지 않는다).
-        주제 행을 지우기 전에, 그 삭제와 같은 트랜잭션에서 부른다. version·updated_at·사용 기록은 바꾸지 않는다."""
+        주제 행을 지우기 전에, 그 삭제와 같은 트랜잭션에서 부른다. 사라지는 출처의 관련 직원은 남는 출처에 이어 적는다."""
         ...
     def near_out(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
         """같은 종류의 다른 `out` 항목 가운데 출처 범위가 겹치는 것이 있는가(상태는 거르지 않는다)."""
         ...
     def get(self, memory_id: str) -> MemoryItem | None: ...
+    def has_version(self, memory_id: str, version: int) -> bool:
+        """방금 읽은 기억이 같은 판으로 남아 있는가."""
+        ...
     def items(self, *, kinds: tuple[str, ...] | None = None, statuses: tuple[str, ...] = CURRENT_STATUSES,
               topic_id: str | None = None, project_id: str | None = None, updated_after: str | None = None,
               limit: int | None = None, offset: int = 0) -> list[MemoryItem]:
@@ -711,8 +734,8 @@ class MemoryStoreP(Protocol):
         """이력에 남은 정리 시간 실행 id(run_id가 "c_"로 시작), 최근 것부터."""
         ...
     def run_entries(self, run_id: str) -> tuple[HistoryEntry, ...]: ...
-    def restore(self, entry: HistoryEntry) -> None:
-        """이력의 사진으로 그 항목을 되돌린다(snapshot이 None이면 항목을 지운다). 되돌리기 자체도 이력에 남긴다(reason="revert")."""
+    def restore(self, entry: HistoryEntry, *, unmanaged: Collection[str] = ()) -> bool:
+        """이력의 사진으로 그 항목을 되돌린다(snapshot이 None이면 항목을 지운다). 되돌릴 수 없으면 거짓이다."""
         ...
     def trim_history(self, keep_versions: int, keep_runs: int) -> int:
         """항목마다 최근 `keep_versions`판만 남기고, 최근 `keep_runs`개보다 오래된 실행의 run_id를 비운다. 지운 판 수를 돌려준다."""
@@ -949,7 +972,8 @@ class WorkerP(Protocol):
     def request_rebuild(self, scope: str, topic_id: str | None, request_id: str, digest: str) -> Job: ...
     def request_purge(self, profile: str) -> Job: ...
     def request_backfill(self) -> Job: ...
-    async def call_model(self, prompt: str) -> str: ...
+    async def call_model(self, prompt: str, *, previous_prompt: str | None = None, topic_ids: Collection[str] = (),
+                         epoch: int | None = None) -> str: ...
     async def run_once(self) -> bool:
         """지금 처리할 수 있는 작업 하나를 처리한다. 한 일이 있으면 참."""
         ...

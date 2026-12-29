@@ -14,6 +14,7 @@ from typing import Any
 
 from ..constants import HEAD_MEMORY_GEN
 from ..routing import flight_code
+from .scope import Scope
 from .types import (
     CURRENT_STATUSES,
     KIND_DECISION,
@@ -103,23 +104,25 @@ class Summarizer:
     def __init__(self, mem: MemoryStoreP, clean: Cleaner, scope: ScopeP | None = None):
         self.mem = mem
         self.clean = clean
-        self.scope = scope
-
-    def _links(self) -> DevLinks | None:
-        return self.scope.links() if self.scope is not None else None
+        self.scope = scope if scope is not None else Scope(mem)
 
     # -- 물음 --------------------------------------------------------------------------------------------------------
     def prompt(self, topic: TopicInfo, messages: list[ConvMessage], *, full: bool = False,
                draft: MemoryOp | None = None) -> str:
         """`draft`는 아직 저장하지 않은 요약이다. 주면 저장된 요약 대신 그것을 현재 요약으로 보인다."""
         mem = self.mem
-        summaries = [draft] if draft else mem.items(topic_id=topic.id, kinds=(KIND_TOPIC_SUMMARY,))
-        decisions = mem.items(topic_id=topic.id, kinds=(KIND_DECISION,))
-        opens = mem.items(topic_id=topic.id, kinds=(KIND_OPEN_ITEM,))
-        records = mem.items(topic_id=topic.id, kinds=(KIND_RECORD,))
-        removed = mem.items(topic_id=topic.id, statuses=(STATUS_REMOVED,))
+        items = mem.items(topic_id=topic.id, statuses=CURRENT_STATUSES + (STATUS_REMOVED,))
+        sources = mem.sources_of([i.id for i in items])
+        # 지운 표시도 물음에 본문 한 줄이 들어간다. 상태와 별개로 출처의 관리 범위를 본다.
+        items = [i for i in items if self.scope.visible(replace(i, status=STATUS_ACTIVE), sources[i.id])]
+        removed = [i for i in items if i.status == STATUS_REMOVED]
+        current = [i for i in items if i.status in CURRENT_STATUSES]
+        summaries = [draft] if draft else [i for i in current if i.kind == KIND_TOPIC_SUMMARY]
+        decisions = [i for i in current if i.kind == KIND_DECISION]
+        opens = [i for i in current if i.kind == KIND_OPEN_ITEM]
+        records = [i for i in current if i.kind == KIND_RECORD]
 
-        links = self._links()
+        links = self.scope.links()
         parts = [_RULES]
         if links is not None and topic.id in links.lead_topics:
             parts += ["", _DEV_RULES]
@@ -175,7 +178,7 @@ class Summarizer:
               run_id: str | None = None) -> list[str]:
         reason = "resummarize" if full else "summarize"
         changed: list[str] = []
-        links = self._links()
+        links = self.scope.links()
         with self.mem.txn():
             for op in ops:
                 if op.op == OP_UPSERT_SUMMARY:

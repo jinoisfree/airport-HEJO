@@ -500,8 +500,8 @@ def _parse(args: Any) -> tuple[str, dict[str, Any]]:
     return cmd["action"], fields
 
 
-def _source_row(s: MemorySource) -> dict[str, Any]:
-    return {"topic_id": s.topic_id, "seq_from": s.seq_from, "seq_to": s.seq_to, "profiles": list(s.profiles)}
+def _source_row(mem: MemoryStoreP, s: MemorySource) -> dict[str, Any]:
+    return {"topic_id": s.topic_id, "seq_from": s.seq_from, "seq_to": s.seq_to, "profiles": list(mem.source_participants(s))}
 
 
 def _file_row(f: HeadFile) -> dict[str, Any]:
@@ -833,7 +833,7 @@ class HeadOps:
                 links.append({"from_id": ln.from_id, "to_id": ln.to_id, "relation": ln.relation, "note": ln.note})
         row = {"memory_id": item.id, "kind": item.kind, "line": item.line, "body": item.body,
                "keywords": list(item.keywords), "status": item.status,
-               "sources": [_source_row(s) for s in self.mem.sources(item.id)], "links": links}
+               "sources": [_source_row(self.mem, s) for s in self.mem.sources(item.id)], "links": links}
         self._add_remind_dates([row])
         return row
 

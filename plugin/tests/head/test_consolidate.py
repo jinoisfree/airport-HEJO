@@ -34,6 +34,8 @@ DAY = 86400
 class FakeScope:
     """관리 끔 직원 집합만 가진 범위 판정."""
 
+    approval_epoch = 0
+
     def __init__(self, head: str = "mira", off: tuple[str, ...] = ()):
         self.h, self.off = head, set(off)
 
@@ -68,7 +70,7 @@ class FakeModel:
     def __init__(self, *answers, by=None):
         self.answers, self.by, self.prompts = list(answers), by, []
 
-    async def __call__(self, prompt: str) -> str:
+    async def __call__(self, prompt: str, *, topic_ids=(), epoch=None) -> str:
         self.prompts.append(prompt)
         if self.by is not None:
             a = self.by(prompt)

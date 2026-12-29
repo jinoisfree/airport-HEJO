@@ -234,7 +234,7 @@ class HeadApi:
     def _detail(self, item: MemoryItem) -> dict:
         out = memory_json(item, self.mem.remind_dates([item.id]).get(item.id))
         out["sources"] = [{"topic_id": s.topic_id, "seq_from": int(s.seq_from), "seq_to": int(s.seq_to),
-                           "profiles": list(s.profiles)} for s in self.mem.sources(item.id)]
+                           "profiles": list(self.mem.source_participants(s))} for s in self.mem.sources(item.id)]
         out["links"] = [{"from_id": l.from_id, "to_id": l.to_id, "relation": l.relation, "note": l.note}
                         for l in self.mem.links(item.id)]
         out["history"] = [{"version": int(h.version), "run_id": h.run_id, "reason": h.reason, "created_at": h.created_at}

@@ -31,6 +31,7 @@ from ..constants import (
     HEAD_SUMMARY_INPUT_MAX_CHARS,
     HEAD_TIMEZONE,
 )
+from .scope import unmanaged_profiles
 from .summarizer import OP_UPSERT_SUMMARY
 from .types import (
     CURRENT_STATUSES,
@@ -58,6 +59,7 @@ from .types import (
     ModelError,
     ScopeP,
     TopicInfo,
+    carry_profiles,
     zone_digest,
     zone_new,
     zone_renew,
@@ -249,6 +251,7 @@ class Consolidator:
         for s in self.mem.items(kinds=(KIND_TOPIC_SUMMARY,)):
             if s.id in gone or s.user_confirmed or not s.topic_id or s.rewrites <= HEAD_RESUMMARIZE_AFTER_REWRITES:
                 continue
+            epoch = self.scope.approval_epoch
             topic = self.mem.topic(s.topic_id)
             if topic is None or not self._topic_visible(topic.id):
                 continue  # 보이지 않는 항목이 정리 물음(summarizer.prompt)에 들어가지 않게 그 주제는 건너뛴다
@@ -258,7 +261,7 @@ class Consolidator:
             if dry_run:
                 changes.append(_change(ACT_RESUMMARIZE, s.id, s.kind, s.line))
                 continue
-            changed = await self._resummarize_topic(s, topic, msgs, run_id)
+            changed = await self._resummarize_topic(s, topic, msgs, run_id, epoch)
             for mid in changed:
                 item = self.mem.get(mid)
                 if item is not None:
@@ -270,27 +273,35 @@ class Consolidator:
         srcs = self.mem.sources_of([i.id for i in items])
         return all(self.scope.visible(i, srcs.get(i.id, ())) for i in items)
 
-    async def _resummarize_topic(self, old: MemoryItem, topic: TopicInfo, msgs: list[ConvMessage], run_id: str) -> list[str]:
+    async def _resummarize_topic(self, old: MemoryItem, topic: TopicInfo, msgs: list[ConvMessage], run_id: str,
+                                 epoch: int) -> list[str]:
         """묶음마다 고쳐 쓴 요약을 들고 있다가 끝까지 읽은 뒤 한 번 저장한다. 결정·남은 일·기록은 평소 정리가 이미 적었으므로 버린다."""
         draft: MemoryOp | None = None
         for n, chunk in enumerate(_chunks(msgs, HEAD_SUMMARY_INPUT_MAX_CHARS)):
+            if self.mem.secret_topic(topic.id):
+                return []  # 앞 묶음을 묻는 사이에 지운 주제의 뒷글로 물음을 만들지 않는다
             try:
-                text = await self.model(self.summarizer.prompt(topic, chunk, full=n == 0, draft=draft))
+                prompt = self.summarizer.prompt(topic, chunk, full=n == 0, draft=draft)
+                text = await self.model(prompt, topic_ids=(topic.id,), epoch=epoch)
                 ops = self.summarizer.parse(text)
             except (FormatError, ModelError):
                 return []  # 그 주제만 건너뛴다. 옛 요약은 그대로다
             for op in ops:
                 if op.op == OP_UPSERT_SUMMARY:
                     draft = op
-        if draft is None or self.mem.get(old.id) != old:
-            return []  # 묻는 사이 주제가 지워졌거나 요약이 새로 바뀌었으면 저장하지 않는다
-        source = MemorySource(topic_id=topic.id, seq_from=msgs[0].seq, seq_to=msgs[-1].seq,
-                              profiles=tuple(self.scope.source_profiles(msgs)))
-        return self.summarizer.apply(topic, [draft], source, full=True, run_id=run_id)
+        with self.mem.txn():
+            if draft is None or self.scope.approval_epoch != epoch or self.mem.get(old.id) != old:
+                return []  # 묻는 사이 관리가 바뀌었거나 주제가 지워졌거나 요약이 바뀌었으면 저장하지 않는다
+            # 첫 묶음의 물음에는 현재 요약의 한 줄과 본문도 들어간다.
+            source = MemorySource(topic_id=topic.id, seq_from=msgs[0].seq, seq_to=msgs[-1].seq,
+                                  profiles=tuple(self.scope.source_profiles(msgs)))
+            sources, _ = carry_profiles(self.mem.sources(old.id), (source,))
+            return self.summarizer.apply(topic, [draft], sources[0], full=True, run_id=run_id)
 
     # 모델 단계 ----------------------------------------------------------------------------------------------------------
     async def _model_stage(self, run_id: str, dry_run: bool, gone: set[str], changes: list[dict[str, Any]]) -> None:
         mem = self.mem
+        epoch = self.scope.approval_epoch
         cands = [i for i in mem.items(kinds=_MODEL_KINDS) if i.id not in gone]
         srcs = mem.sources_of([i.id for i in cands])
         shown: dict[str, MemoryItem] = {}
@@ -311,14 +322,17 @@ class Consolidator:
         if not shown and not user_msgs:
             return
         asked = self._unmarked(shown, srcs)
-        ops = await self._ask_ops(self._prompt(shown, srcs, user_msgs, project_ids, asked))
+        prompt, topic_ids, project_sources = self._prompt(shown, srcs, user_msgs, project_ids, asked)
+        ops = await self._ask_ops(prompt, topic_ids, epoch)
         if not dry_run:
             self._mark(asked, srcs, ops)  # 합치기보다 먼저 적는다. 합친 항목의 소속은 재료의 소속으로 정한다
 
-        plans = [p for p in (self._plan(o, shown, srcs, user_msgs, project_ids) for o in ops) if p is not None]
-        plans = await self._check(plans)
+        plans = [p for p in (self._plan(o, shown, srcs, user_msgs, project_sources) for o in ops) if p is not None]
+        plans = await self._check(plans, topic_ids, epoch)
         if not dry_run and plans:
             with mem.txn():
+                if self.scope.approval_epoch != epoch or not mem.topics_open(topic_ids):
+                    raise ModelError("interrupted")
                 plans = [p for p in plans if self._apply(p, run_id)]
         for p in plans:
             changes.append(_change(p.action, p.memory_id, p.kind, p.line))
@@ -392,10 +406,14 @@ class Consolidator:
         else:
             self.mem.clear_zone(memory_id=item.id)
 
-    def _prompt(self, shown: dict[str, MemoryItem], srcs: dict[str, tuple[MemorySource, ...]],
-                user_msgs: list[ConvMessage], project_ids: list[str], asked: list[MemoryItem]) -> str:
+    def _prompt(self, shown: dict[str, MemoryItem], srcs: dict[str, tuple[MemorySource, ...]], user_msgs: list[ConvMessage],
+                project_ids: list[str], asked: list[MemoryItem]) -> tuple[str, set[str], dict[str, tuple[MemorySource, ...]]]:
+        topic_ids = {m.topic_id for m in user_msgs}
         parts = [_RULES, *(["", _DEV_RULES] if asked else []), "", "[기억 항목]"]
         for item in shown.values():
+            if item.topic_id:
+                topic_ids.add(item.topic_id)
+            topic_ids.update(s.topic_id for s in srcs[item.id])
             mark = " (사용자 확인)" if item.user_confirmed else ""
             parts.append(f"- {item.id} [{item.kind}] 주제 {item.topic_id or '-'} 프로젝트 {item.project_id or '-'}{mark}")
             parts.append(f"  {item.line}")
@@ -406,12 +424,20 @@ class Consolidator:
         if asked:
             parts += ["", "[개발 표시를 정할 항목]", *(_dev_line(i) for i in asked)]
         parts += ["", "[프로젝트]"]
+        project_sources: dict[str, tuple[MemorySource, ...]] = {}
         for pid in project_ids:
             p = self.mem.project(pid)
             if p is None:
                 continue
+            project_sources[pid] = ()
             cur = self._project_summary(pid)
-            line = cur.line if cur is not None and self._visible(cur) else "(요약 없음)"
+            line = "(요약 없음)"
+            if cur is not None:
+                sources = self.mem.sources(cur.id)
+                if self.scope.visible(cur, sources):
+                    line = cur.line
+                    project_sources[pid] = sources
+                    topic_ids.update(s.topic_id for s in sources)
             parts.append(f"- {pid}: {p.name} — {line}")
         if not project_ids:
             parts.append("(없음)")
@@ -421,16 +447,13 @@ class Consolidator:
                          + _cut(m.text, _MSG_PREVIEW_CHARS).replace("\n", " "))
         if not user_msgs:
             parts.append("(없음)")
-        return "\n".join(parts)
+        return "\n".join(parts), topic_ids, project_sources
 
-    async def _ask_ops(self, prompt: str) -> list[dict[str, Any]]:
+    async def _ask_ops(self, prompt: str, topic_ids: set[str], epoch: int) -> list[dict[str, Any]]:
         try:
-            return _parse_ops(await self.model(prompt))
+            return _parse_ops(await self.model(prompt, topic_ids=topic_ids, epoch=epoch))
         except FormatError:
-            return _parse_ops(await self.model(_RETRY + prompt))
-
-    def _visible(self, item: MemoryItem) -> bool:
-        return self.scope.visible(item, self.mem.sources(item.id))
+            return _parse_ops(await self.model(_RETRY + prompt, topic_ids=topic_ids, epoch=epoch))
 
     def _project_summary(self, project_id: str) -> MemoryItem | None:
         found = self.mem.items(kinds=(KIND_PROJECT_SUMMARY,), project_id=project_id)
@@ -444,7 +467,7 @@ class Consolidator:
 
     # 연산 하나를 판정해 적용 계획으로(조건이 맞지 않으면 None)
     def _plan(self, o: dict[str, Any], shown: dict[str, MemoryItem], srcs: dict[str, tuple[MemorySource, ...]],
-              user_msgs: list[ConvMessage], project_ids: list[str]) -> _Plan | None:
+              user_msgs: list[ConvMessage], project_sources: dict[str, tuple[MemorySource, ...]]) -> _Plan | None:
         name = o["op"]
         if name == ACT_MERGE:
             keep, drop = shown.get(o["keep"]), tuple(dict.fromkeys(o["drop"]))
@@ -493,7 +516,7 @@ class Consolidator:
 
         if name == ACT_PROJECT_SUMMARY:
             pid = o["project_id"]
-            project = self.mem.project(pid) if pid in project_ids else None
+            project = self.mem.project(pid) if pid in project_sources else None
             if project is None:
                 return None
             cur = self._project_summary(pid)
@@ -508,8 +531,11 @@ class Consolidator:
             from_msgs = [(MemorySource(topic_id=m.topic_id, seq_from=m.seq, seq_to=m.seq,
                                        profiles=tuple(self.scope.source_profiles([m]))),)
                          for m in user_msgs if self._topic_project(m.topic_id) == pid]
+            # 모델에 실제로 보인 옛 요약 한 줄만 관련 직원을 잇는다. 가려진 요약은 입력에 없었다.
+            previous = project_sources[pid]
+            sources, _ = carry_profiles(previous, _union(*from_items, *from_msgs) or previous)
             return _Plan(ACT_PROJECT_SUMMARY, KIND_PROJECT_SUMMARY, *cleaned, memory_id=cur.id if cur else None,
-                         project_id=pid, sensitive=project.finance, sources=_union(*from_items, *from_msgs), checked=True)
+                         project_id=pid, sensitive=project.finance, sources=sources, checked=True)
 
         if name == ACT_LINK:
             a, b = o["from"], o["to"]
@@ -541,7 +567,7 @@ class Consolidator:
         return False
 
     # 원문 대조 --------------------------------------------------------------------------------------------------------
-    async def _check(self, plans: list[_Plan]) -> list[_Plan]:
+    async def _check(self, plans: list[_Plan], topic_ids: set[str], epoch: int) -> list[_Plan]:
         """본문을 새로 쓰는 변경을 출처 원문과 대조한다. ok가 참인 변경만 남긴다."""
         targets = [p for p in plans if p.checked]
         if not targets:
@@ -550,7 +576,8 @@ class Consolidator:
         for n, p in enumerate(targets, start=1):
             parts += ["", f"[변경 {n}] {p.kind}", f"새 한 줄: {p.line}", "새 본문:", p.body or "(없음)", "원문 발췌:"]
             parts.append(self._excerpt(p.sources) or "(없음)")
-        ok = _parse_verdicts(await self.model("\n".join(parts)))
+        originals = {s.topic_id for p in targets for s in p.sources}
+        ok = _parse_verdicts(await self.model("\n".join(parts), topic_ids=topic_ids | originals, epoch=epoch))
         passed = {id(p) for n, p in enumerate(targets, start=1) if n in ok}
         return [p for p in plans if not p.checked or id(p) in passed]
 
@@ -636,11 +663,13 @@ class Consolidator:
     def revert(self, run_id: str) -> dict[str, Any]:
         if run_id not in self.mem.runs(HEAD_REVERTIBLE_RUNS):
             raise KeyError(run_id)
-        entries = self.mem.run_entries(run_id)
+        reverted = set()
         with self.mem.txn():
-            for entry in reversed(entries):
-                self.mem.restore(entry)
-        return {"run_id": run_id, "reverted": len({e.memory_id for e in entries})}
+            outside = unmanaged_profiles(self.mem)
+            for entry in reversed(self.mem.run_entries(run_id)):
+                if self.mem.restore(entry, unmanaged=outside):
+                    reverted.add(entry.memory_id)
+        return {"run_id": run_id, "reverted": len(reverted)}
 
 
 # -- 도우미 -----------------------------------------------------------------------------------------------------------
@@ -701,12 +730,17 @@ def _chunks(msgs: list[ConvMessage], limit: int) -> list[list[ConvMessage]]:
 
 
 def _union(*groups: tuple[MemorySource, ...]) -> tuple[MemorySource, ...]:
-    out: list[MemorySource] = []
+    # 옮겨 적은 관련 직원이 달라도 같은 메시지 범위는 출처 하나다.
+    out: dict[tuple[str, int, int], MemorySource] = {}
     for g in groups:
         for s in g:
-            if s not in out:
-                out.append(s)
-    return tuple(out)
+            key = (s.topic_id, s.seq_from, s.seq_to)
+            old = out.get(key)
+            if old is None:
+                out[key] = s
+            elif old.profiles != s.profiles:
+                out[key] = replace(old, profiles=tuple(sorted(set(old.profiles).union(s.profiles))))
+    return tuple(out.values())
 
 
 def _load_json(text: Any) -> Any:
