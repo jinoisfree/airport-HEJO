@@ -17,7 +17,7 @@ from hejo_app.studio.paseo import PaseoUnavailable
 from hejo_app.store import Store
 from test_development_lead import CHOICE, CREATE, START, command, create, denied, relays, run, status, titled
 from test_head_link import (  # noqa: F401 (dev·env는 fixture)
-    HEAD, OTHER, HeadChat, dev, env, job_of, rows, start, tell, together, unlinked, values,
+    HEAD, OTHER, HeadChat, dev, env, job_of, listed, rows, start, tell, together, unlinked, values,
 )
 from test_head_link import place as ordered
 
@@ -511,7 +511,8 @@ def test_a_pair_broken_while_the_models_are_read_is_left_to_the_user(auto):
     while_models_are_read(auto, lambda: unlinked(auto, "unlink_head", HEAD))
     ticks(auto)
     assert rows(auto)[0]["head_topic_id"] is None
-    assert auto.plugin.asked == [] and notices(auto) == [] and allowance(auto) == {"change": {}, "values": INITIAL}
+    assert auto.plugin.asked == [] and notices(auto) == []
+    assert allowance(auto) == {"change": {}, "values": INITIAL, "end": "unpaired"}
     assert len(titled(auto, "시작 카드가 도착했어요")) == 1 and press(auto)["ok"] is True
     assert ours(auto) == [] and len(auto.plugin.begun) == 1
 
@@ -530,7 +531,8 @@ def test_a_job_stopped_while_the_models_are_read_is_not_started(auto, stop, back
 
     while_models_are_read(auto, stopped)
     ticks(auto)
-    assert auto.plugin.asked == [] and notices(auto) == [] and allowance(auto) == {"change": {}, "values": INITIAL}
+    assert auto.plugin.asked == [] and notices(auto) == []
+    assert allowance(auto) == dict({"change": {}, "values": INITIAL}, **({} if stop == "pause" else {"end": "unpaired"}))
     if back is not None:
         run(auto, status(auto, rows(auto)[0])["job"], back, "req_back")
         ticks(auto)
@@ -547,6 +549,155 @@ def test_an_unpaired_job_still_settles_the_request_it_sent(auto):
     ticks(auto)
     assert len(auto.plugin.begun) == 1 and allowance(auto)["end"] == "started" and "notice" not in allowance(auto)
     assert auto.chat.calls == [] and relays(auto) == []
+
+
+# ---- 풀린 짝을 다른 헤드 주제가 다시 맺음 ----
+
+def ask_from(env, head=OTHER, origin="msg_ask"):
+    """다른 헤드 주제가 풀린 개발을 골라 상태만 묻는다. 그 개발이 이 주제의 짝이 된다."""
+    [item] = listed(env, head)
+    assert item["linked"] is False
+    return tell(env, head, origin, "현재 상태만 알려 주세요. 개발을 시작하지 마세요.", topic=item["topic_id"])
+
+
+def left_to_the_card(env, head=OTHER):
+    """head의 짝이지만 저절로 시작하지 않고 안내도 없으며, 사용자는 시작 카드로 시작할 수 있다."""
+    assert rows(env)[0]["head_topic_id"] == head
+    assert env.plugin.asked == [] and notices(env) == [] and env.chat.calls == []
+    assert values(env, head)["attention"] == "start" and press(env)["ok"] is True
+    ticks(env)
+    assert len(env.plugin.begun) == 1 and ours(env) == [] and notices(env) == []
+
+
+def rooms(env, topics):
+    """채팅 저장소의 주제 행. topics는 {주제: 프로젝트}다."""
+    with sqlite3.connect(env.service.db_path) as db:
+        for number, (topic, project) in enumerate(topics.items(), 1):
+            db.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES (?, ?, '', '')", (project, project))
+            db.execute("INSERT INTO topics (id, project_id, flight_no, title, created_at, updated_at) VALUES (?, ?, ?, '', '', '')",
+                       (topic, project, number))
+
+
+def break_pair(env, path):
+    """작업이 남는 길 하나로 짝을 푼다(계약 6절 **유지와 풀림**)."""
+    if path in ("project", "lead_project"):
+        rooms(env, {HEAD: "prj_head", "topic_1": "prj_lead"})
+        unlinked(env, "unlink_head_project", "prj_head" if path == "project" else "prj_lead")
+    elif path == "archive":
+        env.connector.archive = env.connector.unarchive = lambda target: None
+        run(env, job_of(env), "archive", "req_archive")
+        run(env, status(env, rows(env)[0])["job"], "unarchive", "req_back")
+    elif path == "paseo":
+        for value in (True, False):                                           # Paseo에서 직접 보관했다가 푼다
+            env.connector.archived_of = lambda targets: dict.fromkeys(targets, value)
+            env.service.tick()
+        del env.connector.archived_of
+    elif path == "replaced":
+        run(env, job_of(env), "complete", "req_done")
+        start(env, origin="msg_next", title="다음 일")
+    else:
+        unlinked(env, "unlink_head", HEAD)
+    if path == "refused":                                                     # 다른 주제가 새로 맺은 짝도 거절로 풀린다
+        env.chat.fail = "rejected"
+        denied(409, ask_from, env, "head_topic_c", "msg_refused")
+        env.chat.fail = None
+    assert rows(env)[0]["head_topic_id"] is None
+
+
+def test_another_head_topic_does_not_inherit_the_allowance(auto):
+    """시작을 판정하는 사이 헤드 주제가 지워졌고, 다른 헤드 주제가 상태만 물으며 다시 짝을 맺었다."""
+    entrusted(auto)
+    while_models_are_read(auto, lambda: unlinked(auto, "unlink_head", HEAD))
+    auto.service.tick()
+    assert rows(auto)[0]["head_topic_id"] is None and auto.plugin.asked == []
+    boot(auto)
+    ask_from(auto)
+    ticks(auto)
+    left_to_the_card(auto)
+
+
+@pytest.mark.parametrize("path", ["topic", "project", "lead_project", "archive", "paseo", "replaced", "refused"])
+def test_every_way_a_pair_breaks_ends_the_allowance(auto, path):
+    entrusted(auto)
+    break_pair(auto, path)
+    boot(auto)
+    ask_from(auto)
+    ticks(auto)
+    left_to_the_card(auto)
+    assert allowance(auto) == {"change": {}, "values": INITIAL, "end": "unpaired"}
+
+
+def test_an_allowance_left_by_an_older_server_ends_when_it_is_paired_again(auto):
+    """이전 판은 짝만 풀고 허락을 행에 남겼다."""
+    entrusted(auto)
+    with sqlite3.connect(auto.service.db_path) as db:
+        db.execute("UPDATE studio_jobs SET head_topic_id=NULL, head_view=NULL, head_hold=NULL")
+    boot(auto)
+    assert allowance(auto) == {"change": {}, "values": INITIAL}
+    ask_from(auto)
+    ticks(auto)
+    left_to_the_card(auto)
+
+
+def test_the_same_dev_start_allows_it_again_after_a_failed_first_delivery(auto):
+    """첫 전달이 실패하면 짝과 함께 허락도 끝난다. 같은 글의 같은 dev_start가 다시 오면 그 요청의 허락으로 시작한다."""
+    rooms(auto, {HEAD: "prj_head"})
+    auto.chat.fail = "rejected"
+    denied(409, start, auto, begin=True)
+    auto.chat.fail = None
+    assert allowance(auto) == {"change": {}, "values": INITIAL, "end": "unpaired"}
+    denied(404, tell, auto, OTHER, "msg_ask", topic="topic_1")                # 다른 주제는 이 작업을 고를 수 없다
+    assert start(auto, begin=True)["start"] == INITIAL
+    place(auto, job_of(auto))
+    ticks(auto)
+    assert len(auto.plugin.begun) == len(ours(auto)) == 1 and notices(auto) == [(HEAD, STARTED)]
+
+
+def test_a_head_topic_deleted_while_handing_over_is_not_paired_again(auto):
+    """작업을 만든 뒤 첫 글을 보내기 전에 헤드 주제가 지워졌다: 지워진 주제와 다시 짝을 맺거나 허락을 되살리지 않는다."""
+    hand_over = auto.service._start_head
+
+    def deleted(*args):
+        unlinked(auto, "unlink_head", HEAD)                                   # 채팅 저장소에는 이제 이 주제가 없다
+        return hand_over(*args)
+
+    auto.service._start_head = deleted
+    denied(409, start, auto, begin=True)
+    [row] = rows(auto)
+    assert row["head_topic_id"] is None and row["started"] == 0 and auto.chat.sent == []
+    assert allowance(auto)["end"] == "unpaired"
+
+
+@pytest.mark.parametrize("settled", [True, False])
+def test_a_request_already_sent_is_settled_once_even_when_paired_again(auto, settled):
+    """이미 적은 요청은 짝이 바뀌어도 그 결과만 확인하고 끝낸다. settled는 다시 짝을 맺기 전에 확인했는지다."""
+    entrusted(auto)
+    auto.plugin.lost = 1
+    auto.service.tick()
+    request = allowance(auto)["request"]
+    unlinked(auto, "unlink_head", HEAD)
+    assert allowance(auto) == {"change": {}, "values": INITIAL, "request": request}
+    boot(auto)
+    if settled:
+        auto.service.tick()
+        assert allowance(auto)["end"] == "started"
+    ask_from(auto)
+    auto.service.tick()
+    assert allowance(auto) == {"change": {}, "values": INITIAL, "request": request, "end": "started"}
+    asked = len(auto.plugin.asked)
+    ticks(auto)
+    assert len(auto.plugin.asked) == asked and {c["requestId"] for c in auto.plugin.asked} == {request["request_id"]}
+    assert len(auto.plugin.begun) == 1 and relays(auto) == []
+
+
+def test_an_ended_allowance_still_gives_the_plan_model(auto):
+    """발주 전에 짝이 풀려도 사용자가 정한 계획 모델로 세션을 연다. 시작은 카드다."""
+    start(auto, begin={"plan": {"model": "model-plain", "thinking": ""}})
+    unlinked(auto, "unlink_head", HEAD)
+    place(auto, job_of(auto), model="model-example")
+    ticks(auto)
+    assert (auto.connector.native[0]["model"], auto.connector.native[0]["reasoning"]) == ("model-plain", None)
+    assert auto.plugin.asked == [] and len(titled(auto, "시작 카드가 도착했어요")) == 1
 
 
 # ---- 발주의 계획 모델 ----

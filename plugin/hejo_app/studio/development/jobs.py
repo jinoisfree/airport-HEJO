@@ -142,7 +142,8 @@ _HEAD_WATCHED = ("head_topic_id", "state", "push_state", "archived", "head_hold"
 # 글 id, "id": 팀장에게 보낸 글의 보낸 쪽 id, "at": 시각}. "work": 지금 일을 Paseo에 보낸 때의 짝 {"topic", "origin"} 또는 null.
 # "autostart": 헤드가 맡긴 개발을 저절로 시작할 허락(_autostart). head_start로 만든 작업에만 있다. {"change": 헤드가 받은 start,
 # "values": 허락한 값}에서 시작해, 보내기 전에 "request": {"request_id", "input"}을, 끝나면 "end": started(시작함)·user(사용자가 먼저
-# 고름)·stopped(시작하지 못함)를 더한다. "notice"는 헤드 주제에 아직 넣지 않은 안내 글이고 넣으면 지운다.
+# 고름)·stopped(시작하지 못함)·unpaired(요청을 적기 전에 짝이 풀림, _lapsed)를 더한다. "notice"는 헤드 주제에 아직 넣지 않은 안내
+# 글이고 넣으면 지운다.
 # 팀장의 읽기가 쓰는 셋(lead_reads.LeadReads, 계약 10절). "links": 관제실에서 이 개발의 지시로 나간 글의 번호들. 지시가 팀장에게 전달된
 # 때 쌓고 덮어쓰지 않는다(_told). "read": 읽은 곳 {"turn": 팀장의 전달 id, "target", "commit": 그 차례에 읽을 커밋, "docs": {자료 번호:
 # material.note의 값}, "knowledge": {ref·출처 참조: 같은 모양}, "reached": {자료 번호: {"mark", "end"}} 비우기 전에 닿았던 끝}. "given":
@@ -608,6 +609,8 @@ class JobService:
         if "archived" in values or values.get("state") == "cancelled":
             # 보관·취소하면 헤드 주제와의 짝이 풀리고(보관을 풀어도 돌아오지 않는다) 보내지 못한 알림과 보여 준 푸시 승인을 버린다.
             values = dict(values, endings=None, approval=None, **_UNPAIRED)
+        if "head_topic_id" in values and values["head_topic_id"] is None:
+            values["decisions"] = self._lapsed(values.get("decisions", job["decisions"]))
         values.setdefault("updated_at", _iso(self.clock()))
         for key in ("paths", "approval", "consumed", "last_push", "commands", "scope", "applies", "proposals", "relays",
                     "seqmap", "decisions", "tabmaps", "head_view", "endings"):
@@ -726,9 +729,25 @@ class JobService:
         return {row["head_topic_id"] for row in JobService._head_pairs(db) if row["status"] != "departed"}
 
     @staticmethod
+    def _lapsed(decisions: dict) -> dict:
+        """짝이 풀린 작업의 decisions. 아직 요청을 적지 않은 자동 시작 허락은 끝난다(사용자가 카드로 시작한다). 적은 요청은 결과를
+        끝까지 확인하므로 둔다. 짝을 푸는 두 자리(_update, 채팅 저장소의 연결로 도는 _unpair_topics)가 부르고, _pair는 이전 판이 짝만
+        푼 행에 부른다."""
+        found = decisions.get("autostart")
+        if found is None or "request" in found or "end" in found:
+            return decisions
+        return dict(decisions, autostart=dict(found, end="unpaired"))
+
+    @staticmethod
     def _unpair_topics(db, where: str, params) -> None:
-        if JobService._heads_ready(db):
-            db.execute(f"UPDATE studio_jobs SET {','.join(f'{k}=NULL' for k in _UNPAIRED)} WHERE {where}", params)
+        if not JobService._heads_ready(db):
+            return
+        sets = ",".join(f"{k}=NULL" for k in _UNPAIRED)
+        for server_id, job_id, stored in db.execute(
+                f"SELECT server_id, job_id, decisions FROM studio_jobs WHERE {where}", params).fetchall():
+            decisions = JobService._lapsed(json.loads(stored) if stored else {})
+            db.execute(f"UPDATE studio_jobs SET {sets},decisions=? WHERE server_id=? AND job_id=?",
+                       (json.dumps(decisions, sort_keys=True), server_id, job_id))
 
     @staticmethod
     def unlink_head(db, head_topic_id: str) -> None:
@@ -1500,7 +1519,7 @@ class JobService:
                                     json.dumps({} if autostart is None else {"autostart": autostart})))
                         job = self._row(db, caller.server_id, job_id=job_id)
                         if head is not None:
-                            job = self._pair(db, job, *head, self._create_message(job), replaces)
+                            job = self._pair(db, job, *head, self._create_message(job), replaces, starts=True)
             require(job["digest"] == digest, 409)
             if job["mode"] != "lead":
                 redirect = True
@@ -1540,11 +1559,12 @@ class JobService:
             AND state<>'cancelled'""", (head_topic_id, server_id)).fetchone()
         return self._row(db, server_id, job_id=row["job_id"]) if row is not None else None
 
-    def _pair(self, db, job, head_topic_id, origin_key, message_id, replaces=None) -> dict:
+    def _pair(self, db, job, head_topic_id, origin_key, message_id, replaces=None, *, starts=False) -> dict:
         """1:1 확인과 기록(부르는 쪽의 트랜잭션 안). 어느 한쪽이라도 다른 짝이 있으면 409다. 이미 이 짝이면 이번 글만 적는다.
         message_id는 이번 지시를 팀장에게 보낼 글의 보낸 쪽 id다.
 
-        replaces(_replaceable의 결과)가 있으면 그 끝난 짝을 여기서 푼다. 확인한 뒤 다시 움직였거나 새 지시를 받았으면 409다."""
+        replaces(_replaceable의 결과)가 있으면 그 끝난 짝을 여기서 푼다. 확인한 뒤 다시 움직였거나 새 지시를 받았으면 409다.
+        starts는 이 작업을 만든 dev_start인지다. 짝이 없던 작업의 자동 시작 허락은 그 요청일 때만 살아 있다."""
         other = self._paired(db, job["server_id"], head_topic_id)
         if other is not None and other["job_id"] != job["job_id"]:
             seen, finish = replaces or (None, None)
@@ -1556,6 +1576,11 @@ class JobService:
         decisions = dict(job["decisions"], told={"origin": origin_key, "id": message_id, "at": self.clock()})
         if job["head_topic_id"] is None:
             decisions.pop("work", None)                # 짝짓기 전의 일은 이 헤드가 맡긴 것이 아니다
+            if not starts:
+                decisions = self._lapsed(decisions)    # 이전 판이 짝만 푼 행에는 허락이 남아 있다
+            elif (found := decisions.get("autostart") or {}).get("end") == "unpaired":
+                # 첫 전달이 실패해 풀린 뒤 같은 dev_start가 다시 왔다: 허락도 그 요청의 것이다.
+                decisions["autostart"] = {k: v for k, v in found.items() if k != "end"}
         # 아직 보지 않은 행(NULL)은 그대로 둔다: 화면은 0과 같고, 이미 끝나 있던 일을 새 끝남으로 알리지 않는다.
         self._update(db, job, head_topic_id=head_topic_id, head_origin=origin_key, decisions=decisions,
                      finished=None if job["finished"] is None else 0)
@@ -1567,7 +1592,10 @@ class JobService:
             with self._txn() as db:
                 current = self._row(db, job["server_id"], job_id=job["job_id"])
                 require(current is not None and current["state"] == "active" and not current["archived"], 409)
-                job = self._pair(db, current, head_topic_id, origin_key, self._create_message(current))
+                # 풀린 짝을 다시 맺기 전에 헤드 주제가 지워졌으면 짝도 허락도 되살리지 않는다.
+                require(current["head_topic_id"] is not None or not self._has_topics(db)
+                        or db.execute("SELECT 1 FROM topics WHERE id=?", (head_topic_id,)).fetchone() is not None, 409)
+                job = self._pair(db, current, head_topic_id, origin_key, self._create_message(current), starts=True)
         try:
             return self._start_lead(caller, job, body)
         except Exception as exc:
