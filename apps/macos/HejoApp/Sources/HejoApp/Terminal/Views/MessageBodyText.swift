@@ -13,25 +13,31 @@ struct MessageBodyText: View {
     let model: TerminalModel
     /// 직원 답에서 저장된 결과물. 값이 있으면 본문의 결과물을 칩으로 바꾼다(내 글은 `nil`).
     var artifacts: [MessageArtifact]?
-    /// 새 답을 흐르듯 나타낼 때의 상태. `nil`이면 모두 바로 보인다.
+    /// 답 전체에서 이 말풍선에 배정된 조각. 없으면 원문을 그린다.
+    var visible: [AnswerRevealParts.Visible]?
+    /// 한 말풍선이면 본문 안에서만 시계를 돌린다.
     var reveal: AnswerRevealContext?
     @Local private var cache = AnswerRevealCache()
 
     var body: some View {
-        if let reveal, cache.isActive(for: reveal) {
-            let parts = cache.parts(source: source, isStreaming: isStreaming, artifacts: artifacts)
-            AnswerRevealText(reveal: reveal, parts: parts) { visible in
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(visible.enumerated()), id: \.offset) { _, part in
-                        switch part {
-                        case .markdown(let blocks): formatted(blocks)
-                        case .chip(let chip, let alpha): artifactChip(chip).opacity(alpha)
-                        }
-                    }
-                }
-            }
+        if let visible {
+            pieces(visible)
+        } else if let reveal, cache.isActive(for: reveal) {
+            let parts = cache.parts(texts: [source], isStreaming: isStreaming, artifacts: artifacts ?? [])
+            AnswerRevealText(reveal: reveal, parts: parts) { pieces($0) }
         } else {
             whole
+        }
+    }
+
+    private func pieces(_ visible: [AnswerRevealParts.Visible]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(visible.enumerated()), id: \.offset) { _, part in
+                switch part {
+                case .markdown(let blocks): formatted(blocks)
+                case .chip(let chip, let alpha): artifactChip(chip).opacity(alpha)
+                }
+            }
         }
     }
 

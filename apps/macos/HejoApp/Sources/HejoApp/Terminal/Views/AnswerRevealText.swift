@@ -6,6 +6,7 @@ import SwiftUI
     let id: String
     let phase: AnswerRevealPhase
     let tracker: AnswerRevealTracker
+    let sourceLength: Int
     /// 글이 다 나타나고 다 선명해졌을 때 한 번 부른다.
     var onFinished: (@MainActor () -> Void)?
 }
@@ -30,14 +31,15 @@ struct AnswerRevealParts {
 
     init() {}
 
-    init(source: String, isStreaming: Bool, artifacts: [MessageArtifact]?) {
-        let pieces = artifacts.map { ArtifactFence.pieces(source, artifacts: $0, streaming: isStreaming) } ?? [.markdown(source)]
+    init(source: String, isStreaming: Bool, artifacts: [MessageArtifact]?, earlier: ArraySlice<String> = []) {
+        let report = artifacts.map { ArtifactFence.pieces(source, artifacts: $0, streaming: isStreaming) } ?? [.markdown(source)]
+        let pieces = earlier.isEmpty ? report : earlier.map(ArtifactChatPiece.markdown) + report
         let isLong = ArtifactFence.isLong(pieces)
-        isImmediate = isLong || source.count >= MarkdownParser.plainTextLimit
-        for piece in pieces {
+        isImmediate = isLong || earlier.reduce(source.count) { $0 + $1.count } >= MarkdownParser.plainTextLimit
+        for (index, piece) in pieces.enumerated() {
             switch piece {
             case .markdown(let text):
-                let blocks = isLong ? [.plain(text)] : MarkdownParser.parse(text, streaming: isStreaming)
+                let blocks = isLong ? [.plain(text)] : MarkdownParser.parse(text, streaming: isStreaming && index >= earlier.count)
                 let count = MarkdownReveal.count(blocks)
                 parts.append(.markdown(blocks, count: count))
                 total += count
@@ -75,7 +77,7 @@ struct AnswerRevealParts {
 
 /// 말풍선 본문이 `@Local`로 갖는, 관찰하지 않는 상자. (본문, 진행 여부, 결과물)이 같으면 파싱 결과를 다시 쓴다.
 @MainActor final class AnswerRevealCache {
-    private var key: (source: String, isStreaming: Bool, artifacts: [MessageArtifact]?)?
+    private var key: (texts: [String], isStreaming: Bool, artifacts: [MessageArtifact])?
     private var parts = AnswerRevealParts()
     private var isActive = false
 
@@ -86,11 +88,46 @@ struct AnswerRevealParts {
         return isActive
     }
 
-    func parts(source: String, isStreaming: Bool, artifacts: [MessageArtifact]?) -> AnswerRevealParts {
-        if let key, key.isStreaming == isStreaming, key.artifacts == artifacts, key.source == source { return parts }
-        key = (source, isStreaming, artifacts)
-        parts = AnswerRevealParts(source: source, isStreaming: isStreaming, artifacts: artifacts)
+    func parts(texts: [String], isStreaming: Bool, artifacts: [MessageArtifact]) -> AnswerRevealParts {
+        if let key, key.isStreaming == isStreaming, key.artifacts == artifacts, key.texts == texts { return parts }
+        key = (texts, isStreaming, artifacts)
+        parts = AnswerRevealParts(source: texts.last ?? "", isStreaming: isStreaming, artifacts: artifacts, earlier: texts.dropLast())
         return parts
+    }
+}
+
+/// 여러 말풍선도 답 하나의 시계로 그린다. 아직 첫 글자가 안 나온 말풍선은 자리도 잡지 않는다.
+struct AnswerBubbles<Content: View>: View {
+    let texts: [String]
+    let isStreaming: Bool
+    let artifacts: [MessageArtifact]
+    let reveal: AnswerRevealContext?
+    @ViewBuilder let content: (_ visible: [AnswerRevealParts.Visible]?, _ first: Bool, _ last: Bool) -> Content
+    @Local private var cache = AnswerRevealCache()
+
+    var body: some View {
+        if texts.count == 1 {
+            content(nil, true, true)
+        } else if let reveal, cache.isActive(for: reveal) {
+            let parts = cache.parts(texts: texts, isStreaming: isStreaming, artifacts: artifacts)
+            AnswerRevealText(reveal: reveal, parts: parts) { visible in
+                bubbles(visible)
+            }
+        } else {
+            let parts = cache.parts(texts: texts, isStreaming: isStreaming, artifacts: artifacts)
+            bubbles(parts.visible(in: .all))
+        }
+    }
+
+    /// 앞말마다 마크다운 조각 하나, 그 뒤의 글과 결과물은 모두 마지막 보고다.
+    private func bubbles(_ visible: [AnswerRevealParts.Visible]) -> some View {
+        let last = texts.count - 1
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(0..<min(visible.count, texts.count), id: \.self) { index in
+                let pieces = index == last ? Array(visible[index...]) : [visible[index]]
+                content(pieces, index == 0, index == last)
+            }
+        }
     }
 }
 
@@ -124,7 +161,7 @@ struct AnswerRevealText<Content: View>: View {
     private func nextScene() -> (visible: [AnswerRevealParts.Visible], isIdle: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         let frame = reveal.tracker.frame(
-            reveal.id, total: parts.total, phase: reveal.phase, reduceMotion: reduceMotion || parts.isImmediate, now: now)
+            reveal.id, total: parts.total, phase: reveal.phase, reduceMotion: reduceMotion || parts.isImmediate, now: now, sourceLength: reveal.sourceLength)
         let visible = parts.visible(in: frame)
         probe?.record(
             id: reveal.id, body: identity, shown: min(frame.shown, parts.total), total: parts.total, solid: min(frame.solid, parts.total),

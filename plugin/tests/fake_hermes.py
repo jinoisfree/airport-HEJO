@@ -134,6 +134,13 @@ class Raise:
 
 
 @dataclass
+class Interim:
+    text: str
+    already_streamed: bool
+    segment: int = 0
+
+
+@dataclass
 class ToolStart:
     """`tool.start` 프레임. `args`는 실제 Hermes처럼 같이 오지만 플러그인은 읽지 않는다(시험이 값이 새지 않는지 본다)."""
 
@@ -488,6 +495,10 @@ class FakeHermes:
             elif isinstance(step, Delta):
                 accumulated.append(step.text)
                 for ev in translator.translate(self._event_frame("delta", {"text": step.text})):
+                    yield ev
+            elif isinstance(step, Interim):
+                seal = {"text": step.text, "already_streamed": step.already_streamed, "turn_id": "turn", "segment": step.segment}
+                for ev in translator.translate(self._event_frame("delta", seal, "message.interim")):
                     yield ev
             elif isinstance(step, ToolStart):
                 payload: dict[str, Any] = {"tool_id": step.tool_id, "name": step.name}

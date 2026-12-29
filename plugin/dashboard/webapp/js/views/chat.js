@@ -103,10 +103,11 @@ export function mountChat(root, deps) {
     const chat = topicId !== null && state.chat.topicId === topicId ? state.chat : null;
     const items = chat ? chat.items : NONE;
     buttons = buttonsOf(state, topic, items.at(-1), buttons);
-    const isInstagram = topic?.origin?.kind === 'customer' && topic.origin.source === 'instagram';
+    const isCustomer = topic?.origin?.kind === 'customer';
+    const isInstagram = isCustomer && topic.origin.source === 'instagram';
     const isSecret = Boolean(topic?.secret);
-    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.deliveries, buttons, isInstagram, isSecret)
-      || hasMoreAbove || high !== Infinity) renderRows(items, state, chat, { isInstagram, isSecret });
+    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.deliveries, buttons, isCustomer, isInstagram, isSecret)
+      || hasMoreAbove || high !== Infinity) renderRows(items, state, chat, { isCustomer, isInstagram, isSecret });
     renderOlder(chat);
     renderFailure(chat ? chat.error : null);
     renderScreen(screenOf(state, chat));
@@ -132,7 +133,7 @@ export function mountChat(root, deps) {
 
   // ── 줄 ──
 
-  function renderRows(items, state, chat, { isInstagram, isSecret }) {
+  function renderRows(items, state, chat, { isCustomer, isInstagram, isSecret }) {
     const visible = items.filter((message) => !isSilent(message));
     const range = extend(visible);
     const kept = new Set(range.map((message) => message.id));
@@ -166,7 +167,7 @@ export function mountChat(root, deps) {
       const hadText = row.pieces.length > 0;
       entry.message = message;
       row.update(message, contextOf(message, state, {
-        isInstagram, isSecret, buttons: message.id === lastId ? buttons : null,
+        isCustomer, isInstagram, isSecret, buttons: message.id === lastId ? buttons : null,
         isSolo: solo !== null && message.author_profile === solo, isLatest: message.id === latestId,
       }));
       if (labels.has(message.id)) seat(dayNode(labels.get(message.id)));
