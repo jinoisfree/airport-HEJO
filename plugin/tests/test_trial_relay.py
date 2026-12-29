@@ -1,0 +1,246 @@
+"""시험 과제의 답이 팀장에게 가는 길(계약 6절 **개발팀장과 외주**의 **시험 과제의 답**).
+
+그 글에 이어진 수혜 직원의 답만 팀장 대화로 간다. 같은 주제에 쌓인 다른 대화의 답은 가지 않고, 팀장의 `material`에도 나오지 않는다.
+실제 조립·실제 채팅 서비스·실제 헤드 모듈을 잇고 모델(Hermes)과 개발 세션(Paseo)만 가짜다.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from fake_hermes import Complete, Delta, Gate, Raise, Wait
+from harness import send, wait_for
+from head.test_acceptance_delegation import HEAD, rows
+from hejo_app.runner import HermesError
+from stage6_util import ok_message, wait_running
+from test_devroom_finish import LEAD, world
+from test_lead_talk_reads import Talk
+
+TASK = "예시 엑셀 파일의 시트 목록을 알려 줘"
+
+
+class Trial:
+    """사용자가 받아들인 시험 과제 하나. 그 주제에는 수혜 직원 말고 mira·nova·헤드도 있다. 글마다 그 글에만 있는 표식을 넣는다."""
+
+    def __init__(self, w):
+        self.w, self.env, self.store = w, w.env, w.env.runtime.store
+
+    async def open(self, *answer, who="mira"):
+        """`answer`는 수혜 직원의 첫 차례다. 없으면 `과제대답`이라고 답한다."""
+        self.lead = await Talk(self.w).open()
+        self.job, self.who = self.lead.job, who
+        for _ in range(20):                            # 정하지 않으면 팀장이 받은 글을 되풀이해 찾은 수가 는다
+            self.env.fake.script(LEAD, Complete(text="확인했어요"))
+        made = await self.w.do(self.w.jobs.lead_propose, self.job, kind="trial", title="시트 읽기",
+                               data={"beneficiary": who, "task": TASK})
+        self.id = made["proposal"]["id"]
+        self.env.fake.script(who, *(answer or (Complete(text="과제대답 시트는 둘입니다"),)))
+        await self.w.run(self.job, "proposal", proposal_id=self.id, action="accept")
+        self.topic = self.proposal()["topic"]
+        [self.sent] = rows(self.env, "SELECT * FROM messages WHERE topic_id = ?  AND author_kind = 'user'", (self.topic,))
+        project = rows(self.env, "SELECT project_id FROM topics WHERE id = ?", (self.topic,))[0]["project_id"]
+        await self.env.ok(await self.env.post(f"/projects/{project}/members", {"profiles": ["mira", "nova", HEAD]}))
+        return self
+
+    def proposal(self):
+        return next(p for p in json.loads(self.w.job(self.job)["proposals"]) if p["id"] == self.id)
+
+    async def say(self, asked, who, answer):
+        """사용자가 그 주제에서 직원 한 명에게 따로 묻고 답을 받는다."""
+        self.env.fake.script(who, Complete(text=f"{answer} 답입니다"))
+        await send(self.env, self.topic, f"{asked} 물어요", [who])
+        await self.env.idle()
+
+    def protect(self, who):
+        """그 직원이 그 주제에서 개인 자료를 읽었다는 표시(`RecallService`가 적는 것)를 DB에 직접 남긴다."""
+        mem = self.env.runtime.head.mem
+        mem.protect_session(mem.session_for(self.topic, who))
+
+    async def background(self, answer):
+        """수혜 직원이 백그라운드 작업을 끝내고 스스로 이어 답한다(후속 답)."""
+        [row] = rows(self.env, "SELECT hermes_session_id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (self.topic, self.who))
+        self.env.fake.auto_turn(row["hermes_session_id"], Delta(f"{answer} 답입니다"), Complete())
+        await wait_for(lambda: rows(self.env, "SELECT 1 FROM messages WHERE topic_id = ? AND state = 'completed' AND instr(text, ?) > 0",
+                                    (self.topic, answer)))
+        await self.env.idle()
+
+    def deliveries(self):
+        """시험 과제로 보낸 글의 전달(온 순서)."""
+        return rows(self.env, "SELECT * FROM deliveries WHERE message_id = ? ORDER BY seq", (self.sent["id"],))
+
+    def forget(self, *, sent=False):
+        """이전 판이 남긴 행으로 되돌린다: 제안에 보낸 글이 적혀 있지 않다. `sent`면 24시간이 지나 보낸 쪽 id의 기록도 없다."""
+        kept = [{k: v for k, v in p.items() if k != "message"} for p in json.loads(self.w.job(self.job)["proposals"])]
+        self.store.run("UPDATE studio_jobs SET proposals = ? WHERE job_id = ?", (json.dumps(kept), self.job))
+        if sent:
+            self.store.run("DELETE FROM client_messages")
+
+    async def watch(self):
+        """주기 감시를 더 보낼 알림이 없을 때까지 돌린다."""
+        for _ in range(12):
+            sent = await self.w.do(self.w.jobs.tick)
+            await self.env.idle()
+            if sent == 0:
+                return
+        raise AssertionError("알림이 끝나지 않는다")
+
+    async def reached(self, *marks):
+        """{표식: (팀장 대화에 간 알림 수, 팀장이 material에서 찾은 수)}"""
+        await self.watch()
+        return {mark: (len(self.w.told(self.job, mark)), (await self.lead.read(find=mark, kind="talk"))["total"]) for mark in marks}
+
+
+GIVEN, KEPT_OUT = (1, 1), (0, 0)
+
+
+def only(*given, out=()):
+    return dict(dict.fromkeys(given, GIVEN), **dict.fromkeys(out, KEPT_OUT))
+
+
+# -- 같은 주제의 다른 대화 ------------------------------------------------------------------------------------------------
+@world
+async def test_only_the_answer_to_the_trial_reaches_the_lead(w):
+    """검증자가 재현한 순서 그대로다: 시험 과제의 답 → 관리 밖 직원과의 별개 대화 → 다른 직원의 보호된 답 → 주기 감시."""
+    t = await Trial(w).open()
+    await t.lead.managed("nova", False)
+    await t.say("별개물음", "nova", "관리밖대답")
+    await t.say("개인물음", HEAD, "보호된대답")
+    t.protect(HEAD)
+    expected = only("과제대답", out=("관리밖대답", "보호된대답"))
+    assert await t.reached(*expected) == expected
+    assert await t.reached(*expected) == expected                      # 다시 돌아도 한 번이다
+
+
+@world
+async def test_other_answers_of_the_same_staff_stay_in_the_topic(w):
+    """수혜 직원이 다른 질문에 한 답과, 관리 중인 다른 직원의 답도 시험 과제의 답이 아니다."""
+    t = await Trial(w).open()
+    await t.say("다른물음", "mira", "딴대답")
+    await t.say("직원물음", "nova", "직원대답")
+    expected = only("과제대답", out=("딴대답", "직원대답"))
+    assert await t.reached(*expected) == expected
+
+
+# -- 수혜 직원의 상태 ----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("managed, protected, expected", [
+    (True, False, GIVEN), (False, False, GIVEN), (True, True, KEPT_OUT), (False, True, KEPT_OUT)])
+def test_a_protected_answer_is_not_sent(isolated_home, tmp_path, managed, protected, expected):
+    """답한 세션이 개인 자료를 읽었으면 보내지 않는다. 헤드 관리가 꺼진 것만으로는 막지 않는다(사용자가 그 직원의 과제를 승인했다)."""
+    @world
+    async def body(w):
+        t = await Trial(w).open()
+        await t.lead.managed("mira", managed)
+        if protected:
+            t.protect("mira")
+        assert await t.reached("과제대답") == {"과제대답": expected}
+
+    body(isolated_home, tmp_path)
+
+
+# -- 여러 글로 나뉜 답 ----------------------------------------------------------------------------------------------------
+@world
+async def test_a_later_answer_from_the_same_task_is_sent_too(w):
+    """백그라운드 작업이 끝난 뒤 이어진 답도 한 번 간다. 그 세션에는 시험 과제밖에 없었으므로 그 과제의 답이다."""
+    t = await Trial(w).open()
+    assert await t.reached("과제대답") == only("과제대답")
+    await t.background("뒤이은대답")
+    assert await t.reached("과제대답", "뒤이은대답") == only("과제대답", "뒤이은대답")
+
+
+@pytest.mark.parametrize("borrowed", ["head_relay", "head_wake"])
+def test_a_turn_that_only_borrows_the_message_is_not_its_answer(isolated_home, tmp_path, borrowed):
+    """보고·깨우기 전달은 주제의 글을 빌려 쓸 뿐이다. 그 답도, 거기에 이어진 답도 가지 않는다. 표시는 DB에 직접 남긴다."""
+    @world
+    async def body(w):
+        t = await Trial(w).open(Raise(HermesError("대역 오류")))
+        await t.env.idle()
+        t.env.fake.script("mira", Complete(text="빌린대답 입니다"))
+        await t.env.ok(await t.env.post(f"/deliveries/{t.deliveries()[0]['id']}/retry"), 201)
+        await t.env.idle()
+        t.store.run(f"UPDATE deliveries SET {borrowed} = 'example_1' WHERE id = ?", (t.deliveries()[-1]["id"],))
+        await t.background("모를대답")
+        expected = only(out=("빌린대답", "모를대답"))
+        assert await t.reached(*expected) == expected
+
+    body(isolated_home, tmp_path)
+
+
+@world
+async def test_a_later_answer_is_not_sent_when_another_question_came_between(w):
+    """수혜 직원이 그 사이 다른 글을 받았으면 뒤이은 답이 어느 글의 것인지 모른다. 바로 앞에 돈 것이 시험 과제의 다시 시도여도 같다."""
+    t = await Trial(w).open(Raise(HermesError("대역 오류")))
+    await t.env.idle()
+    [failed] = t.deliveries()
+    assert failed["state"] == "failed"
+    await t.say("다른물음", "mira", "딴대답")
+    await t.background("모를대답1")
+    t.env.fake.script("mira", Complete(text="과제대답 시트는 둘입니다"))
+    await t.env.ok(await t.env.post(f"/deliveries/{failed['id']}/retry"), 201)
+    await t.env.idle()
+    await t.background("모를대답2")
+    assert t.deliveries()[-1]["follow_up_of"] == t.deliveries()[-2]["id"]      # 채팅은 시험 과제의 전달 뒤에 이은 것으로 적는다
+    expected = only("과제대답", out=("딴대답", "모를대답1", "모를대답2"))
+    assert await t.reached(*expected) == expected
+
+
+@world
+async def test_a_later_answer_is_not_sent_when_a_question_was_steered_in(w):
+    """과제에 답하는 중에 끼워 넣은 글이 있으면 그 답은 가고(그 답에 합쳐졌다), 뒤이은 답은 어느 글의 것인지 몰라 가지 않는다."""
+    gate = Gate()
+    t = await Trial(w).open(Wait(gate), Complete(text="과제대답 시트는 둘입니다"))
+    [running] = t.deliveries()
+    await wait_running(t.env, running["id"])
+    await ok_message(t.env, t.topic, text="끼운물음", to=["mira"], mode="steer")
+    gate.open()
+    await t.env.idle()
+    await t.background("모를대답")
+    expected = only("과제대답", out=("모를대답",))
+    assert await t.reached(*expected) == expected
+
+
+# -- 이전 판이 남긴 행 ----------------------------------------------------------------------------------------------------
+@world
+async def test_an_old_row_finds_its_message_by_the_id_it_was_sent_with(w):
+    """보낸 글이 적혀 있지 않은 행은 보낸 쪽 id로 그 글을 찾는다."""
+    t = await Trial(w).open()
+    await t.say("직원물음", "nova", "직원대답")
+    t.forget()
+    expected = only("과제대답", out=("직원대답",))
+    assert await t.reached(*expected) == expected
+
+
+@world
+async def test_an_old_row_without_its_message_sends_nothing(w):
+    """어느 글이었는지 알 근거가 없으면 주제 전체로 대신하지 않는다."""
+    t = await Trial(w).open()
+    await t.say("직원물음", "nova", "직원대답")
+    t.forget(sent=True)
+    expected = only(out=("과제대답", "직원대답"))
+    assert await t.reached(*expected) == expected
+
+
+@world
+async def test_an_answer_sent_before_the_update_is_not_sent_again(w):
+    """이미 보낸 답은 업데이트 뒤에도 같은 열쇠다(`trial:<제안>:<그 답의 순번>`)."""
+    t = await Trial(w).open()
+    assert await t.reached("과제대답") == only("과제대답")
+    [answer] = rows(t.env, "SELECT seq FROM messages WHERE topic_id = ? AND author_kind = 'agent'", (t.topic,))
+    trials = [key for key in json.loads(w.job(t.job)["relays"]) if key.startswith("trial:")]
+    assert trials == [f"trial:{t.id}:{answer['seq']}"]
+    t.forget()
+    w.attach()
+    assert await t.reached("과제대답") == only("과제대답")
+
+
+@world
+async def test_the_message_is_known_after_its_sending_id_expired(w):
+    """보낸 쪽 id의 기록은 하루 뒤 지워진다. 그 뒤에 온 답(다시 시도)도 한 번 간다."""
+    t = await Trial(w).open(Raise(HermesError("대역 오류")))
+    await t.env.idle()
+    t.store.run("DELETE FROM client_messages")
+    t.env.fake.script("mira", Complete(text="과제대답 시트는 둘입니다"))
+    await t.env.ok(await t.env.post(f"/deliveries/{t.deliveries()[0]['id']}/retry"), 201)
+    await t.env.idle()
+    assert await t.reached("과제대답") == only("과제대답")

@@ -276,6 +276,9 @@ class Scope:
     def lead_texts(self, messages: list[ConvMessage], links: DevLinks | None) -> list[ConvMessage]:
         return lead_texts(messages, links, self._withheld_fn(links))
 
+    def private_answers(self, topic_id: str, profile: str) -> bool:
+        return self._private_session(topic_id, profile)
+
     def _withheld_fn(self, links: DevLinks | None) -> Callable[[ConvMessage], str | None]:
         """글 하나를 팀장에게 줄 수 없는 이유(없으면 None)를 답하는 함수. 기억의 출처(`dev_zone`)와 팀장 대화의 글(`lead_texts`)이 이것
         하나를 쓴다. 관리 여부는 한 번만, 보호 표시는 세션과 주제마다 한 번만 읽는다."""

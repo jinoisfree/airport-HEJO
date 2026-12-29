@@ -3422,31 +3422,33 @@ class JobService:
 
         def act(job, found):
             if accept and found["kind"] == "trial":
-                sent["topic"] = self._send_trial(job, found)
+                sent.update(self._send_trial(job, found))
 
         def values(current):
             proposals = []
             for p in current["proposals"]:
                 p = dict(p)
                 if p["id"] == body["proposal_id"]:
-                    p["state"] = "accepted" if accept else "dismissed"
-                    if "topic" in sent:
-                        p["topic"] = sent["topic"]
+                    p.update(sent, state="accepted" if accept else "dismissed")
                 proposals.append(p)
             return dict(proposals=proposals)
 
         return self._mutate(caller, body, "proposal", act, check=check, values=values,
                             extra=dict(proposal_id=body.get("proposal_id"), action=body.get("action")))
 
-    def _send_trial(self, job, proposal) -> str:
+    def _trial_message(self, job, proposal):
+        """시험 과제로 보낸 글의 보낸 쪽 id."""
+        return self._message_id(job["server_id"], "trial", job["job_id"], proposal["id"])
+
+    def _send_trial(self, job, proposal) -> dict:
+        """과제를 보내고 제안에 남길 값을 준다: 그 주제와 보낸 글의 id. 팀장에게는 이 글에 이어진 답만 간다(_trial_events)."""
         beneficiary, task = proposal["data"]["beneficiary"], proposal["data"]["task"]
         topic = self._chat("open", beneficiary, f"시험 과제: {proposal['title']}"[:200],
                            key=f"{job['server_id']}:{job['job_id']}:trial:{proposal['id']}")
         if not isinstance(topic, str) or not topic:
             raise _ChatUnavailable()
-        self._chat("send", topic, beneficiary, task,
-                   client_message_id=self._message_id(job["server_id"], "trial", job["job_id"], proposal["id"]))
-        return topic
+        message = self._chat("send", topic, beneficiary, task, client_message_id=self._trial_message(job, proposal))
+        return dict(topic=topic, message=message)
 
     # ---- 팀장 도구(hejo_devroom) 경계 ----
     # 도구 핸들러가 신원(lead_job_for)을 확인한 뒤 부른다. 결과는 경로·저장소 주소·인증 정보 없는 사전이고,
@@ -4302,18 +4304,20 @@ class JobService:
             return self._row(db, job["server_id"], job_id=job["job_id"])
 
     def _trial_events(self, job) -> list[tuple[str, str]]:
-        events = []
+        """받아들인 시험 과제의 답(계약 6절 **시험 과제의 답**). 그 과제로 보낸 글에 이어진 수혜 직원의 답만이고, 그 주제의 다른 글은
+        읽지 않는다. 어느 글의 답인지나 개인 자료 보호를 확인하지 못하면 보내지 않는다."""
+        events, knowledge = [], self.reads.knowledge
         for p in job["proposals"]:
             if p.get("kind") != "trial" or p.get("state") != "accepted" or not p.get("topic"):
                 continue
             if self.chat.busy(p["topic"]) is not False:
                 continue                               # 수혜 직원이 아직 답하는 중
-            for message in self._history(p["topic"]):
-                if not isinstance(message, dict) or message.get("author") == "user" \
-                        or type(message.get("seq")) is not int:
-                    continue
-                beneficiary = p["data"]["beneficiary"]
-                events.append((f"trial:{p['id']}:{message['seq']}",
-                               leads.relay_text(f"시험 과제 답이 왔어요({beneficiary})",
-                                                f"과제: {p['title']}\n답:\n{message.get('text') or ''}")))
+            beneficiary = p["data"]["beneficiary"]
+            # 보낸 글의 id는 이전 판이 보낸 과제에 없다. 그때는 보낸 쪽 id로 찾는다.
+            answers = self._chat("answers", p["topic"], beneficiary, p.get("message"), self._trial_message(job, p))
+            if not answers or knowledge is None or knowledge.private(p["topic"], beneficiary):
+                continue
+            events += [(f"trial:{p['id']}:{answer['seq']}",
+                        leads.relay_text(f"시험 과제 답이 왔어요({beneficiary})", f"과제: {p['title']}\n답:\n{answer['text']}"))
+                       for answer in answers]
         return events

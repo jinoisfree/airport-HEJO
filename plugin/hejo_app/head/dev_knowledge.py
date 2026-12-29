@@ -151,6 +151,10 @@ class DevKnowledge:
         """팀장이 자기 대화를 읽을 때(`material`) 줄 수 있는 글. 다른 직원의 글은 위 읽기들의 출처와 같은 판정으로 뺀다."""
         return self._scope.lead_texts(messages, links)
 
+    def private(self, topic_id: str, profile: str) -> bool:
+        """그 주제에서 그 직원이 한 답이 개인 자료 보호 상태인가. 개발실이 시험 과제의 답을 팀장에게 보내기 전에 묻는다."""
+        return self._scope.private_answers(topic_id, profile)
+
     # -- 거둔 것 -------------------------------------------------------------------------------------------------------
     def revoked(self, given: Any) -> int:
         """건넨 것(`{"refs": [ref], "ranges": [[주제, 처음, 끝]]}`) 가운데 거둔 것의 수: 지금 같은 표로 구역 안이 아닌 기억과 글이

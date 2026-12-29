@@ -15,9 +15,13 @@ class ChatPort(Protocol):
     def open(self, developer: str, title: str, key: str) -> str:
         """서버 관리 프로젝트 "AI 개발실 대화"에 개발 담당과의 주제를 만들고 topic_id를 돌려준다. key마다 하나다."""
 
-    def send(self, topic_id: str, developer: str, text: str, client_message_id: str, *, written_by: str = "system") -> None:
-        """일반 채팅과 같은 경로로 보낸다. client_message_id마다 한 번만 보낸다. written_by는 글을 실제로 쓴 이(user·head·system, 계약
-        10절)이고, 말하지 않으면 서버가 만든 글이다."""
+    def send(self, topic_id: str, developer: str, text: str, client_message_id: str, *, written_by: str = "system") -> str:
+        """일반 채팅과 같은 경로로 보내고 그 글의 id를 준다. client_message_id마다 한 번만 보낸다. written_by는 글을 실제로 쓴
+        이(user·head·system, 계약 10절)이고, 말하지 않으면 서버가 만든 글이다."""
+
+    def answers(self, topic_id: str, developer: str, message_id: str | None, client_message_id: str) -> list[dict]:
+        """보낸 글 하나에 이어진 그 직원의 끝난 답 [{seq, text}]. 글 id를 모르면(None) 보낸 쪽 id로 찾는다. 이어졌는지 알 수 없는 답은 넣지
+        않고, 읽지 못하면 예외다."""
 
     def delivery_open(self, topic_id: str, client_message_id: str) -> bool | None:
         """그 글의 전달이 대기·실행 중인지. 끝났으면(성공·실패) 거짓, 그 글이 없으면 None, 읽지 못하면 예외다."""
