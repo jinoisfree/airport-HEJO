@@ -1,4 +1,4 @@
-// 서랍을 여닫는 가로 밀기. 손가락을 읽어 얼마나 열렸는지만 알리고 화면은 바꾸지 않는다.
+// 서랍과 입력창의 가로 밀기. 입력창은 data-swipe="off"로 서랍 판정에서 제외한다.
 // 밀 수 있는 자리에는 `touch-action: pan-y pinch-zoom`이 있어야 한다. 없으면 브라우저가 가로 움직임을 가져가고 pointercancel을 보낸다.
 
 const SLOP_PX = 10;
@@ -11,6 +11,126 @@ const TURN = 0.4;
 const CLICK_MS = 400; // 손을 뗀 뒤 click이 늦게 오는 만큼
 const WAY = { left: 1, right: -1 }; // 서랍이 열릴 때 손가락이 가는 쪽
 const NO_SWIPE = 'input, textarea, [contenteditable], [data-swipe="off"]';
+
+export const composerSwipeLimit = (width) => Math.max(56, Math.min(76, Math.round(width * 0.2)));
+
+/** 입력창은 양쪽 모두 같은 거리에서 전환한다. 보내기에서 출발한 끌기는 누름도 취소한다. */
+export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  let finger = null;
+  let animation = null;
+  let swallow = false;
+
+  function slide(from, bounce = false) {
+    animation?.cancel();
+    if (motion.matches || !from) return;
+    const points = bounce ? [0, from, 0] : [from, 0];
+    animation = card.animate(points.map((x) => ({ transform: `translateX(${x}px)` })),
+      { duration: bounce ? 200 : 175, easing: bounce ? 'ease-in-out' : 'cubic-bezier(.19,.8,.24,1)' });
+  }
+
+  function selected() {
+    const field = document.activeElement;
+    return window.getSelection()?.isCollapsed === false ||
+      (card.contains(field) && field.matches('textarea') && field.selectionStart !== field.selectionEnd);
+  }
+
+  function end(event) {
+    const g = finger;
+    if (!g || (event?.pointerId !== undefined && g.id !== event.pointerId)) return;
+    finger = null;
+    if (card.hasPointerCapture(g.id)) card.releasePointerCapture(g.id);
+    card.style.removeProperty('transform');
+    const dx = event?.clientX - g.x;
+    const dy = Math.abs(event?.clientY - g.y);
+    // 빠른 밀기에서 중간 이동 이벤트가 생략돼도 보내기 클릭으로 해석하지 않는다.
+    if (event?.type === 'pointerup' && Math.max(Math.abs(dx), dy) > SLOP_PX) {
+      swallow = true;
+      releaseHold();
+    }
+    if (!g.drag) return;
+    const now = read();
+    if (event?.type === 'pointerup' && !g.blocked && !g.locked && !now.locked && !now.blocked &&
+        now.key === g.key && !selected() && Math.abs(dx) >= g.limit && Math.abs(dx) > dy * SIDEWAYS) {
+      flip(-Math.sign(dx) * g.limit);
+    } else slide(g.offset);
+  }
+
+  function down(event) {
+    swallow = false;
+    if (finger) {
+      end();
+      swallow = true;
+      return;
+    }
+    if (!phone.matches || !event.isPrimary || event.button !== 0 || !card.contains(event.target) ||
+        event.target.closest('textarea, input, select, [contenteditable], .attach-strip, .menu, .composer-plus-list, .composer-picker')) return;
+    const state = read();
+    const { pointerId: id, clientX: x, clientY: y, timeStamp: time } = event;
+    const blocked = state.blocked || selected() || Math.min(x, innerWidth - x) < 24 ||
+      Boolean(event.target.closest('.composer-actions, .composer-send, .btn'));
+    finger = { id, x, y, time, key: state.key, locked: state.locked, blocked,
+      limit: composerSwipeLimit(card.offsetWidth), drag: false, offset: 0 };
+  }
+
+  function move(event) {
+    const g = finger;
+    if (event.pointerId !== g?.id) return;
+    const dx = event.clientX - g.x;
+    const dy = Math.abs(event.clientY - g.y);
+    if (!g.drag && Math.max(Math.abs(dx), dy) <= SLOP_PX) return;
+    releaseHold();
+    swallow = true;
+    const now = read();
+    if (g.blocked || now.blocked || now.key !== g.key || selected() ||
+        (!g.drag && (event.timeStamp - g.time >= 400 || Math.abs(dx) <= dy * SIDEWAYS))) {
+      g.blocked = true;
+      return;
+    }
+    if (!g.drag) {
+      g.drag = true;
+      animation?.cancel();
+      try {
+        card.setPointerCapture(g.id);
+      } catch {
+        // 손을 이미 뗐다면 window에서 마지막 소식을 받는다.
+      }
+    }
+    if (event.cancelable) event.preventDefault();
+    g.locked ||= now.locked;
+    const moved = Math.max(0, Math.abs(dx) - SLOP_PX);
+    g.offset = Math.sign(dx) * (g.locked ? Math.min(9, moved * 0.16) : Math.min(moved, g.limit * 1.7));
+    if (!motion.matches) card.style.setProperty('transform', `translateX(${g.offset}px)`);
+  }
+
+  // 실제 다음 누름은 pointerdown에서 풀린다. 키보드와 화면 읽기의 click은 항상 통과한다.
+  function click(event) {
+    if (!swallow || !event.detail || !card.contains(event.target)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    swallow = false;
+  }
+
+  const lost = (event) => { if (event.target === card) end(event); };
+  const cancel = () => { end(); animation?.cancel(); };
+  const events = [['pointerdown', down], ['pointermove', move], ['pointerup', end], ['pointercancel', end],
+    ['lostpointercapture', lost], ['blur', cancel], ['click', click]];
+  for (const [type, fn] of events) window.addEventListener(type, fn, true);
+  document.addEventListener('visibilitychange', cancel);
+  motion.addEventListener('change', cancel);
+  phone.addEventListener('change', cancel);
+  return {
+    slide,
+    cancel,
+    destroy() {
+      cancel();
+      for (const [type, fn] of events) window.removeEventListener(type, fn, true);
+      document.removeEventListener('visibilitychange', cancel);
+      motion.removeEventListener('change', cancel);
+      phone.removeEventListener('change', cancel);
+    },
+  };
+}
 
 /**
  * 누른 뒤 (dx, dy)만큼 움직였다. 'drop'이면 이 손가락은 뗄 때까지 보지 않는다. ms는 누른 뒤 지난 시간이다.
