@@ -536,8 +536,9 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     if (notice.kind === 'completed' && !event.data.message.follow_up && isInCall(state, notice.topicId)) return;
     // 고객 카드의 시각은 원문 작성 시각이다. 시스템 알림의 태그와 워커가 전한 번호로만 가른다.
     const isCard = notice.id.startsWith('card:');
-    if (isCard && cardLookup) {
-      returningCards.set(notice.id, notice);
+    // 사용자가 누른 알림은 열거나 닫을 때까지 유지하고, 고객 카드만 기다렸다가 보인다.
+    if (banner?.kind === 'open' || (isCard && cardLookup)) {
+      if (isCard) returningCards.set(notice.id, notice);
       return;
     }
     if (!isCard && state.push.enabled && Date.parse(notice.at) < missedUntil) return;

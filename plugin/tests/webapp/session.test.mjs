@@ -1018,19 +1018,25 @@ test('다른 확인이 끝나기를 기다리던 복구 안내는 로그아웃�
   assert.deepEqual([env.state.confirm, env.copied], [null, []]);
 });
 
-test('복구 중 워커 알림을 열면 글을 복사한 뒤 배너로 이동할 수 있다', async () => {
+async function openDuringRecovery() {
   const env = await setup({}, realUi).ready();
   await reconnectWithDeletedDraft(env);
   const recovery = env.state.confirm;
   assert.match(recovery.body, /임시 글/);
-  let receive;
-  const serviceWorker = { addEventListener(name, fn) { if (name === 'message') receive = fn; } };
-  const window = { navigator: { serviceWorker }, document: { visibilityState: 'hidden', addEventListener() {} }, location: { hash: '' }, addEventListener() {} };
+  let receive; let turn;
+  const serviceWorker = { async getRegistration() {}, addEventListener(name, fn) { if (name === 'message') receive = fn; } };
+  const document = { visibilityState: 'hidden', addEventListener(name, fn) { if (name === 'visibilitychange') turn = fn; } };
+  const window = { navigator: { serviceWorker }, document, location: { hash: '' }, addEventListener() {} };
   const push = createPush({ ...env, window, timers: { clear() {}, set() {} }, now: () => 0 });
   push.start();
   receive({ data: { type: 'open', topicId: 't9' }, ports: [] });
   assert.equal(env.state.confirm, recovery);
   assert.deepEqual([env.state.topicId, env.state.push.banner.kind, env.state.push.banner.topicId], ['t1', 'open', 't9']);
+  return { env, push, show() { document.visibilityState = 'visible'; turn(); } };
+}
+
+test('복구 중 워커 알림을 열면 글을 복사한 뒤 배너로 이동할 수 있다', async () => {
+  const { env, push } = await openDuringRecovery();
   env.ui.answer(true);
   await settle();
   assert.deepEqual(env.copied, ['임시 글']);
@@ -1038,6 +1044,26 @@ test('복구 중 워커 알림을 열면 글을 복사한 뒤 배너로 이동�
   await settle();
   assert.equal(env.state.topicId, 't9');
 });
+
+for (const open of [true, false]) {
+  test(`복구 중 늦게 온 고객 카드는 열기 대기 배너를 ${open ? '연' : '닫은'} 뒤에 보인다`, async () => {
+    const { env, push, show } = await openDuringRecovery();
+    show();
+    await settle();
+    const card = { cards: [], next: ['승인'] };
+    env.emit(...created(message('t3', 2, { delivery_id: null, card, completed_at: at(1) })));
+    await settle();
+    assert.equal(env.state.push.banner?.id, 'open:t9');
+    env.ui.answer(true);
+    await settle();
+    assert.equal(env.state.push.banner?.id, 'open:t9');
+    if (open) push.openBanner();
+    else push.dismissBanner();
+    await settle();
+    assert.equal(env.state.topicId, open ? 't9' : 't1');
+    assert.equal(env.state.push.banner?.id, 'card:t3_2');
+  });
+}
 
 for (const failed of [true, false]) {
   test(`로그아웃 뒤 늦은 복사 ${failed ? '실패' : '성공'} 결과가 이전 계정의 글이나 안내를 띄우지 않는다`, async () => {

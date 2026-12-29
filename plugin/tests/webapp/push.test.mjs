@@ -1409,6 +1409,21 @@ test('창이 결과를 기다리면 닫지 않고 배너로 열기를 남긴다'
   assert.deepEqual([env.store.get().sheet, env.state.banner, env.sent('openFromLink')], [null, null, [{ topicId: 't7' }]]);
 });
 
+for (const event of [completed('m1'), approval('p1')]) {
+  test(`열기 대기 배너는 ${event[0]} 알림이 와도 남고 다른 알림을 누르면 바뀐다`, async () => {
+    const env = await openApp(createServer(), createDevice()).login();
+    env.ui.open('newtopic');
+    env.ui.setGuard(() => false);
+    env.push.open('t7');
+    env.emit(...event);
+    assert.equal(env.state.banner?.id, 'open:t7');
+    env.push.open('t9');
+    assert.equal(env.state.banner?.id, 'open:t9');
+    env.push.dismissBanner();
+    assert.equal(env.state.banner, null);
+  });
+}
+
 test('워커가 전한 주제는 받았다고 답하고 연다', async () => {
   const env = await openApp(createServer(), createDevice()).login();
   const answers = [];
