@@ -233,10 +233,15 @@ def reported(repo, commit):
     return [dict(repository=str(repo), remote="origin", branch="main", commit=commit)]
 
 
+def push_address(target):
+    """플러그인이 준비할 때 작업 사본에서 읽는 전송 주소(remoteUrl)."""
+    return git(target["repository"], "remote", "get-url", "--push", target["remote"])
+
+
 def managed(raw, state):
     """플러그인의 푸시 기록(managedPush). 대상은 그 흐름이 보고한 푸시 대상이다."""
     return dict(id=PUSH_ID, workflowId=raw["id"], epoch=1, state=state, createdAt="t", updatedAt="t", approvedAt=None, error="",
-                targets=[dict(t, remoteUrl="https://example.com/tools.git", exitCode=None, verified=None, alreadyIncluded=False)
+                targets=[dict(t, remoteUrl=push_address(t), exitCode=None, verified=None, alreadyIncluded=False)
                          for t in raw["pushTargets"]])
 
 

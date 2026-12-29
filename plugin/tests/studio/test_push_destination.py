@@ -1,7 +1,14 @@
-"""푸시가 원격을 읽는 그 저장소 하나로만 가는지 본다. 임시 git 저장소와 로컬 디스크의 bare 원격만 쓴다."""
+"""푸시가 원격을 읽는 그 저장소 하나로만, 그리고 승인할 때 확인한 그 저장소로만 가는지 본다. 임시 git 저장소와 로컬 디스크의 bare 원격만
+쓴다."""
+import json
+import secrets
+import sqlite3
+import subprocess
+
 import pytest
 
 from hejo_app.studio.development import remote
+from hejo_app.studio.development.jobs import _sha
 from hejo_app.studio.service import git_push
 from test_basesync import commit, git, repo  # noqa: F401
 from test_development import approve as approve_direct
@@ -9,7 +16,7 @@ from test_development import create as create_direct
 from test_development import env as direct  # noqa: F401
 from test_development import prepared
 from test_development_flow import DEV, approve, built, create, denied, env, executions, landed, review  # noqa: F401
-from test_development_flow import shown_push, stored
+from test_development_flow import shown_push, status, stored
 
 
 def bare(folder):
@@ -24,8 +31,50 @@ def refs(repository):
 
 
 def send(repo, head, **changes):  # noqa: F811
+    """작업 서비스처럼 보내는 곳을 읽어 그 주소를 실행기에 넘긴다."""
     return git_push(dict(dict(job_id="job", approval_id="ap", target="tool", remote="origin", branch="main", commit=head,
-                              base=repo.base, checkout=str(repo.work)), **changes))
+                              base=repo.base, checkout=str(repo.work), address=remote.destination(str(repo.work))),
+                         **changes))
+
+
+def twin(repository):
+    """기록이 같은 다른 저장소. 변경·충돌 검사의 결과가 원래 저장소와 같다."""
+    other = repository.with_name("twin.git")
+    git(repository.parent, "clone", "-q", "--bare", str(repository), str(other))
+    return other
+
+
+def move(work, repository):
+    """작업 사본의 원격(읽기와 보내기 모두)을 그 저장소로 바꾼다."""
+    git(work, "remote", "set-url", "origin", str(repository))
+
+
+@pytest.fixture
+def pushes(monkeypatch):
+    """git_push가 실제로 돌린 전송 명령 [(인자, 환경)]."""
+    real, seen = subprocess.run, []
+
+    def run(args, *rest, **options):
+        if "--porcelain" in args and "push" in args:
+            seen.append((list(args), dict(options["env"])))
+        return real(args, *rest, **options)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return seen
+
+
+def push_name(pushes):
+    """전송 명령이 쓴 원격 이름."""
+    [(args, _)] = pushes
+    return args[-2]
+
+
+def push_addresses(repo, pushes):  # noqa: F811
+    """전송 명령의 환경 그대로 git이 푼 전송 주소들. `git remote get-url`은 작업 사본의 설정에 없는 원격을 모른다고 해서 쓰지 못한다."""
+    [(_, given)], name = pushes, push_name(pushes)
+    done = subprocess.run(["git", "-C", str(repo.work), "remote", "-v"], env=given, capture_output=True, text=True, check=True)
+    return [line.removeprefix(name + "\t").removesuffix(" (push)") for line in done.stdout.splitlines()
+            if line.startswith(name + "\t") and line.endswith(" (push)")]
 
 
 # 읽는 곳과 보내는 곳이 달라지는 설정. origin은 읽는 저장소, other는 다른 저장소다.
@@ -148,6 +197,73 @@ def test_direct_push_only_uses_the_checked_remote(repo):  # noqa: F811
     assert refs(repo.tmp / "elsewhere.git") == {}
 
 
+@pytest.mark.parametrize("where", ["--local", "--global"])
+def test_direct_push_does_not_join_a_remote_the_user_already_has(repo, pushes, where):  # noqa: F811
+    """사용자의 설정에 hejo-push라는 원격과 그 전송 주소가 있어도 확인한 저장소 하나로만 간다."""
+    elsewhere = twin(repo.remote)
+    git(repo.work, "config", where, "remote.hejo-push.url", str(elsewhere))
+    git(repo.work, "config", where, "remote.hejo-push.pushurl", str(elsewhere))
+    head = commit(repo.work, {"app.py": "mine\n"})
+    assert send(repo, head) == {"state": "pushed", "commit": head}
+    assert push_addresses(repo, pushes) == [str(repo.remote)]
+    assert refs(elsewhere) == {"refs/heads/main": repo.base} and refs(repo.remote) == {"refs/heads/main": head}
+
+
+@pytest.mark.parametrize("rule", ["insteadOf", "pushInsteadOf"])
+def test_direct_push_ignores_a_rule_for_its_name(repo, pushes, rule):  # noqa: F811
+    elsewhere = twin(repo.remote)
+    git(repo.work, "config", f"url.{elsewhere}.{rule}", "hejo-push")
+    head = commit(repo.work, {"app.py": "mine\n"})
+    assert send(repo, head)["state"] == "pushed"
+    assert push_addresses(repo, pushes) == [str(repo.remote)]
+    assert refs(elsewhere) == {"refs/heads/main": repo.base} and refs(repo.remote) == {"refs/heads/main": head}
+
+
+def test_direct_push_never_uses_the_same_name_twice(repo, pushes):  # noqa: F811
+    for text in ("one\n", "two\n"):
+        send(repo, commit(repo.work, {"app.py": text}))
+    first, second = (args[-2] for args, _ in pushes)
+    assert first != second
+
+
+@pytest.mark.parametrize("taken", ["remote.{name}.pushurl", "remote.{name}.mirror", "url.{elsewhere}.insteadOf"])
+def test_direct_push_sends_nothing_when_its_name_is_in_the_settings(repo, monkeypatch, pushes, taken):  # noqa: F811
+    """임의로 지은 이름이 그래도 사용자의 설정에 있으면 보내지 않는다."""
+    monkeypatch.setattr(secrets, "token_hex", lambda size=None: "0" * 32)
+    elsewhere, before = twin(repo.remote), commit(repo.work, {"app.py": "mine\n"})
+    send(repo, before)
+    name = push_name(pushes)
+    value = {"remote.{name}.pushurl": str(elsewhere), "remote.{name}.mirror": "true"}.get(taken, name)
+    git(repo.work, "config", taken.format(name=name, elsewhere=elsewhere), value)
+    with pytest.raises(ValueError):
+        send(repo, commit(repo.work, {"app.py": "again\n"}))
+    assert len(pushes) == 1
+    assert refs(elsewhere) == {"refs/heads/main": repo.base} and refs(repo.remote) == {"refs/heads/main": before}
+
+
+def test_direct_push_sends_nothing_when_git_would_still_rewrite_the_address(repo, pushes):  # noqa: F811
+    """확인한 주소 전체를 다른 저장소로 바꾸는 규칙은 막을 수 없으므로 보내지 않는다."""
+    elsewhere = twin(repo.remote)
+    git(repo.work, "config", f"url.{elsewhere}.insteadOf", str(repo.remote))
+    git(repo.work, "config", f"url.{repo.remote}.insteadOf", "short:tool")
+    git(repo.work, "remote", "set-url", "origin", "short:tool")
+    assert remote.destination(str(repo.work)) == str(repo.remote)       # origin의 주소는 한 번만 바뀐다
+    head = commit(repo.work, {"app.py": "mine\n"})
+    with pytest.raises(ValueError):
+        send(repo, head)
+    assert pushes == []
+    assert refs(elsewhere) == refs(repo.remote) == {"refs/heads/main": repo.base}
+
+
+def test_direct_push_uses_only_the_address_it_is_given(repo):  # noqa: F811
+    """승인과 맞춰 본 뒤 원격이 통째로 바뀌었다. 다시 조회하지 않고 받은 주소로만 보낸다."""
+    checked, elsewhere = remote.destination(str(repo.work)), twin(repo.remote)
+    move(repo.work, elsewhere)
+    head = commit(repo.work, {"app.py": "mine\n"})
+    assert send(repo, head, address=checked)["state"] == "pushed"
+    assert refs(elsewhere) == {"refs/heads/main": repo.base} and refs(repo.remote) == {"refs/heads/main": head}
+
+
 # ---- 푸시 검사(승인 때와 실행 직전) ----
 
 @pytest.mark.parametrize("split", SPLIT)
@@ -216,3 +332,186 @@ def test_job_without_a_flow_is_stopped_the_same_way(direct):  # noqa: F811
     error = denied(409, approve_direct, direct, record)
     assert [r["code"] for r in error.details["reasons"]] == ["remote_mismatch"]
     assert refs(elsewhere) == {} and landed(direct.bare) == direct.base
+
+
+# ---- 승인한 주소(검토, 승인, 보내기) ----
+
+def job_row(env, job):  # noqa: F811
+    with env.service._txn() as db:
+        return env.service._row(db, DEV.server_id, job_id=job["job_id"])
+
+
+def checked_now(env, job):  # noqa: F811
+    """감시와 승인이 쓰는 검사(JobService._review)를 지금 돌린 결과."""
+    return env.service._review(job_row(env, job), env.connector.raw, env.service._targets())
+
+
+def test_reviews_of_two_repositories_are_never_the_same(env):  # noqa: F811
+    """변경·충돌 검사의 결과와 커밋이 같아도 보내는 저장소가 다르면 검사값이 다르다."""
+    job = create(env)
+    built(env)
+    here = checked_now(env, job)
+    move(env.repo, twin(env.bare))
+    there = checked_now(env, job)
+    assert here["conflicts"] == there["conflicts"] == [] and here["commit"] == there["commit"]
+    assert here["checks_sha256"] != there["checks_sha256"]
+    move(env.repo, env.bare)
+    assert checked_now(env, job) == here                              # 같은 주소면 같은 값이라 보여 준 승인이 그대로다
+
+
+def test_remote_moved_after_the_approval_is_reviewed_again(env):  # noqa: F811
+    """승인을 기다리는 동안 원격이 통째로 같은 기록의 다른 저장소로 바뀌었다. 새로 승인받아야 그 저장소로 간다."""
+    job, head, record = shown_push(env)
+    other = twin(env.bare)
+    move(env.repo, other)
+    error = denied(409, approve, env, record)
+    assert [r["code"] for r in error.details["reasons"]] == ["remote_changed"]
+    assert executions(env) == 0 and env.connector.invokes == []       # 플러그인의 푸시 준비도 만들지 않는다
+    assert landed(other) == landed(env.bare) == env.base and stored(env, job)["push_state"] is None
+    again = review(env, job, "prep_2")["push"]["approval"]
+    assert again["approval_id"] != record["approval_id"]
+    denied(409, approve, env, record)
+    assert approve(env, again)["push"] == {"state": "pushed", "commit": head}
+    assert landed(other) == head and landed(env.bare) == env.base
+
+
+def test_open_review_does_not_keep_an_approval_for_another_repository(env):  # noqa: F811
+    job, head, record = shown_push(env)
+    move(env.repo, twin(env.bare))
+    assert review(env, job, "prep_2")["push"]["approval"]["approval_id"] != record["approval_id"]
+    denied(409, approve, env, record)
+    assert executions(env) == 0
+
+
+def test_approval_that_never_checked_an_address_is_reviewed_again(env):  # noqa: F811
+    """주소를 검사값에 넣지 않던 판이 남긴 승인으로는 보내지 않는다."""
+    job, head, record = shown_push(env)
+    push = checked_now(env, job)
+    old = dict(record, checks_sha256=_sha({k: push[k] for k in push if k not in ("summary", "checks_sha256")}))
+    row = job_row(env, job)
+    with env.service._txn() as db:
+        env.service._update(db, row, approval=dict(row["approval"], record=old), updated_at=row["updated_at"])
+    error = denied(409, approve, env, old)
+    assert [r["code"] for r in error.details["reasons"]] == ["remote_changed"]
+    assert env.connector.invokes == [] and landed(env.bare) == env.base
+    again = review(env, job, "prep_2")["push"]["approval"]
+    assert approve(env, again)["push"] == {"state": "pushed", "commit": head}
+
+
+@pytest.mark.parametrize("told, code", [
+    (lambda env: "https://example.com/other.git", "remote_changed"),
+    (lambda env: f"file://{env.bare}", "remote_changed"),             # 같은 저장소라도 표기가 다르면 같다고 보지 않는다
+    (lambda env: None, "remote_unreported"), (lambda env: "", "remote_unreported"),
+    (lambda env: [str(env.bare)], "remote_unreported")], ids=["other", "other_notation", "missing", "empty", "not_text"])
+def test_paseo_must_prepare_the_approved_address(env, told, code):  # noqa: F811
+    """Paseo는 전송 주소를 스스로 읽는다. 준비한 주소가 승인할 때 확인한 주소가 아니면 실행시키지 않는다."""
+    job, head, record = shown_push(env)
+    prepare = env.connector.replies["workflow.push-prepare"]
+
+    def elsewhere(payload):
+        push = json.loads(json.dumps(prepare(payload)))
+        push["targets"][0]["remoteUrl"] = told(env)
+        if told(env) is None:
+            del push["targets"][0]["remoteUrl"]
+        return push
+
+    env.connector.replies["workflow.push-prepare"] = elsewhere
+    error = denied(409, approve, env, record)
+    assert [r["code"] for r in error.details["reasons"]] == [code]
+    after = stored(env, job)
+    assert (after["approval"], after["push_state"], after["last_push"]) == (None, None, None)
+    assert executions(env) == 0 and landed(env.bare) == env.base
+
+
+def test_direct_job_is_reviewed_again_when_the_remote_moved(direct):  # noqa: F811
+    direct.service.pusher = git_push
+    job = create_direct(direct)
+    record = prepared(direct, job)["push"]["approval"]
+    other = twin(direct.bare)
+    move(direct.repo, other)
+    error = denied(409, approve_direct, direct, record)
+    assert [r["code"] for r in error.details["reasons"]] == ["remote_changed"]
+    assert landed(other) == landed(direct.bare) == direct.base
+
+
+def test_remote_moved_after_the_last_check_does_not_move_the_direct_push(direct):  # noqa: F811
+    """마지막 재검사가 끝나고 보내기 바로 앞에서 원격이 바뀌었다. 승인과 맞춰 본 주소로만 간다."""
+    other = twin(direct.bare)
+
+    def moved(request):
+        move(direct.repo, other)
+        return git_push(request)
+
+    direct.service.pusher = moved
+    job = create_direct(direct)
+    push = prepared(direct, job)["push"]
+    approve_direct(direct, push["approval"])
+    assert landed(other) == direct.base and landed(direct.bare) == push["commit"]
+
+
+# ---- 주소를 남기지 않기 ----
+
+SECRET = "x" + "7secret" + "word"
+ACCOUNT = "user:" + SECRET + "@example.com"
+
+
+def with_account(state):
+    """원격을 인증 정보가 든 주소로 바꾼다. 그 글자들이 경로에 든 로컬 저장소라 실제로 읽고 보낼 수 있다."""
+    folder = state.bare.parent / ACCOUNT
+    folder.mkdir()
+    git(state.bare.parent, "clone", "-q", "--bare", str(state.bare), str(folder / "tools.git"))
+    move(state.repo, folder / "tools.git")
+    return folder / "tools.git"
+
+
+def leaks(state, caplog, capfd, **shown):
+    """인증 정보가 나온 자리의 이름. 시험이 실패해도 값은 보이지 않는다."""
+    with sqlite3.connect(state.service.db_path) as db:
+        shown["db"] = "\n".join(db.iterdump())
+    shown.update(log=caplog.text, output="".join(capfd.readouterr()))
+    return [name for name, value in shown.items() if SECRET in str(value)]
+
+
+def test_the_address_is_not_answered_stored_or_logged(env, caplog, capfd):  # noqa: F811
+    caplog.set_level(0)
+    where = with_account(env)
+    job, head, record = shown_push(env)
+    prepare = env.connector.replies["workflow.push-prepare"]
+    env.connector.replies["workflow.push-prepare"] = lambda payload: json.loads(
+        json.dumps(prepare(payload)).replace("tools.git", "others.git"))
+    refused = denied(409, approve, env, record)
+    env.connector.replies["workflow.push-prepare"] = prepare
+    again = review(env, job, "prep_2")
+    move(env.repo, env.bare)
+    moved = denied(409, approve, env, again["push"]["approval"])
+    move(env.repo, where)
+    last = review(env, job, "prep_3")
+    offered = leaks(env, caplog, capfd, review=again, refused=(refused.message, refused.details, refused.__context__),
+                    moved=(moved.message, moved.details, moved.__context__))
+    done = approve(env, last["push"]["approval"])
+    assert done["push"] == {"state": "pushed", "commit": head} and landed(where) == head
+    assert offered == leaks(env, caplog, capfd, done=done, status=status(env, job)) == []
+
+
+def test_direct_push_keeps_the_address_out_of_errors_and_arguments(direct, pushes, caplog, capfd):  # noqa: F811
+    """받은 주소는 메모리와 전송 명령의 환경에만 있다. 명령의 인자(다른 프로그램이 볼 수 있다)와 예외, 저장되는 값에는 없다."""
+    caplog.set_level(0)
+    where, errors, given = with_account(direct), [], []
+
+    def failing(request):
+        given.append(request["address"] == str(where))
+        where.rename(where.with_name("gone.git"))                     # git의 오류 출력에는 주소가 나온다
+        try:
+            return git_push(request)
+        except Exception as error:
+            errors.append(error)
+            raise
+
+    direct.service.pusher = failing
+    job = create_direct(direct)
+    push = prepared(direct, job)["push"]
+    done = approve_direct(direct, push["approval"])
+    [error], [(args, _)] = errors, pushes
+    assert given == [True] and done["push"]["state"] == "unknown" and type(error) is RuntimeError
+    assert leaks(direct, caplog, capfd, review=push, done=done, error=(error.args, error.__cause__, error.__context__),
+                 arguments=args) == []

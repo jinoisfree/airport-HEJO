@@ -11,6 +11,7 @@ import re
 from datetime import datetime, timezone
 
 from ..paseo.connector import ORIGINS, message_origin
+from . import remote
 
 FLOW_NOTE = "이 서버의 Paseo에는 개발 흐름 플러그인이 없어 일반 채팅으로 진행해요"
 PLUGIN_ID = "role-workflow"
@@ -401,7 +402,8 @@ MANAGED_STATES = ("prepared", "running", "checking", "pushed", "failed", "unknow
 
 
 def managed(output) -> dict | None:
-    """managedPush 원본의 확인 가능한 필드만 남긴다(대상 저장소 경로는 서버 내부 비교에만 쓴다)."""
+    """managedPush 원본의 확인 가능한 필드만 남긴다(대상 저장소 경로는 서버 내부 비교에만 쓴다). 플러그인이 보낼 주소(remoteUrl)는 지문만
+    남기고, 없으면 null이다."""
     if not isinstance(output, dict) or not isinstance(output.get("id"), str) or type(output.get("epoch")) is not int:
         return None
     if output.get("state") not in MANAGED_STATES or not isinstance(output.get("targets"), list):
@@ -410,5 +412,6 @@ def managed(output) -> dict | None:
     for t in output["targets"]:
         if not isinstance(t, dict):
             return None
-        targets.append({k: t.get(k) for k in ("repository", "remote", "branch", "commit")})
+        targets.append(dict({k: t.get(k) for k in ("repository", "remote", "branch", "commit")},
+                            address_sha256=remote.fingerprint(t.get("remoteUrl"))))
     return {"id": output["id"], "epoch": output["epoch"], "state": output["state"], "targets": targets}

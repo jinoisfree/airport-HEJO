@@ -14,6 +14,7 @@ from hejo_app.studio.consent import fingerprint
 from hejo_app.studio.development import JobService
 from hejo_app.studio.device_consent import DeviceConsent
 from test_development_flow import CHOICE, CREATE, PUSH_ID, WORKFLOW, Forbidden, Native, commit, git
+from test_development_lead import push_address
 
 JOBS, CONSENT, APPROVALS = "/studio/jobs", "/studio/consent", "/studio/approvals"
 
@@ -25,7 +26,7 @@ class Paseo(Native):
         self.raw["managedPush"] = {
             "id": PUSH_ID, "workflowId": WORKFLOW, "epoch": 1, "state": "prepared", "createdAt": "t", "updatedAt": "t",
             "approvedAt": None, "error": "",
-            "targets": [dict(t, remoteUrl="https://example.com/tools.git", exitCode=None, verified=None, alreadyIncluded=False)
+            "targets": [dict(t, remoteUrl=push_address(t), exitCode=None, verified=None, alreadyIncluded=False)
                         for t in self.raw["pushTargets"]]}
         return self.raw["managedPush"]
 

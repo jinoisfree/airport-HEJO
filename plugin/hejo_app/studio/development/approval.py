@@ -14,7 +14,7 @@ from .. import consent
 from ..guard import require
 
 SECONDS = 24 * 3600
-# 보내기 직전의 재검사가 기록과 다시 맞춰 보는 값.
+# 보내기 직전의 재검사가 기록과 다시 맞춰 보는 값. 보내는 주소는 그 지문이 checks_sha256에 들어 있다(JobService._review).
 CHECKED = ("target", "remote", "branch", "commit", "base", "checks_sha256")
 
 
