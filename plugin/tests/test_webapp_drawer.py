@@ -1098,7 +1098,7 @@ async def test_ac1_5_a_card_that_asks_waits_until_it_is_closed_and_an_auto_answe
         await page.shot("ask-drawer")
         await page.tap(PROJECT, "랜딩 페이지")
         await news(page, "고객 A", "고객 B")
-        assert await page.texts(".drawer-badge") == ["확인 필요", "DEPARTED", "DEPARTED", "DEPARTED"]
+        assert await page.texts(".drawer-badge") == ["확인 필요", "ARRIVED", "DEPARTED", "DEPARTED"]
         await page.shot("ask-project")
         await close_drawer(page)
 

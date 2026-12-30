@@ -48,6 +48,43 @@ export function badgeOf(topic, asked) {
   return tone === 'running' ? { tone, text: '진행 중' } : null;
 }
 
+/** 배지와 개발 표시가 함께 쓰는 상태. 확인·진행이 먼저이고 끝난 주제의 새 답은 도착으로 표시한다. */
+function boardStatus(topic, mark, unread) {
+  if (mark) return { kind: mark.tone === 'waiting' ? 'paging' : 'boarding', text: mark.text };
+  if (STATUS_TONE[topic.status] === 'error') return { kind: 'error', text: topic.status };
+  if (topic.status === 'DEPARTED' && unread) return { kind: 'arrived', text: 'ARRIVED' };
+  return { kind: 'departed', text: topic.status };
+}
+
+/** 같은 줄을 보고 있을 때 끝난 경우에만 불을 끈다. 새 줄과 목록 밖에서 끝난 줄은 꺼진 채로 그린다. */
+export function updateBlocks(slot, kind, watching) {
+  let mark = slot.firstChild;
+  if (!kind) {
+    if (mark) slot.replaceChildren();
+    return;
+  }
+  if (!mark) {
+    mark = h('span', { class: 'dev-blocks', 'aria-hidden': 'true' },
+      ...[1, 2, 3, 4].map((n) => h('span', { class: `block-${n}` })));
+    const clear = (event) => {
+      if (event.animationName === 'dev-off' && event.target.classList.contains('block-1')) mark.classList.remove('switch-off');
+    };
+    mark.addEventListener('animationend', clear);
+    mark.addEventListener('animationcancel', clear);
+    slot.append(mark);
+  }
+  if (mark.dataset.kind === kind) return;
+  let finish = false;
+  if (mark.dataset.kind && kind === 'departed' && watching && !document.hidden && mark.isConnected
+      && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const viewport = mark.closest('.drawer-scroll')?.getBoundingClientRect();
+    const box = mark.getBoundingClientRect();
+    finish = viewport && box.height > 0 && box.bottom > viewport.top && box.top < viewport.bottom;
+  }
+  mark.classList.toggle('switch-off', Boolean(finish));
+  mark.dataset.kind = kind;
+}
+
 function headProblem({ state }) {
   if (state === 'missing') return errorText({ code: 'head_not_assigned' });
   return state === 'error' ? '헤드를 확인하지 못했어요. 이 창을 다시 열면 다시 읽어요.' : '';
@@ -189,6 +226,7 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
     const board = isGrouped && !isFlat;
     const check = h('span', { class: 'drawer-check', 'aria-hidden': 'true', hidden: true }, icon('check'));
     const flight = h('span', { class: 'drawer-flight' });
+    const slot = board ? h('span', { class: 'dev-slot', 'aria-hidden': 'true' }) : null;
     const dot = h('span', { class: 'drawer-dot', 'aria-hidden': 'true' });
     const pin = h('span', { class: 'drawer-pin', hidden: true }, icon('pin'));
     const title = h('span', { class: 'drawer-name' });
@@ -216,8 +254,8 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
           if (!isEating) openMenu(topicId, node, isGrouped);
         },
       },
-    // 프로젝트에서는 편명 다음에 제목이 바로 온다. 표시가 생기면 두 칸 사이에 넣는다.
-    }, check, dot, board ? h('span', { class: 'drawer-number' }, flight, pin) : null,
+    // 개발 표시가 없는 줄도 제목의 왼쪽을 맞춘다.
+    }, check, dot, board ? h('span', { class: 'drawer-number' }, flight, pin) : null, slot,
     h('span', { class: 'drawer-text' }, h('span', { class: 'drawer-title' }, board ? null : pin, title, secret),
       board ? null : h('span', { class: 'drawer-detail' }, front, back)), badge);
     const pinTool = h('button', { class: 'drawer-rowtool press', type: 'button', testid: 'topic-pin', on: { click: () => setPins([topicId]) } }, icon('pin'));
@@ -245,7 +283,12 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
         secret.hidden = !topic.secret;
         setText(front, details[0] ?? '');
         setText(back, details.length > 1 ? ` · ${details[1]}` : '');
-        setText(badge, mark?.text ?? (board ? topic.status : ''));
+        const display = board ? boardStatus(topic, mark, isUnread) : mark;
+        if (board) {
+          badge.dataset.kind = display.kind;
+          updateBlocks(slot, topic.dev_link ? display.kind : null, Boolean(state.drawer));
+        }
+        setText(badge, display?.text ?? '');
         badge.hidden = !board && !mark;
         if (mark) badge.dataset.tone = mark.tone;
         else delete badge.dataset.tone;
@@ -265,7 +308,7 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
           moveTool.hidden = !belong;
           tools.hidden = Boolean(query || chosen);
         }
-        node.setAttribute('aria-label', [belong?.name, name, isPinned && '고정됨', topic.secret && '시크릿', ...details, mark?.text ?? (board && topic.status), isUnread && '새 글'].filter(Boolean).join(', '));
+        node.setAttribute('aria-label', [belong?.name, name, isPinned && '고정됨', topic.secret && '시크릿', ...details, board && topic.dev_link && '개발 토픽', display?.kind !== 'arrived' && display?.text, isUnread && '새 글'].filter(Boolean).join(', '));
         if (state.topicId === topicId) node.setAttribute('aria-current', 'true');
         else node.removeAttribute('aria-current');
       },

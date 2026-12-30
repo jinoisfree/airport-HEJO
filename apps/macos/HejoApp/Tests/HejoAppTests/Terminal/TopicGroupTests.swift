@@ -339,9 +339,13 @@ import Testing
     /// 실제 안내판을 창 없이 배치해 찍는다. `HEJO_GROUP_SHOTS`에 폴더를 주면 그림도 남긴다.
     @Test(arguments: [0, 3], [true, false]) func theBoardDrawsTwoHundredTopics(pins: Int, dark: Bool) async throws {
         let rows = (0..<200).reversed().map { no in
-            Self.topic(no == 199 ? 1000 : no, status: no == 150 ? "BOARDING" : no == 140 ? "HOLDING" : "DEPARTED", pin: (1...3).contains(no) && pins > 0 ? no : nil)
+            let json = Self.topic(no == 199 ? 1000 : no, status: no == 150 ? "BOARDING" : no == 140 ? "HOLDING" : "DEPARTED", pin: (1...3).contains(no) && pins > 0 ? no : nil)
+            guard no >= 194 || [1, 3, 140, 150].contains(no) else { return json }
+            let state = no == 150 ? "boarding" : "departed"
+            return json.dropLast() + #","dev_link":{"job_id":"L","topic_id":"t","flight":"HJ042","title":"작업","lead":"atlas","stage":"build","status":"\#(state)"}}"#
         }
         let h = await opened(rows) {
+            $0.plugin("GET", "/topics/t1000/messages", .ok(Fixture.page([])))
             $0.plugin("GET", "/recent-topics", .ok(#"{"items":[\#((rows.filter { $0.contains("pin_order") || !$0.contains("DEPARTED") }).joined(separator: ","))],"truncated":true}"#))
         }
         defer { h.model.shutdown(); h.cleanup() }
@@ -386,5 +390,133 @@ import Testing
         if let scroll = view as? NSScrollView { return scroll }
         for child in view.subviews { if let found = scrollView(in: child) { return found } }
         return nil
+    }
+}
+
+@MainActor @Suite struct TopicDevelopmentBlockTests {
+    @Test func onlyLinkedTopicsUseTheDisplayedStatus() throws {
+        var topic = try JSONDecoder().decode(Topic.self, from: Data(TopicGroupTests.topic(1, title: "개발").utf8))
+        #expect(DepartureRow(topic: topic, isSelected: false).blockKind == nil)
+        topic.devLink = DevLink(jobID: "j", topicID: "t", flight: "HJ1000", title: "작업", lead: "atlas", status: .departed)
+        for kind in BoardDisplayKind.allCases {
+            let status: TopicStatus = switch kind {
+            case .paging: .holding
+            case .boarding: .boarding
+            case .error: .delayed
+            case .departed, .arrived: .departed
+            }
+            let row = DepartureRow(topic: topic, isSelected: false, hasUnreadReply: kind == .arrived, status: status)
+            #expect(row.blockKind == kind)
+            #expect(row.rowLabel.components(separatedBy: "개발 토픽").count == 2)
+        }
+    }
+
+    @Test func completionOnlyWhileWatchingAndLayersAreReused() {
+        let view = DevelopmentBlockView(frame: CGRect(x: 0, y: 0, width: 18, height: 18))
+        func show(_ kind: BoardDisplayKind, _ visible: Bool = true, id: String = "t", reduce: Bool = false) {
+            view.display(id: id, kind: kind, visible: visible, reduce: reduce)
+        }
+        show(.departed)
+        #expect(view.motionCount == 0)
+        for kind in BoardDisplayKind.allCases {
+            show(kind, reduce: true)
+            #expect(view.motionCount == 0)
+            show(kind, false)
+            #expect(view.motionCount == 0)
+        }
+        for _ in 0..<20 {
+            show(.boarding)
+            #expect(view.motionCount > 0)
+            show(.departed)
+            #expect(view.motionCount == 4)
+            show(.departed)
+            #expect(view.motionCount == 4)
+            show(.boarding, false)
+            show(.departed)
+            #expect(view.motionCount == 0)
+            show(.paging)
+            show(.departed, id: "other")
+            #expect(view.motionCount == 0)
+        }
+        #expect(view.layer?.sublayers?.count == 4)
+    }
+
+    private final class BlockHost: NSHostingView<AnyView> {
+        var layouts = 0
+        override func layout() {
+            super.layout()
+            layouts += 1
+        }
+    }
+
+    /// 같은 20줄의 상태 글자판은 두 구간 모두 켜 둔다. 시험 창은 화면 밖에 두고 줄에만 보이는 상태를 준다.
+    @Test func twentyRowsWithAndWithoutBlocks() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["HEJO_GROUP_SHOTS"] else { return }
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 410, height: 800),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        for count in [0, 20] {
+            let topics = try (0..<20).map { n in
+                var topic = try JSONDecoder().decode(Topic.self, from: Data(TopicGroupTests.topic(1000 + n, pin: n < 3 ? n + 1 : nil).utf8))
+                if count > 0 {
+                    topic.devLink = DevLink(jobID: "j", topicID: "t", flight: "HJ1000", title: "작업", lead: "atlas")
+                }
+                return topic
+            }
+            let board = VStack(spacing: 0) {
+                ForEach(topics) { topic in
+                    DepartureRow(topic: topic, isSelected: false, status: .boarding)
+                }
+            }.frame(width: 410).background(Color.black).environment(\.hejoReduceMotion, false)
+            let host = BlockHost(rootView: AnyView(board))
+            host.sizingOptions = []
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(500))
+            // 기존 STATUS 글자판은 7.6초마다 뒤집힌다. 두 구간 모두 뒤집기가 끝난 같은 시점부터 잰다.
+            let phase = BoardDisplayKind.boarding.flipPhase(at: Date.timeIntervalSinceReferenceDate)
+            let untilQuiet = BoardFlip.activeDuration + 0.7 - phase
+            try await Task.sleep(for: .seconds(untilQuiet < 0 ? untilQuiet + BoardFlip.period : untilQuiet))
+            func activeBlocks(in view: NSView) -> Int {
+                if let block = view as? DevelopmentBlockView { return block.motionCount > 0 ? 1 : 0 }
+                return view.subviews.reduce(0) { $0 + activeBlocks(in: $1) }
+            }
+            #expect(activeBlocks(in: host) == count)
+            let layouts = host.layouts
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            try await Task.sleep(for: .seconds(3))
+            let cpu = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6
+            print("맥 블록 \(count) 주 스레드 CPU ms \(cpu) 배치 \(host.layouts - layouts)")
+        }
+
+        let strip = NSView(frame: NSRect(x: 0, y: 0, width: 160, height: 32))
+        strip.wantsLayer = true
+        window.contentView = strip
+        let kinds: [BoardDisplayKind] = [.boarding, .paging, .arrived, .error, .departed]
+        for (index, kind) in kinds.enumerated() {
+            let mark = DevelopmentBlockView(frame: NSRect(x: 7 + index * 32, y: 7, width: 18, height: 18))
+            strip.addSubview(mark)
+            if kind == .departed { mark.display(id: "t", kind: .boarding, visible: true, reduce: false) }
+            mark.display(id: "t", kind: kind, visible: true, reduce: false)
+        }
+        for frame in 0..<30 {
+            try await Task.sleep(for: .milliseconds(100))
+            let image = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 960, pixelsHigh: 192, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let context = try #require(NSGraphicsContext(bitmapImageRep: image)).cgContext
+            context.scaleBy(x: 6, y: 6)
+            context.setFillColor(NSColor.black.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: 160, height: 32))
+            for (index, view) in strip.subviews.enumerated() {
+                context.saveGState()
+                context.translateBy(x: CGFloat(7 + index * 32), y: 25)
+                context.scaleBy(x: 1, y: -1)
+                (view.layer?.presentation() ?? view.layer)?.render(in: context)
+                context.restoreGState()
+            }
+            let file = URL(fileURLWithPath: folder).appendingPathComponent(String(format: "mac-motion-%02d.png", frame))
+            try image.representation(using: .png, properties: [:])?.write(to: file)
+        }
     }
 }

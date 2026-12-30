@@ -1278,3 +1278,20 @@ test('묶음: 길게 누른 메뉴에서 옮기기와 여러 개 고르기로 �
   arg.choose();
   assert.equal(lab.row('d').getAttribute('aria-pressed'), 'true');
 });
+
+test('개발 토픽은 연결이 있을 때만 상태 칸과 같은 블록을 한 번 안내한다', async (t) => {
+  const rows = ['BOARDING', 'PAGING', 'DEPARTED', 'DELAYED', 'DEPARTED', 'HOLDING'].map((status, n) =>
+    web(String(n), n, { status, dev_link: { status: 'departed' } }));
+  const lab = await inside(t, [...rows, web('x', 8, { title: '개발 토픽' })], { unread: { 2: { projectId: 'web' } } });
+  const blocks = (row) => [...within(row)].filter((node) => node.classList.contains('dev-blocks'));
+  assert.equal(blocks(lab.row('x')).length, 0);
+  for (const [n, kind] of ['boarding', 'paging', 'arrived', 'error', 'departed', 'paging'].entries()) {
+    const row = lab.row(String(n));
+    const [mark] = blocks(row);
+    assert.equal(mark.dataset.kind, kind);
+    assert.equal(mark.getAttribute('aria-hidden'), 'true');
+    assert.equal(row.getAttribute('aria-label').match(/개발 토픽/g)?.length, 1);
+    assert.equal([...within(row)].find((node) => node.classList.contains('drawer-badge')).dataset.kind, kind);
+    assert.equal(mark.classList.contains('switch-off'), false);
+  }
+});

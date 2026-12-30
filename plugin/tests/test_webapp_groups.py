@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 from typing import Any
 
 import pytest
@@ -244,3 +246,135 @@ async def test_two_hundred_rows_answer_a_search_within_a_tenth_of_a_second(brows
             print(f"200개 찾기 100번 {name}: 중앙 {times[50]:.1f}ms, 95백분위 {times[94]:.1f}ms, 최대 {times[-1]:.1f}ms")
         assert [one["rows"] for one in rounds] == [[33, 200, 34, 67, 200]] * 5
         assert work[94] <= 100
+
+
+@pytest.mark.parametrize("size", SCREENS)
+@async_test
+async def test_development_blocks_stay_between_pin_and_title(browser, hermes_home, size):
+    async def linked(s):
+        pid = await desk(s, count=30, pins=3)
+        views = s.env.runtime.views
+        original = views.topic
+
+        def topic(row, *args, **kwargs):
+            item = original(row, *args, **kwargs)
+            if item["project_id"] == pid:
+                n = int(item["title"].split()[-1])
+                if n <= 25:
+                    item["dev_link"] = {"status": "departed"}
+                    if n == 5:
+                        item["flight_no"], item["flight_code"] = 1000, "HJ1000"
+                    if n not in (9, 10):
+                        item["status"] = {1: "DELAYED", 2: "BOARDING"}.get(n, "DEPARTED")
+            return item
+
+        views.topic = topic
+
+    width, height, insets = SCREENS[size]
+    async with opened(browser, hermes_home, before=linked, still=False, screen={"width": width, "height": height, "insets": insets}) as s:
+        page = s.page
+        await enter(page)
+        await becomes(page, ROWS, 30, "개발 표시가 있는 목록")
+        assert await page.count(".dev-blocks") == 25
+        assert await page.evaluate("""(() => {
+            const rows = [...document.querySelectorAll('.drawer-item .drawer-row')];
+            const box = el => el.getBoundingClientRect();
+            const left = box(rows[0].querySelector('.drawer-name')).left;
+            return rows.every(row => {
+                const mark = row.querySelector('.dev-blocks'), title = box(row.querySelector('.drawer-name'));
+                if (Math.abs(left - title.left) > .5) return false;
+                if (!mark) return !row.getAttribute('aria-label').includes('개발 토픽');
+                const pin = row.querySelector('.drawer-pin'), number = row.querySelector('.drawer-flight');
+                return box(mark).width === 18 && box(mark).height === 18 && box(mark).right <= title.left
+                    && box(number).right <= box(mark).left && (pin.hidden || box(pin).right <= box(mark).left)
+                    && getComputedStyle(mark).pointerEvents === 'none' && mark.dataset.kind === row.querySelector('.drawer-badge').dataset.kind
+                    && !mark.classList.contains('switch-off');
+            });
+        })()""")
+        assert await page.evaluate("""(() => {
+            const mark = document.querySelector('.dev-blocks'), box = mark.getBoundingClientRect();
+            return document.elementFromPoint(box.left + 9, box.top + 9).closest('button') === mark.closest('button');
+        })()""")
+        kinds = await page.evaluate("[...new Set([...document.querySelectorAll('.dev-blocks')].map(el => el.dataset.kind))].sort()")
+        assert kinds == ["arrived", "boarding", "departed", "error", "paging"]
+        for theme in ("dark", "light"):
+            await page.color_scheme(theme)
+            await frames(page)
+            await page.shot(f"blocks-{size}-{theme}")
+            assert await page.evaluate("""[...document.querySelectorAll('.dev-blocks')].every(el =>
+                getComputedStyle(el).color === getComputedStyle(el.closest('button').querySelector('.drawer-badge')).color)""")
+        if size == "wide":
+            if os.environ.get("HEJO_WEBAPP_SHOTS"):
+                for n in range(30):
+                    await page.shot(f"block-live-{n:02}")
+                    await asyncio.sleep(.1)
+            # 실제로 보이는 줄을 그대로 쓰며, 같은 상태를 거듭 반영해도 꺼짐이 다시 시작되지 않는다.
+            assert await page.evaluate("""(async () => {
+                const { updateBlocks } = await import('./js/views/drawer.js');
+                const slot = document.querySelector('.dev-blocks[data-kind=boarding]').parentNode;
+                const mark = slot.firstChild;
+                updateBlocks(slot, 'departed', true);
+                const first = mark.getAnimations({subtree:true});
+                updateBlocks(slot, 'departed', true);
+                return first.length === 4 && mark.getAnimations({subtree:true}).every(a => first.includes(a));
+            })()""")
+            if os.environ.get("HEJO_WEBAPP_SHOTS"):
+                for n in range(12):
+                    await page.shot(f"block-off-{n:02}")
+                    await asyncio.sleep(.1)
+            assert await page.evaluate("""(async () => {
+                const { updateBlocks } = await import('./js/views/drawer.js');
+                const slot = document.querySelector('.dev-blocks[data-kind=departed]').parentNode;
+                for (let i = 0; i < 20; i++) {
+                    updateBlocks(slot, 'boarding', true);
+                    updateBlocks(slot, 'departed', false);
+                }
+                return slot.children.length === 1 && slot.firstChild.children.length === 4
+                    && !slot.firstChild.getAnimations({subtree:true}).length;
+            })()""")
+        await page.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
+        await frames(page)
+        assert await page.evaluate("[...document.querySelectorAll('.dev-blocks')].every(el => !el.getAnimations({subtree:true}).length)")
+        await page.shot(f"blocks-{size}-still")
+        assert await page.evaluate("""(async () => {
+            const { updateBlocks } = await import('./js/views/drawer.js');
+            const slot = document.querySelector('.dev-slot');
+            updateBlocks(slot, 'boarding', true);
+            updateBlocks(slot, 'departed', true);
+            return !slot.firstChild.classList.contains('switch-off');
+        })()""")
+
+        if size == "wide" and os.environ.get("HEJO_WEBAPP_SHOTS"):
+            await measure_blocks(page)
+
+
+async def measure_blocks(page: Page) -> None:
+    """같은 20줄을 모두 화면 안에 놓고 두 구간의 렌더러 작업 시간과 배치 횟수를 잰다."""
+    await page.color_scheme("dark")
+    await page.call("Emulation.setDeviceMetricsOverride", {"width": 1280, "height": 1560, "deviceScaleFactor": 1, "mobile": False})
+    await page.call("Performance.enable")
+    await page.evaluate("""(() => {
+        const list = document.querySelector('.drawer-rest');
+        const row = document.querySelector('.drawer-item:has(.dev-blocks[data-kind=departed])');
+        const sample = Array.from({length:20}, () => row.cloneNode(true));
+        for (const el of document.querySelectorAll('.drawer-pins, .drawer-now')) el.replaceChildren();
+        list.replaceChildren(...sample);
+    })()""")
+
+    async def metrics():
+        return {m["name"]: m["value"] for m in (await page.call("Performance.getMetrics"))["metrics"]}
+
+    for count in (0, 20):
+        visible = await page.evaluate(f"""(async () => {{
+            const {{ updateBlocks }} = await import('./js/views/drawer.js');
+            const rows = [...document.querySelectorAll('.drawer-rest .dev-slot')];
+            for (const el of rows) updateBlocks(el, {count} ? 'boarding' : null, true);
+            return rows.filter(el => el.getBoundingClientRect().bottom < innerHeight).length;
+        }})()""")
+        assert visible == 20
+        await asyncio.sleep(.4)
+        start = await metrics()
+        await asyncio.sleep(3)
+        end = await metrics()
+        print("웹 블록", count, "주 스레드 CPU ms", round(1000 * (end["ThreadTime"] - start["ThreadTime"]), 1) if "ThreadTime" in end else None, "작업 ms", round(1000 * (end["TaskDuration"] - start["TaskDuration"]), 1),
+              "배치", end["LayoutCount"] - start["LayoutCount"])

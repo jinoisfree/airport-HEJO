@@ -613,6 +613,8 @@ struct DepartureRow: View {
     }
 
     /// 접근성 라벨. 화면에서 ALERT 칸은 없앴지만 상태 설명(`display.alert`)은 읽어 준다.
+    var blockKind: BoardDisplayKind? { topic.devLink == nil ? nil : presentation.kind }
+
     var rowLabel: String {
         let display = presentation
         let label = CustomerOriginText.accessibilityLabel("\(topic.flightCode) \(topic.title) \(display.kind.rawValue)", topic: topic)
@@ -621,6 +623,7 @@ struct DepartureRow: View {
             ? ", " + crew.map(\.name).joined(separator: ", ") + "에게 맡기고 기다리는 중" : ""
         return label + ", " + display.alert + waiting + (hasUnreadReply || isInstagramUnread ? ", 읽지 않음" : "")
             + (topic.pinOrder == nil ? "" : ", " + TopicPinMark.label)
+            + (topic.devLink == nil ? "" : ", 개발 토픽")
             + (group.map { ", 묶음 " + $0.name } ?? "")
     }
 
@@ -637,7 +640,14 @@ struct DepartureRow: View {
                 .overlay(alignment: .trailing) { if topic.pinOrder != nil { TopicPinMark() } }
         } subject: {
             HStack(spacing: 6) {
-                // 편명 다음에 표시가 생기면 제목 바로 앞에 넣는다.
+                Color.clear.frame(width: 18, height: 18)
+                    .overlay {
+                        if let kind = blockKind {
+                            DevelopmentBlocks(id: topic.id, kind: kind, visible: visible, reduce: reduceMotion)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 Text(topic.title).font(.system(size: 13)).lineLimit(1)
                     .foregroundStyle(past && !isBright ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
                 if !crew.isEmpty {
