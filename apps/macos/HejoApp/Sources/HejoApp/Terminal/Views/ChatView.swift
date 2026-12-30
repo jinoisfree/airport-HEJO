@@ -813,7 +813,15 @@ struct MessageList: View {
                     return ChatScrollReading.Sample(
                         top: visible.minY, distance: proxy.size.height - visible.maxY, height: visible.height, width: visible.width)
                 } action: { sample in
-                    if let sample { scrollChanged(sample) }
+                    guard let sample else { return }
+                    // 폭이 바뀌어 문서가 줄면 옛 좌표가 잠깐 맨 아래에 걸린다. 그대로 두면 고정이 다시 켜져
+                    // 높이를 다시 잰 뒤에도 맨 아래로 끌려간다. 올려 읽던 중이면 그 글 안의 읽던 지점을 화면에 둔다.
+                    if let width = scrollReading.width, width != sample.width, !pinnedToBottom,
+                       destination == nil, settledTopicID == topic.id, sample.distance <= MessageScrollPolicy.bottomTolerance,
+                       let row = model.readingPositions[topic.id] {
+                        proxy.scrollTo(rowID(of: row.id), anchor: UnitPoint(x: 0, y: row.fraction))
+                    }
+                    scrollChanged(sample)
                 }
                 .padding(.horizontal, BubbleMetrics.listHorizontalPadding)   // 행 내용 폭 = 목록 폭 − 좌우 20씩(BubbleMetrics)
                 // 위 여백 = 탑승권과 목록 사이 간격(머리는 아래 여백 0). 목록 영역이 머리 바로 아래부터 시작한다.
