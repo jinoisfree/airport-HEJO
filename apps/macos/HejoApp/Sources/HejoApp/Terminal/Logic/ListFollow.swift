@@ -20,11 +20,68 @@ import SwiftUI
     private var left = true
     /// 마지막으로 본 보이는 영역의 위쪽.
     private var top: CGFloat = 0
+    private var placement: CGSize?
+    private var placedHeight: CGFloat = 0
+    private var adjusting = false
+    var onManualScroll: (() -> Void)? {
+        didSet { placement = nil }
+    }
+
+    var atBottom: Bool { distance <= MessageScrollPolicy.alreadyAtBottomEpsilon }
+
+    @objc private func beganScrolling(_ note: Notification) { onManualScroll?() }
+
+    /// scrollTo는 요청한 뒤 다음 배치에서 움직일 수도 있다. 행이 실제로 놓인 뒤부터 직접 이동과 구별한다.
+    func placed() {
+        guard let clip = anchor?.enclosingScrollView?.contentView else { return }
+        placement = clip.bounds.size
+        placedHeight = clip.documentView?.frame.height ?? 0
+    }
+
+    func locating() { placement = nil }
+
+    /// 행 안의 지점과 화면 위 끝의 차이만 옮긴다. 화면 쪽 기준점도 같이 옮기는 scrollTo(anchor:)와 다르다.
+    func keepReading(offset: CGFloat) {
+        // 글 뒤가 화면보다 짧으면 위 끝까지 올릴 수 없다. 문서 밖으로 나가거나 최신 고정이 켜지지 않게 한다.
+        let room = distance - MessageScrollPolicy.bottomTolerance - 1
+        adjust(by: min(offset, room))
+        placed()
+    }
+
+    private func adjust(by delta: CGFloat) {
+        guard abs(delta) > 0.5, let scroll = anchor?.enclosingScrollView else { return }
+        let clip = scroll.contentView
+        adjusting = true
+        defer { adjusting = false }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + delta))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    /// 첫 정착 중에는 목록의 높이 추정도 좌표를 바꾼다. 실제로 끝에 닿은 배치에서
+    /// 문서와 화면의 크기가 그대로인데 위로 이동했을 때만 사용자가 떠난 것으로 본다.
+    private var openingBottom: (bounds: CGRect, height: CGFloat)?
+
+    func observeOpeningBottom() {
+        guard let clip = anchor?.enclosingScrollView?.contentView, let document = clip.documentView,
+              distance <= MessageScrollPolicy.bottomTolerance else { return }
+        openingBottom = (clip.bounds, document.frame.height)
+    }
+
+    var leftOpeningBottom: Bool {
+        guard let bottom = openingBottom, let clip = anchor?.enclosingScrollView?.contentView,
+              clip.bounds.size == bottom.bounds.size, clip.documentView?.frame.height == bottom.height else { return false }
+        return clip.bounds.minY < bottom.bounds.minY && distance > MessageScrollPolicy.bottomTolerance
+    }
 
     /// 처음 여는 정착이 끝난 뒤 부른다. 정착하는 동안에는 목록이 높이를 어림하며 스스로 위아래로 움직인다.
     func start() {
+        openingBottom = nil
         guard let clip = anchor?.enclosingScrollView?.contentView else { return }
         top = clip.bounds.minY
+        if let scroll = anchor?.enclosingScrollView {
+            NotificationCenter.default.addObserver(self, selector: #selector(beganScrolling),
+                name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        }
         clip.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: clip)
     }
@@ -37,10 +94,9 @@ import SwiftUI
         guard !isAway, let scroll = anchor?.enclosingScrollView else { return }
         // 방금 늘어난 높이까지 재고 내린다.
         scroll.layoutSubtreeIfNeeded()
-        let clip = scroll.contentView, distance = distance
-        guard distance > MessageScrollPolicy.alreadyAtBottomEpsilon else { return }
-        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + distance))
-        scroll.reflectScrolledClipView(clip)
+        let distance = self.distance
+        guard !isAway, distance > MessageScrollPolicy.alreadyAtBottomEpsilon else { return }
+        adjust(by: distance)
     }
 
     /// 휠과 스크롤 막대, 쪽 넘기기가 모두 이 알림을 낸다. 화면을 배치하는 도중에도 오므로 SwiftUI 상태는 바꾸지 않는다.
@@ -49,6 +105,13 @@ import SwiftUI
         guard let clip = note.object as? NSClipView else { return }
         let old = top
         top = clip.bounds.minY
+        if !adjusting, let onManualScroll, old != top {
+            let event = NSApp.currentEvent?.type
+            if event == .scrollWheel || event == .keyDown ||
+                (placement == clip.bounds.size && placedHeight == clip.documentView?.frame.height) {
+                onManualScroll()
+            }
+        }
         if distance <= MessageScrollPolicy.bottomTolerance {
             left = false
         } else if top < old {

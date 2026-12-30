@@ -241,15 +241,20 @@ private struct SeededRandom: RandomNumberGenerator {
         }
     }
 
-    /// 목록이 멈춘 뒤 그 글이 보이는 영역에 있는가. 앱 안의 판정값은 쓰지 않는다.
-    func shows(_ text: String) async throws -> Bool {
+    /// 같은 화면에서 안내 두 줄의 글자 틀이 모두 온전히 보이는가. 앱 안의 판정값은 쓰지 않는다.
+    func showsNotice(_ lines: [String]) async throws -> Bool {
         await rest(.milliseconds(700))
         _ = RowInteraction.nodes(window)
         await rest(.milliseconds(150))
         let list = try #require(list, "장면 불성립: 목록이 없다"), area = window.convertToScreen(list.convert(list.bounds, to: nil))
-        return RowInteraction.nodes(window).contains { node in
-            [node.value, node.label, node.title].contains { $0?.contains(text) == true } && node.frame.intersection(area).height > 1
+        let nodes = RowInteraction.nodes(window)
+        let frames = lines.compactMap { line in
+            nodes.first { [$0.value, $0.label, $0.title].contains(line) }?.frame
         }
+        guard frames.contains(where: { area.intersects($0) }) else { return false }
+        try #require(frames.count == lines.count && frames.allSatisfy { !$0.isEmpty && area.contains($0) },
+                     "장면 불성립: 안내가 일부만 보인다. 목록 \(area), 두 줄 \(frames)")
+        return true
     }
 
     /// 목록이 멈춘 뒤 한 번만 잰다. 맞추기는 60ms마다 이어지므로 0.7초를 멈추면 끝난 것이다. 재는 일이 화면을 바꾸므로 다시 재지 않는다.
@@ -534,13 +539,58 @@ private struct SeededRandom: RandomNumberGenerator {
         }
     }
 
+    @Test(arguments: [false, true])
+    func resizingReadingPoint(drag: Bool) async throws {
+        try await ListScene.run(.init(seed: 4, height: 700, count: 100, devRoom: false, streaming: true)) { scene in
+            @MainActor func change(_ from: Int, _ to: Int) async throws {
+                let step = drag ? (to > from ? 20 : -20) : to - from
+                for width in stride(from: from + step, through: to, by: step) {
+                    scene.resize(CGFloat(width), 700)
+                    if drag { try await Task.sleep(for: .milliseconds(16)) }
+                }
+            }
+            @MainActor func checkBottom() async throws {
+                let end = try #require(await scene.watch(for: .milliseconds(700)).last)
+                #expect(scene.distance(end) <= MessageFollowScrollTests.tolerance)
+            }
+            scene.resize(420, 700)
+            try #require(await waitUntil(timeout: .seconds(5)) {
+                scene.place.map { scene.distance($0) <= MessageFollowScrollTests.tolerance } == true
+            })
+            try await checkBottom()
+            try await change(420, 760)
+            try await checkBottom()
+            try await change(760, 420)
+            try await checkBottom()
+            try scene.scrollUp(by: 1500)
+            try await Task.sleep(for: .milliseconds(300))
+            let before = try #require(scene.h.model.readingPositions["topic_a"])
+            for (from, to) in [(420, 760), (760, 420)] {
+                try await change(from, to)
+                if from == 420 { try await scene.growReply() }
+                _ = await scene.watch(for: .milliseconds(700))
+                let after = try #require(scene.h.model.readingPositions["topic_a"])
+                #expect(after.id == before.id)
+                #expect(abs(after.fraction - before.fraction) < 0.02)
+            }
+            scene.resize(440, 700)
+            try await Task.sleep(for: .milliseconds(16))
+            try scene.scrollUp(by: 900)
+            let moved = try #require(scene.place)
+            let end = try #require(await scene.watch(for: .milliseconds(700)).last)
+            #expect(abs(end.top - moved.top) <= 2)
+        }
+    }
+
     // 말로 한 푸시(계약 6절): 빈 화면을 되살리는 동안 온 안내 글도 되살아난 화면에 실제로 보였을 때만 본 것이다.
     // 맨 아래를 보고 있었으면 되살아나며 보인다. 위로 올려 읽고 있었으면 내려가 보기 전까지 본 것이 아니다.
     @Test(arguments: [false, true]) func aNoticeArrivingWhileFillingTheBlankCountsOnlyWhenItIsOnScreen(readingAbove: Bool) async throws {
         let signing = ApprovalSigning(signer: StudioConsentSigner(keys: SoftwareConsentKeys(registered: true)))
         let response = try ConsentFixtures.text(ConsentFixtures.example("topics-get-push-offer").response)
         let offer = try #require(try JSONDecoder().decode(Topic.self, from: Data(response.utf8)).offers.first)
-        try await ListScene.run(.init(seed: readingAbove ? 11 : 1, height: readingAbove ? 700 : 560), signing: signing) { scene in
+        // 입력창 전환 줄과 간격(38pt)을 더해 맨 아래 장면의 목록 높이 370pt를 유지한다.
+        // 창 높이 560pt에서는 브랜치만 온전히 보이고 커밋 줄 위쪽 1pt가 잘린다.
+        try await ListScene.run(.init(seed: readingAbove ? 11 : 1, height: readingAbove ? 700 : 598), signing: signing) { scene in
             @MainActor func signs() -> Bool { signing.wouldSign(offer, notice: "n1", server: scene.h.model.pluginClient) }
             if readingAbove {
                 try #require(await waitUntil(timeout: .seconds(5)) {
@@ -551,9 +601,9 @@ private struct SeededRandom: RandomNumberGenerator {
                 try await Task.sleep(for: .milliseconds(300))
                 scene.resize(420, 700)
             }
-            let target = "대상 브랜치: \(offer.branch)"
-            try await scene.addReply(1, more: "\n- 커밋: \(offer.commit.prefix(7))\n- \(target)\n푸시만 합니다.")
-            let shown = try await scene.shows(target)
+            let lines = ["커밋: \(offer.commit.prefix(7))", "대상 브랜치: \(offer.branch)"]
+            try await scene.addReply(1, more: "\n- " + lines.joined(separator: "\n- ") + "\n푸시만 합니다.")
+            let shown = try await scene.showsNotice(lines)
             try #require(shown == !readingAbove, "장면 불성립: 안내가 보이는 자리가 다르다")
             #expect(signs() == shown)
             guard readingAbove else { return }
@@ -564,7 +614,7 @@ private struct SeededRandom: RandomNumberGenerator {
                 try scene.scrollUp(by: -left)
                 try await Task.sleep(for: .milliseconds(200))
             }
-            try #require(try await scene.shows(target), "장면 불성립: 내려가도 안내가 보이지 않는다")
+            try #require(try await scene.showsNotice(lines), "장면 불성립: 내려가도 안내 두 줄이 온전히 보이지 않는다")
             #expect(signs())
         }
     }
