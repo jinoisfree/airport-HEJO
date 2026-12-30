@@ -129,6 +129,29 @@ struct ScheduleEditorViewTests {
         #expect(try await stage.save().draft.destination == .none)
     }
 
+    @Test("서버가 지원할 때만 고르기 카드 설정이 보이고, 일반 대화 한 곳만 고를 수 있다")
+    func choiceOnly() async throws {
+        let stage = Stage(F.edit {
+            $0.tab = .results
+            $0.initial.deliver = []
+            $0.initial.failure = .same
+        })
+        defer { stage.close() }
+        #expect(await stage.waitEnabled("schedule.editor.to.hejo", true))
+        #expect(await stage.waitGone("schedule.editor.choiceOnly"))
+        stage.box.state.choiceSupported = true
+        try await stage.press("schedule.editor.choiceOnly")
+        let titles = try await stage.menu("schedule.editor.topic", "새 대화 만들기", "업무")
+        #expect(!titles.contains("관제실, 오늘 할 일"))
+        let draft = try await stage.save().draft
+        #expect(draft.choiceOnly && draft.destination == .newTopic(projectID: "p1"))
+        try await stage.press("schedule.editor.to.telegram")
+        #expect(await stage.waitEnabled("schedule.editor.save", false))
+        try await stage.press("schedule.editor.choiceOnly")
+        let changed = try await stage.save().draft
+        #expect(!changed.choiceOnly && changed.deliver == ["telegram"])
+    }
+
     @Test("직원을 바꾸면 선택지를 다시 읽고, 없는 것을 뺐다고 알린다")
     func moveStaff() async throws {
         let stage = Stage(F.edit {

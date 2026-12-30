@@ -31,7 +31,8 @@
           "state": "working",
           "delivery_id": "dlv_example_wait_t0"
         }
-      ]
+      ],
+      "group_id": null
     },
     "previous_status": "BOARDING",
     "reason": "status",

@@ -30,7 +30,7 @@
 4. **경로 표 행.** `경로`는 플러그인 마운트 접두 `/api/plugins/hejo_app`를 뺀, `/`로 시작하는 경로이고 경로 변수는 `{이름}`으로 쓴다(쿼리 문자열 없음). `메서드`는 `GET`·`POST`·`PUT`·`PATCH`·`DELETE` 중 하나. (메서드, 경로) 쌍은 유일하다. 모든 행은 성공 예시 1개 이상, 오류 예시 1개 이상을 가진다.
 5. **예시와 행의 대응.** 행의 예시 칸에 적힌 파일은 모두 예시 파일 목록에 있어야 한다. `.json` 예시는 JSON의 `method`가 행의 메서드와 같고, `path`에서 접두 `/api/plugins/hejo_app`를 떼어 낸 값이 행의 경로(`{이름}`을 `[^/]+`로 본 정규식)와 전체 일치해야 한다. `성공 예시`의 `.json`은 `status`가 200–299, `오류 예시`의 `.json`은 400–599이고 `response.error.code`가 비어 있지 않은 문자열이다. 성공 예시 칸에는 `.sse` 파일이 올 수 있다(상태 검사 없음).
 6. **예시 파일 목록.** `파일`은 `docs/api-examples/` 기준 상대 경로(`/` 구분)다. `종류`는 `http`·`event`·`sse` 중 하나, `unverified`는 `true` 또는 `false`(소문자). 목록의 파일은 모두 실제로 존재하고, `docs/api-examples/` 아래 실제 파일(확장자 `.json`·`.sse`만 허용)은 모두 목록에 있어야 한다(양방향 일치, 중복 행 금지). 종류별 형식: `http`는 JSON에 `method`·`path`·`request`·`status`·`response` 키가 있다. `event`는 `event`·`id`·`data` 키가 있다. `sse`는 확장자가 `.sse`다. JSON의 최상위 `unverified`(없으면 `false`)가 목록의 `unverified` 칸과 같아야 한다.
-7. **이벤트 표.** `순서`는 1부터 10까지 연속이고 `이벤트`는 아래 11절의 10종이 이 순서로 한 번씩 나온다. `예시 파일`은 목록에서 종류가 `event`인 파일이고 그 JSON의 `event`가 `이벤트` 칸과 같다. `data 키`는 `, `로 이은 최상위 키 이름이고 그 JSON의 `data` 최상위 키 집합과 같다.
+7. **이벤트 표.** `순서`는 1부터 11까지 연속이고 `이벤트`는 아래 11절의 11종이 이 순서로 한 번씩 나온다. `예시 파일`은 목록에서 종류가 `event`인 파일이고 그 JSON의 `event`가 `이벤트` 칸과 같다. `data 키`는 `, `로 이은 최상위 키 이름이고 그 JSON의 `data` 최상위 키 집합과 같다.
 8. **`plugin/events.sse`.** 표준 SSE 형식(빈 줄로 구분된 블록, 줄은 `id:`·`event:`·`data:`)이다. 블록은 정확히 10개이고(마지막 블록 뒤에도 빈 줄이 있어야 한다) `event:` 값이 이벤트 표 순서와 같다. 각 블록의 `id:`는 이벤트 표의 같은 이벤트 JSON의 `id`와 같다. 한 블록의 `data:` 줄들(값은 `data:` 뒤 공백 한 칸을 뗀 나머지)을 `\n`으로 이어 붙인 문자열을 JSON으로 읽은 값이 그 이벤트 JSON의 `data`와 같다. `data:` 줄이 둘 이상인 블록이 하나 이상 있다.
 9. **`.json` 모두 파싱 가능**해야 한다. 파일이 `.sse`·`.json`이 아니거나 목록에 없으면 실패한다.
 
@@ -50,10 +50,11 @@
 - **커서·`since` 값은 자리표시다.** 예시의 `cur_example_*`·`since` 값은 해석되는 실제 값이 아니다. 재생 시험은 같은 목록의 실제 커서(그 예시가 말하는 상태: 만료 예시면 `ttl`·`epoch`로 만료된 커서, 잘못된 커서 예시면 해석 불가 값)로 바꿔 보낸다. 그 밖의 요청 값은 그대로 보낸다.
 - **첨부 본문 자리표시.** `plugin/attachments-upload-too-large.json`의 `data_base64`는 자리표시다. 재생 시험은 디코드 크기가 16 MiB를 넘는 실제 base64로 바꿔 보낸다.
 - **예시의 성격.** `hermes/forbidden-403.json`은 HEJO 클라이언트가 부르지 않는 경로(`/api/files/read`)로 403 분류만 보이는 참고 예시다. 재생 시험의 요청·응답 비교 대상이 아니라 분류 시험의 입력이다. `hermes/ws-*.json`의 값(세션 id `local-example…`, 경로 `$HERMES_HOME/…`, 티켓)은 모두 가상이다.
-- **이벤트 표에 없는 이벤트 변형 예시(10단계).** `plugin/event-topic-updated-customer.json`(고객 주제 생성의 `topic.updated`)과 `plugin/event-message-created-card.json`(카드가 있는 가져온 메시지의 `message.created`)은 이벤트 10종 표의 대표 예시(표의 `예시 파일`)가 아니라 같은 이벤트의 변형이다. 종류는 `event`이고 14절 목록에는 오르지만 `plugin/events.sse`에는 들어가지 않는다. 이벤트 10종·`events.sse` 10블록 규칙은 그대로다. 끼워 넣은 사용자 글의 `plugin/event-message-created-steer.json`(`message.created`에 `client_message_id`·`moved`)도 같은 변형이다.
+- **이벤트 표에 없는 이벤트 변형 예시(10단계).** `plugin/event-topic-updated-customer.json`(고객 주제 생성의 `topic.updated`)과 `plugin/event-message-created-card.json`(카드가 있는 가져온 메시지의 `message.created`)은 이벤트 11종 표의 대표 예시(표의 `예시 파일`)가 아니라 같은 이벤트의 변형이다. 종류는 `event`이고 14절 목록에는 오르지만 `plugin/events.sse`에는 들어가지 않는다. 이벤트 11종·`events.sse` 11블록 규칙은 그대로다. 끼워 넣은 사용자 글의 `plugin/event-message-created-steer.json`(`message.created`에 `client_message_id`·`moved`)도 같은 변형이다.
 - **이벤트 변형 예시(V7.7).** `plugin/event-approval-requested-origin.json`(헤드가 넘긴 글에서 생긴 허락 요청의 `approval.requested`, `pending.origin` 있음)도 같은 성격의 변형이다. 종류는 `event`이고 14절 목록에는 오르지만 `plugin/events.sse`에는 들어가지 않는다.
 - **이벤트 변형 예시(헤드의 개발 짝).** `plugin/event-topic-updated-dev.json`(개발 작업과 짝인 헤드 주제의 `topic.updated`, `topic.dev_link`가 객체)과 `plugin/event-topic-updated-dev-done.json`(그 작업이 푸시 없이 끝남, `stage: "done"`)도 같은 성격의 변형이다. 종류는 `event`이고 14절 목록에는 오르지만 `plugin/events.sse`에는 들어가지 않는다.
 - **이벤트 변형 예시(기다리는 직원).** `plugin/event-topic-updated-waiting.json`(헤드가 다른 직원에게 맡기고 기다리는 원래 주제의 `topic.updated`, `topic.waiting_on` 있음)도 같은 성격의 변형이다. 종류는 `event`이고 14절 목록에는 오르지만 `plugin/events.sse`에는 들어가지 않는다.
+- **고르기 이벤트 예시.** 14절의 `plugin/event-message-created-choice.json`·`plugin/event-message-completed-choice.json`·`plugin/event-topic-updated-choice.json`은 예약 글·선택에 대한 직원 답·대기 중인 주제의 변형이다. 기존 10종과 `events.sse`를 그대로 쓴다.
 - **고객 표기.** 고객 채널 예시(카드·제목)의 고객은 `고객 A`·`고객 B`로만 쓴다. 실제 이름·글은 어디에도 쓰지 않는다. 예시의 Hermes 세션 id는 가짜 값(`instagram_0000…a001`)이다.
 
 ## 1. Hermes 사용 범위 (소스·실행 확인 결과)
@@ -103,6 +104,7 @@
 | 공개 함수 `cron.plugin_api.ensure_named_job` (선택) | B(`hermes_cron.py`) | 일반 예약 한 건의 전문 또는 복원할 설정 확인. 1.7절의 제약을 따른다 | 소스 | 없음 |
 | 직원별 `$HERMES_HOME/scripts/hejo-signal.py` (파일 위치 약속) | B | 출력 없는 공용 스크립트. 별도 설치 절차가 준비하고 플러그인은 신호를 만들기 전에 읽어 확인한다. 6절 **신호** | 해당 없음 | 없음 |
 | 공개 저장 인터페이스의 `store.sessions.list_cron_job_runs` (선택) | B(`hermes_cron.py`) | 끝난 예약 실행과 그 답 읽기(읽기 전용) | 소스 | `plugin/event-message-created-schedule.json`(읽은 결과가 만드는 모양) |
+| 공개 `PluginContext.register_tool` (선택) | B(`hejo_choice`) | 직원의 고르기 요청 준비와 해당 전달의 선택 읽기(1.9.1절) | 소스 | `plugin/messages-list-choice.json`(공개한 결과) |
 
 ### 1.2 인증과 연결 (소스)
 
@@ -207,6 +209,13 @@
 - **카드 보드 필드는 team-kit `customer_chat.customer_card`가 만드는 것을 읽은 부분집합이다(소스).** 5절 `CustomerCard`. 도구 이름은 기록을 구분하는 표지이며 고객 채널이 만든 카드만 가져온다. 그래서 계약은 모르는 `type`·`kind`·`role`·`tone`·키를 무시하고 그릴 수 없으면 `markdown`으로 대신 보이게 한다.
 
 ### 1.9.1 개발실 선택 표면
+
+**직원 공용 도구 `hejo_choice`.** 공개 `register_tool`로 동명의 툴셋에 등록한다. 직원이 구성원인 보관되지 않은 일반 대화에서만 쓴다. 관제실·금융 공간·고객 채널·시크릿 대화는 제외한다. 호출은 답을 기다리지 않는다. 일반 대화에서는 프로필과 세션이 현재 실행 중인 한 전달에 귀속되어야 한다. 후속·보고·깨우기·헤드 연결 전달은 제외한다. 예약에서는 6절의 고르기 전용 연결 이후 시작해 아직 끝나지 않은 실행 하나와 프로필·세션이 맞아야 한다. 일반 대화와 예약 양쪽에 귀속되면 거절한다. 도구가 주제나 수신자를 지정하거나 사용자를 대신해 답할 수 없다. 귀속이나 입력을 확인하지 못하면 `{"error":"denied"}`로 거절한다. 바로 답을 받아야 하는 질문은 기존 `clarify`로 처리한다.
+
+- 일반 대화의 `{action:"offer", ref, revision, question, summary?, options:[{id,label}]}`은 5절의 카드를 준비하고 `{card_id, state}`를 돌려준다. `ref`는 개인 작업이 정한 불투명한 번호(`[A-Za-z0-9_-]{1,64}`), `revision`은 양의 64비트 부호 있는 정수다. 처음 준비한 상태는 `prepared`이며 화면에 보이지 않는다. 같은 직원·참조·판이 원래 주제·출처·내용과 일치할 때만 기존 결과를 돌려준다.
+- 전용 예약은 `{action:"offer_mail", ref, revision, number, alias, targets, ambiguous, creates?}`만 받아 같은 결과를 준다. `number`는 `revision`과 같은 범위의 정수, `alias`는 미리 정한 별칭(한글·영문·숫자·공백·밑줄·붙임표 1~32자), `targets`는 한 곳으로 확인된 갱신 조합(`both`, `memo`)의 중복 없는 배열이다. `creates`는 새로 만들 수 있는 조합을 같은 형식으로 지정한다. 생략하면 두 곳을 모두 허용한다. `ambiguous`는 불리언이고 `true`이면 `targets`는 비워 두며 `creates`도 생략하거나 빈 배열로 보낸다. 본문·제목·주소·첨부·링크·지시문은 어떤 인자로도 보내지 않는다.
+- 서버가 질문 ‘이번 메일을 어떻게 정리할까요?’와 요약 ‘메일 {number} · {alias}’를 만든다. `new_both`(노션+메모에 새로 만들기), `new_memo`(메모에 새로 만들기), `update_both`(노션+메모 업데이트), `update_memo`(메모만 업데이트), `close`(이번 메일 종결) 순이며 생성은 `creates`, 갱신은 `targets`에서 허용한 조합만 보인다. `ambiguous:true`이면 ‘업데이트할 대상이 여럿이에요. 대화에서 별칭을 알려 주세요.’로 다시 묻고 종결만 허용한다. 대상을 확인한 뒤 새 판을 낸다. 종결은 이 메일 한 건만 닫는다.
+- `{action:"current"}`는 6절의 선택 전달을 받은 직원이 그 전달에서만 읽는다. 더 높은 판이 공개된 뒤에는 읽을 수 없다. 결과는 `{card_id, ref, revision, option_id, label}`이다. 그 밖에는 거절한다. 외부 문서에 쓰기 전 담당 작업이 최신 판과 대상을 확인하고 `(ref, revision, 목적지)`별 처리 기록을 남긴다. 결과를 모르거나 한쪽만 성공했으면 결과부터 조회한다. 이미 반영한 곳과 확인할 수 없는 곳에는 다시 쓰지 않는다. 이 절의 도구는 외부 문서를 수정하지 않는다.
 
 **기기 도구 hejo_device.** 공개 register_tool로 동명의 툴셋에 등록한다. 호출자의 profile_name·홈 프로필과 session_id가 현재 실행 중인 단일 전달에 일치해야 한다. 입력은 op와 payload뿐이다. payload는 문자열 사전으로 command(name), read(path), write(path,text), observe(app), click(app,element), type(app,element,text)의 해당 키만 허용한다. command는 date, uptime, pwd만 지원하고 셸 문자열을 받지 않는다. path는 사용자가 허용한 작업 폴더 기준 상대 경로다. desktop에서 app은 전면 앱 번들 ID, element는 접근성 요소 식별자다. 모델은 URL·스크립트·위치·승인을 지정할 수 없다. 권한이 없거나 지원하지 않는 대상은 실행하지 않는다. 성공은 {"ok":true,"output":"…"}, 실패는 {"ok":false,"error":"unavailable"} 형태의 JSON이다. 실패 값은 unavailable, denied, cancelled, timeout, failed 중 하나다.
 
@@ -391,6 +400,8 @@
 
 ### 1.12 채팅 관리와 예약
 
+고르기 응답으로 생긴 글은 `written_by=system`이다. 관리 요청, 허락, 기기 승인, 사용자의 직접 입력을 요구하는 어떤 동작의 근거로도 쓰지 않는다.
+
 사용자가 앱이나 웹앱에서 직접 쓴 글(10절 `messages.written_by`가 `user`) 한 건을 일반 주제의 직원 한 명에게 보낼 때만 관리 요청을 해석한다. 첨부가 있는 글, 고객 채널, 직원 답변, 헤드가 대신 쓴 글, 개발 알림, 자동 실행, 글쓴이를 모르는 글은 관리 입력이 아니며 어떤 문구가 들어 있어도 원문 그대로 직원에게 간다. HTTP 본문으로 글쓴이를 정할 수 없다. 직원 설정은 기존 관리 API와 같은 서비스에서 조회하고 변경 대상·범위를 보여 준 뒤 같은 주제·직원의 일회성 확인을 받는다. 기기 설정은 앱 안에서 확인하고 적용한다. 메시지 전송의 201은 접수만 뜻하며 결과는 기존 직원 답변으로 확인한다. 지금 헤드에게 보낸 글은 아래 **헤드에게 보낸 글**을 따른다. 요청을 처리하는 사이에 그 프로필이 헤드가 되면 `hejo_head` 툴셋 끄기는 확인번호를 내지 않고 "헤드 지정을 해제해야 이 도구를 끌 수 있습니다."로 답한다. 확인번호를 낸 뒤 그 프로필이 헤드가 되어 적용 단계에서 `409 head_tool_required`로 거절돼도 같은 문구로 답하고, 다른 오류의 문구는 그대로다(6절 **직원 툴셋·스킬 켜기**).
 
 **채팅 예약은 없다(사용자 결정 2026-12-28).** 채팅 글로 예약을 만들거나 확인하거나 보거나 취소하지 않는다. ‘매일 …’, ‘예약 확인 번호’, ‘예약 목록’, ‘예약 취소 번호’는 일반 글이며 원문 그대로 직원에게 간다. 예약은 헤드에게 말하거나(1.9.1절 `schedule_*`) 예약 화면에서 만들고 다룬다(6절 **예약**). 전에 채팅으로 만든 Hermes 예약은 그대로 돌고 예약 화면과 헤드에서 다룬다.
@@ -427,7 +438,8 @@
     - 주소가 `https://` 이름이 아니면(IP 주소 등) passkey를 만들 수 없으므로 등록 단추 대신 이유를 보인다. 서버 주소가 바뀌면 다시 등록한다.
     - 서명: 이 화면의 입력칸에서 보낸 글마다 글 id와 보낼 때의 `Topic.offers` 사본을 화면 메모리에만 둔다. 서명 요청이 오면 내용(번호, 제목, 커밋, 브랜치)과 단추를 웹앱의 확인 창에 보이고, 누르면 Face ID를 받아 한 번 보낸다. 취소하면 아무것도 보내지 않는다.
     - 열쇠, 등록 값, 사본을 브라우저 저장소에 두지 않는다.
-12. **서버 맥 미니 모니터.** 6절의 보기 전용 화면은 보이는 채팅 안에서 자동으로 읽고 canvas에서만 그린다. 설정에서 끄거나 다시 켤 수 있다.
+12. **고르기 카드.** 5·6절의 선택과 대기 표시를 맥 앱과 같이 적용한다. 질문·요약·선택지는 평문으로만 표시한다. 웹 배너와 휴대폰 알림은 같은 글의 일반 알림에 앞서 대기 여부를 본다.
+13. **서버 맥 미니 모니터.** 6절의 보기 전용 화면은 보이는 채팅 안에서 자동으로 읽고 canvas에서만 그린다. 설정에서 끄거나 다시 켤 수 있다.
 
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
@@ -504,7 +516,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `question` | `request_id`, `questions`: `[{qid, question, choices, multi_select}]` | 직원의 질문 |
   | `request_cancelled` | `request_id`, `reason`(`timeout`·`cancelled`·`interrupted`·`session_closed`) | 열린 요청이 응답 없이 닫힘 |
   | `usage` | `used`, `limit`(모르면 `null`) | 컨텍스트 사용량 |
-| `activity` | `key`(Hermes `tool_id`, 생각은 `"thinking"`), `kind`(`tool`·`skill`·`thinking`), `name`, `context`(문자열 또는 `null`), `state`(`running`·`done`·`failed`) | 도구·스킬·생각 활동의 시작·끝(6단계). `args` 원문은 싣지 않는다 |
+| `activity` | `key`(Hermes `tool_id`, 생각은 `"thinking"`), `kind`(`tool`·`skill`·`thinking`), `name`, `context`(문자열 또는 `null`), `state`(`running`·`done`·`failed`) | 도구·스킬·생각 활동의 시작·끝(6단계). `args` 원문은 싣지 않으며 `hejo_choice`의 `context`는 항상 `null`이다 |
   | `completed` | `status`(`complete`·`error`·`interrupted`), `text`, `error`(문자열 또는 `null`), `usage`, `tokens`(이 턴이 쓴 토큰, 정수 또는 `null`, hejo-v1-1 2차) | 턴 끝 |
 
 - `HermesAdmin.register_project(profile, name, path)`는 작업 폴더를 그 프로필의 Hermes 프로젝트로 등록한다. 어댑터는 그 프로필 연결에서 선택 표면 `projects.for_cwd {cwd: path}`로 같은 폴더가 이미 등록됐는지 보고(돌려받은 프로젝트의 주 폴더가 같으면 건너뜀) 없으면 `projects.create {name, primary_path: path}`를 부른다. **등록 실패(선택 표면의 `-32601` 포함)는 경고만 남기고 진행한다**(프로젝트 생성·폴더 변경을 막지 않는다).
@@ -526,7 +538,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 - **마운트·인증:** 모든 경로는 `/api/plugins/hejo_app` 아래이고(이 문서의 경로 표는 접두를 뺀 값) Hermes의 인증을 그대로 쓴다. `Host`는 `127.0.0.1:9119`.
 - **본문:** 요청·응답은 `application/json`(UTF-8), 필드 이름은 `snake_case`. 예외는 직원 사진 `GET /agents/{profile}/avatar`의 `200` 응답(`image/png` 바이트, 6절 **직원 사진**)과 앱 압축 파일 `GET /app/release/archive`의 `200` 응답(`application/zip` 바이트, 6절 **앱 자체 갱신**) 둘이다(두 경로의 오류는 JSON이다). 요청 본문은 플러그인이 직접 검사해 위반은 항상 `400 invalid_request`로 돌려준다(FastAPI의 422 형식이 새어 나가면 안 된다). 모르는 필드는 `400 invalid_request`(설정 본문만 `unsupported_setting`).
-- **시각:** UTC ISO-8601(`2026-01-01T00:00:00Z`) 문자열. **id:** 접두 + 짧은 임의 문자열(`proj_`, `topic_`, `msg_`, `dlv_`, `tsess_`, `pnd_`, `att_`, `act_`, V7.5의 헤드 기억 항목 `mem_`·헤드 작업 `hjob_`·정리 시간 실행 `c_`, 아티팩트 `art_`·아티팩트 묶음 `acol_`, 직원 단위 허용 `agr_`). 클라이언트는 id를 불투명한 문자열로 다룬다. **프로필 이름**은 Hermes 규칙(`^[a-z0-9][a-z0-9_-]{0,63}$`).
+- **시각:** UTC ISO-8601(`2026-01-01T00:00:00Z`) 문자열. **id:** 접두 + 짧은 임의 문자열(`proj_`, `topic_`, `msg_`, `dlv_`, `tsess_`, `pnd_`, `att_`, `act_`, V7.5의 헤드 기억 항목 `mem_`·헤드 작업 `hjob_`·정리 시간 실행 `c_`, 아티팩트 `art_`·아티팩트 묶음 `acol_`, 직원 단위 허용 `agr_`, 고르기 카드 `chc_`, 주제 묶음 `tgrp_`). 클라이언트는 id를 불투명한 문자열로 다룬다. **프로필 이름**은 Hermes 규칙(`^[a-z0-9][a-z0-9_-]{0,63}$`).
 - **오류 본문(하나로 통일):** 플러그인이 내는 모든 오류는 아래 한 가지 모양이다. `details`는 선택이다.
 
   ```json
@@ -545,6 +557,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `TOPICS_LIMIT_DEFAULT` | 30 | 주제 목록 기본 `limit` |
   | `TOPICS_LIMIT_MAX` | 100 | 주제 목록 최대 `limit` |
   | `TOPIC_PIN_LIMIT` | 3 | 프로젝트마다 고정할 수 있는 주제 수 |
+  | `TOPIC_GROUP_NAME_MAX_CHARS` | 14 | 묶음 이름 글자 수 |
+  | `TOPIC_GROUP_MOVE_MAX` | 200 | 한 번에 옮기는 주제 수 |
+  | `TOPIC_GROUP_BATCH` | 20 | 지난 주제 분류에서 한 번에 묻는 주제 수 |
+  | `TOPIC_GROUP_TITLE_CHARS` | 60 | 지난 주제 분류에 넣는 가린 제목의 앞 글자 수 |
   | `MESSAGES_LIMIT_DEFAULT` | 30 | 메시지 목록 기본 `limit` |
   | `MESSAGES_LIMIT_MAX` | 100 | 메시지 목록 최대 `limit` |
   | `PAGE_MAX_BYTES` | 262144 | 한 페이지 응답의 `items` JSON(UTF-8) 바이트 상한(256 KiB) |
@@ -724,18 +740,22 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/projects/{project_id}/topics` | GET | 프로젝트별 주제 페이지(편명 내림차순, 필터 all/active/done) | `plugin/topics-list-ok.json`, `plugin/topics-list-customer.json` | `plugin/topics-list-invalid-cursor.json` |
 | `/projects/{project_id}/topics` | POST | 주제 생성(편명 자동 부여) | `plugin/topics-create-ok.json`, `plugin/topics-create-hj1000.json` | `plugin/topics-create-invalid.json`, `plugin/topics-create-project-not-found.json` |
 | `/projects/{project_id}/topics/start` | POST | 주제와 첫 글을 한 번에 만들기 `{text, to?, attachments?, client_message_id?, finance_context?, artifact_context?, secret?}` → `{topic, message, deliveries, recipient_rule}`(hejo-v1-2, 임시 제목·제목 대기 표시) | `plugin/topics-start-ok.json`, `plugin/topics-start-attachment.json`, `plugin/topics-start-artifact-create.json`, `plugin/topics-start-secret.json` | `plugin/topics-start-no-recipient.json`, `plugin/topics-start-invalid.json`, `plugin/topics-start-deleted.json`, `plugin/topics-start-secret-attachment.json` |
+| `/projects/{project_id}/topic-groups` | GET | 프로젝트의 주제 묶음(이름·색·순서·주제 수)과 지난 주제 분류의 진행 | `plugin/topic-groups-get-ok.json` | `plugin/topic-groups-get-not-found.json` |
+| `/projects/{project_id}/topic-groups` | POST | 묶음 추가·이름·순서 바꾸기와 주제 옮기기 `{revision, op, …}` → 위와 같은 모양 | `plugin/topic-groups-create-ok.json`, `plugin/topic-groups-move-ok.json` | `plugin/topic-groups-create-invalid.json`, `plugin/topic-groups-move-conflict.json` |
+| `/projects/{project_id}/topic-groups/classify` | POST | 지난 주제를 기본 묶음으로 나누기 시작 `{revision, request_id}` → 202(같은 요청은 한 번만) | `plugin/topic-groups-classify-ok.json` | `plugin/topic-groups-classify-busy.json`, `plugin/topic-groups-classify-no-head.json` |
 | `/topics/{topic_id}` | GET | 주제 한 건(편명·상태·기본 받는 직원·고객 출처·헤드의 개발 짝·기다리는 직원) | `plugin/topics-get-ok.json`, `plugin/topics-get-customer.json`, `plugin/topics-get-dev.json`, `plugin/topics-get-waiting.json` | `plugin/topics-get-not-found.json` |
 | `/topics/{topic_id}` | PATCH | 주제 제목 수정 `{title}` → Topic(`topic.updated` `reason: "renamed"`) | `plugin/topics-rename-ok.json` | `plugin/topics-rename-invalid.json`, `plugin/topics-rename-archived.json` |
 | `/topics/{topic_id}` | DELETE | 주제 한 건과 대화·첨부 영구 삭제 | `plugin/topics-delete-ok.json` | `plugin/topics-delete-busy.json`, `plugin/topics-delete-not-found.json` |
 | `/topics/{topic_id}/pin` | PUT | 주제 고정·해제 `{pinned}`(멱등) → Topic | `plugin/topics-pin-ok.json` | `plugin/topics-pin-limit.json` |
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
-| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json`, `plugin/messages-list-search.json`, `plugin/messages-list-artifacts.json` | `plugin/messages-list-cursor-expired.json` |
+| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json`, `plugin/messages-list-search.json`, `plugin/messages-list-artifacts.json`, `plugin/messages-list-choice.json` | `plugin/messages-list-cursor-expired.json` |
+| `/topics/{topic_id}/choice-cards/{card_id}/respond` | POST | 고르기 카드에 답하기 `{option_id}` → `{card, topic}` | `plugin/choice-respond-ok.json` | `plugin/choice-respond-invalid.json`, `plugin/choice-respond-not-found.json`, `plugin/choice-respond-conflict.json`, `plugin/choice-respond-expired.json` |
 | `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?, voice?, artifact_context?}` → 사용자 메시지 + deliveries[](끼워 넣어 자리가 옮겨진 답이 있으면 `moved`) | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json`, `plugin/messages-send-voice.json`, `plugin/messages-send-artifact-revise.json` | `plugin/messages-send-artifact-unavailable.json`, `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-voice-invalid.json`, `plugin/messages-send-voice-artifact-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
 | `/topics/{topic_id}/attachments/{attachment_id}` | GET | 보낸 사진 읽기(읽기 전용) → `{id, name, mime, size, data_base64}` | `plugin/attachments-get-image-ok.json` | `plugin/attachments-get-not-found.json`, `plugin/attachments-get-not-image.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
-| `/pending` | GET | 허락·질문 대기 목록과 고객 카드 대기·개발 결정 대기 주제 `card_topics`(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json`, `plugin/pending-list-once-only.json`, `plugin/pending-list-origin.json`, `plugin/pending-list-agent-grant.json` | `plugin/pending-list-invalid.json` |
+| `/pending` | GET | 허락·질문 대기 목록과 고객·설정·문자·고르기 카드 대기와 개발 결정 대기 주제 `card_topics`(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json`, `plugin/pending-list-once-only.json`, `plugin/pending-list-origin.json`, `plugin/pending-list-agent-grant.json` | `plugin/pending-list-invalid.json` |
 | `/pending/{pending_id}/respond` | POST | 허락(`choice`, `scope?`) 또는 질문(`answers`) 응답 | `plugin/pending-respond-approval-ok.json`, `plugin/pending-respond-agent-ok.json`, `plugin/pending-respond-question-ok.json` | `plugin/pending-respond-already-resolved.json`, `plugin/pending-respond-not-found.json`, `plugin/pending-respond-invalid.json`, `plugin/pending-respond-always-not-offered.json`, `plugin/pending-respond-agent-not-offered.json` |
 | `/topics/{topic_id}/agents/{profile}/settings` | GET | (주제, 직원) 모델·추론·허용 조회 | `plugin/settings-get-ok.json` | `plugin/settings-get-topic-not-found.json` |
 | `/topics/{topic_id}/agents/{profile}/settings` | PUT | (주제, 직원) 설정 저장(부분 저장, 미지원은 applied:false) | `plugin/settings-put-ok.json`, `plugin/settings-put-reset.json`, `plugin/settings-put-unsupported.json` | `plugin/settings-put-invalid-value.json`, `plugin/settings-put-unsupported-field.json` |
@@ -767,7 +787,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/studio/approvals` | POST | 보여 준 푸시 승인에 서명해 한 번 실행 `{approval_id, consent, message_id?}` → `{job, push}`(6절 **푸시 승인**) | `plugin/studio-approvals-post-ok.json`, `plugin/studio-approvals-post-unknown.json`, `plugin/studio-approvals-post-said.json` | `plugin/studio-approvals-post-unsigned.json`, `plugin/studio-approvals-post-stale.json`, `plugin/studio-approvals-post-error.json` |
 | `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured, description}`(지금 헤드의 `hejo_head` 끄기는 `409 head_tool_required`) | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json`, `plugin/agent-toolset-put-head-tool-required.json` |
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
-| `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
+| `/deliveries/{delivery_id}/retry` | POST | 다시 시도할 수 있는 실패 전달 재접수(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json`, `plugin/choice-retry-refused.json` |
 | `/head/mac-preview` | POST | 서버 맥 미니 모니터 | `plugin/mac-preview-idle.json` | `plugin/mac-preview-invalid.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview` | GET | 헤드 브라우저 미리보기 | `plugin/browser-preview-empty.json` | `plugin/browser-preview-invalid.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click` | POST | 미리보기 화면 직접 누르기 `{frame_id, x, y}` → `{clicked: true}` | `plugin/browser-preview-click.json` | `plugin/browser-preview-click-stale.json` |
@@ -785,8 +805,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/machines` | GET | Hermes에 등록한 SSH 컴퓨터의 상태(읽기 전용) `{supported, items: [{name, allowed, reachable}]}` | `plugin/machines-ok.json` | `plugin/machines-db-unavailable.json` |
-| `/schedules` | GET | HEJO가 아는 예약의 연결 정보 → `{schedules: [ScheduleLink], moving}`(6절 **예약**) | `plugin/schedules-list-ok.json` | `plugin/schedules-list-db-unavailable.json` |
-| `/schedules/{profile}/{job_id}` | PUT | 결과를 받을 대화, 멈춘 이유, 넘긴 실행 부분 저장 → ScheduleLink | `plugin/schedules-put-ok.json` | `plugin/schedules-put-topic-archived.json`, `plugin/schedules-put-signal-conflict.json` |
+| `/schedules` | GET | HEJO가 아는 예약의 연결 정보 → `{schedules: [ScheduleLink], moving, choice_supported: true}`(6절 **예약**) | `plugin/schedules-list-ok.json` | `plugin/schedules-list-db-unavailable.json` |
+| `/schedules/{profile}/{job_id}` | PUT | 결과를 받을 대화, 고르기 전용 여부, 멈춘 이유, 넘긴 실행 부분 저장 → ScheduleLink | `plugin/schedules-put-ok.json`, `plugin/choice-schedule-put.json` | `plugin/schedules-put-topic-archived.json`, `plugin/schedules-put-signal-conflict.json` |
 | `/schedules/{profile}/{job_id}/notepad` | GET | 예약의 메모장 → `{notes}` | `plugin/schedules-notepad-ok.json` | `plugin/schedules-notepad-hermes-error.json` |
 | `/schedules/{profile}/{job_id}/notepad` | PUT | 메모 하나 적기·지우기 `{key, value}` → `{notes}` | `plugin/schedules-notepad-put-ok.json` | `plugin/schedules-notepad-put-invalid.json` |
 | `/schedules/{profile}/{job_id}/cancel` | POST | 이유를 적어 실행 중지 `{reason}` → `{cancelled}` | `plugin/schedules-cancel-ok.json` | `plugin/schedules-cancel-not-found.json` |
@@ -850,7 +870,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **답 평가.** 조회한 Message의 선택 필드 `rating`은 good(좋았다 100), neutral(보통이다 50), bad(별로다 0), null(없음)이다. 생략은 미제공이다. 이벤트에는 싣지 않는다.
 점수 집계는 `{count: int, score: number|null}`이다. 최근 90일의 최종 평가를 답마다 하나씩 산술 평균하며 각 집계가 10건 미만이면 score는 null이다. 예를 들어 9건이면 `{"count":9,"score":null}`이다.
 
-타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 선택 필드로 명시한 `Message.attachments`·`Message.route`·`Message.delegations`·`Message.voice`·`Message.follow_up`·`Message.artifacts`·`Message.setting_changes`·`Message.sms_cards`를 제외한 아래 필드는 항상 존재하며 값이 없으면 `null`이다.
+타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 선택 필드로 명시한 `Message.attachments`·`Message.route`·`Message.delegations`·`Message.voice`·`Message.follow_up`·`Message.artifacts`·`Message.setting_changes`·`Message.sms_cards`·`Message.choice_cards`·`Message.choice_reply`를 제외한 아래 필드는 항상 존재하며 값이 없으면 `null`이다.
 
 **Project**
 `id str`, `name str`, `description str`, `workspace_path str`(서버 Mac의 절대 경로, `~`를 펼친 값. 모든 프로젝트가 하나를 가진다, 6단계. 관제실(`kind: "head"`)만 작업 폴더가 없어 `""`이다, 6절 **관제실** (V7.6)), `kind str`(`general`·`finance`·`head` 중 하나. `finance`는 내장 금융 공간 하나뿐이다, 6절 **내장 금융 공간**. `head`는 관제실 하나뿐이다, 6절 **관제실** (V7.6). 클라이언트는 모르는 값을 `general`처럼 다루고, 이 필드가 없는 옛 응답도 `general`로 본다), `lead_profile str | null`, `customer_channel CustomerChannel | null`(고객 채널 연결, 10단계. 연결이 없으면 `null`), `status`(8절 프로젝트 요약 상태), `topic_count int`(보관되지 않은 주제 수), `members Member[]`, `created_at ts`, `updated_at ts`.
@@ -862,7 +882,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `profile str`(그 프로젝트의 멤버인 직원 프로필. 그 직원의 Hermes `state.db`에서 고객 세션을 찾는다), `sources str[]`(`instagram`·`naver_talk`의 비지 않은 부분집합, 중복 없음, 보낸 순서 유지), `connected_at ts`(**연결 시점**, 서버가 연결할 때 정한 UTC 시각. 다른 `ts`와 같은 형식 `YYYY-MM-DDTHH:MM:SSZ`, 초 단위. 값이 바뀌는 때는 `PUT /projects/{project_id}/customer-channel` 설명, 이 값을 쓰는 규칙은 6절 **고객 채널**이다). 한 프로필은 한 프로젝트에만 연결된다. 프로젝트의 `customer_channel`이 `null`이면 고객 채널을 쓰지 않는 프로젝트다.
 
 **Topic**
-`id`, `project_id`, `title str`, `flight_no int`, `flight_code str`(9.2절), `status`(주제 상태, 8절), `archived bool`, `pin_order? int`(고정한 순서, 양의 정수. 고정하지 않은 주제는 키 생략), `agents str[]`(이 주제에 (주제,직원) 세션이 있는 프로필, 처음 받은 순서), `default_recipient {profile, reason} | null`(다음 멘션 없는 메시지를 받을 직원. `reason`은 `last_responder` 또는 `lead`), `pending_count int`(이 주제의 대기 중인 허락·질문 수. 고객 카드 대기(8절)는 세지 않는다), `created_at`, `updated_at`, `last_message_at ts | null`, `origin TopicOrigin | null`(고객 채널에서 만든 주제의 출처, 10단계. 그 밖의 주제는 `null`), `dev_link DevLink | null`(이 헤드 주제와 짝인 개발 작업, 6절 **헤드 주제와의 짝**. 짝이 없으면 `null`), `waiting_on? WaitingOn[]`(이 주제에서 헤드가 맡기고 결과를 기다리는 직원. 없으면 키를 생략한다. `null`·빈 배열로 보내지 않는다), `setting_waiting? true`(이 주제에 사용자를 기다리는 헤드의 확인 카드(설정 또는 문자)가 있다. 없으면 키 생략), `app_request? true`(맥 앱이 `GET /app-settings`를 읽을 일이 있다. 없으면 키 생략. 다른 클라이언트는 무시한다), `offers? 승인 기록[]`(이 헤드 대화에 보여 준, 지금 유효한 푸시 승인 기록. 6절 **푸시 검토**의 열네 키 그대로다. 없으면 키 생략), `offer_messages? {승인 번호: 글 id}`(`offers`의 기록마다 그것을 이 대화에 보여 준 안내 글. `offers`와 함께 있고 함께 없다, 6절 **말로 한 푸시**), `sign_request? {message_id str, approval_id str}`(이 글로 지시한 푸시가 서명을 기다린다. 그 글을 보낸 기기만 다룬다, 6절 **말로 한 푸시**. 없으면 키 생략), `secret? true`(6절 **시크릿 대화**. 일반 주제는 키 생략. 만든 뒤 바뀌지 않는다).
+`id`, `project_id`, `title str`, `flight_no int`, `flight_code str`(9.2절), `status`(주제 상태, 8절), `archived bool`, `pin_order? int`(고정한 순서, 양의 정수. 고정하지 않은 주제는 키 생략), `group_id? str | null`(주제 묶음, 6절 **주제 묶음**. `null`은 미분류다. 묶지 않는 주제(시크릿·고객·내장 금융)와 예전 서버에는 키가 없다), `agents str[]`(이 주제에 (주제,직원) 세션이 있는 프로필, 처음 받은 순서), `default_recipient {profile, reason} | null`(다음 멘션 없는 메시지를 받을 직원. `reason`은 `last_responder` 또는 `lead`), `pending_count int`(이 주제의 대기 중인 허락·질문 수. 고객 카드 대기(8절)는 세지 않는다), `created_at`, `updated_at`, `last_message_at ts | null`, `origin TopicOrigin | null`(고객 채널에서 만든 주제의 출처, 10단계. 그 밖의 주제는 `null`), `dev_link DevLink | null`(이 헤드 주제와 짝인 개발 작업, 6절 **헤드 주제와의 짝**. 짝이 없으면 `null`), `waiting_on? WaitingOn[]`(이 주제에서 헤드가 맡기고 결과를 기다리는 직원. 없으면 키를 생략한다. `null`·빈 배열로 보내지 않는다), `setting_waiting? true`(이 주제에 사용자를 기다리는 헤드의 확인 카드(설정 또는 문자) 또는 직원의 고르기 카드가 있다. 없으면 키 생략), `app_request? true`(맥 앱이 `GET /app-settings`를 읽을 일이 있다. 없으면 키 생략. 다른 클라이언트는 무시한다), `offers? 승인 기록[]`(이 헤드 대화에 보여 준, 지금 유효한 푸시 승인 기록. 6절 **푸시 검토**의 열네 키 그대로다. 없으면 키 생략), `offer_messages? {승인 번호: 글 id}`(`offers`의 기록마다 그것을 이 대화에 보여 준 안내 글. `offers`와 함께 있고 함께 없다, 6절 **말로 한 푸시**), `sign_request? {message_id str, approval_id str}`(이 글로 지시한 푸시가 서명을 기다린다. 그 글을 보낸 기기만 다룬다, 6절 **말로 한 푸시**. 없으면 키 생략), `secret? true`(6절 **시크릿 대화**. 일반 주제는 키 생략. 만든 뒤 바뀌지 않는다).
 
 **WaitingOn** (헤드가 기다리는 직원, 사용자 승인 2026-12-24)
 `delegation_id str`(위임 id, `dlg_…`), `profile str`(맡은 직원), `topic_id str`(그 직원이 일하는 대상 주제. 이 값을 실은 원래 주제가 아니다), `state str`(`working`·`reporting`·`failed`), `delivery_id? str`, `stopped? true`. 만든 순서다. `Topic`이 실리는 모든 응답과 `topic.updated`에서 모양이 같다.
@@ -917,7 +937,13 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **예약 결과 표시 `schedule`** — 예약 결과로 들어온 직원 글에만 있는 선택 필드 `schedule?: {profile str, job_id str, name str, ok bool}`다. `profile`은 예약을 실행한 직원, `name`은 들어온 때의 예약 이름, `ok`는 실행이 성공했는지다. 예약이 나중에 지워져도 남는다. 그 밖의 메시지에는 키가 없다(`null`로 보내지 않는다). `Message`를 싣는 모든 응답·이벤트에서 같은 모양이다. 이 글은 `delivery_id`가 `null`이고 `state`가 `completed`다. 클라이언트는 이 키가 있는 `message.created`를 새 답으로 알린다(실패면 실패로 알린다). 키를 모르는 클라이언트에는 보통 직원 글이다.
 
 **ScheduleLink**
-`profile str`, `job_id str`(Hermes 예약 번호), `name str`(HEJO가 마지막으로 안 이름), `destination`(`topic`: 결과를 `topic_id`의 대화로 받음, `none`: HEJO 대화로 받지 않음, `lost`: 받던 대화가 지워짐), `topic_id str | null`(`topic`일 때만 값이 있다), `pause_note str | null`과 `paused_at ts | null`(사용자가 적은 멈춘 이유와 그때 시각), `seen_execution_id str | null`(사용자가 `이번은 넘어가기`로 확인한 실행 번호), 선택 키 `unread_since ts`(결과를 30분 넘게 읽지 못했으면 처음 못 읽은 시각. 아니면 키를 생략한다. 메모리에만 있다).
+`profile str`, `job_id str`(Hermes 예약 번호), `name str`(HEJO가 마지막으로 안 이름), `destination`(`topic`: 결과를 `topic_id`의 대화로 받음, `none`: HEJO 대화로 받지 않음, `lost`: 받던 대화가 지워짐), `topic_id str | null`(`topic`일 때만 값이 있다), `pause_note str | null`과 `paused_at ts | null`(사용자가 적은 멈춘 이유와 그때 시각), `seen_execution_id str | null`(사용자가 `이번은 넘어가기`로 확인한 실행 번호), 선택 키 `unread_since ts`(결과를 30분 넘게 읽지 못했으면 처음 못 읽은 시각. 아니면 키를 생략한다. 메모리에만 있다). 선택 키 `choice_only: true`는 고르기 카드만 받도록 정한 경우에만 있다.
+
+**직원 공용 고르기 카드 `ChoiceCard`**
+
+- 완료한 직원 글의 `choice_cards?: ChoiceCard[]`에는 그 답이나 예약 실행에서 공개한 카드가 생성 순서로 담긴다. 주제와 작성 직원은 부모 글의 `topic_id`와 `author_profile`이다. 선택으로 만들어진 사용자 글과 그 전달의 직원 답에는 `choice_reply?: true`가 있다. 해당하지 않는 키는 생략한다. 메시지 조회와 이벤트는 같은 모양이다. 기존 `Message.card`와 독립적이고, 일반 답에 카드가 있고 본문이 비었거나 침묵 표시뿐이면 6절의 전용 연결과 같은 고정 안내로 바꾼다.
+- 카드의 키는 `id str`, `question str`, `summary? str`, `options: [{id str, label str}]`, `state`(`waiting`·`answered`·`expired`·`stale`), `selected_id str | null`, `created_at ts`, `expires_at ts`, `resolved_at ts | null`이다. `answered`에만 채택한 선택지 id가 있고, `waiting`에만 처리 시각이 없다. 참조·판·원본 연결 정보는 응답에 넣지 않는다.
+- 일반 요청은 선택지 2~5개다. 메일에서 대상이 여럿이거나 허용된 쓰기가 없으면 종결 하나만 남는다. 선택지 id는 `[a-z][a-z0-9_]{0,31}`이고 id와 라벨은 각각 중복될 수 없다. 질문·요약·라벨은 각각 120·160·40자 이내의 한 줄 평문이다. 빈 값·앞뒤 공백·제어문자·방향 제어·추가 필드를 거절한다. 모르는 상태나 잘못된 목록에서는 누를 수 없게 한다.
 
 선택 키 `signal`은 `finance` 또는 `artifact`다. 일반 예약은 생략한다. `artifact_id str`은 연결된 아티팩트 신호에만 있다. 앱에 주는 `ScheduleLink`에서 신호 이름은 각각 “금융 예약”, “아티팩트 새로 만들기”로 고정한다. 금융은 `destination: "none"`, `topic_id: null`로 공개하고 사용자 메모와 실행 번호는 내지 않는다(기존 필수 키는 null). 이는 일반 예약 결과의 연결이 없다는 뜻이다. 금융 세션으로의 전달과 1.9.1절 헤드의 실제 이름·대상·할 일·결과 조회는 유지한다.
 
@@ -1371,7 +1397,20 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 - `PATCH /topics/{topic_id}` `{title: str}` → `200 Topic`(6단계). 제목은 앞뒤 공백을 정리한 뒤 1~`TOPIC_TITLE_MAX_CHARS`(120)자(주제 만들기와 같은 규칙, 위반·모르는 필드는 `400 invalid_request`). 없는 주제는 `404 topic_not_found`, 보관된 주제는 `409 topic_archived`. 성공하면 `topic.updated`(`reason: "renamed"`, `previous_status`는 현재 상태 그대로, `takeoff: false`)가 나간다. 그 주제에 제목 대기 표시(10절 `topic_title_pending:<topic_id>`)가 있으면 제목을 쓰는 것과 같은 트랜잭션에서 지운다(hejo-v1-2. 그 뒤 직원의 제목 표식은 적용되지 않는다, 9.5절).
 - `PUT /topics/{topic_id}/pin` `{pinned: bool}` → `200 Topic`. `true`로 고정하고 `false`로 푼다. 프로젝트마다 `TOPIC_PIN_LIMIT`개까지 고정하며 모든 기기가 같은 고정과 순서를 본다. 보관하지 않은 주제가 이미 요청한 상태라면 현재 주제를 그대로 돌려준다(순서·시각 그대로, 이벤트 없음). 풀었다가 다시 고정하면 고정한 주제 중 맨 뒤로 간다.
   - 본문에 `pinned`만 있어야 한다. 빠지거나 불리언이 아니거나 모르는 필드가 있으면 `400 invalid_request`다. 없는 주제는 `404 topic_not_found`, 보관한 주제는 `409 topic_archived`, 한도를 넘어 새로 고정하려 하면 `409 topic_pin_limit`이다. 거절하면 아무것도 바꾸지 않는다.
-  - 고정이 바뀌면 `updated_at`을 갱신하고 `topic.updated`를 낸다(11.4절 16번). `last_message_at`은 그대로다. 보관할 때는 고정을 함께 풀며 보관을 해제해도 고정을 복원하지 않는다.
+  - 고정이 바뀌면 `updated_at`을 갱신하고 `topic.updated`를 낸다(11.4절 17번). `last_message_at`은 그대로다. 보관할 때는 고정을 함께 풀며 보관을 해제해도 고정을 복원하지 않는다.
+- **주제 묶음**(2026-12-30 승인). 한 주제는 한 묶음에 속하거나 미분류다. 묶음은 프로젝트마다 따로이고 모든 기기가 같은 이름·색·순서·소속을 본다. 고정, 읽은 자리, `updated_at`, `last_message_at`은 묶음 때문에 바뀌지 않는다.
+  - **묶는 주제.** 시크릿 대화, 고객 주제(`origin`이 있거나 고객 세션에서 만든 것, 연결 해제 뒤에도), 내장 금융 공간의 주제는 묶지 않는다. 이 주제들은 `Topic.group_id` 키가 없고 아래 수·분류·이동에서 모두 빠지며 기존 목록에는 그대로 보인다. 보관한 주제는 소속을 유지하지만 수와 분류에서 빠지고, 보관을 풀면 같은 묶음으로 돌아온다.
+  - **기본 분류표**(코드와 뜻은 고정): `G1` 그림 작업, `G2` 앱 개발, `G3` 일정 관리, `G4` 원고 편집, `G5` 자료 조사, `G0` 맞는 것 없음(미분류). 코드의 묶음은 프로젝트에서 처음 쓰일 때 한 번 만든다. 그 이름을 다른 묶음이 이미 쓰고 있으면 만들지도 합치지도 않고 미분류로 둔다. 이름을 바꿔도 코드의 뜻과 소속은 그대로다. 사용자가 만든 묶음에는 코드가 없고 직원이나 정리 담당이 고르지 않는다.
+  - **자동과 직접.** 자동으로 정하는 것은 소속을 정한 적이 없는 주제뿐이다. 사용자가 옮긴 주제(미분류로 옮긴 것과 같은 묶음을 다시 고른 것 포함)는 그 뒤 어떤 자동 분류도 바꾸지 않는다.
+  - `GET /projects/{project_id}/topic-groups` → `200 {revision int, groups: [{id str, name str, color_key str, position int, count int}], ungrouped_count int, eligible_count int, job?}`. `groups`는 `position` 오름차순(0부터 연속)이다. `count`와 `ungrouped_count`는 보관하지 않은 묶는 주제의 수다. `eligible_count`는 지금 지난 주제 분류를 시작하면 제목을 물을 주제 수다. `color_key`는 만들 때 정해지고 바뀌지 않는다: `clay`·`violet`·`sand`·`mauve`·`mist`(`G1`~`G5` 순서)와 `rose`. 모르는 값은 중립 색으로 보인다. `revision`은 묶음·소속·분류 진행이 바뀔 때마다 1씩 커진다(처음 0).
+  - `job`은 가장 최근의 지난 주제 분류이며 한 번도 하지 않았으면 키가 없다: `{request_id str, state str, total int, processed int, assigned int, failed int}`. `state`는 `running`·`done`·`stopped`(플러그인 재시작이나 헤드 지정 해제로 멈춤. 끝난 것은 남는다)다. `failed`는 답을 받지 못했거나 그 사이 대상에서 빠진 수이고, `processed`에서 `assigned`와 `failed`를 뺀 나머지는 맞는 묶음이 없던 주제다.
+  - `POST /projects/{project_id}/topic-groups` `{revision, op, …}` → `200` 위와 같은 모양. `op`은 `create {name}`(맨 뒤에 더한다), `rename {group_id, name}`, `reorder {group_ids}`(그 프로젝트의 묶음 전부를 한 번씩), `move {topic_ids, group_id}`(서로 다른 1~`TOPIC_GROUP_MOVE_MAX`개, `group_id: null`은 미분류)다. 전부 성공할 때만 적용하고 `revision`을 한 번 올린다.
+  - 이름은 NFC로 모으고 앞뒤 공백을 뗀 1~`TOPIC_GROUP_NAME_MAX_CHARS`자다. 줄바꿈·제어 문자, 예약 이름(전체·미분류·고정·지금 볼 것), 대소문자와 공백을 무시하고 같은 프로젝트의 다른 묶음과 같은 이름은 `400 invalid_request`(`details.field: "name"`)다.
+  - 거절: 모르는 `op`·필드, 이 프로젝트의 것이 아닌 묶음(`details.field: "group_id"`·`"group_ids"`)이나 주제, 묶지 않는 주제(`"topic_ids"`)는 `400 invalid_request`. 없는 주제는 `404 topic_not_found`, 보관한 주제는 `409 topic_archived`. `revision`이 지금 값과 다르면 `409 revision_conflict`(`details.revision` = 지금 값)이고 앱은 다시 읽은 뒤 사용자가 다시 고르게 한다. 없는 프로젝트는 세 요청 모두 `404 project_not_found`, 내장 금융 공간은 `400 invalid_request`(`details.field: "project_id"`)다. 어느 거절에서도 아무것도 바뀌지 않는다.
+  - **지난 주제 분류.** `POST /projects/{project_id}/topic-groups/classify` `{revision, request_id}`(`request_id`는 1~100자) → `202 {job}`. 사용자가 부를 때만 시작한다. 플러그인을 올리거나 목록을 여는 것으로는 어떤 제목도 보내지 않는다. 가장 최근 작업과 `request_id`가 같으면 `revision`을 보지 않고 그 작업을 그대로 돌려준다. 다른 작업이 도는 중이면 `409 conflict`, 헤드가 없으면 `409 head_not_assigned`, 정리를 쉬는 중이면 `409 conflict`(`details.reason` = `Head.memory.pause_reason`의 값)다.
+    - 대상은 소속을 정한 적이 없는 보관하지 않은 묶는 주제 가운데, 모든 글이 헤드 관리 범위 안이고(6절 **헤드 관리 범위**) 개인 자료를 읽은 세션의 답이 없으며, 글이 하나 이상 있고, 제목을 기다리는 답이 돌고 있지 않은 것이다. 비밀 값이나 지시문 모양이 든 제목은 뺀다.
+    - 헤드 정리 작업기가 다른 정리가 없을 때 편명 순으로 `TOPIC_GROUP_BATCH`개씩 묻는다. 정리 담당, 쉬기, 시간당 상한은 헤드 정리와 함께 쓴다. 보내는 것은 임시 번호, 가린 제목의 앞 `TOPIC_GROUP_TITLE_CHARS`자, 기본 분류표뿐이다. 본문·첨부·직원·경로·프로젝트와 사용자 묶음의 이름은 보내지 않는다. 답에서는 번호와 코드의 짝만 받고, 같은 번호가 두 번 나오거나 범위 밖이거나 없는 코드는 버린다.
+    - 보내기 직전과 저장하기 직전에 대상인지, 제목이 그대로인지, 관리 범위가 그대로인지 다시 본다. 실패한 묶음은 저절로 다시 묻지 않고 미분류로 남는다. 플러그인을 다시 시작하면 도는 중이던 작업은 `stopped`가 되고 다시 보내지 않는다. 헤드 기억과 정리 위치는 바꾸지 않는다.
 - `GET /topics/{topic_id}` → `Topic`. `POST /topics/{topic_id}/archive` → `archived: true`인 `Topic`(멱등). 진행 중인 일이 있으면 `409 topic_busy`. 고객 카드 대기(8절)는 진행 중인 일이 아니므로 그런 주제도 보관할 수 있다(hejo-v1-4. 주제 상태는 `HOLDING` 그대로이고 직원 상태에서만 빠진다. 8절 파생 규칙).
 - `DELETE /topics/{topic_id}`(본문 없음) → `200 {"id": 주제 ID, "deleted": true}`. 없는 주제와 재삭제는 `404 topic_not_found`. 보관 여부와 무관하게 대기·실행 중인 전달, 미해결 허락·질문, 고객 카드 대기(8절), 진행 중인 위임이 있으면 `409 topic_busy`. 개발실에 직접 연결된 일반 주제는 작업 잠금 아래 현재 revision으로 위 개발실 삭제 검사를 함께 수행한다. 연결과 revision은 커밋 직전에 다시 대조한다. 주제·메시지·전달·세션 연결·설정·대기·예약·제목 대기·이륙 기록·읽은 자리·종속 헤드 기억·해당 이벤트 및 연결된 작업을 한 트랜잭션에서 지운다. 해당 주제의 첨부 메타데이터를 함께 지우고 커밋 후 파일을 제거한다. 파일 정리 실패 시 고아 파일 정리에서 재시도한다. 고정하지 않은 아티팩트와 지운 아티팩트는 판·파일까지 함께 지우고, 고정한 것은 남긴다(아래 **아티팩트**의 수명. 프로젝트 삭제도 같다). 삭제된 세션의 대기 중인 금고 요청은 무효다. Recall 보호 표시, 독립된 헤드 저장소 사본, 금융 장부, 프로젝트와 다른 주제, 외부 원본을 유지하고 편명을 재사용하지 않는다(시크릿 대화는 Hermes의 원본까지 지운다, 아래 **시크릿 대화**). 개발 작업과 짝인 헤드 주제(6절 **헤드 주제와의 짝**)를 지우면 같은 트랜잭션에서 짝만 풀고 작업과 팀장 대화는 남긴다. 반대로 짝인 작업을 지우면 헤드 주제는 남고, 커밋 뒤 그 헤드 주제의 `topic.updated`(`dev_link: null`)가 나간다.
 - `POST /topics/{topic_id}/unarchive`(본문 없음 또는 `{}`, 7단계) → `200 Topic`(`archived: false`). **멱등**: 이미 보관되지 않은 주제에 불러도 `200`으로 그 주제를 돌려주고 이벤트는 내지 않는다. 실제로 보관이 풀리면 `topic.updated`(`reason: "unarchived"`, `previous_status`는 현재 상태 그대로, `takeoff: false`)가 나간다. 풀린 주제는 다시 주제 목록(보관 제외 기본 조회)·`counts`·`Project.topic_count`에 들어간다. 없는 주제는 `404 topic_not_found`.
@@ -1381,7 +1420,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
   - `q`는 앞뒤 공백을 뗀 뒤 제목과 편명에서 부분 일치로 찾는다. 대소문자와 한글 자모의 모으기·풀기를 구분하지 않고 `%`와 `_`는 글자다. 비면 없는 것과 같고 80자를 넘으면 `400 invalid_request`(`details.field: "q"`)다.
   - 고객 주제(`origin.kind`가 `customer`)는 `project_id`와 `q`가 모두 없을 때 상태가 `HOLDING`·`PAGING`인 것만 넣는다. 단, `priority=true`일 때는 고정한 고객 주제도 넣는다.
   - `priority`는 `true`·`false`(기본)만 받는다. 그 밖의 값은 `400 invalid_request`(`details.field: "priority"`)다. `false`이면 거른 뒤 위의 최근순으로 `limit`개까지 준다.
-  - `priority=true`이면 거른 뒤 ① 고정한 주제(`pin_order` 오름차순) ② 나머지 중 진행 중(위 `active`)이거나 새 글이 있는 주제(아래 `GET /unread-topics`) ③ 그 밖의 주제 순으로 준다. ②와 ③은 각각 위의 최근순이다. ①은 `limit`을 넘더라도 모두 주고, ②와 ③은 ①을 더해 `limit`개까지만 준다. 거른 결과 중 빠진 주제가 있을 때만 `truncated`가 `true`다.
+  - `priority=true`이면 거른 뒤 ① 진행 중(위 `active`)이거나 새 글이 있는 주제(아래 `GET /unread-topics`. 고정한 주제도 여기에 든다) ② 나머지 중 고정한 주제(`pin_order` 오름차순) ③ 그 밖의 주제 순으로 준다. ①과 ③은 각각 위의 최근순이고 같은 주제는 한 번만 준다. ①에 든 고정 주제도 `pin_order`를 그대로 싣고, 진행과 새 글이 없어지면 ②의 제자리로 돌아간다. 고정한 주제는 `limit`을 넘더라도 모두 주고, 나머지는 고정한 주제를 더해 `limit`개까지만 ①의 것부터 채운다. 거른 결과 중 빠진 주제가 있을 때만 `truncated`가 `true`다.
 - GET /unread-topics → `{items: [{topic_id str, project_id str, seq int}]}`. 새 글이 있는 주제마다 하나이고 `seq`는 마지막 새 글의 순번이다. 순서는 정하지 않으며 쿼리는 없다. 웹앱과 맥 앱이 쓰는 확장 경로다(4절 경로 표와 예시 파일 밖).
   - **새 글**은 그 주제에서 `state`가 `completed`인 직원 메시지 가운데 읽은 자리보다 `seq`가 큰 것이다. 그 뒤에 사용자 메시지가 있어도 읽은 것으로 치지 않는다(답을 쓰는 중에 보낸 글이나 헤드가 대신 넣은 글일 수 있다). 고객 채널에서 가져온 글과 예약 결과처럼 `delivery_id`가 없는 글도 센다. '답하지 않음' 표시뿐인 글(6절 **고객 채널** 3항의 조용한 답)은 세지 않는다. 카드가 붙은 글은 표시로 보지 않는다.
   - 보관한 주제와 내장 금융 공간의 주제는 뺀다. 고객 주제는 상태와 무관하게 넣는다.
@@ -1455,9 +1494,17 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 **중단** `POST /topics/{topic_id}/interrupt` `{profiles?: [profile]}`(없거나 `null`이면 그 주제의 진행 중 전달 전부) → `200 {interrupted: [delivery_id]}`.
 - 대상은 그 주제의 `running` 전달 중 `profiles` 조건에 맞는 것이다. `queued` 전달은 **중단 대상이 아니다**(앞 전달이 끝나면 그대로 시작한다. 중단한 직원에게 대기 중이던 `queued`도 이어서 시작한다). 각 대상에 `HermesRunner.interrupt(session)`을 부르고 그 전달은 `failed`(`error.code: "interrupted"`), 답 메시지는 `cancelled`(`message.completed`로 끝남, 그때까지의 `text` 유지)가 된다. Hermes에 연결되지 않아 다시 붙는 중이면 Hermes를 기다리지 않고 화면에서만 멈춘 것으로 닫는다. 사용자가 부르지 않았는데 Hermes가 멈춘 턴은 `failed`(`error.code: "hermes_error"`)다. 대상이 없으면 `{interrupted: []}`(오류 아님). 없는 주제는 `404 topic_not_found`, `profiles`가 배열이 아니면 `400 invalid_request`.
 
+**고르기 응답** `POST /topics/{topic_id}/choice-cards/{card_id}/respond`
+
+- 로그인한 클라이언트는 본문으로 `{"option_id":"update_memo"}`처럼 그 카드에 발급된 id 하나만 보낸다. 선택지는 공개 뒤 바꾸지 않는다. 누르자마자 그 카드의 모든 단추를 잠그고, 다른 카드에는 영향을 주지 않는다.
+- 서버는 한 쓰기 트랜잭션에서 원 글과 주제·작성 직원·현재 구성원·기한·판·선택지를 확인하고, 첫 응답을 기록해 같은 주제에 사용자 글 하나와 작성 직원 앞으로 전달 하나를 넣는다(9.1절). 하나라도 실패하면 모두 되돌린다. 확정된 첫 응답만 실행을 예약한다.
+- 첫 접수와 이미 채택한 선택의 재요청은 `200 {card: ChoiceCard, topic: Topic}`이다. 같은 선택에 새 글·전달을 만들지 않는다. `topic`은 요청 시점의 값이며 `updated_at`은 뒤따르는 주제 갱신 이벤트에서 바뀔 수 있다. 채택된 라벨과 시각으로 접수를 표시하고, 실제 작업 결과는 뒤따르는 직원 답에서 확인한다. 연결이 끊기면 원 주제에서 다시 읽어 확인한다. 결과를 모르는 동안 다시 쓰지 않는다.
+- 잘못된 본문·추가 필드·카드에 없는 선택지는 `400 invalid_request`다. 카드가 없거나 다른 주제의 카드면 `404 not_found`다. 다른 답이 이미 채택됐거나 기한·대체·보관·작성자 이탈로 닫혔으면 `409 conflict`이며 `error.details.card`에 현재 카드를 돌려준다. 클라이언트는 서버가 준 상태로 단추를 닫는다.
+- 작성 직원이 답을 마치거나 연결된 예약 실행이 끝나면 카드가 `waiting`으로 공개된다. 해당 시각부터 24시간 뒤 서버 시각이 `expires_at` 이상이면 `expired`로 닫는다. 같은 직원·참조에서 더 높은 판이 공개되면 앞 판의 대기만 `stale`로 닫는다. 보관·직원 해제·예약 연결 변경도 해당 대기를 `expired`로 닫는다. 준비 후 24시간이 지난 미공개 요청은 버린다. 같은 판을 다시 읽거나 서버를 재시작해도 자동으로 새 카드를 내지 않는다.
+
 **대기(허락·질문)**
 - `GET /pending?project_id&topic_id&kind` → `{items: (허락|질문)[], count int, truncated bool, card_topics: [{project_id str, topic_id str, created_at ts}]}`. `items`는 오래된 것부터(`created_at` 오름차순), 최대 `PENDING_MAX_ITEMS`개이고 `count`는 `items`의 수다(`card_topics`의 주제는 세지 않는다).
-- **`card_topics`(hejo-v1-4).** 응답에 항상 있다(해당 주제가 없으면 `[]`). **보관되지 않은** 주제 중 고객 카드 대기(8절)이거나 개발 결정 대기(8절, `dev_link.attention`이 있음)이거나 헤드의 설정·문자 확인 카드가 기다리는(`setting_waiting`) 것을 하나씩 담고(여럿이어도 한 번), `created_at`은 그 **주제**의 `Topic.created_at`이다(카드 메시지의 시각이 아니다). 순서는 주제 `created_at` 오름차순, 같으면 `topic_id` 문자열 오름차순이다. 이 키는 주제가 대기 목록에 있는 동안 바뀌지 않으므로 새 카드가 들어와도 순서가 바뀌지 않는다. `project_id`·`topic_id` 필터를 `items`와 같이 따르고, `kind`를 주면(허락·질문만 묻는 조회) `card_topics`는 `[]`다. 최대 `PENDING_MAX_ITEMS`개(위 순서의 앞에서부터)다. 허락·질문 대기와 카드 대기(또는 개발 결정 대기)가 함께 있는 주제는 `items`와 `card_topics` 양쪽에 나온다.
+- **`card_topics`(hejo-v1-4).** 응답에 항상 있다(해당 주제가 없으면 `[]`). **보관되지 않은** 주제 중 고객 카드 대기(8절)이거나 개발 결정 대기(8절, `dev_link.attention`이 있음)이거나 헤드의 설정·문자 확인 카드나 직원의 고르기 카드가 기다리는(`setting_waiting`) 것을 하나씩 담고(여럿이어도 한 번), `created_at`은 그 **주제**의 `Topic.created_at`이다(카드 메시지의 시각이 아니다). 순서는 주제 `created_at` 오름차순, 같으면 `topic_id` 문자열 오름차순이다. 이 키는 주제가 대기 목록에 있는 동안 바뀌지 않으므로 새 카드가 들어와도 순서가 바뀌지 않는다. `project_id`·`topic_id` 필터를 `items`와 같이 따르고, `kind`를 주면(허락·질문만 묻는 조회) `card_topics`는 `[]`다. 최대 `PENDING_MAX_ITEMS`개(위 순서의 앞에서부터)다. 허락·질문 대기와 카드 대기(또는 개발 결정 대기)가 함께 있는 주제는 `items`와 `card_topics` 양쪽에 나온다.
 - `truncated`는 `items`나 `card_topics` 중 하나라도 `PENDING_MAX_ITEMS`개를 넘겨 잘렸으면 `true`다.
 - **'내 답 필요 N'**은 `items`의 답할 주제(5절 `origin`)와 `card_topics`의 `topic_id`를 합친 서로 다른 주제 수다(같은 주제에 여러 대기가 함께 있어도 한 번). 눌렀을 때 이동 순서는 `items`의 답할 주제들(이 목록의 순서, 처음 나온 자리) 다음에 `card_topics`의 주제들(위 순서, 이미 나온 주제는 건너뜀)이고, 끝에서 처음으로 돌아온다. 클라이언트가 이벤트로 이어 가는 목록(8절 파생 규칙)과 다시 연결해 받은 이 응답의 순서는 같다. **클라이언트 규칙:** 옛 플러그인의 응답에 `card_topics` 키가 없으면 `[]`로 읽는다.
 - `POST /pending/{pending_id}/respond`: 허락이면 `{choice: "allow_once" | "allow_always_topic" | "deny", scope?: "agent"}`, 질문이면 `{answers: {qid: 문자열 | null}}`(`null`은 건너뜀. 모든 `qid`가 있어야 함). 종류와 본문이 안 맞으면 `400 invalid_request`. 응답은 `{id, kind, state: "resolved", choice | answers, resolved_by: "user", resolved_at}`. **이미 응답된 요청에 다시 응답하면 `409 already_resolved`**(본문에 처음 응답의 `resolved_by`·`resolved_at`). 사용자가 `allow_once`·`allow_always_topic`을 고르면 그 전달의 직원 답 `cleared`가 `true`가 된다. 자동 허락(`resolved_by: "auto"`)과 시간 초과는 `cleared`를 바꾸지 않는다. 허락의 `choice`는 그 항목의 `choices`에 있어야 한다: `choices`에 없는 `allow_always_topic`은 `400 invalid_request`(`details.field: choice`)이고 아무것도 기록하지 않는다(상태를 바꾸지 않고, Hermes에 보내지 않고, `topic_grants`도 쓰지 않는다). `scope`는 아래 **직원 단위 허용**에서만 쓴다.
@@ -1514,6 +1561,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 - 플러그인 DB를 열 수 없으면 `503 db_unavailable`이다. 인증은 다른 경로와 같다(3절).
 
 **전달 다시 시도** `POST /deliveries/{delivery_id}/retry`(본문 없음 또는 `{}`) → `201 {message: Message, deliveries: [Delivery], recipient_rule: "retry"}`. `message`는 원래 사용자 메시지이고 `deliveries`는 새로 만든 전달 한 건(`queued`)이다. `failed`인 전달만 다시 시도할 수 있다(`error.code: "interrupted"` 포함). 같은 사용자 메시지·같은 수신 직원으로 새 전달 행을 만들고 `queue` 규칙을 따른다(앞 전달이 진행 중이면 기다린다). 원래 전송의 첨부도 같이 붙는다. 이전 실패 전달과 그 답 메시지는 그대로 둔다. 새 사용자 메시지와 사용자 메시지의 `message.created`는 만들지 않는다(직원 답 `message.created`는 전달이 시작될 때 평소처럼 나간다). 같은 글·같은 직원의 더 나중 일반 전달(후속·보고·깨우기 제외)이 `queued`·`running`·`done`이면 새로 만들지 않고 그 전달을 같은 `201` 모양으로 돌려준다. 없는 전달은 `404 delivery_not_found`, `failed`가 아니면 `409 delivery_not_retryable`, 보관된 주제는 `409 topic_archived`.
+- **선택 전달.** 메시지에 `choice_reply:true`가 붙는 전달은 실패한 경우에도 `409 delivery_not_retryable`이다. 메시지에 다시 시도 단추를 붙이지 않는다.
 - **보고 전달의 다시 시도(V7.7).** 보고 전달(10절 `deliveries.head_relay`가 있는 전달)은 그 전달이 위임의 **지금 보고 전달**이고, 위임이 `reporting`이며, 그 전달이 `failed`일 때만 받는다. 받으면 새 전달도 보고 전달이고 그 턴의 글은 원래 사용자 글이 아니라 같은 보고 글이다. 그 밖(새 보고 전달로 이미 바뀐 옛 실패 전달, `reported`·`skipped`인 위임, 같은 전달을 동시에 두 번 다시 시도한 것 가운데 늦은 쪽, 건너뛰기 조건에 해당하는 위임(이때 위임을 `skipped`로 닫는다))은 `409 delivery_not_retryable`이고 전달이 생기지 않는다. 새 전달 삽입과 위임의 보고 전달 교체는 한 트랜잭션이다.
 - **깨우기 전달의 다시 시도(V7.8).** 깨우기 전달(10절 `deliveries.head_wake`가 있는 전달)은 `409 delivery_not_retryable`이고 전달이 생기지 않는다. 플러그인이 실패 뒤 간격이 지난 뒤 스스로 다시 시도한다(**먼저 말 걸기**).
 - **후속 전달의 다시 시도.** 후속 전달(10절 `deliveries.follow_up_of`가 있는 전달, 아래 **후속 답**)은 `409 delivery_not_retryable`이고 전달이 생기지 않는다. 원래 사용자 글을 다시 보내지 않는다.
@@ -1700,6 +1748,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - **거절된 등록.** Apple이 두 번 이어서 거절하면(`400`·`403` 등) 등록을 지운다. 다음에 앱을 열면 '알림이 꺼졌어요' 안내가 뜬다. 사이에 성공이 있으면 새로 세고, 닿지 못한 것은 세지 않는다.
 - **등록은 켜기 요청으로만 생긴다.** 보임 알리기, 종류 바꾸기, 서명 열쇠 교체, 재시작, 로그인은 등록을 만들거나 되살리지 않는다. `gate`는 전체 끄기와 서명 열쇠 교체 때 바뀌므로, 그 전에 떠난 켜기 요청은 늦게 도착해도 저장되지 않는다.
 - `kind`는 `approval`·`question`·`completed`·`failed`다. 문구는 맥 앱의 알림과 같다. 알림 본문은 직원 이름, 편명, 정해진 문구, 주제 id, 답할 대기의 수뿐이고 대화 내용과 주제 제목을 넣지 않는다(아래 고객 채널의 카드만 예외). 말없는 답, 사용자가 멈춘 답은 알리지 않는다.
+- **고르기 요청.** 예약의 `message.created` 또는 직원 답의 `message.completed`에 대기 카드가 있으면 글당 한 번 `question`으로 알린다. 알림 id는 `choice:<메시지 id>`, 제목은 ‘직원 · 질문이 있어요’(직원 자리에 프로필 이름), 본문은 ‘대화를 열어 확인하세요’다. 같은 글의 예약 결과·답 완료 알림을 겹쳐 보내지 않는다. 보임 유예와 종류 설정을 지키고 보내기 직전 그 글에 유효한 대기가 남았는지 확인한다. 메시지 본문·주제 제목·선택지·결정 단추는 넣지 않는다. 알림은 로그인 뒤 원 주제를 연다.
 - **고객 채널의 카드(2026-12-29 승인).** 고객 채널에서 가져온 메시지는 `message.created`를 보고 아래 표에서 처음 맞는 줄로 알린다. 맞는 줄이 없는 카드(보냄·자동 전송·거절함·종결함·직접 답장·문의·알림)와 카드가 없는 글은 알리지 않는다. 첫 표지는 `cards`에서 처음 나오는 `kind: "badge"`의 `text`다.
 
   | 카드 | `kind` | 보내기 직전에 더 보는 것 |
@@ -1854,9 +1903,9 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 - 경로가 없는 `404`와 예약이 없는 `404`(`Job not found`), 직원이 없는 `404`를 구별한다. 첫 번째일 때만 예약 화면을 끈다.
 - `hermes_home`과 실행 기록의 `system_prompt`, `model_config`, `cwd`, `origin_json`, `user_id`, `chat_id`는 해독하지 않는다. `origin`은 있는지만 본다.
 
-**연결 정보.** `GET /schedules`는 HEJO가 번호를 아는 행을 5절 모양으로 준다. 옛 실행기가 아직 맡고 있는, 넘기는 중인 신호는 넣지 않는다. `moving`은 아직 Hermes로 옮기지 못한 일반 매일 예약의 수다(1.12절. 신호로 넘길 아티팩트·금융 공간의 예약은 세지 않는다). 일반 예약에 기록이 없으면 `destination: "none"`과 같다. 앱은 금융 신호를 보기 전용으로 표시하고 헤드에게 요청하도록 안내한다. 아티팩트 신호는 연결된 아티팩트와 한 줄로 합쳐 실제 일정·다음 시각을 표시한다. 신호로 넘어가지 않은 아티팩트는 옛 실행기의 시각(서울 `ARTIFACT_DAILY_TIME`)을 보인다. 연결 정보나 예약 목록을 읽지 못해 어느 쪽인지 모르면 시각을 보이지 않는다.
+**연결 정보.** `GET /schedules`는 HEJO가 번호를 아는 행을 5절 모양으로 준다. 옛 실행기가 아직 맡고 있는, 넘기는 중인 신호는 넣지 않는다. `moving`은 아직 Hermes로 옮기지 못한 일반 매일 예약의 수다(1.12절. 신호로 넘길 아티팩트·금융 공간의 예약은 세지 않는다). 일반 예약에 기록이 없으면 `destination: "none"`과 같다. 앱은 금융 신호를 보기 전용으로 표시하고 헤드에게 요청하도록 안내한다. 아티팩트 신호는 연결된 아티팩트와 한 줄로 합쳐 실제 일정·다음 시각을 표시한다. 신호로 넘어가지 않은 아티팩트는 옛 실행기의 시각(서울 `ARTIFACT_DAILY_TIME`)을 보인다. 연결 정보나 예약 목록을 읽지 못해 어느 쪽인지 모르면 시각을 보이지 않는다. 이 버전은 응답에 `choice_supported: true`를 항상 넣는다. 키가 없는 옛 서버에서는 클라이언트가 전용 설정을 보내지 않는다.
 
-`PUT /schedules/{profile}/{job_id}`의 본문은 `{name?, topic_id?: str | null, pause_note?: str | null, paused_at?: ts | null, seen_execution_id?: str | null}` 가운데 하나 이상이다. 보내지 않은 값은 그대로다. `topic_id: null`은 대화 연결을 끊는다. 대화는 그 직원이 구성원인 프로젝트의 주제이거나 관제실 주제여야 한다(아니면 `400 invalid_value`, `details.field: topic_id`). 고객 채널·시크릿 대화·금융 공간의 주제는 `409 conflict`, 보관한 주제는 `409 topic_archived`, 없는 주제는 `404 topic_not_found`다. 연결을 새로 맺거나 바꾸면 그 뒤에 시작한 실행부터 받는다. Hermes를 부르지 않는다. 신호에 `name`이나 `topic_id`를 보내면 값이 null이어도 요청 전체가 `409 conflict`다. 다른 표시를 저장해도 신호의 소유·내용·전달 대상은 바뀌지 않는다.
+`PUT /schedules/{profile}/{job_id}`의 본문은 `{name?, topic_id?: str | null, choice_only?: bool, pause_note?: str | null, paused_at?: ts | null, seen_execution_id?: str | null}` 가운데 하나 이상이다. 보내지 않은 값은 그대로다. `topic_id: null`은 대화 연결을 끊는다. 대화는 그 직원이 구성원인 프로젝트의 주제이거나 관제실 주제여야 한다(아니면 `400 invalid_value`, `details.field: topic_id`). 고객 채널·시크릿 대화·금융 공간의 주제는 `409 conflict`, 보관한 주제는 `409 topic_archived`, 없는 주제는 `404 topic_not_found`다. 연결을 새로 맺거나 바꾸면 그 뒤에 시작한 실행부터 받는다. Hermes를 부르지 않는다. 신호에 `name`·`topic_id`·`choice_only` 가운데 하나라도 보내면 값이 null이어도 요청 전체가 `409 conflict`다. 다른 표시를 저장해도 신호의 소유·내용·전달 대상은 바뀌지 않는다.
 
 **결과 넣기.** 플러그인은 `SCHEDULE_POLL_SECONDS`마다 대화에 연결된 일반 예약의 끝난 실행을 읽어 그 직원의 글로 한 번만 넣는다(`Message.schedule`). 재시작, 같은 실행을 두 번 읽음, 사용자가 그 글을 지운 뒤에도 다시 넣지 않는다. 정상으로 끝난 실행(`cron_complete`)은 마지막 답을 넣고, 그 답을 Hermes가 예약의 침묵으로 보면(`[SILENT]`·`NO_REPLY` 같은 표시가 답 전체이거나 첫 줄·마지막 줄이거나, 괄호로 된 표시로 시작하는 답) 넣지 않는다. 답이 비어 있으면 실패로 넣는다. 글의 `created_at`은 실행이 끝난 시각이다. 첫 줄이 `[CRON_FAILURE]`인 답과 답 없이 끝난 실행(`cron_incomplete_no_output`, 또는 `cron_complete`이면서 마지막 줄이 Hermes가 실패한 차례를 닫은 안내문(`display_kind: "failed_turn"`)인 것)은 `ok: false`로 넣고 그 안내문은 옮기지 않는다. 답 없이 끝난 실행 가운데 사용자가 중지한 것(실행 장부의 `cancelled`)은 넣지 않는다. 조건이 맞지 않아 직원이 일하지 않은 실행(`cron_suppressed`)과 끝난 까닭을 모르는 실행은 넣지 않는다. 보관한 대화, 고객 주제, 그 직원이 구성원에서 빠진 프로젝트(관제실 제외)에는 넣지 않고 나중에도 넣지 않는다. 세션이 없는 실행(시작하지 못한 실패, 놓침, 스크립트만 실행)은 넣지 않으며 예약 화면에서 본다. 결과를 30분 넘게 읽지 못하면 그 대화에 '<시각>부터 이 예약의 결과를 대화로 가져오지 못하고 있어요.'를 한 번 남기고 `ScheduleLink.unread_since`에 그 시각을 준다. 다시 읽히면 키가 사라진다. 새 이벤트 종류는 없고 `message.created`(`deliveries: []`)와 `agent.status`·`topic.updated`로 알린다.
 
@@ -1881,7 +1930,13 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 
 같은 행의 상태·종류·직원·번호·대상·일정과 이전 차례·마지막 소비 시각을 다시 대조한다. 일치하면 같은 트랜잭션에서 차례와 소비 시각을 바꾸고, 전달 가능한 경우에만 `[HEJO 매일 실행 <번호>] <할 일>`을 `written_by=system`으로 해당 주제에 넣는다. 자격이 없으면 정기 차례는 넘기고 지금 실행은 거절한다. 글과 전달이 저장된 뒤 원래 대화에서 실행한다. 결과를 `Message.schedule`로 다시 넣지 않는다. 재시작은 기존 전달 복구 규칙을 따르며 같은 차례의 새 글을 만들지 않는다.
 
+**고르기 전용 연결.** `choice_only`는 처음에는 꺼져 있다. 생략하면 저장한 값을 유지한다. 켤 때는 그 직원이 구성원인 일반 주제가 필요하다. 연결이 없으면 `400 invalid_value`(`details.field: "topic_id"`), 관제실·고객·금융·시크릿 주제면 `409 conflict`다. `topic_id:null`만 보내면 수신을 멈추되 전용 설정은 유지한다. 전용 연결을 끄거나 바꿀 때 같은 초에 시작한 실행까지 건너뛴다. 재연결해도 지난 실행을 일반 글로 옮기지 않는다. 직원을 바꾸는 중에는 전용 설정을 바꿀 수 없다(`409 conflict`).
+
+**고르기 전용 예약의 직원 변경.** 전용 설정도 함께 옮긴다. 새 주제에도 위 조건을 적용하고, 맞지 않으면 시작하지 않는다. 인계를 마친 순간부터 새 직원만 묻는다. 옛 직원의 대기 카드는 닫고, 아직 끝나지 않은 실행은 카드도 안내도 남기지 않는다. 옛 예약이 이미 묻고 끝난 판(답함·대체됨·기한 지남)은 새 직원이 다시 내도 글·알림 없이 처리한다. 답을 받은 전달은 원래 직원이 마친다.
+
 `schedule_run`(금융은 총괄이 요청을 처리한 때)은 켜진 신호에 같은 전달 검사를 거쳐 바로 글을 넣고 차례를 바꾸지 않는다. 이 작업을 멈추려면 해당 대화에서 중단한다. Hermes 자체의 수동 실행은 HEJO의 즉시 실행 요청이 아니다. 실행기와 플러그인의 점검 간격으로 통상 약 2분까지 늦을 수 있다.
+
+**전용 연결의 결과.** 위 실행 판정은 유지하고, 정상 실행의 새 카드만 예약 글에 붙인다. 글은 ‘선택할 항목이 있어요. 버튼이 보이지 않으면 최신 앱이나 웹앱에서 확인하세요.’다. 이미 공개한 판만 있으면 글·알림 없이 실행을 처리한다. 실패를 알려야 하거나 카드를 준비하지 못했으면 ‘고르기 카드를 준비하지 못했어요.’로만 알린다. 어떤 경우에도 예약 답 원문이나 오류 원문을 대화에 복사하지 않는다.
 
 **메모장.** `notes`의 항목은 `{key str, value str, updated_at ts | null, editable bool}`이다. 값은 메모마다 따로 읽는다. 목록과 맞지 않아 정확히 되돌려 쓸 수 없는 메모는 `editable: false`다. `PUT …/notepad`는 메모 하나를 적거나(`value: str`) 지우고(`value: null`) 목록 전체를 돌려준다. 이름은 1~`SCHEDULE_NOTE_KEY_MAX_CHARS`자이고 줄바꿈을 넣을 수 없다. 값은 `SCHEDULE_NOTE_MAX_BYTES`까지다.
 
@@ -1994,6 +2049,8 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 
 **개발 결정 대기**(사용자 결정 2026-12-22): 헤드 주제의 `dev_link`(5절)가 있고 그 `attention`이 `null`이 아니다(짝인 개발 작업이 시작 선택·질문·검토·푸시에서 사용자를 기다린다). 고객 카드 대기처럼 대기 항목이 아니다: `pending_count`에 세지 않고 `/pending`의 `items`에 나오지 않는다(`card_topics`에 나온다, 6절). 서버의 주제 상태·직원 상태·프로젝트 요약 상태는 아래 표 그대로이며 개발 결정 대기 때문에 바뀌지 않는다.
 
+**고르기 대기.** 같은 주제의 어느 글이든 `waiting`인 카드가 있으면 `Topic.setting_waiting`과 `/pending`의 `card_topics`에 반영한다. 카드 자체로는 `items`·`pending_count`·주제 상태·직원 상태를 바꾸지 않는다. 선택 뒤 만들어진 전달은 보통 전달과 같은 상태 규칙을 따른다.
+
 **주제 상태** `Topic.status` (위에서부터 처음 맞는 것):
 
 | 순위 | 상태 | 판정 |
@@ -2029,6 +2086,8 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 
 ### 9.1 받는 직원 결정 (AC5)
 
+고르기 응답에는 아래 수신자 추론을 적용하지 않는다. 원 주제·작성 직원 한 명의 세션에 `queue`로 전달한다. 앱은 카드 번호와 선택지 id로만 답하며 전달 대상·모드·글을 지정할 수 없다.
+
 `POST /topics/{topic_id}/messages` 한 번에 수신자를 정하는 순서(위에서부터 처음 해당하는 것, `recipient_rule` 값):
 
 1. **`mention`** — 요청의 `to`가 비어 있지 않으면 그 직원들(중복 제거, 처음 나온 순서 유지). 하나라도 이 프로젝트의 멤버가 아니면 `422 not_a_member`로 **아무것도 저장·전달하지 않는다**(사용자 메시지도 저장하지 않음).
@@ -2047,6 +2106,8 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 - 글자판 5칸 표시 규칙은 화면(D)의 몫이며 API는 항상 정수 `flight_no`와 전체 `flight_code`를 준다.
 
 ### 9.3 다른 직원 발화를 맥락으로 붙이기
+
+고르기는 서버가 ‘고르기 카드 · 2번 선택’처럼 선택 순번으로 사용자 글을 만든다. 표시용 질문·요약·라벨이나 메일 원문을 명령·맥락에 끼워 넣지 않는다. 해당 선택 전달에만 `hejo_choice`의 `current`로 확인하라는 안내를 붙인다. 사용자가 같은 모양의 글을 직접 적어도 선택이 성립하지 않는다.
 
 한 직원의 Hermes 세션은 다른 직원의 발화를 모른다. 전달을 시작할 때 플러그인은 그 (주제,직원) 세션이 아직 보지 못한 메시지(`topic_sessions.last_seen_seq`보다 `seq`가 큰, 작성자가 수신자 본인이 아닌 메시지: 다른 직원의 답과 이 직원에게 보내지 않은 사용자 메시지, 이번 전달의 사용자 메시지는 제외)를 모아 `context_block`으로 앞에 붙인다.
 
@@ -2076,11 +2137,11 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 
 ### 9.5 첫 전달 제목 안내 (hejo-v1-2)
 
-시작 경로(6절 **주제와 첫 글 한 번에 만들기**)로 만든 주제의 제목은 담당 직원이 정한다. 플러그인은 첫 전달에 제목 안내를 붙이고, 직원 답 맨 앞의 표식 줄을 떼어 그 제목을 주제에 한 번 적용한다. 안내와 표식 줄은 사용자 메시지 본문·저장·화면에 나타나지 않는다. 새 이벤트 종류·새 `reason`·새 오류 코드는 없다.
+시작 경로(6절 **주제와 첫 글 한 번에 만들기**)로 만든 주제의 제목은 담당 직원이 정한다. 플러그인은 첫 전달에 제목 안내를 붙이고, 직원 답 맨 앞의 표식 줄을 떼어 그 제목을 주제에 한 번 적용한다. 안내와 표식 줄은 사용자 메시지 본문·저장·화면에 나타나지 않는다. 새 `reason`·새 오류 코드는 없다.
 
 1. **붙이는 조건**(전달을 시작할 때 판정, 재시도 전달 포함). 그 주제에 '제목 대기' 표시(10절 `topic_title_pending:<topic_id>`)가 있고, 그 전달의 사용자 메시지가 그 주제의 첫째나 둘째 사용자 글이며(첫 답에 제목이 없었으면 둘째에서 한 번 더 부탁한다), 주제가 보관되지 않았다. 서식 안내 설정(`format_guide`, 9.4절)과 무관하다. 제목 글자를 비교해 판정하지 않는다. 그래서 셋째 글부터, 표시가 지워진 주제의 재시도, 고객 채널 주제, 기존 `{title}` 방식으로 만든 주제(첫 글이 제목과 글자까지 같아도)에는 붙지 않는다.
 2. **자리.** [서식 안내] → [공통 작업 안내] → [자연어 처리 안내] → [제목 안내] → [9.3절 맥락 본문]. 결합과 한도는 9.4절 2번을 따른다.
-3. **안내의 모양**(계약은 속성만 정한다. 문구는 플러그인 상수다). 3줄 이하, 첫 줄은 `[HEJO 주제 안내]`로 시작, 부분 문자열 `[[주제:`를 담는다. 뜻: 이번 답에만 맨 첫 줄에 `[[주제: 제목]]` 한 줄을 쓰고(이 대화의 주제를 20자 안팎으로), 다음 줄부터 평소대로 답한다. 그 줄은 화면에 보이지 않는다.
+3. **안내의 모양**(계약은 속성만 정한다. 문구는 플러그인 상수다). 3줄 이하, 첫 줄은 `[HEJO 주제 안내]`로 시작, 부분 문자열 `[[주제:`를 담는다. 묶는 주제(6절 **주제 묶음**)의 안내에는 기본 분류표의 코드와 이름을 더해 제목 앞에 코드 하나를 쓰게 한다(`[[주제: {G2} 알림 지연 점검]]`). 사용자가 만든 묶음과 다른 주제의 제목은 넣지 않는다. 뜻: 이번 답에만 맨 첫 줄에 `[[주제: 제목]]` 한 줄을 쓰고(이 대화의 주제를 20자 안팎으로), 다음 줄부터 평소대로 답한다. 그 줄은 화면에 보이지 않는다.
 4. **표식 줄.** 답의 앞 공백·빈 줄을 건너뛴 첫 줄이 `[[주제:`로 시작하고 같은 줄에 `]]`가 있으면 표식 줄이다. 판정 범위는 답의 앞 `TITLE_MARK_SCAN_MAX_CHARS`(200)자다(그 안에서 `]]`가 나오지 않으면 표식이 아니다). 제목은 `[[주제:`와 첫 `]]` 사이의 앞뒤 공백을 뗀 값이고 `TOPIC_TITLE_MAX_CHARS`를 넘으면 앞 120자다. 떼는 범위는 답의 처음부터 표식 줄의 끝(`]]` 뒤 같은 줄의 나머지 공백 포함)과 그 뒤에 이어지는 줄바꿈들까지다. 본문 중간의 `[[주제:`는 표식이 아니다.
 5. **두 기준은 서로 다르다.**
    - (가) **표식 줄을 떼는 기준**은 '그 전달을 시작할 때 제목 안내를 붙였는가'이다. 안내가 붙은 전달의 답은, 답하는 사이에 표시가 지워졌어도(다른 직원이 먼저 정함, 사용자가 제목을 바꿈) 표식 줄을 뗀다. 안내가 붙지 않은 채 시작한 전달의 답은 `[[주제: …]]`로 시작해도 손대지 않는다. '이 전달에 안내를 붙였는가'는 그 전달을 실행하는 동안만 필요한 값이라 저장하지 않는다. 플러그인이 다시 시작한 뒤 이어 듣는 전달은 붙였는지 알 수 없으므로 표식 줄이 있으면 뗀다.
@@ -2089,6 +2150,7 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 7. **표식이 없거나 비었을 때.** 표식이 없거나 모양이 맞지 않는 답은 한 글자도 바뀌지 않고 제목과 표시는 그대로다. 표식 줄만 있고 제목이 비었으면 줄은 떼고 제목과 표시는 그대로다(다음 직원의 표식은 적용될 수 있다).
 8. **조각.** 조각이 어떻게 나뉘어 와도 저장 본문과 완료 본문은 표식 줄을 뗀 글이다. 조각으로 온 경우 `message.delta`를 이어 붙인 값도 그 글과 같고 `index`는 0부터 빠짐없이 늘어난다(11.3절). 조각 없이 완료 본문만 온 경우 `message.delta`는 0개다(기존 규칙 그대로).
 9. **실패·중단.** 표식을 다 받기 전에 답이 실패·중단되면 그때까지 받은 글을 그대로 남기고(완성된 표식 줄이 있으면 떼고 (나)에 따라 적용한다) 기존 실패·중단 처리와 같게 끝난다.
+10. **분류 코드.** 묶는 주제의 표식에서만 제목 맨 앞의 `{G숫자}`와 뒤 공백을 떼어 코드로 읽는다. 코드가 없는 표식도 전과 같이 유효하고, 없는 코드면 제목만 적용한다. 120자 한도는 코드를 뗀 제목에 적용한다. (나)를 만족해 제목을 적용할 때 같은 트랜잭션에서 소속을 정한 적이 없는 주제를 그 코드의 묶음에 넣는다. 고른 제목이 임시 제목과 같아도 넣는다. 묶음에 넣지 못해도 제목과 답은 그대로 적용된다. 소속이 바뀌면 11.4절 18번의 이벤트를 내고, 제목이 그대로면 `renamed`는 내지 않는다. 분류를 위해 따로 묻지 않는다.
 
 ### 9.6 금융 주제의 역할 안내와 화면 맥락 (V7.4)
 
@@ -2168,7 +2230,7 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 
 | 표 | 열 | 뜻 |
 | --- | --- | --- |
-| `schedule_jobs` | `key`(PK), `profile`, `job_id`(만드는 중이면 NULL), `owner`(chat·head·app), `state`(making·created·ready), `name`, `draft`(JSON), `wants_topic`, `topic_id`(→ topics, SET NULL), `since`, `pause_note`, `paused_at`, `seen_execution_id`, `signal`(TEXT, NULL·finance·artifact), `due`(TEXT, UTC 시각 또는 NULL), `artifact_id`(TEXT, NULL 허용, → artifacts.id, SET NULL), UNIQUE(`profile`, `job_id`) | 신호 종류가 NULL이면 일반 예약이다. 신호의 due는 처리하지 않은 다음 차례이며 없으면 NULL이다. 값이 있는 artifact_id는 한 행에만 둔다. 연결을 끊으면 번호를 남겨 Hermes 예약을 정리한다 |
+| `schedule_jobs` | `key`(PK), `profile`, `job_id`(만드는 중이면 NULL), `owner`(chat·head·app), `state`(making·created·ready), `name`, `draft`(JSON), `wants_topic`, `topic_id`(→ topics, SET NULL), `since`, `choice_only`, `pause_note`, `paused_at`, `seen_execution_id`, `signal`(TEXT, NULL·finance·artifact), `due`(TEXT, UTC 시각 또는 NULL), `artifact_id`(TEXT, NULL 허용, → artifacts.id, SET NULL), UNIQUE(`profile`, `job_id`) | 신호 종류가 NULL이면 일반 예약이다. 신호의 due는 처리하지 않은 다음 차례이며 없으면 NULL이다. 값이 있는 artifact_id는 한 행에만 둔다. 연결을 끊으면 번호를 남겨 Hermes 예약을 정리한다 |
 | `schedule_results` | `profile`·`run_key`(PK 둘), `job_id`, `topic_id`(→ `topics`, CASCADE), `message_id`(외래 키 없음), `name`, `ok`, `at` | 처리한 실행. 글을 지워도 행이 남아 같은 실행을 다시 넣지 않는다 |
 
 신호의 `name` 열은 처음 기록할 때부터 금융이면 “금융 예약”, 아티팩트면 “아티팩트 새로 만들기”다. 이전·수정·직원 변경·복구·앱 행 합치기에서도 유지한다. 0.8.19의 `Row.link`는 이 열을 그대로 내므로 응답을 만들 때만 가려서는 안 된다. 신호 종류는 `signal` 열 한 곳에 둔다.
@@ -2201,6 +2263,14 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 그 밖의 테이블(권장): `projects(id, seq, name, description, workspace_path, lead_profile, next_flight_no, created_at, updated_at)`, `project_members(project_id, profile, role, joined_at)`, `topics(id, project_id, seq, flight_no, title, archived, pin_order, created_at, updated_at, last_message_at)` + `UNIQUE(project_id, flight_no)`, `pending(id, kind, topic_id, delivery_id, profile, hermes_request_id, payload, state, resolution, created_at, resolved_at)`, `topic_grants(topic_id, pattern_key, created_at)`, `agent_settings(topic_id, profile, model_provider, model_id, reasoning, permission, updated_at)`, `events(seq INTEGER PRIMARY KEY AUTOINCREMENT, type, data, created_at)`, `topic_departures(id, topic_id, project_id, departed_at)`(요약용).
 
 **주제 고정.** `topics.pin_order`는 `INTEGER`이고 고정하지 않았으면 `NULL`이다. 시작할 때 이 열이 없는 DB(0.8.19 포함)에 열을 더한다. 기존 행은 모두 `NULL`이고 스키마 번호는 그대로다. 보관된 주제에 남은 값(이 열을 모르는 옛 판에서 보관한 것)은 시작할 때 `NULL`로 비운다. 새로 고정할 때 프로젝트별 한도 검사와 순서 부여는 한 트랜잭션에서 한다. 현재 모든 프로젝트의 고정 순번 중 최댓값에 1을 더한다(고정이 없으면 1). 풀어도 다른 주제의 순번은 바뀌지 않는다.
+
+**주제 묶음.** 시작할 때 없는 표 네 개와 색인만 더한다. 기존 행을 고치지 않고 스키마 번호는 그대로다. 처음에는 모든 주제가 미분류다.
+- `topic_groups(id, project_id, code, name, name_key, color_key, position)`: 프로젝트마다 `name_key`(비교용 이름)와 `code`가 각각 유일하다. 사용자가 만든 묶음은 `code`가 `NULL`이다.
+- `topic_group_members(topic_id PK, project_id, group_id, source)`: 행이 없으면 정한 적이 없는 것이고, `source`는 `auto`·`manual`이다. 직접 미분류로 옮긴 주제는 `group_id`가 `NULL`인 `manual` 행이다. 주제와 묶음은 복합 외래 키로 같은 프로젝트의 것만 된다. 묶지 않는 주제에는 행을 만들지 않는다.
+- `topic_group_state(project_id PK, revision, request_id, state, total, processed, assigned, failed)`: 판 번호와 가장 최근의 지난 주제 분류.
+- `topic_group_queue(topic_id PK, project_id, request_id, title_digest)`: 그 분류에서 아직 묻지 않은 주제. 제목 원문은 두지 않고 고를 때의 제목인지 견줄 요약값만 둔다. 끝나거나 멈추면 지운다.
+
+네 표 모두 프로젝트를 지우면, 소속과 대기열은 주제를 지워도 함께 지워진다. HEJO 자료 백업에 들어가며, 복원한 뒤 시작하면 도는 중이던 분류는 `stopped`다. 이 표를 모르는 옛 판으로 되돌려도 대화는 그대로 되고, 다시 올리면 남은 소속을 쓴다.
 
 **6단계에서 더해진 표**(표 이름은 계약, 컬럼은 권장):
 - `attachments(id, topic_id, name, mime, size, kind, path, created_at)` — 첨부 메타. `path`는 `$HERMES_HOME/hejo_app/attachments/<attachment_id>`(파일 권한 600, 개인 칸). 7일이 지난 행과 파일은 플러그인 시작 때와 업로드 때 함께 지운다. 한 첨부는 여러 전송에서 다시 쓸 수 있다.
@@ -2241,7 +2311,7 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 
 **스키마 4 안의 열 추가(직원 답의 앞말).** 시작할 때 `messages.preludes` 열이 없으면 `TEXT`로 더한다. 기존 행은 NULL이며 번호를 올리지 않는다. 5절 배열을 같은 답 행에 JSON으로 두고 완료 본문과 함께 포함 여부를 확정한다. 비밀 대화, 보관, 삭제와 이벤트 보존은 답 본문과 같다.
 
-**스키마 4 안의 열 추가(글쓴이, 번호는 올리지 않는다).** `messages.written_by`(`TEXT`, `NULL` 허용). `author_kind`가 `user`인 글을 실제로 누가 썼는지다. `user`(로그인한 사용자가 앱이나 웹앱에서 보낸 글), `head`(헤드가 연결하거나 개발에 맡긴 글), `system`(개발 알림, 끝남 알림, 자동 실행), `NULL`(알 수 없음: 이 열 이전의 글, 직원의 답)이다. 글을 저장하는 자리 하나에서만 적고 뒤에 바꾸지 않는다. 응답과 이벤트에는 내지 않는다. 사용자가 직접 쓴 글에만 허용하는 판단(1.12절의 관리 입력, 인증 카드, 헤드의 예약·설정·개발 도구)은 이 값을 본다. 시작할 때마다 열 유무를 보고 없으면 더한다.
+**스키마 4 안의 열 추가(글쓴이, 번호는 올리지 않는다).** `messages.written_by`(`TEXT`, `NULL` 허용). `author_kind`가 `user`인 글을 실제로 누가 썼는지다. `user`(로그인한 사용자가 앱이나 웹앱에서 보낸 글), `head`(헤드가 연결하거나 개발에 맡긴 글), `system`(개발 알림, 끝남 알림, 자동 실행, 고르기 응답), `NULL`(알 수 없음: 이 열 이전의 글, 직원의 답)이다. 글을 저장하는 자리 하나에서만 적고 뒤에 바꾸지 않는다. 응답과 이벤트에는 내지 않는다. 사용자가 직접 쓴 글에만 허용하는 판단(1.12절의 관리 입력, 인증 카드, 헤드의 예약·설정·개발 도구)은 이 값을 본다. 시작할 때마다 열 유무를 보고 없으면 더한다.
 
 **스키마 3 안의 추가(헤드 기억, V7.5, 번호는 올리지 않는다).** 표·열·색인이 스키마 번호 `3`을 그대로 둔 채 더해진다. 플러그인은 **시작할 때마다** 표는 `CREATE TABLE IF NOT EXISTS`로, 열은 `PRAGMA table_info`로 유무를 보고 없으면 `ALTER TABLE … ADD COLUMN`으로 더한다(한 트랜잭션, 데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 번호를 올리지 않으므로 이 작업 전의 플러그인도 이 DB를 연다(새 표·열은 무시된다). 표 이름에는 `card`를 쓰지 않는다(`messages.card`가 고객 카드다). 아래 표·열 이름이 계약이다.
 
@@ -2323,6 +2393,12 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 | `head_setting_changes` | `seq`(INTEGER PK AUTOINCREMENT), `id`(UNIQUE, `set_…`), `card_id`, `head_profile`, `topic_id`(→ `topics`, ON DELETE CASCADE), `delivery_id`, `origin_key`, `digest`, `key`, `area`, `at`(대상 JSON), `label`, `target_label`, `before_value`(JSON, 모르면 `NULL`), `after_value`(JSON), `before_label`, `after_label`, `note`, `mac_only`, `undoable`, `state`, `created_at`, `sent_at`, `resolved_at`, UNIQUE(`topic_id`, `origin_key`, `digest`) | 변경 기록과 카드 상태. `head_settings/changes.py`만 쓴다. `origin_key`는 사용자 글의 메시지 id, `digest`는 `key`·대상·값의 `sha256` |
 | `app_settings` | `kind`(`want`·`mac`), `id`, `revision`, `body`(JSON), `seen_at`, PK(`kind`, `id`) | 맥 앱에 바라는 값(`want`)과 맥별 마지막 보고(`mac`). `head_settings/app_sync.py`만 쓴다 |
 
+**스키마 4 안의 추가(고르기 카드).** 0.8.19 DB를 열면 없는 표·열·색인만 추가한다. `schedule_jobs.choice_only`는 기본 0, `deliveries.choice_card_id`는 기본 `NULL`이며 값이 있을 때만 유일하다. 기존 전달과 예약은 그대로 동작한다.
+
+- `choice_cards`의 열은 `id`(PK), `profile`, `ref`, `revision`, `topic_id`, `message_id`(공개 전에는 `NULL`), `source`, `job_id`, `since`, `payload`, `state`, `selected_id`, `created_at`, `expires_at`, `resolved_at`이다. `(profile, ref, revision)`은 유일하다. 주제 또는 부모 글을 지우면 종속 카드도 지운다.
+- `choice_duplicates`는 이미 공개한 판을 또 발견한 예약 실행을 `(profile, job_id, source)` 기본 키로 구별한다. 실행을 처리하거나 연결을 바꾸면 해당 표시를 지운다.
+- 카드에는 글, 상태·만료 시각·주제, 출처·직원·예약의 색인을 둔다. 선택 전달에는 카드 번호의 유일 색인과 글 번호 색인을 둔다. 접수 기록과 글·전달은 한 트랜잭션에서 확정한다.
+
 **스키마 4 안의 추가(헤드 문자, 번호는 올리지 않는다).** 시작할 때 없는 표만 더한다. 옛 플러그인은 세 표를 무시한다. 받은 문자의 본문은 어느 표에도 없다.
 
 | 표 | 열 | 뜻과 쓰기 주체 |
@@ -2354,7 +2430,7 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 
 브라우저 미리보기는 6절의 조회 요청으로만 제공한다. 화면을 SSE에 싣거나 조회 이벤트를 만들지 않는다.
 
-`GET /events`(SSE)로 받는 이벤트 10종이다. 모든 `data`는 JSON 객체이고, 아래 키는 항상 존재한다(11.3절에 `?`로 적은 선택 키는 값이 있을 때만 있다).
+`GET /events`(SSE)로 받는 이벤트 11종이다. 모르는 이벤트 이름은 무시한다. 모든 `data`는 JSON 객체이고, 아래 키는 항상 존재한다(11.3절에 `?`로 적은 선택 키는 값이 있을 때만 있다).
 
 ### 11.1 SSE 형식과 `id`·`since`
 
@@ -2366,7 +2442,7 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 
 ### 11.2 이벤트 표
 
-이 표는 이벤트 10종의 **계약 순서**이며 `plugin/events.sse`의 블록 순서와 같다. 이것은 문서·시험용 정규 순서이고, 실제 스트림에서는 아래 발생 순서 규칙에 따라 같은 종류가 여러 번 나온다.
+이 표는 이벤트 11종의 **계약 순서**이며 `plugin/events.sse`의 블록 순서와 같다. 이것은 문서·시험용 정규 순서이고, 실제 스트림에서는 아래 발생 순서 규칙에 따라 같은 종류가 여러 번 나온다.
 
 ### 이벤트 표
 
@@ -2382,8 +2458,11 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 | 8 | agent.status | project_id, profile, status, previous, topic_id | `plugin/event-agent-status.json` |
 | 9 | topic.updated | topic, previous_status, reason, takeoff | `plugin/event-topic-updated.json` |
 | 10 | message.activity | topic_id, message_id, delivery_id, author_profile, activity, prelude | `plugin/event-message-activity.json` |
+| 11 | topic_groups.updated | project_id, revision | `plugin/event-topic-groups-updated.json` |
 
 ### 11.3 `data` 구조 (키 : 종류)
+
+고르기 글은 조회와 같은 `Message.choice_cards`·`Message.choice_reply`, 주제는 `Topic.setting_waiting`을 5절의 조건에 따라 포함한다.
 
 - `message.created`: `topic_id str`, `message Message`(5절), `deliveries Delivery[]`. 사용자 메시지면 방금 만든 전달들(상태 `queued`, 끼워 넣은 전달은 `running`), 직원 답 메시지면 빈 배열. 직원 답은 `state: "streaming"`, `text: ""`로 시작한다. 사용자 메시지에만 선택 키 둘이 있을 수 있다: `client_message_id? str`(그 전송 요청이 보낸 값. 보낸 화면이 자기 글을 알아보는 데 쓴다)와 `moved? [{message_id str, seq int}]`(6절 **끼워 넣은 글의 순서**). 값이 없으면 키가 없다(`null`로 보내지 않는다).
 - `message.delta`: `topic_id`, `message_id`, `delivery_id`, `author_profile str`, `index int`(그 메시지에서 0부터 늘어나는 조각 번호), `text str`(이번 조각만).
@@ -2391,12 +2470,13 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 - `message.completed`: `topic_id`, `message Message`(`state`가 `completed`·`failed`·`cancelled`, **전체 본문**), `delivery Delivery`(`done`·`failed`), `context {used int | null, limit int | null} | null`.
 - 새 도구·스킬 시작의 `message.activity`에만 선택 값 `prelude`(5절 앞말 한 항목)가 올 수 있다. 진행 중인 같은 답에서 다음 번호만 더한다. 재생으로 중복 추가하지 않는다. 메시지 페이지와 `message.completed`의 `message.preludes`가 해당 시점의 전체 목록이다(`plugin/event-message-completed-preludes.json`).
 - `message.activity`: `topic_id`, `message_id`, `delivery_id`, `author_profile str`, `activity Activity`(5절). 같은 `activity.id`의 이벤트는 같은 활동의 상태 갱신이므로 받는 쪽은 `id`로 합친다. 활동이 시작할 때(`running`)와 끝날 때(`done`·`failed`) 나가며 준비 중이던 도구의 실제 시작에 앞말이 있으면 같은 `id`로 한 번 더 알린다. 이 이벤트는 **보관·재생 대상이다**(`message.delta`와 다름).
+- `topic_groups.updated`: `project_id str`, `revision int`(6절 **주제 묶음**의 지금 판). 이름과 주제 id는 싣지 않는다. 받는 쪽은 아는 판보다 클 때만 묶음과 주제 목록을 다시 읽는다. 보관·재생 대상이다.
 - `agent.status`: `project_id`, `profile`, `status`(직원 상태), `previous`(이전 직원 상태), `topic_id str | null`(원인이 된 주제). 상태가 실제로 바뀔 때만 나간다.
 - `approval.requested`: `pending Pending(허락)`.
 - `approval.resolved`: `pending_id`, `topic_id`, `profile`, `delivery_id`, `choice`(`allow_once`·`allow_always_topic`·`deny`), `resolved_by`(`user`·`auto`·`timeout`), `resolved_at`. 시간 초과·취소로 닫히면 `choice`는 `deny`, `resolved_by`는 `timeout`.
 - `question.requested`: `pending Pending(질문)`.
 - `question.resolved`: `pending_id`, `topic_id`, `profile`, `delivery_id`, `answers {qid: str | null}`(시간 초과면 모든 값이 `null`), `resolved_by`(`user`·`timeout`), `resolved_at`.
-- `topic.updated`: `topic Topic`(바뀐 뒤 전체. 고객 주제는 `origin`이 채워져 있다), `previous_status str | null`(만들 때는 `null`), `reason`(`created`·`archived`·`unarchived`·`status`·`responder`·`renamed`, 해당하는 것 중 앞에 있는 것. `renamed`는 사용자의 `PATCH /topics/{topic_id}`와 직원 제목 표식의 적용(9.5절) 모두에 쓴다), `takeoff bool`(이륙일 때만 `true`: `previous_status`가 `DEPARTED`가 아니고 새 상태가 `DEPARTED`이며, 고객 채널 가져오기(자동 보관 해제 포함)가 일으킨 `topic.updated`가 아닐 때. 가져오기 경로의 `topic.updated`는 항상 `false`다, 8절 파생 규칙, hejo-v1-4. `GET /summary`의 `departed_today`는 `true`인 것만 센다). 주제의 상태·보관·`default_recipient`·`pending_count`·`agents`·`dev_link`·`waiting_on`·`pin_order`가 바뀔 때 나간다. `dev_link`·`waiting_on`·`pin_order`만 바뀐 것은 `reason: "status"`, `previous_status`는 지금 상태 그대로, `takeoff: false`다(새 `reason` 값은 없다, 11.4절 12·14·16번).
+- `topic.updated`: `topic Topic`(바뀐 뒤 전체. 고객 주제는 `origin`이 채워져 있다), `previous_status str | null`(만들 때는 `null`), `reason`(`created`·`archived`·`unarchived`·`status`·`responder`·`renamed`, 해당하는 것 중 앞에 있는 것. `renamed`는 사용자의 `PATCH /topics/{topic_id}`와 직원 제목 표식의 적용(9.5절) 모두에 쓴다), `takeoff bool`(이륙일 때만 `true`: `previous_status`가 `DEPARTED`가 아니고 새 상태가 `DEPARTED`이며, 고객 채널 가져오기(자동 보관 해제 포함)가 일으킨 `topic.updated`가 아닐 때. 가져오기 경로의 `topic.updated`는 항상 `false`다, 8절 파생 규칙, hejo-v1-4. `GET /summary`의 `departed_today`는 `true`인 것만 센다). 주제의 상태·보관·`default_recipient`·`pending_count`·`agents`·`dev_link`·`waiting_on`·`pin_order`가 바뀔 때 나간다. `dev_link`·`waiting_on`·`pin_order`만 바뀐 것은 `reason: "status"`, `previous_status`는 지금 상태 그대로, `takeoff: false`다(새 `reason` 값은 없다, 11.4절 12·14·17번).
 
 ### 11.4 발생 순서 규칙
 
@@ -2411,13 +2491,15 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 7. 주제 생성은 `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`), 보관은 `topic.updated`(`reason: "archived"`), 보관 해제는 `topic.updated`(`reason: "unarchived"`, 실제로 풀릴 때만. 이미 보관되지 않은 주제에 불러도 이벤트는 없다)다. 보관·보관 해제로 직원 상태가 바뀌면(고객 카드 대기 주제, 8절) 그 `agent.status`가 `topic.updated`보다 먼저 나간다(hejo-v1-4). 프로젝트·멤버·담당 변경에는 이벤트가 없다.
 8. **활동(6단계).** `message.activity`는 한 전달 안에서 그 직원 답의 `message.created` 뒤, `message.completed` 앞에만 온다. 시작(`running`)과 끝(`done`·`failed`)은 같은 `activity.id`를 쓴다. 준비 신호(`tool.generating`)를 먼저 알렸다면 실제 시작(`tool.start`)에서 앞말이나 맥락을 같은 활동에 더할 수 있다. `thinking`은 같은 답에서 생각이 처음 오면 `thinking`(`running`) 활동 하나를 만들고 다른 활동이 시작하거나 답이 끝날 때 `done`으로 닫는다(생각이 반복돼도 연속 구간당 하나). **답이 끝날 때 아직 `running`인 활동은 먼저 닫아서**(`done`, 답이 `failed`·`cancelled`면 `failed`) `message.activity`를 낸 **뒤** `message.completed`를 낸다. 그래서 `message.completed`의 `message.activities`에는 `running`이 남지 않는다.
 9. **전송 옵션과 이벤트.** 같은 `client_message_id`의 재전송(멱등 응답)은 이벤트를 새로 내지 않는다. `mode: "steer"`로 진행 중인 답에 끼워 넣은 전달은 새 직원 답 `message.created`를 내지 않고 이미 진행 중인 그 답의 이벤트(`message.delta`·`message.activity`·`message.completed`)를 이어 쓴다. 그 답의 새 자리는 사용자 글의 `message.created`에 `moved`로 실리고 따로 이벤트를 내지 않는다. 중단(`POST /interrupt`)은 대상 전달마다 답을 `cancelled`로 닫는 `message.completed`(전달은 `failed`, `error.code: "interrupted"`)와 이어지는 `agent.status`·`topic.updated`로 알린다.
-10. **고객 채널(10단계).** 새 이벤트 종류는 없다(이벤트는 그대로 10종이다). 발견·가져오기가 일으키는 이벤트의 순서: (a) 새 고객 주제 → `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`, `topic.origin` 채워짐, 이 시점의 `last_message_at`은 `null`). (b) 보관된 주제가 되살아남 → `agent.status`(보관 해제로 직원 상태가 바뀌면, hejo-v1-4) → `topic.updated`(`reason: "unarchived"`, `takeoff: false`). (c) 가져온 행마다 Hermes 기록 순서대로 `message.created`(직원 메시지, `deliveries: []`). (d) 그 주제의 새 메시지를 모두 낸 뒤 `agent.status`(카드를 쓴 연결 프로필의 상태가 바뀌면, hejo-v1-4) → `topic.updated`(주제 상태가 바뀌면 `reason: "status"`, 상태는 그대로이고 `default_recipient`만 바뀌면(담당 → `last_responder` 등) `reason: "responder"`). 고객 카드 대기(8절)가 되면 `message.created` → `agent.status`(`HOLDING`) → `topic.updated`(`reason: "status"`, `HOLDING`)이다. (b)·(d)의 `topic.updated`는 상태가 `DEPARTED`로 바뀌어도 항상 `takeoff: false`다(8절 이륙 예외). (e) 고객 채널 연결·해제(`PUT·DELETE /projects/{id}/customer-channel`)와 `members` 해제로 연결이 끊기는 일에는 이벤트가 없다(담당 변경과 같다). 한 주기에 같은 주제의 가져오기는 위 순서를 지킨다. 같은 `message_uid`는 다시 가져오지 않으므로 이벤트도 다시 나가지 않는다. (f) 가져온 행이 없어도 시간이 지나 고객 카드 대기가 되거나 풀린 주제(8절)는 그 주기에 `agent.status`(바뀌면) → `topic.updated`(`reason: "status"`, `takeoff: false`)를 낸다.
+10. **고객 채널(10단계).** 새 이벤트 종류는 없다. 발견·가져오기가 일으키는 이벤트의 순서: (a) 새 고객 주제 → `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`, `topic.origin` 채워짐, 이 시점의 `last_message_at`은 `null`). (b) 보관된 주제가 되살아남 → `agent.status`(보관 해제로 직원 상태가 바뀌면, hejo-v1-4) → `topic.updated`(`reason: "unarchived"`, `takeoff: false`). (c) 가져온 행마다 Hermes 기록 순서대로 `message.created`(직원 메시지, `deliveries: []`). (d) 그 주제의 새 메시지를 모두 낸 뒤 `agent.status`(카드를 쓴 연결 프로필의 상태가 바뀌면, hejo-v1-4) → `topic.updated`(주제 상태가 바뀌면 `reason: "status"`, 상태는 그대로이고 `default_recipient`만 바뀌면(담당 → `last_responder` 등) `reason: "responder"`). 고객 카드 대기(8절)가 되면 `message.created` → `agent.status`(`HOLDING`) → `topic.updated`(`reason: "status"`, `HOLDING`)이다. (b)·(d)의 `topic.updated`는 상태가 `DEPARTED`로 바뀌어도 항상 `takeoff: false`다(8절 이륙 예외). (e) 고객 채널 연결·해제(`PUT·DELETE /projects/{id}/customer-channel`)와 `members` 해제로 연결이 끊기는 일에는 이벤트가 없다(담당 변경과 같다). 한 주기에 같은 주제의 가져오기는 위 순서를 지킨다. 같은 `message_uid`는 다시 가져오지 않으므로 이벤트도 다시 나가지 않는다. (f) 가져온 행이 없어도 시간이 지나 고객 카드 대기가 되거나 풀린 주제(8절)는 그 주기에 `agent.status`(바뀌면) → `topic.updated`(`reason: "status"`, `takeoff: false`)를 낸다.
 11. **주제와 첫 글 한 번에 만들기(hejo-v1-2).** 새 이벤트 종류·새 `reason`은 없다. `POST /projects/{project_id}/topics/start`의 순서: `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`) → 사용자 메시지의 `message.created`(`deliveries`는 방금 만든 전달들) → 이후는 위 3번부터와 같다. 이벤트는 커밋 뒤에만 나가고, 거절되거나 쓰는 도중 실패한 요청은 이벤트를 내지 않는다. 같은 `(project_id, client_message_id)`의 멱등 재전송은 이벤트를 새로 내지 않는다. 직원의 제목 표식이 적용되면(9.5절) 표식 줄을 알아본 때(답이 끝나기를 기다리지 않는다) `topic.updated`(`reason: "renamed"`, `previous_status`는 그때의 상태, `takeoff: false`)가 나간다(제목이 그대로면 내지 않는다).
 12. **헤드의 개발 짝(사용자 결정 2026-12-22).** 새 이벤트 종류·새 `reason`은 없다. 헤드 주제의 짝이 생기거나 풀리거나 `dev_link`의 값이 바뀌면 커밋 뒤에 그 헤드 주제의 `topic.updated` 하나가 나간다: `reason: "status"`, `previous_status`는 지금 상태 그대로(`topic.status`와 같다), `takeoff: false`, `topic.dev_link`는 바뀐 뒤 값(풀렸으면 `null`). 주기 감시는 값이 바뀔 때만 낸다(작업 행의 상태를 바꾼 커밋에서는 `dev_link`의 값이 같아도 나갈 수 있다). 푸시 성공, 완료 처리, 다시 열기, 보관(Paseo에서 직접 보관한 것의 반영 포함), 취소, 작업 삭제, 팀장 대화 주제가 든 프로젝트의 삭제, 멈춤 사유의 기록·해제, 끝남이 되거나 풀림, 끝난 짝을 새 작업으로 바꿈, 주기 감시의 값 변화가 모두 여기에 든다. 지워진 헤드 주제에는 이벤트가 없다. 이 이벤트는 헤드의 전달·글·`agent.status`를 일으키지 않는다. 앱은 실린 주제로 바꿔 끼우고 다시 조회하지 않는다. `Topic.offers`나 `Topic.sign_request`가 생기거나 바뀌거나 없어질 때도 같은 모양으로 하나가 나간다(6절 **말로 한 푸시**).
 13. **후속 답.** 새 이벤트 종류는 없다. 사용자 메시지의 `message.created` 없이 보일 내용이 처음 올 때 `message.created`(직원 답, `streaming`, `deliveries: []`) → `agent.status`·`topic.updated`(`BOARDING`으로 바뀌면)가 나가고, 이후는 3~6·8번과 같다. 그 전에 온 활동은 `message.created` 뒤에 이어서 나간다. 보일 내용 없이 끝난 차례는 메시지 이벤트를 내지 않는다(그 사이 바뀐 상태를 되돌리는 `agent.status`·`topic.updated`는 나갈 수 있다). 내 질문과 겹치면 두 답의 이벤트는 서로 엇갈릴 수 있다.
 14. **헤드가 맡긴 일(사용자 승인 2026-12-24).** 새 이벤트 종류·새 `reason`은 없다. `waiting_on`(5절)만 바뀐 원래 주제의 `topic.updated`는 `reason: "status"`, `previous_status`는 지금 상태 그대로, `takeoff: false`다. (a) 맡김: 대상 주제의 `topic.updated`(`reason: "created"`, 새 주제일 때만) → 원래 주제의 `topic.updated`(`waiting_on`에 `working`) → 대상 주제의 사용자 `message.created`와 그 뒤의 이벤트(위 1번부터). (b) 대상 끝: 대상의 `message.completed` → 대상의 `agent.status` → 대상의 `topic.updated` → 원래 주제의 `topic.updated`(`reporting`·`failed`이거나, 건너뛰면 `waiting_on` 없음). 보고 전달로 직원 상태와 주제 상태가 함께 바뀌면 그 `agent.status`가 원래 주제의 `topic.updated`보다 먼저 나간다. (c) 보고 끝: 원래 주제의 `message.completed` → `agent.status` → `topic.updated`(`waiting_on` 없음). 상태가 `DEPARTED`로 바뀌면 지금처럼 이륙이다. (d) 대상 주제가 든 프로젝트의 삭제: 커밋 뒤 남아 있는 원래 주제의 `topic.updated`.
 15. **헤드가 바꾸는 설정(사용자 결정 2026-12-25).** 새 이벤트 종류·새 `reason`은 없다. 헤드의 답 중에 만든 줄은 그 답의 `message.completed`에 실린다. 카드가 생기거나 맥에 보낼 것이 생기면 커밋 뒤에 그 주제의 `topic.updated`(`reason: "status"`, `takeoff: false`)가 나가고, 그 뒤 상태가 바뀔 때마다 하나씩 나간다. 설정을 바꾸는 서비스가 내는 기존 이벤트(보관의 `topic.updated` 등)는 그대로다.
-16. **주제 고정·해제.** `PUT /topics/{topic_id}/pin`으로 고정이 바뀐 경우에만 커밋 뒤에 `topic.updated` 하나를 낸다. `reason: "status"`, `previous_status`는 현재 상태, `takeoff: false`다. 보관으로 고정이 풀리면 `pin_order`가 없는 보관 이벤트(`reason: "archived"`) 하나만 낸다.
+16. **고르기 카드.** 일반 직원 답은 `message.completed`, 예약 글은 `message.created`에 카드를 싣는다. 첫 선택은 사용자 글의 `message.created`부터 기존 전달 순서를 따른다. 카드만 달라진 주제도 `topic.updated`를 낸다(`reason: "status"`, `takeoff: false`). 다른 기기는 열린 주제를 다시 읽어 현재 선택·만료·대체를 반영한다.
+17. **주제 고정·해제.** `PUT /topics/{topic_id}/pin`으로 고정이 바뀐 경우에만 커밋 뒤에 `topic.updated` 하나를 낸다. `reason: "status"`, `previous_status`는 현재 상태, `takeoff: false`다. 보관으로 고정이 풀리면 `pin_order`가 없는 보관 이벤트(`reason: "archived"`) 하나만 낸다.
+18. **주제 묶음.** 묶음·소속·지난 주제 분류의 진행이 바뀌면 커밋 뒤에 `topic_groups.updated` 하나가 나간다. 여러 주제를 한 번에 옮겨도 하나다. 이것 때문에 `topic.updated`를 내지 않으므로 이륙이나 새 답으로 보이지 않는다. 직원의 제목 표식이 제목과 소속을 함께 정하면 `topic.updated`(`renamed`, 새 `group_id`)가 먼저다.
 
 ## 12. 오류 코드 표
 
@@ -2452,7 +2534,7 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 | `member_busy` / `project_busy` / `topic_busy` | 409 | 진행 중인 일(개별 주제 삭제 시 고객 카드 대기도 포함) 때문에 해제·삭제·보관·작업 폴더 변경 불가 | 충돌 |
 | `topic_deleted` | 409 | 삭제된 주제를 만든 시작 요청의 키를 24시간 안에 재사용 | 충돌(목록 다시 확인, 자동 재전송 금지) |
 | `delivery_not_found` | 404 | 없는 전달 id(재시도) | 없음(목록 새로 고침) |
-| `delivery_not_retryable` | 409 | `failed`가 아닌 전달을 다시 시도 | 충돌(상태 새로 읽기) |
+| `delivery_not_retryable` | 409 | 실패하지 않은 전달 또는 고르기·후속 등 재시도가 금지된 전달을 다시 시도 | 충돌(상태 새로 읽기) |
 | `secure_input_not_found` | 404 | 없거나 처리 중이거나 이미 끝난 보안 입력 요청, 받을 수 없는 그림 조회 | 목록 갱신, 요청이 닫혔다고 안내하고 재전송을 권하지 않음 |
 | `secure_input_stale` | 409 | 작업 탭·문서·입력 요소 등이 바뀌어 보내지 않음 | 미입력, 중지 |
 | `secure_input_rejected` | 409 | 입력 제한으로 보내지 않음 | 미입력, 중지 |
@@ -2468,7 +2550,7 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 | `workspace_in_use` | 409 | 다른 HEJO 프로젝트가 같은 실제 경로를 작업 폴더로 씀(`details.project_id`) | 충돌 |
 | `profile_exists` | 409 | 같은 이름의 Hermes 프로필이 이미 있음(고용) | 충돌 |
 | `hire_template_missing` | 409 | 지정된 고용 템플릿 프로필이 Hermes에 없어 고용할 수 없음(`details.profile`). 프로필을 만들지 않는다(V7.5) | 충돌(고용 템플릿 다시 고르기) |
-| `revision_conflict` | 409 | 헤드 지정의 `revision`이 지금 값과 다름(`details.revision` = 지금 값). 아무것도 바꾸지 않음(V7.5) | 충돌(`GET /head`를 다시 읽기) |
+| `revision_conflict` | 409 | 헤드 지정이나 주제 묶음의 `revision`이 지금 값과 다름(`details.revision` = 지금 값). 아무것도 바꾸지 않음(V7.5) | 충돌(`GET /head`를 다시 읽기) |
 | `role_conflict` | 409 | 지정하려는 프로필이 겹칠 수 없는 다른 역할을 맡고 있음(헤드·정리 담당·고용 템플릿·개발팀장 지정, `details: {profile, role}`, `role`: `head`·`memory_profile`·`hire_template`·`finance_lead`·`dev_lead`·`member`). 아무것도 바꾸지 않음(V7.5) | 충돌 |
 | `head_tool_required` | 409 | 지금 헤드의 `hejo_head` 툴셋을 끄려 함(`details.profile`). 아무것도 바꾸지 않음. 사용자 문구 "헤드 지정을 해제해야 이 도구를 끌 수 있습니다." | 요청 오류(헤드 지정 해제 뒤 다시) |
 | `head_scope_conflict` | 409 | 헤드 자신의 헤드 관리를 끄려 함(`details.profile`)(V7.5) | 요청 오류 |
@@ -2480,8 +2562,8 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 | `no_recipient` | 422 | 받는 직원 없음(멘션·마지막 답 직원·담당 모두 없음). 아무것도 저장 안 함 | 받는 직원 없음 |
 | `not_a_member` | 422 | 멘션·담당·설정 대상·고객 채널 연결 직원이 프로젝트 멤버가 아님. 아무것도 저장 안 함 | 멤버 아님 |
 | `cursor_expired` | 410 | 페이지 커서 또는 이벤트 `since` 만료(`details.reason`: `ttl`·`epoch`·`retention`) | 만료: 이미 보인 내용은 두고 처음부터 다시 |
-| `not_found` | 404 | 클로드 기억 또는 개발실 항목이 없음(개발 작업의 없는 작업·직원, 그 작업의 현재 `tabs`에 없는 `tab`), 예약 또는 예약의 문제 기록이 없음 | 없음(목록 새로 고침) |
-| `conflict` | 409 | 개발실 항목의 revision·상태·모드가 요청과 맞지 않음(대화 모드 작업의 개발 전용 명령, 보관된 작업의 허용되지 않은 명령과 삭제된 작업 생성 요청의 재전송 포함), 예약 결과를 받을 수 없는 종류의 주제, 되살리거나 다시 켤 수 없는 예약, 신호의 이름·결과 주제 변경, 신호의 메모·이유를 적은 중지·되살리기, 옮기거나 정리하는 중인 예약 | 목록 다시 확인 |
+| `not_found` | 404 | 클로드 기억 또는 개발실 항목이 없음(개발 작업의 없는 작업·직원, 그 작업의 현재 `tabs`에 없는 `tab`), 예약 또는 예약의 문제 기록이 없음, 해당 주제에 고르기 카드가 없음 | 없음(목록 새로 고침) |
+| `conflict` | 409 | 개발실 항목의 revision·상태·모드가 요청과 맞지 않음(대화 모드 작업의 개발 전용 명령, 보관된 작업의 허용되지 않은 명령과 삭제된 작업 생성 요청의 재전송 포함), 예약 결과를 받을 수 없는 종류의 주제, 되살리거나 다시 켤 수 없는 예약, 신호의 이름·결과 주제 변경, 신호의 메모·이유를 적은 중지·되살리기, 옮기거나 정리하는 중인 예약, 다른 지난 주제 분류가 도는 중이거나 정리를 쉬는 중(6절 **주제 묶음**), 고르기 카드가 닫혔거나 이미 다른 답이 채택됨(`details.card`) | 목록 다시 확인 |
 | `setting_not_found` | 404 | 헤드가 바꾼 설정 또는 확인 카드가 없음(주제를 지운 경우 포함) | 메시지 다시 읽기 |
 | `setting_conflict` | 409 | 되돌릴 수 없거나 이미 처리됐거나 그 뒤에 값이 또 바뀐 설정 변경 | 메시지 다시 읽기 |
 | `sms_card_not_found` | 404 | 문자 확인 카드가 없음(주제를 지운 경우 포함) | 메시지 다시 읽기 |
@@ -2838,28 +2920,29 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 | `plugin/schedules-incident-ack-not-found.json` | http | false | 없거나 이미 닫힌 문제 기록(404) |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
 | `plugin/event-approval-requested.json` | event | false | 허락 요청이 들어옴 |
-| `plugin/event-approval-requested-origin.json` | event | false | 헤드가 넘긴 글에서 생긴 허락 요청의 approval.requested(10종 표 밖의 변형 예시: `pending.origin` 있음, V7.7) |
+| `plugin/event-approval-requested-origin.json` | event | false | 헤드가 넘긴 글에서 생긴 허락 요청의 approval.requested(이벤트 표 밖의 변형 예시: `pending.origin` 있음, V7.7) |
 | `plugin/event-approval-resolved.json` | event | false | 허락 요청이 응답됨 |
 | `plugin/event-message-activity.json` | event | false | 직원 답의 도구 활동이 시작됨(message.activity) |
 | `plugin/event-message-completed.json` | event | false | 직원 답이 끝남(전체 본문 포함) |
 | `plugin/event-message-completed-preludes.json` | event | false | 도구 앞의 말과 마지막 보고가 따로 있는 완료 답 |
 | `plugin/event-message-completed-search.json` | event | false | 검색 결과 사진 한 장이 있는 헤드의 완료 답변 |
-| `plugin/event-message-created-card.json` | event | false | 고객 채널에서 가져온 카드 메시지의 message.created(10종 표 밖의 변형 예시: state completed, deliveries 빈 배열, card 있음) |
-| `plugin/event-message-created-steer.json` | event | false | 끼워 넣은 사용자 글의 message.created(10종 표 밖의 변형 예시: client_message_id와 옮겨진 답의 moved) |
-| `plugin/event-message-created-schedule.json` | event | false | 예약 결과 글의 message.created(10종 표 밖의 변형 예시: schedule) |
+| `plugin/event-message-created-card.json` | event | false | 고객 채널에서 가져온 카드 메시지의 message.created(이벤트 표 밖의 변형 예시: state completed, deliveries 빈 배열, card 있음) |
+| `plugin/event-message-created-steer.json` | event | false | 끼워 넣은 사용자 글의 message.created(이벤트 표 밖의 변형 예시: client_message_id와 옮겨진 답의 moved) |
+| `plugin/event-message-created-schedule.json` | event | false | 예약 결과 글의 message.created(이벤트 표 밖의 변형 예시: schedule) |
 | `plugin/event-message-created.json` | event | false | 직원 답 메시지가 시작됨(스트리밍 상태, 본문 비어 있음) |
 | `plugin/event-message-delta.json` | event | false | 답변 조각(재생되지 않는 실시간 전용 이벤트) |
 | `plugin/event-question-requested.json` | event | false | 직원의 질문이 들어옴 |
 | `plugin/event-question-resolved.json` | event | false | 직원의 질문이 응답됨 |
-| `plugin/event-topic-updated-customer.json` | event | false | 새 고객 주제 생성의 topic.updated(10종 표 밖의 변형 예시: reason created, origin 채워짐) |
-| `plugin/event-topic-updated-dev-done.json` | event | false | 짝인 개발 작업이 푸시할 것 없이 끝난 헤드 주제의 topic.updated(10종 표 밖의 변형 예시: reason status, 상태는 그대로이고 `dev_link`가 `done`·`departed`) |
-| `plugin/event-topic-updated-dev.json` | event | false | 개발 작업과 짝인 헤드 주제의 topic.updated(10종 표 밖의 변형 예시: reason status, 상태는 그대로이고 `dev_link`가 시작 선택 대기로 바뀜) |
-| `plugin/event-topic-updated-waiting.json` | event | false | 헤드가 맡기고 기다리는 원래 주제의 topic.updated(10종 표 밖의 변형 예시: reason status, 상태는 그대로이고 `waiting_on`에 일하는 직원이 생김) |
+| `plugin/event-topic-groups-updated.json` | event | false | 묶음이 바뀐 뒤의 topic_groups.updated |
+| `plugin/event-topic-updated-customer.json` | event | false | 새 고객 주제 생성의 topic.updated(이벤트 표 밖의 변형 예시: reason created, origin 채워짐) |
+| `plugin/event-topic-updated-dev-done.json` | event | false | 짝인 개발 작업이 푸시할 것 없이 끝난 헤드 주제의 topic.updated(이벤트 표 밖의 변형 예시: reason status, 상태는 그대로이고 `dev_link`가 `done`·`departed`) |
+| `plugin/event-topic-updated-dev.json` | event | false | 개발 작업과 짝인 헤드 주제의 topic.updated(이벤트 표 밖의 변형 예시: reason status, 상태는 그대로이고 `dev_link`가 시작 선택 대기로 바뀜) |
+| `plugin/event-topic-updated-waiting.json` | event | false | 헤드가 맡기고 기다리는 원래 주제의 topic.updated(이벤트 표 밖의 변형 예시: reason status, 상태는 그대로이고 `waiting_on`에 일하는 직원이 생김) |
 | `plugin/event-topic-updated.json` | event | false | 주제 상태가 DEPARTED로 바뀜(이륙) |
 | `plugin/events-since-expired.json` | http | false | 보관 범위를 벗어난 since(410) |
 | `plugin/events-since-invalid.json` | http | false | 형식이 잘못된 since(400) |
 | `plugin/events-subscribe.json` | http | false | SSE 구독(since 이후만, 본문은 events.sse 형식) |
-| `plugin/events.sse` | sse | false | 이벤트 10종이 계약 순서대로 한 번씩, 여러 줄 `data:` 포함(표준 SSE) |
+| `plugin/events.sse` | sse | false | 이벤트 11종이 계약 순서대로 한 번씩, 여러 줄 `data:` 포함(표준 SSE) |
 | `plugin/fs-complete-invalid.json` | http | false | 홈 밖 경로(400 invalid_workspace) |
 | `plugin/fs-complete-ok.json` | http | false | 폴더 이름 자동완성(이름순, `~`는 절대 경로로 펼침) |
 | `plugin/head-consolidations-dry-run.json` | http | false | 정리 시간 미리 보기(`dry_run: true`, 바꾸지 않고 보고만: 보관 전이 1·모순 표시 1, V7.5) |
@@ -3061,6 +3144,15 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 | `plugin/skills-terms-saved.json` | http | false | 저장된 풀이로 답함(AI 없음) |
 | `plugin/skills-terms-words.json` | http | false | 뺄 말을 빼고 미리 넣은 낱말표로 풂(AI 없음) |
 | `plugin/summary-ok.json` | http | false | 오늘 DEPARTED(이륙) 수 |
+| `plugin/topic-groups-classify-busy.json` | http | false | 다른 지난 주제 분류가 도는 중(409) |
+| `plugin/topic-groups-classify-no-head.json` | http | false | 헤드가 없어 지난 주제 분류를 시작하지 않음(409) |
+| `plugin/topic-groups-classify-ok.json` | http | false | 지난 주제 분류 시작(202) |
+| `plugin/topic-groups-create-invalid.json` | http | false | 같은 이름의 묶음(공백 무시)이 있어 거절(400) |
+| `plugin/topic-groups-create-ok.json` | http | false | 묶음 추가(맨 뒤, 판 번호 증가) |
+| `plugin/topic-groups-get-not-found.json` | http | false | 없는 프로젝트(404) |
+| `plugin/topic-groups-get-ok.json` | http | false | 묶음 목록과 끝난 지난 주제 분류 |
+| `plugin/topic-groups-move-conflict.json` | http | false | 다른 기기가 먼저 바꿔 판 번호가 다름(409) |
+| `plugin/topic-groups-move-ok.json` | http | false | 주제를 다른 묶음으로 직접 옮김 |
 | `plugin/topics-archive-busy.json` | http | false | 진행 중인 일이 있어 보관 불가(409) |
 | `plugin/topics-archive-ok.json` | http | false | 주제 보관 |
 | `plugin/topics-delete-ok.json` | http | false | 개별 주제 삭제 |
@@ -3117,6 +3209,17 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 | `plugin/head-sms-card-not-found.json` | http | false | 없는 문자 카드(404) |
 | `plugin/head-sms-card-invalid.json` | http | false | 모르는 `action`(400) |
 | `plugin/messages-list-sms.json` | http | false | 헤드 답의 `sms_cards`: 기다리는 카드 하나 |
+| `plugin/choice-schedule-put.json` | http | false | 예약 결과로 고르기 카드만 받도록 대화 연결 |
+| `plugin/messages-list-choice.json` | http | false | 예약 글 하나에서 답을 기다리는 카드 두 개 |
+| `plugin/choice-respond-ok.json` | http | false | 첫 선택 접수와 같은 선택 재요청(다른 카드는 대기 중) |
+| `plugin/choice-respond-invalid.json` | http | false | 발급하지 않은 선택지(400) |
+| `plugin/choice-respond-not-found.json` | http | false | 다른 주제의 카드 번호(404) |
+| `plugin/choice-respond-conflict.json` | http | false | 이미 답한 카드의 다른 선택과 실제 채택된 카드(409) |
+| `plugin/choice-respond-expired.json` | http | false | 기한이 지난 카드(409) |
+| `plugin/choice-retry-refused.json` | http | false | 실패한 선택 전달의 재시도 거절(409) |
+| `plugin/event-message-created-choice.json` | event | false | 대기 카드가 있는 예약 글의 message.created |
+| `plugin/event-message-completed-choice.json` | event | false | 선택을 받은 직원 답의 message.completed |
+| `plugin/event-topic-updated-choice.json` | event | false | 고르기 대기가 남은 주제의 topic.updated |
 
 ## 15. 자체 점검 기록
 
@@ -3125,7 +3228,7 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 - 예시 파일 수: `find docs/api-examples -type f` = 244개(`.json` 243, `.sse` 1, `hermes/` 48, `plugin/` 196). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
 - 모든 `.json`은 `python3 -m json.tool`로 파싱된다.
 - 경로 표 56행(메서드+경로 유일)은 모두 성공 예시 1개 이상, 오류 예시 1개 이상을 가지며, 각 예시의 `method`·`path`가 행과 맞고 `status`가 성공 200–299, 오류 400–599이며 오류 예시에는 `response.error.code`가 있다.
-- 이벤트 표 10종의 순서, `data` 키 집합, `plugin/events.sse`의 블록 10개(`event:` 순서·`id:`·`data:`를 이은 JSON이 이벤트 예시와 같음)와 여러 줄 `data:` 블록(2개: `message.created`, `approval.requested`)을 확인했다.
+- 이벤트 표 11종의 순서, `data` 키 집합, `plugin/events.sse`의 블록 11개(`event:` 순서·`id:`·`data:`를 이은 JSON이 이벤트 예시와 같음)와 여러 줄 `data:` 블록(2개: `message.created`, `approval.requested`)을 확인했다.
 - 개인정보 패턴: 이 계약과 예시 전체에 실제 홈 경로가 없고 숫자 IP는 `127.0.0.1`뿐이며 이메일은 `user@example.com`뿐이다.
 - **6단계 추가분(첨부·중단·활동·멱등).** 경로 2행(`POST /topics/{topic_id}/attachments`, `POST /topics/{topic_id}/interrupt`)과 전송 행 갱신, `Message`의 `activities`·`activities_truncated`(Message가 든 예시 전부에 반영), Activity·Attachment 리소스, 이벤트 10번째 `message.activity`(표·`events.sse` 10번째 블록·예시 JSON), 오류 코드 3개, `health-ok.json`의 `schema_version: 2`, 예시 13개를 더했다. `check-examples.py`는 이벤트 10종과 Message·Activity 키 모양까지 검사한다.
 - **6단계 범위 추가분.** 경로 4행(`PATCH /topics/{topic_id}`, `GET /agents/{profile}`, `POST /deliveries/{delivery_id}/retry`, `POST /topics/{topic_id}/agents/{profile}/compress`), 오류 코드 3개(`delivery_not_found`·`delivery_not_retryable`·`agent_busy`), `topic.updated`의 `reason: "renamed"`, `recipient_rule: "retry"`, `HermesRunner.compress`, 예시 11개를 더했다. `plugin/events.sse`는 마지막 블록 뒤에도 빈 줄을 둔다(빈 줄 없는 마지막 블록을 버리는 SSE 파서가 있다).
@@ -3210,6 +3313,8 @@ Hermes는 모든 예약의 시간과 일반 예약의 일을 맡는다. HEJO는 
 - **0.8.19로 합치며 맞춘 문장(2026-12-29).** 개발팀장·푸시 쪽 변경과 0.8.19 준비본을 합치며 서로 닿는 문장을 맞췄다. 새 경로·리소스·이벤트·오류 코드는 없고 예시 파일은 양쪽 것을 모두 둔다. (1) 3절 `HEAD_GUIDE_GEN`은 양쪽의 13과 11보다 큰 14다. (2) 6절 **끼워 넣은 글과 합쳐진 답**과 10절 **재시작과 전달**·`deliveries.started_at`·`steer_of`: 거절됐거나 재시작 전에 보내지 못해 줄 선 끼워 넣기는 자기 차례가 시작될 때까지 앞 답과의 연결을 남기고 합쳐지지 않은 것으로 본다. 받았는지 모르는 끼워 넣기는 연결을 남긴 채 자기 답으로 실패한다. (3) 0.8.19 준비본의 푸시 재확인 명령은 들이지 않았다. 원격 확인은 6절 **푸시 완료**의 확인한 기록이 맡는다. 주기 처리는 보관된 작업 때문에 Paseo에 접속하지 않고, **옛 완료**의 확인만 보관된 작업을 git 원격으로 본다. (4) 6절 **시크릿 대화**의 **헤드**에 개발 기억 구역, 팀장이 읽는 자료, 시험 과제 답의 중계, 보고를 더했다.
 - **주제 순서와 고정(2026-12-30 승인).** 4절에 `PUT /topics/{topic_id}/pin`, 5절에 선택 필드 `Topic.pin_order`, 6절에 `GET /recent-topics`의 선택 쿼리 `priority`를 더했다. `limit`을 넘겨 주는 것은 고정한 주제뿐이다. 저장 열 1개와 오류 코드 1개, HTTP 예시 2개를 더했다. 스키마 번호와 이벤트 종류·`reason`은 그대로다.
 - **예약 통합(2026-12-30 승인).** 금융 관리 위임과 신호, 시작일·변경·재개 및 옛 예약의 이전을 명시했다. 같은 날 보완: 전문 조회를 확인하지 못한 판에서는 0.8.19의 켜기를 쓰고, 신호를 쓸 수 없는 직원의 매일 예약은 옛 실행기가 계속 돌리며, 되돌린 판과 오갈 수 있게 옛 행을 사본으로 남긴다. 금융 총괄이 바뀌면 멈추고 한 번 알린다. 재개 경로 한 개와 HTTP 예시 세 개를 더했다. 계약 예시 검사 대상은 590개다.
+- **직원 공용 고르기 카드.** 경로 표는 1행, 플러그인 HTTP 예시는 8개, 이벤트 예시는 3개 늘었다. 이벤트 10종과 오류 코드는 그대로다. 묶음 개발실·예약 통합·직원 답의 앞말·주제 고정·서버 맥 미니 모니터와 합쳐 경로 표는 137행, 플러그인 HTTP 예시는 500개, 이벤트 예시는 23개, 예시는 전체 606개다. 예약 통합과 합치며 고르기 전용 예약의 직원 변경과 신호에서의 거절을 6절에 적었다.
+- **주제 묶음(2026-12-30 승인).** 4절 경로 3행, 5절 선택 필드 `Topic.group_id`(묶는 주제가 든 예시 전부에 반영), 6절 **주제 묶음**, 9.5절 10번의 분류 코드, 10절 표 4개(스키마 번호 그대로), 11절 이벤트 `topic_groups.updated`(이벤트 11종), 3절 상수 4개를 더했다. 새 오류 코드는 없다. 같은 날 확정한 시안에 맞춰 `GET /recent-topics`의 `priority=true` 순서를 '고정 → 진행 중·새 글 → 최근순'에서 '진행 중·새 글 → 고정 → 최근순'으로 바꿨다(고정한 주제를 `limit`과 상관없이 모두 주는 것은 그대로다). HTTP 예시 9개와 이벤트 예시 1개를 더해 계약 예시 검사 대상은 616개다(경로 표 140행, 플러그인 HTTP 509개, 이벤트 예시 24개, SSE 1개, Hermes 예시 82개).
 
 ## 16. 구현 참고 (계약 본문이 아님)
 

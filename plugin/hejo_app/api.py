@@ -41,7 +41,7 @@ class HejoRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
-            sensitive = self.endpoint in (device_exchange, send_message, mac_preview, browser_preview, browser_preview_click,
+            sensitive = self.endpoint in (device_exchange, send_message, respond_choice, mac_preview, browser_preview, browser_preview_click,
                                           browser_preview_keypad, browser_preview_input, browser_preview_control, list_secure_inputs, submit_secure_input,
                                           secure_input_picture, secure_input_screen, cancel_secure_input,
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
@@ -218,6 +218,21 @@ async def project_usage(request: Request) -> Response:
 @router.get("/projects/{project_id}/topics", include_in_schema=False)
 async def list_topics(request: Request) -> Response:
     return _ok(_svc().list_topics(_p(request, "project_id"), _query(request)))
+
+
+@router.get("/projects/{project_id}/topic-groups", include_in_schema=False)
+async def get_topic_groups(request: Request) -> Response:
+    return _ok(_svc().groups.overview(_p(request, "project_id")))
+
+
+@router.post("/projects/{project_id}/topic-groups", include_in_schema=False)
+async def change_topic_groups(request: Request) -> Response:
+    return _ok(_svc().groups.change(_p(request, "project_id"), await _body(request)))
+
+
+@router.post("/projects/{project_id}/topic-groups/classify", include_in_schema=False)
+async def classify_topics(request: Request) -> Response:
+    return _ok(_svc().groups.classify(_p(request, "project_id"), await _body(request)), 202)
 
 
 @router.get("/recent-topics", include_in_schema=False)
@@ -960,6 +975,11 @@ async def interrupt(request: Request) -> Response:
 @router.get("/pending", include_in_schema=False)
 async def list_pending(request: Request) -> Response:
     return _ok(_svc().list_pending(_query(request)))
+
+
+@router.post("/topics/{topic_id}/choice-cards/{card_id}/respond", include_in_schema=False)
+async def respond_choice(request: Request) -> Response:
+    return _ok(_svc().respond_choice(_p(request, "topic_id"), _p(request, "card_id"), await _body(request)))
 
 
 @router.post("/pending/{pending_id}/respond", include_in_schema=False)

@@ -206,7 +206,7 @@ def test_event_bus_rejects_unknown_types_and_keeps_ten_types(tmp_path):
     bus = EventBus(store)
     with pytest.raises(ValueError):
         bus.emit("message.deleted", {})
-    assert len(EVENT_TYPES) == 10 and len(set(EVENT_TYPES)) == 10 and EVENT_TYPES[9] == "message.activity"
+    assert len(EVENT_TYPES) == 11 and len(set(EVENT_TYPES)) == 11 and EVENT_TYPES[9:] == ("message.activity", "topic_groups.updated")
 
 
 # -- 발생 순서(11.4) ----------------------------------------------------------------------------------------------

@@ -717,7 +717,12 @@ async def test_every_kind_of_artifact_is_shown_without_running_it(browser, herme
         await page.shot("19-artifact-kinds")
 
         # 맨 아래를 볼 때 첫 결과물은 머리 뒤에 있다. 조금 올리면 드러난다.
+        await page.evaluate("""(() => {
+            const chat = document.querySelector('.chat-scroll');
+            chat.addEventListener('scrollend', () => chat.dataset.stopped = 'yes', {once: true});
+        })()""")
         await page.swipe("#chat", 0, 200)
+        await page.until(lambda: page.evaluate("document.querySelector('.chat-scroll').dataset.stopped === 'yes'"), "대화 스크롤 멈춤")
         await open_chip(page, "요금표", "항목")
         assert await page.evaluate("[...document.querySelectorAll('.artifact-paper tr')].map((row) => [...row.cells].map((cell) => [cell.tagName, cell.textContent]))") == [
             [["TH", "항목"], ["TH", "값, 원"]], [["TD", "두\n줄"], ["TD", "1000"]], [["TD", "짧음"], ["TD", ""]]]

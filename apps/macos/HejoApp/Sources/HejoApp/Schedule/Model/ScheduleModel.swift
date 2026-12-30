@@ -15,6 +15,7 @@ struct ScheduleRaw {
     var links: [ScheduleID: ScheduleLink] = [:]
     /// 연결 정보를 한 번이라도 읽었다.
     var linksRead = false
+    var choiceSupported = false
     var moving = 0
     var artifacts: [Artifact] = []
     /// 이번 읽기에서 예약을 읽지 못한 직원.

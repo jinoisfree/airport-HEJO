@@ -811,7 +811,8 @@ async def test_ac3_2_inside_a_project_and_back_to_the_same_place(browser, hermes
         await page.tap(PROJECT, "회계 정리")
         await lists(page, "영수증 모으기", "분기 계획")
         assert await page.evaluate(top) == 0 and await page.count(PROJECT) == 0
-        assert (await page.texts(ROW))[0].split("\n")[1].startswith("5분 전 · ")  # 이 안에서는 프로젝트 이름 대신 편명을 보인다
+        assert (await page.texts(ROW + " .drawer-flight"))[0].startswith("HJ")
+        assert "5분 전" in await page.evaluate("document.querySelector('.drawer-item .drawer-row').getAttribute('aria-label')")
         await page.tap(css("drawer-back"))
         await lists(page, *SEEDED)
         assert await page.evaluate(top) == 330
@@ -1097,7 +1098,7 @@ async def test_ac1_5_a_card_that_asks_waits_until_it_is_closed_and_an_auto_answe
         await page.shot("ask-drawer")
         await page.tap(PROJECT, "랜딩 페이지")
         await news(page, "고객 A", "고객 B")
-        assert await page.texts(".drawer-badge") == ["확인 필요"]
+        assert await page.texts(".drawer-badge") == ["확인 필요", "ARRIVED", "DEPARTED", "DEPARTED"]
         await page.shot("ask-project")
         await close_drawer(page)
 
@@ -1607,7 +1608,7 @@ async def test_ac6_1_the_plus_list_keeps_the_keyboard_and_every_item_works(brows
         items = ["composer-attach", "composer-recall"]
         await page.shows(css("setting-context"))
         assert await page.attrs("#composer button", "data-testid") == [
-            "composer-switch", "composer-plus", "setting-model", "setting-context", "composer-send",
+            "composer-switch", "composer-plus", "setting-model", "setting-context", "composer-send",  # 첫 단추는 화면 읽기에만 있다
         ]
 
         await page.tap(INPUT)
@@ -1647,7 +1648,7 @@ async def test_ac6_1_the_plus_list_keeps_the_keyboard_and_every_item_works(brows
 # 단추마다 가운데에서 네 쪽으로 어디까지 그 단추가 눌리는지 잰다. 다른 단추가 덮으면 그만큼 짧아지므로 44px과 겹침을 함께 본다.
 REACH = """((area) => {
     const edge = document.querySelector('.header-open').getBoundingClientRect().bottom + 16, dock = document.querySelector('.composer-card').getBoundingClientRect().top;
-    const found = [...document.querySelectorAll(`${area} button`)].filter((el) => {
+    const found = [...document.querySelectorAll(`${area} button:not(.sr-only)`)].filter((el) => {
         const box = el.getBoundingClientRect(), list = el.closest('.chat-list, .drawer-scroll');
         if (!box.width || el.disabled || !el.checkVisibility({visibilityProperty: true, opacityProperty: true}) || el.matches('.header-open')) return false;
         if (el.closest('.chat-list') && (box.top - 10 < edge || box.bottom + 10 > dock - 60)) return false; // 스크롤해야 다 보이는 것

@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Gate, Question, Wait
-from harness import MOUNT_PREFIX, REPO_ROOT, Env,TestClock, async_test, make_env, new_topic, send, wait_for
+from harness import MOUNT_PREFIX, REPO_ROOT, Env, TestClock, async_test, make_env, messages, new_topic, send, wait_for
 from hejo_app import push as push_mod
 from hejo_app.clock import format_ts
 from hejo_app.events import EVENT_TYPES
@@ -387,12 +387,76 @@ def test_silent_and_stopped_answers_are_not_notified(changes, quiet):
 def test_other_events_and_settled_requests_are_not_notified():
     data = {**completed(), "pending": {"id": "p", "state": "resolved", "profile": "mira", "flight_code": "HJ 1", "topic_id": "t"}}
     others = set(EVENT_TYPES) - {"message.completed", "approval.requested", "question.requested"}
-    assert len(others) == 7
+    assert len(others) == 8
     assert all(rules.notice(event, data) is None for event in (*others, "approval.requested", "question.requested"))
     assert rules.notice("message.completed", completed(author=None)).title == "atlas · 답이 끝났어요"
 
 
+@pytest.mark.parametrize("scheduled", [True, False])
+def test_waiting_choices_replace_the_schedule_or_completion_notice(scheduled):
+    data = completed(choice_cards=[{"state": "answered"}, {"state": "waiting", "question": "비밀 질문"}, {"state": "waiting"}])
+    if scheduled:
+        data["message"]["schedule"] = {"ok": True, "name": "비밀 예약", "profile": "mira"}
+    event, other = ("message.created", "message.completed") if scheduled else ("message.completed", "message.created")
+    notice = rules.notice(event, data, "비밀 제목")
+    assert (notice.id, notice.kind, notice.title, notice.body, notice.topic_id) == (
+        "choice:msg_1", "question", "mira · 질문이 있어요", "대화를 열어 확인하세요", "topic_1")
+    assert rules.notice(other, data) is None
+    data["message"]["choice_cards"] = [{"state": "answered"}, {"state": "stale"}, {"state": "expired"}]
+    assert rules.notice(event, data) is None
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@async_test
+async def test_choice_checks_each_message_after_visibility_hold_and_sends_once(hermes_home, monkeypatch, retry):
+    from hejo_app import choice_cards
+
+    async with world(hermes_home) as w:
+        waiting = {"first", "closed"}
+        monkeypatch.setattr(choice_cards, "waiting_for_message", lambda store, message_id: message_id in waiting)
+        phone = w.apple.phone()
+        await w.enable(phone, ["question"])
+        await w.hidden("other", ["completed"])
+        for message_id in ("first", "first", "closed"):
+            w.finish(message_id, choice_cards=[{"state": "waiting", "question": "비밀 질문"}])
+        await w.time.settle()
+        assert w.apple.sent == []
+        waiting.remove("closed")
+        if retry:
+            w.apple.replies = [(503, None)]
+        await w.presence(phone, False)
+        waiting.remove("first")
+        await w.time.advance(90)
+        assert [sent.payload for sent in w.apple.sent] == [
+            {"v": 1, "id": "choice:first", "kind": "question", "title": "mira · 질문이 있어요",
+             "body": "대화를 열어 확인하세요", "topic_id": "topic_1", "badge": 0},
+        ]
+
+
 # -- 실제 대화에서 아이폰까지 ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("remaining", ["waiting", "answered", "expired"])
+@async_test
+async def test_choice_waits_per_message_even_when_later_replies_exist(hermes_home, remaining):
+    from test_choice_cards import ASK, ask, url
+
+    async with world(hermes_home) as w:
+        phone = w.apple.phone()
+        await w.enable(phone, ["question"])
+        _, topic = await new_topic(w.env)
+        cards = await ask(w.env, topic, ASK, dict(ASK, ref="item_2"))
+        message_id = (await messages(w.env, topic))[-1]["id"]
+        answers = cards if remaining == "answered" else cards[:1]
+        for card in answers:
+            w.env.fake.script("mira", Complete("반영했습니다."))
+            await w.env.ok(await w.env.post(url(topic, card), {"option_id": "left"}))
+            await w.env.idle()
+        assert not w.apple.sent
+        if remaining == "expired":
+            w.env.clock.advance(24 * 3600)
+        await w.presence(phone, False)
+        assert [sent.payload["id"] for sent in w.apple.sent] == ([f"choice:{message_id}"] if remaining == "waiting" else [])
+
+
 @async_test
 async def test_a_conversation_reaches_the_phone_without_its_content(hermes_home):
     fake = FakeHermes.with_team()

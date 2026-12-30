@@ -442,9 +442,7 @@
  },
  "composer-switch": {
   "branch": "CMP",
-  "data": [
-   "next"
-  ]
+  "data": []
  },
  "composer-send": {
   "branch": "CMP",
@@ -936,6 +934,23 @@
   "branch": "SMS",
   "data": []
  },
+ "choice-card": {
+  "branch": "WEB",
+  "data": [
+   "cardId",
+   "state"
+  ]
+ },
+ "choice-state": {
+  "branch": "WEB",
+  "data": []
+ },
+ "choice-option": {
+  "branch": "WEB",
+  "data": [
+   "optionId"
+  ]
+ },
  "drawer-passkey": {
   "branch": "WEB",
   "data": []
@@ -953,5 +968,163 @@
  "passkey-action": {
   "branch": "WEB",
   "data": []
+ },
+ "topic-pin": {
+  "branch": "GRP",
+  "data": []
+ },
+ "topic-move": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-seek": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-search": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-search-close": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-more": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-shelf": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-choose": {
+  "branch": "GRP",
+  "data": []
+ },
+ "drawer-note-action": {
+  "branch": "GRP",
+  "data": []
+ },
+ "bulk-all": {
+  "branch": "GRP",
+  "data": []
+ },
+ "bulk-pin": {
+  "branch": "GRP",
+  "data": []
+ },
+ "bulk-move": {
+  "branch": "GRP",
+  "data": []
+ },
+ "bulk-cancel": {
+  "branch": "GRP",
+  "data": []
+ },
+ "topicmenu-move": {
+  "branch": "GRP",
+  "data": []
+ },
+ "topicmenu-choose": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-edit": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-reload": {
+  "branch": "GRP",
+  "data": []
+ },
+ "move-error": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-line": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-error": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-job": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-add": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-classify": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-done": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-name": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-back": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-save": {
+  "branch": "GRP",
+  "data": []
+ },
+ "classify-facts": {
+  "branch": "GRP",
+  "data": []
+ },
+ "classify-start": {
+  "branch": "GRP",
+  "data": []
+ },
+ "group-tab": {
+  "branch": "GRP",
+  "data": [
+   "group"
+  ]
+ },
+ "group-menu-item": {
+  "branch": "GRP",
+  "data": [
+   "group"
+  ]
+ },
+ "move-target": {
+  "branch": "GRP",
+  "data": [
+   "group"
+  ]
+ },
+ "group-up": {
+  "branch": "GRP",
+  "data": [
+   "group"
+  ]
+ },
+ "group-down": {
+  "branch": "GRP",
+  "data": [
+   "group"
+  ]
+ },
+ "group-rename": {
+  "branch": "GRP",
+  "data": [
+   "group"
+  ]
+ },
+ "group-filter": {
+  "branch": "GRP",
+  "data": [
+   "filter"
+  ]
  }
 }

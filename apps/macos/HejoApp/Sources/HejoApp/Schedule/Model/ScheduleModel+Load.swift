@@ -53,6 +53,8 @@ extension ScheduleModel {
             raw.links = Dictionary(links.schedules.map { (.job(profile: $0.profile, jobID: $0.jobID), $0) }) { $1 }
             raw.linksRead = true
             raw.moving = links.moving
+            raw.choiceSupported = links.choiceSupported
+            state.editor?.choiceSupported = links.choiceSupported
         }
         if case .success(let artifacts) = artifacts { raw.artifacts = artifacts }
         guard receive(replies) else { return interval }

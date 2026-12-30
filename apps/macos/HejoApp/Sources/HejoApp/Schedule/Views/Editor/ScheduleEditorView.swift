@@ -154,7 +154,13 @@ struct ScheduleEditorView: View {
 
     // MARK: 바닥
 
-    private var problem: ScheduleEditorDesk.Problem? { desk.problem(now: now, staff: staff, choices: state.choices) }
+    private var problem: ScheduleEditorDesk.Problem? {
+        if let problem = desk.problem(now: now, staff: staff, choices: state.choices) { return problem }
+        guard desk.draft.choiceOnly else { return nil }
+        let canDisconnect = !desk.isNew && state.initial.choiceOnly && !desk.movesStaff
+        return desk.payload.choiceProblem(topics: state.topics, projects: state.projects, canDisconnect: canDisconnect)
+            .map { .init(tab: .results, text: $0) }
+    }
 
     private var footer: some View {
         let problem = problem, locked = problem != nil || !canChange || state.saving

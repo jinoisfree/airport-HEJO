@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta
 from typing import Any
 
+from .. import choice_cards
 from ..clock import Clock, format_ts, in_zone, normalize_ts, parse_ts
 from ..constants import FINANCE_PROJECT_KIND, HEAD_TIMEZONE, SCHEDULE_MOVE_GUARD_MINUTES
 from ..hermes_cron import CronConflict, CronDraft, CronJob, CronNotFound, CronRun, HermesCron
@@ -116,6 +117,7 @@ class Maker:
         self._missing: dict[str, tuple[str, str]] = {}  # 직전 목록에 없던 (직원, 예약 번호)
         self._retry: dict[str, datetime] = {}    # Hermes가 거절한 옮기기를 다시 해 볼 시각
         self._swept: datetime | None = None
+        self._closed_choices: set[str] = set()
 
     # -- 부르는 쪽 ----------------------------------------------------------------------------------------------
     def make(self, key: str, *, profile: str, draft: CronDraft, topic_id: str | None, owner: str,
@@ -521,6 +523,33 @@ class Maker:
         except CronNotFound:
             pass
 
+    def _drop_link(self, key: str) -> None:
+        closed = self.book.drop(key)
+        self._missing.pop(key, None)
+        self._retry.pop(key, None)
+        self.note_closed_choices(closed)
+
+    def link(self, profile: str, job_id: str, changes: dict[str, Any]) -> Row:
+        """연결을 저장한다. 고르기 전용 연결을 끄거나 다른 대화로 바꾸면 앞서 물은 카드도 닫는다."""
+        with self.store.txn():
+            old = self.book.get(profile, job_id)
+            saved = self.book.put(profile, job_id, changes)
+            closed = []
+            if old and old.choice_only and (not saved.choice_only or saved.topic_id != old.topic_id):
+                closed = choice_cards.expire_link(self.store, profile, job_id)
+        self.note_closed_choices(closed)
+        return saved
+
+    def note_closed_choices(self, topic_ids: list[str]) -> None:
+        with self._turn:
+            self._closed_choices.update(topic_ids)
+
+    def take_closed_choices(self) -> set[str]:
+        """작업 스레드에서 예약을 거두며 닫은 주제들. 이벤트는 웹 루프에 돌아와서 낸다."""
+        with self._turn:
+            closed, self._closed_choices = self._closed_choices, set()
+            return closed
+
     def _remove(self, row: Row, job_id: str | None) -> None:
         if job_id:
             self._delete(row.profile, job_id)
@@ -532,11 +561,6 @@ class Maker:
             keep = True  # 예약은 지웠다. 남은 결과가 있는지는 다음 정리 때 다시 본다
         if not keep:
             self._drop_link(row.key)
-
-    def _drop_link(self, key: str) -> None:
-        self.book.drop(key)
-        self._missing.pop(key, None)
-        self._retry.pop(key, None)
 
     def _absent_twice(self, row: Row, present: dict[str, CronJob]) -> bool:
         if not row.job_id or row.job_id in present:

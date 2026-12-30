@@ -212,7 +212,7 @@ struct ScheduleEditorTopicMenu: View {
             ScheduleEditorNote("AI 없이 스크립트만 실행하면 대화 기록이 없어 HEJO 대화로 받을 수 없어요.").padding(.top, 6)
         } else {
             let destination = desk.draft.destination, profile = desk.draft.profile
-            let topics = state.topics.filter { ScheduleEditorDesk.canUse($0, profile) }
+            let topics = state.topics.filter(desk.draft.canUse)
             let projects = state.projects.filter { $0.members.contains(profile) }
             ScheduleEditorMenu(label: "결과 받을 대화", value: value, id: "schedule.editor.topic") {
                 ForEach(topics) { topic in

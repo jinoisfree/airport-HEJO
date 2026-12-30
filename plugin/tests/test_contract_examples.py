@@ -1,7 +1,7 @@
 """공용 예시 시험(핸드오프 8절): `docs/api-examples/plugin/`을 읽는 것만으로 통과하지 못하게, 플러그인이 Hermes에 등록하는 공개
 라우터를 테스트용 앱에 붙여 ASGI 클라이언트로 요청 예시를 실제로 보낸다.
 
-보호하는 계약: 4절 경로 표·6절 확장 경로와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 10종.
+보호하는 계약: 4절 경로 표·6절 확장 경로와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 11종.
 핸들러 함수는 직접 부르지 않는다. 확인한 예시 수가 시험 대상 수와 다르면 실패한다(조용한 건너뜀 금지).
 """
 
@@ -54,7 +54,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
 # 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개, 말로 한 푸시 3개를 더했다.
 # 시크릿 대화 2개(시작·첨부 거절)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 492  # 서버 맥 미니 모니터 5개, 묶음 개발실 2개, 기존 탭 연결 대기와 표시 전용, 주제 고정 2개 포함
+EXPECTED_HTTP_EXAMPLES = 509  # 주제 묶음 9개, 서버 맥 미니 모니터 5개, 고르기 카드 연결·목록·응답·재시도 거절 8개, 예약 다시 켜기·신호 거절 3개, 묶음 개발실 목록·전송 2개, 주제 고정 2개 포함
 # 개발 작업과 짝인 헤드 주제 예시와, 그 작업이 채우는 키(뒤의 셋은 있을 때만 있다).
 DEV_TOPIC_EXAMPLES = ("topics-get-dev.json", "topics-get-push-offer.json")
 DEV_TOPIC_KEYS = ("dev_link", "offers", "offer_messages", "sign_request")
@@ -79,8 +79,8 @@ SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-su
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
                         "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
                         "secure-inputs-list-auth.json": "list-auth"}
-# 10종 표의 대표 10개 + 변형 10개(도구 앞말, 예약 결과 글, 검색 사진 완료, 개발 작업과 짝인 주제·개발이 끝난 주제·맡기고 기다리는 주제 갱신, 끼워 넣은 글 포함)
-EXPECTED_EVENT_EXAMPLES = 20
+# 11종 표의 대표 11개 + 변형 13개(도구 앞말, 고르기 카드가 있는 예약 글과 선택 전달의 완료·주제 갱신 포함)
+EXPECTED_EVENT_EXAMPLES = 24
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -143,7 +143,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 136  # 서버 맥 미니 모니터 1행, 주제 고정 1행, 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 9행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
+    assert len(table) == 140  # 주제 묶음 3행, 서버 맥 미니 모니터 1행, 고르기 응답 1행, 주제 고정 1행, 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 9행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|head/memo-world|messages/\{id\}/rating|ratings/summary|ratings/feedback"
@@ -321,6 +321,16 @@ async def _prepare(env: Env, name: str) -> None:
         await env.ok(await env.request("DELETE", "/topics/" + created["topic"]["id"]))
     elif name in ("topics-archive-ok.json", "topics-unarchive-ok.json"):
         store.run("UPDATE projects SET lead_profile = NULL WHERE id = 'proj_example_1'")  # 예시의 default_recipient가 null
+    elif name.startswith("topic-groups-"):
+        for n, (title, color) in enumerate((("앱 개발", "violet"), ("자료 조사", "mist"))):
+            store.run("INSERT INTO topic_groups(id, project_id, name, name_key, color_key, position) VALUES (?, 'proj_example_1', ?, ?, ?, ?)",
+                      (f"tgrp_example_{n + 1}", title, title.replace(" ", ""), color, n))
+        store.run("INSERT INTO topic_group_members VALUES ('topic_example_1', 'proj_example_1', 'tgrp_example_1', 'manual')")
+        state = {"topic-groups-get-ok.json": "done", "topic-groups-classify-busy.json": "running"}.get(name)
+        store.run("INSERT INTO topic_group_state(project_id, revision, request_id, state) VALUES ('proj_example_1', ?, ?, ?)",
+                  (3 if state == "running" else 2, state and "req_example_1", state))
+        if not name.endswith("-no-head.json"):
+            env.runtime.service.head.scope.assign("atlas", "")
     elif name == "topics-pin-limit.json":
         seed = Seeder(env.runtime)
         for number in (109, 110, 111):
@@ -455,6 +465,8 @@ async def _prepare(env: Env, name: str) -> None:
         _prepare_settings(env, name)
     elif name.startswith(SMS_EXAMPLES):
         _prepare_sms(env)
+    elif name.startswith(("choice-respond-", "choice-retry-", "messages-list-choice")):
+        await _prepare_choice(env, name)
     elif name.startswith("head-") or name.startswith(("hire-template-get-", "hire-template-put-")) or name in (
             "hire-template-missing.json", "messages-list-route.json", "messages-list-search.json",
             "messages-list-delegation.json", "pending-list-origin.json"):
@@ -466,7 +478,7 @@ async def _prepare(env: Env, name: str) -> None:
         env.replay_first = sent.json()  # type: ignore[attr-defined]
     elif name.startswith("skills-"):
         _prepare_skills(env, name)
-    elif name.startswith("schedules-"):
+    elif name.startswith("schedules-") or name == "choice-schedule-put.json":
         await _prepare_schedules(env, name)
     env.runtime.announcer.baseline_topic("topic_example_1")
 
@@ -633,6 +645,44 @@ def _fake_skill_fetch(identifier: str, name: str, base: str | None = None):
     _skill_calls["fetch"] += 1
     assert (identifier, name) == (SKILL_EXAMPLE_ID, "meeting-notes"), "예시에 없는 식별자로 공개 원문을 받으려 했다"
     return SKILL_EXAMPLE_TEXT.encode(), None
+
+
+async def _prepare_choice(env: Env, name: str) -> None:
+    """가짜 예약 실행 한 번에 두 건을 받고 실제 공개·응답 경로를 거친다. 생성 번호만 예시에 맞춘다."""
+    from unittest.mock import patch
+
+    topic, job = "topic_example_41", "a1b2c3d4e5f6"
+    seed = Seeder(env.runtime)
+    seed.topic(topic, "proj_example_1", 41, "선택 알림")
+    seed.session("tsess_example_70", topic, "atlas")
+    await _prepare_schedules(env, name)
+    schedules = env.runtime.service.schedules
+    schedules.book.put("atlas", job, {"name": "선택 알림", "topic_id": topic, "choice_only": True})
+    run = env.cron.start("atlas", job)
+    for index, targets in enumerate((["both", "memo"], []), 1):
+        card_id = f"chc_example_{index}"
+        with patch("hejo_app.choice_cards.new_id", return_value=card_id):
+            result = rt_mod.RELAYED_TOOLS["hejo_choice"]("atlas", f"cron_{run}", {
+                "action": "offer_mail", "ref": f"example_{index}", "revision": 1, "number": 16 + index,
+                "alias": f"연결 {2 + index}", "targets": targets, "ambiguous": False,
+            })
+        assert json.loads(result) == {"card_id": card_id, "state": "prepared"}
+    env.cron.finish("atlas", job, "이 글은 공개하지 않는다", key=run)
+    with patch("hejo_app.schedules.results.new_id", return_value="msg_example_70"):
+        await schedules.results.tick()
+    seed.baseline()
+    env.clock.advance(86400 if name == "choice-respond-expired.json" else 600)
+    if name in {"choice-respond-conflict.json", "choice-retry-refused.json"}:
+        from fake_hermes import Raise
+        from hejo_app.ids import new_id
+        from hejo_app.runner import HermesError
+
+        if name == "choice-retry-refused.json":
+            env.fake.script("atlas", Raise(HermesError("가짜 실패")))
+        first = http_examples()["choice-respond-ok.json"]
+        with patch("hejo_app.service.new_id", side_effect=lambda kind: "dlv_example_70" if kind == "delivery" else new_id(kind)):
+            await env.ok(await env.post(first["path"], first["request"]["body"]))
+        await env.idle()
 
 
 async def _prepare_schedules(env: Env, name: str) -> None:
@@ -1217,6 +1267,8 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 problems.append(f"기다리는 주제의 값이 예시와 다르다: {got}")
         if name.startswith((*SETTING_EXAMPLES, *SMS_EXAMPLES)) and response.json() != _same_times(ex["response"], response.json()):
             problems.append(f"설정 응답의 값이 예시와 다르다: {response.json()}")
+        if name.startswith(("choice-", "messages-list-choice")) and response.json() != ex["response"]:
+            problems.append(f"고르기 응답의 값이 예시와 다르다: {response.json()}")
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
             if response.json() != ex["response"]:
                 problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
@@ -1446,7 +1498,7 @@ async def test_events_subscribe_example_request(tmp_path):
             assert [e.id for e in events[:5]] == [f"a1b2-{n}" for n in range(101, 106)]
 
 
-# -- 이벤트 10종 시나리오 ---------------------------------------------------------------------------------------------
+# -- 이벤트 11종 시나리오 ---------------------------------------------------------------------------------------------
 @async_test
 async def test_app_release_archive_example_request(tmp_path):
     """`app-release-archive-ok.json`(제외 목록의 예시): 게시해 두고 요청을 그대로 보내면 200이고 예시의 헤더가 오며 본문은 게시한 바이트다."""
@@ -1482,6 +1534,40 @@ def test_search_message_matches_completed_event():
     assert completed["message"] == listed
     assert completed["delivery"]["reply_message_id"] == listed["id"]
     assert len(listed["attachments"]) == 1
+
+
+@async_test
+async def test_choice_events_and_idempotent_response_match_examples(tmp_path):
+    created = _example_event("event-message-created-choice.json")["data"]
+    completed = _example_event("event-message-completed-choice.json")["data"]
+    updated = _example_event("event-topic-updated-choice.json")["data"]
+    examples = http_examples()
+    answer = examples["choice-respond-ok.json"]
+    assert created["message"] == examples["messages-list-choice.json"]["response"]["items"][0]
+    # updated_at은 접수 응답 직후 주제의 상태 변경을 알리며 갱신된다.
+    assert updated["topic"] == {**answer["response"]["topic"], "updated_at": answer["response"]["card"]["resolved_at"]}
+    async with make_env(tmp_path / "h") as env:
+        contract_world(Seeder(env.runtime))
+        async with env.stream() as stream:
+            await _prepare_choice(env, "messages-list-choice.json")
+            env.fake.script("atlas", Delta("선택을 확인했어요."), Complete(used=12840))
+            first = await env.ok(await env.post(answer["path"], answer["request"]["body"]))
+            await env.idle()
+            await stream.read_until(lambda t: "event: message.completed" in t)
+            events = parse_sse(stream.text)[0]
+        counts = _sent_rows(env)
+        again = await env.ok(await env.post(answer["path"], answer["request"]["body"]))
+        await env.idle()
+        assert _sent_rows(env) == counts
+        assert first == answer["response"]
+        assert first["card"] == again["card"]
+    assert next(e.data for e in events if e.event == "message.created") == created
+    reply = next(e.data for e in events if e.event == "message.completed")
+    assert shape_diff(completed, reply) == []
+    assert reply["message"]["text"] == completed["message"]["text"]
+    assert reply["message"]["choice_reply"] is True
+    assert reply["delivery"]["reply_message_id"] == reply["message"]["id"]
+    assert any(e.event == "topic.updated" and e.data == updated for e in events)
 
 
 @async_test
@@ -1562,7 +1648,7 @@ async def test_waiting_topic_updated_event_matches_example(tmp_path):
 async def test_sse_scenario_emits_all_ten_events_with_example_shapes(tmp_path):
     """전송·두 직원 응답·허락·질문·주제 상태 전환을 가짜 Hermes로 돌려 events 경로의 SSE 출력을 받는다.
 
-    10종이 모두 나오고 각 `data`의 키·종류가 `event-*.json`과 같고, `id`는 `<epoch>-<seq>`로 엄격히 증가하며,
+    11종이 모두 나오고 각 `data`의 키·종류가 `event-*.json`과 같고, `id`는 `<epoch>-<seq>`로 엄격히 증가하며,
     `since`로 다시 받으면 그 뒤 이벤트만(`message.delta` 제외) 온다.
     """
     async with make_env(tmp_path / "h") as env:
@@ -1590,6 +1676,8 @@ async def test_sse_scenario_emits_all_ten_events_with_example_shapes(tmp_path):
             await env.ok(await env.post(f"/pending/{qpending[0]['id']}/respond", {"answers": {"q1": "월별"}}))
             await env.idle()
             await stream.read_until(lambda t: t.count('"takeoff":true') >= 2)  # 두 번의 이륙(전송마다 한 번)
+            await env.ok(await env.post(f"/projects/{pid}/topic-groups", {"revision": 0, "op": "create", "name": "묶음"}))
+            await stream.read_until(lambda t: "event: topic_groups.updated" in t)
             await stream.close()
             events, _, retries = parse_sse(stream.text)
             assert retries == ["retry: 3000"]
@@ -1614,6 +1702,7 @@ async def test_sse_scenario_emits_all_ten_events_with_example_shapes(tmp_path):
         "agent.status": pick("agent.status", lambda d: d["topic_id"] is not None),
         "topic.updated": pick("topic.updated", lambda d: d["takeoff"]),
         "message.activity": pick("message.activity"),
+        "topic_groups.updated": pick("topic_groups.updated"),
     }
     filenames = {
         "message.created": "event-message-created.json", "message.delta": "event-message-delta.json",
@@ -1621,6 +1710,7 @@ async def test_sse_scenario_emits_all_ten_events_with_example_shapes(tmp_path):
         "question.requested": "event-question-requested.json", "question.resolved": "event-question-resolved.json",
         "message.completed": "event-message-completed.json", "agent.status": "event-agent-status.json",
         "topic.updated": "event-topic-updated.json", "message.activity": "event-message-activity.json",
+        "topic_groups.updated": "event-topic-groups-updated.json",
     }
     assert set(filenames) == set(EVENT_TYPES)
     for event_name, sse in chosen.items():

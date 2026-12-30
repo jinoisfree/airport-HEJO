@@ -36,6 +36,7 @@ from hejo_app.head import browser_cdp, mac_capture
 from hejo_app.head.mac_motion import Motion
 from hejo_app.head.types import ShipTurn
 from hejo_app.runner import AppliedItem, ModelOption, ModelRef
+from hejo_app.topic_groups import assign_titled
 from studio.test_development_lead import Native, built, git, landed, origin, push_plugin
 from studio.test_device_consent import admin, install  # noqa: F401 (admin은 fixture)
 from test_head_dev_integration import attached
@@ -334,6 +335,18 @@ async def sms_card(s: Stage) -> None:
     s.server.fail("GET", f"{API}/topics/{s.topic}/messages", 200, messages, times=1000)
     done = example("plugin/head-sms-card-send-ok.json")["response"]["card"]
     s.server.fail("POST", f"{API}/head/sms-cards/{waiting['id']}", 200, {"card": {**waiting, "state": done["state"], "resolved_at": done["resolved_at"]}, "topic": topic})
+
+
+async def choice_card(s: Stage) -> None:
+    """직원의 고르기 카드와 접수 결과만 대역으로 넣는다."""
+    await answer(s, "선택할 항목이 있어요.", "정리할 항목을 알려 줘")
+    messages = await s.env.ok(await s.env.get(f"/topics/{s.topic}/messages"))
+    waiting = example("plugin/messages-list-choice.json")["response"]["items"][0]["choice_cards"][0]
+    messages["items"][-1]["choice_cards"] = [waiting]
+    topic = await s.env.ok(await s.env.get(f"/topics/{s.topic}"))
+    s.server.fail("GET", f"{API}/topics/{s.topic}/messages", 200, messages, times=1000)
+    done = example("plugin/choice-respond-ok.json")["response"]["card"]
+    s.server.fail("POST", f"{API}/topics/{s.topic}/choice-cards/{waiting['id']}/respond", 200, {"card": done, "topic": topic})
 
 
 def png(width: int = 60, height: int = 40) -> bytes:
@@ -695,7 +708,7 @@ async def nothing(_: Stage) -> None:
 
 
 @scene("room", "header-open", "voice-call", "chathead-menu", "rate-good", "rate-neutral", "rate-bad", "message-copy", "composer-plus",
-       "setting-model", "setting-context", "composer-switch", voice=True, before=models)
+       "setting-model", "setting-context", voice=True, before=models)
 async def _room(s: Stage) -> None:
     await s.page.shows(TEXT, ANSWER)
 
@@ -873,12 +886,102 @@ async def _drawer(s: Stage) -> None:
     await s.page.shows(css("topic-item"), "내일 할 일")
 
 
-@scene("drawer-project", "drawer-back", "drawer-new", "topic-item", within=DRAWER)
+# 이미 고른 탭과 거르기는 다시 눌러도 그대로다. 누르면 달라지는 것만 장면에 넣는다
+UNPICKED = ':not([aria-pressed="true"])'
+LIST = f"{DRAWER} button:not(.drawer-tab, .drawer-filter), {DRAWER} :is(.drawer-tab, .drawer-filter){UNPICKED}"
+
+
+@scene("drawer-project", "drawer-back", "drawer-new", "topic-item", "group-seek", "group-choose", "group-filter", within=LIST)
 async def _drawer_project(s: Stage) -> None:
     await pick_project(s.page, s.world.project_id)
 
 
-@scene("drawer-right", "drawer-new", "topic-item", within=DRAWER)
+async def grouped(s: Stage) -> None:
+    """헤드 프로젝트의 주제 넷 가운데 셋을 묶음에 하나씩 넣고 하나는 미분류로 둔다. 직원이 제목과 함께 고른 것과 같은 길이다."""
+    await some_topics(s)
+    with s.server.store.txn():
+        for n, row in enumerate(s.rows("SELECT id FROM topics WHERE project_id = ? ORDER BY flight_no DESC LIMIT 3", s.project)):
+            assign_titled(s.server.store, row["id"], f"G{n + 1}")
+
+
+@scene("groups", "group-tab", "group-more", "group-filter", within=f".drawer-inside :is(.drawer-tab, .drawer-filter){UNPICKED}, {css('group-more')}", before=grouped)
+async def _groups(s: Stage) -> None:
+    await pick_project(s.page, s.project)
+    await s.page.shows(css("group-tab"), "그림 작업")
+
+
+@scene("groups-tools", "topic-pin", "topic-move", within=".drawer-item:focus-within > .drawer-rowtools", before=grouped)
+async def _groups_tools(s: Stage) -> None:
+    """마우스를 쓰는 화면에서 줄에 올렸을 때의 도구. 손가락만 쓰는 화면에는 나오지 않는다."""
+    await _groups(s)
+    await s.page.evaluate("""(() => { for (const sheet of document.styleSheets) for (const rule of sheet.cssRules)
+        if (rule.media?.mediaText.includes('hover') && rule.cssText.includes('drawer-rowtools')) rule.media.mediaText = 'all'; })()""")
+    await s.page.evaluate("document.querySelector('.drawer-item [data-testid=topic-item]').focus()")
+
+
+@scene("groups-search", "group-search-close", within=css("group-search-close"), before=grouped)
+async def _groups_search(s: Stage) -> None:
+    await _groups(s)
+    await s.page.tap(css("group-seek"))
+    await s.page.shows(css("group-search"))
+
+
+@scene("groups-none", "drawer-note-action", within=css("drawer-note-action"), before=grouped)
+async def _groups_none(s: Stage) -> None:
+    await _groups_search(s)
+    await s.page.type(css("group-search"), "없는 말")
+
+
+@scene("groups-choose", "bulk-all", "bulk-pin", "bulk-move", "bulk-cancel", within=".drawer-bulk", before=grouped)
+async def _groups_choose(s: Stage) -> None:
+    await _groups(s)
+    await s.page.tap(css("group-choose"))
+    await s.page.tap(css("topic-item"))
+
+
+@scene("groups-menu", "group-menu-item", "group-edit", within=f"{SHEET} button{UNPICKED}", before=grouped)
+async def _groups_menu(s: Stage) -> None:
+    await _groups(s)
+    await s.page.tap(css("group-more"))
+    await s.page.shows(css("group-edit"))
+
+
+@scene("groups-unread", "group-reload", within=css("group-reload"), before=grouped)
+async def _groups_unread(s: Stage) -> None:
+    s.server.fail("GET", f"{API}/projects/{s.project}/topic-groups", 503, BUSY, times=99)
+    await pick_project(s.page, s.project)
+    await s.page.long_press(css("topic-item"))
+    await open_sheet(s.page, "topicmenu-move", "movetopics")
+
+
+@scene("groups-move", "move-target", "sheet-close", within=f"{SHEET} button{UNPICKED}", before=grouped)
+async def _groups_move(s: Stage) -> None:
+    await _groups_choose(s)
+    await open_sheet(s.page, "bulk-move", "movetopics")
+
+
+@scene("groups-edit", "group-up", "group-down", "group-rename", "group-add", "group-classify", "group-done", "sheet-close", within=SHEET, before=grouped)
+async def _groups_edit(s: Stage) -> None:
+    await _groups_menu(s)
+    await open_sheet(s.page, "group-edit", "editgroups")
+    await s.page.shows(css("group-line"), "일정 관리")
+
+
+@scene("groups-name", "group-back", "group-save", "sheet-close", within=SHEET, before=grouped)
+async def _groups_name(s: Stage) -> None:
+    await _groups_edit(s)
+    await s.page.tap(css("group-add"))
+    await s.page.type(css("group-name"), "다음 호 준비")
+
+
+@scene("groups-classify", "group-back", "classify-start", "sheet-close", within=SHEET, before=grouped)
+async def _groups_classify(s: Stage) -> None:
+    await _groups_edit(s)
+    await s.page.tap(css("group-classify"))
+    await s.page.shows(css("classify-facts"), "예상 요청")
+
+
+@scene("drawer-right", "drawer-new", "topic-item", within=LIST)
 async def _drawer_right(s: Stage) -> None:
     await s.page.shows(TEXT, ANSWER)  # 첫 주제가 열리기 전에 만들면 앱이 새 주제를 연다
     await s.env.ok(await s.env.post(f"/projects/{s.project}/topics", {"title": "내일 할 일"}), 201)
@@ -887,7 +990,7 @@ async def _drawer_right(s: Stage) -> None:
     await s.page.until(lambda: s.page.evaluate("document.querySelector('.drawer-panel').getBoundingClientRect().right === innerWidth"), "오른쪽 서랍이 다 열림")
 
 
-@scene("drawer-empty", "drawer-back", "drawer-new", within=DRAWER, before=no_topic)
+@scene("drawer-empty", "drawer-back", "drawer-new", within=LIST, before=no_topic)
 async def _drawer_empty(s: Stage) -> None:
     await pick_project(s.page, s.project)
     await s.page.shows(css("drawer-empty"), "주제가 없어요")
@@ -1006,6 +1109,14 @@ async def _topicmenu(s: Stage) -> None:
     await open_sheet(s.page, "chathead-menu", "topicmenu")
 
 
+@scene("topicmenu-row", "topicmenu-move", "topicmenu-choose", "sheet-close", within=SHEET, before=grouped)
+async def _topicmenu_row(s: Stage) -> None:
+    """서랍의 줄을 길게 눌러 연 메뉴."""
+    await _groups(s)
+    await s.page.long_press(css("topic-item"))
+    await s.page.shows(css("sheet", name="topicmenu"))
+
+
 @scene("rename", "rename-save", "sheet-close", within=SHEET)
 async def _rename(s: Stage) -> None:
     await _topicmenu(s)
@@ -1089,6 +1200,11 @@ async def _setting_card(s: Stage) -> None:
 @scene("sms-card", "sms-send", "sms-deny", within=".sms", before=sms_card)
 async def _sms_card(s: Stage) -> None:
     await s.page.shows(css("sms-card", state="waiting"), "내일 오후 3시에")
+
+
+@scene("choice-card", "choice-option", within=".choice-cards", before=choice_card)
+async def _choice_card(s: Stage) -> None:
+    await s.page.shows(css("choice-card", state="waiting"), "이번 메일 종결")
 
 
 @scene("approval-origin", "approval-origin", within="#approvals", before=approval_from_origin)
@@ -1337,15 +1453,18 @@ NOT_BUTTONS = {
     "sheet", "sheet-grip", "confirm", "blocked", "artifact-view", "artifact-body", "artifact-save-error", "artifact-note", "login-form",
     "login-username", "login-password", "login-error", "stream-state", "topic-title",
     "drawer", "drawer-shade", "drawer-search", "drawer-empty", "drawer-stream", "drawer-user",
+    "group-shelf", "group-search", "group-line", "group-name", "group-error", "group-job", "move-error", "classify-facts",
     "topics-empty", "newtopic", "newtopic-input", "newtopic-recipient",
     "newtopic-notice", "newtopic-guide", "newtopic-place", "agent-reasoning", "office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
     "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
     "message-avatar", "message-read", "message-voice", "message-deep", "message-activity", "message-cleared", "rate-error",
+    "composer-switch",  # 화면 읽기에만 있다. test_webapp_composer_switch.py가 누른다
     "composer-input", "composer-notice", "outbox-item", "attach-input", "attach-item", "attach-error", "photo-view", "photo-error",
     "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
     "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
     "screen-origin", "screen-text", "screen-error", "card-reply-text", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
     "notify-result", "passkey-state", "passkey-result", "banner", "toast", "change-line", "change-state", "change-card", "sms-card", "sms-state",
+    "choice-card", "choice-state",
     "mac-preview",
 }
 
@@ -1443,6 +1562,17 @@ async def test_sms_card_shows_the_whole_text_and_is_sent_once(browser, hermes_ho
         await s.page.gone(css("sms-send"))
         await s.only("POST", "/head/sms-cards/[^/]+", {"action": "send"})
         await s.page.shot("sms-card-done")
+
+
+@async_test
+async def test_choice_card_accepts_one_option(browser, hermes_home):
+    """선택 번호 하나만 보내고 접수한 단추 대신 결과를 남긴다."""
+    async with on_scene(browser, hermes_home, "choice-card") as s:
+        await s.page.tap(css("choice-option", **{"option-id": "new_memo"}))
+        await s.page.shows(css("choice-card", state="answered"), "메모에 새로 만들기")
+        await s.page.gone(css("choice-option"))
+        await s.only("POST", "/topics/[^/]+/choice-cards/[^/]+/respond", {"option_id": "new_memo"})
+        await s.page.shot("choice-card-done")
 
 
 # -- AC 1: 치수와 화면 ----------------------------------------------------------------------------------------------
@@ -1602,8 +1732,7 @@ async def test_ac1_the_last_message_stays_above_a_growing_composer(browser, herm
     """대화는 입력창 뒤까지 이어지지만 마지막 글은 언제나 그 위에서 끝난다."""
     async with stage(browser, hermes_home, before=long_chat) as s:
         last = "[...document.querySelectorAll('[data-testid=\"message\"]')].at(-1).getBoundingClientRect().bottom"
-        # 직원이 한 명이면 카드 밖에 전환 단추의 줄이 있다. 마지막 글은 그 단추에도 가리지 않는다.
-        top = "document.querySelector('.composer-float').getBoundingClientRect().top"
+        top = "document.querySelector('.composer-card').getBoundingClientRect().top"
         await s.page.shows(TEXT, "80번 글.")
 
         async def above() -> bool:
@@ -1649,7 +1778,8 @@ async def test_ac1_each_screen_fits_and_can_be_touched(browser, hermes_home, nam
                 return [label(el), Math.max(box.width, parseFloat(grown.width) || 0), Math.max(box.height, parseFloat(grown.height) || 0)];
             }).filter(([, width, height]) => width < 43.5 || height < 43.5);
         })()""" % json.dumps(SCENES[name].within))
-        assert small == []
+        if name != "groups-tools":  # 마우스로만 누르는 도구다. 손가락으로는 줄을 길게 눌러 같은 일을 한다
+            assert small == []
 
 
 @async_test
@@ -1677,7 +1807,7 @@ const find = (within) => {
   return [...new Set(all)].filter((el) => {
     const box = el.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && el.checkVisibility({visibilityProperty: true, opacityProperty: true})
-      && !el.matches(':disabled, [aria-disabled="true"]') && !el.closest('[inert]');
+      && !el.matches(':disabled, [aria-disabled="true"]') && !el.closest('[inert]') && !el.matches('.sr-only');  // 화면 읽기에만 있는 단추는 손가락으로 누르지 않는다
   });
 };
 """
@@ -3620,7 +3750,7 @@ async def test_ac10_the_model_name_gives_way_before_the_level(browser, hermes_ho
                 await s.page.type(INPUT, "이것도")
                 await s.page.shows(SEND)
                 await s.page.shows(STOP)
-            await s.page.shows(".composer-chat-people .composer-mobile" if many else ".composer-float .composer-mobile")
+            await s.page.shows(".composer-compact:not(.composer-solo)" if many else ".composer-compact.composer-solo")
             await s.page.shows(css("setting-model"), LONG["id"])
             await s.page.shows(css("setting-model"), "Extra High")
             found = await s.page.evaluate(f"""(() => {{

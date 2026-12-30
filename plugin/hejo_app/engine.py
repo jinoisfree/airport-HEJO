@@ -19,10 +19,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, secret as secret_mod, settings as settings_mod, topic_title, voice_guide
+from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, secret as secret_mod, settings as settings_mod, topic_groups, topic_title, voice_guide
 from .artifacts import files as artifact_files, guide as artifact_guide, intake
 from .artifacts.files import FileBlob, FileRejected
 from .artifacts.repo import ArtifactRepo
+from . import choice_cards, dev_announce
 from .announce import Announcer
 from .clock import format_ts
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, FOLLOW_UP_WATCH_HOURS, is_browser_tool
@@ -285,7 +286,8 @@ class Engine:
             topic = self.store.one("SELECT project_id FROM topics WHERE id = ?", (msg["topic_id"],))
             if topic is not None:  # 사용자 메시지로 고객 카드 대기가 풀리면 그 작성자의 agent.status가 먼저(11.4절 2항)
                 self.announcer.recorded_holding(topic["project_id"], msg["topic_id"])
-            self.announcer.topic(msg["topic_id"])
+            if not self.announcer.topic(msg["topic_id"]) and any(d["choice_card_id"] for d in deliveries):
+                dev_announce.emit_dev(self.bus, self.views, msg["topic_id"])
             for d in deliveries:
                 if d["id"] in self._steer_pending:
                     self._spawn(self._run_steer(d["id"]))
@@ -647,7 +649,7 @@ class Engine:
             context_line = None if wake_id else finance_guide.line(user_msg["finance_context"])
             block = finance_guide.with_finance(block, guide=finance_pending, context_line=context_line)
         if title_guide:
-            block = topic_title.with_guide(block)
+            block = topic_title.with_guide(block, coded=topic_groups.groupable(self.store, topic_id))
         if guidance:
             block = guidance + "\n\n" + (block or "")
         # 바꾼 세션의 첫 전달: 첫 글에 실어 보낸 개발팀장 안내문이 새 세션에는 없다
@@ -694,6 +696,8 @@ class Engine:
             if not self._is_open(d["id"]) or self._head_text(profile, relay_id, wake_id, wake_epoch=wake_epoch) != relay_text:
                 raise HermesError("보고나 알림의 내용이 바뀌어 보내지 않았습니다.")
 
+        if d["choice_card_id"]:
+            block = (block or "") + "\n\n이번 선택은 hejo_choice의 current로 확인하세요."
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=relay_text if special else user_msg["text"],
             before_submit=check_head if special else None,
@@ -1618,6 +1622,14 @@ class Engine:
                 self.head.reminders.release(d["head_wake"])
             ordinal = self.store.next_ord()
             final_text = reply["text"] if text is None else text
+            published = False
+            if message_state == "completed":
+                published = choice_cards.publish_run(self.store, d["recipient_profile"], None, delivery_id,
+                                                      d["topic_id"], None, reply["id"], now) > 0
+                if published and (not final_text.strip() or follow_up.is_silence(final_text)):
+                    final_text = choice_cards.CARD_TEXT
+            else:
+                choice_cards.discard_run(self.store, d["recipient_profile"], None, delivery_id)
             # 비어 있는 완료·중단은 누적 본문을 쓴다. 마지막 보고가 따로 왔으면 앞말은 더 이상 본문의 일부가 아니다.
             preludes = reply["preludes"]
             if preludes and final_text != reply["text"]:
@@ -1660,7 +1672,8 @@ class Engine:
         if live is not None:
             live.set()  # 끼워 넣기를 기다리던 작업을 깨운다
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
-        self.announcer.topic(d["topic_id"])
+        if not self.announcer.topic(d["topic_id"]) and published:
+            dev_announce.emit_dev(self.bus, self.views, d["topic_id"])
         # 시작 복구(`recover`)는 이벤트 루프가 없어 헤드에 알리지 않고 `Head.catch_up`이 맡는다.
         if notify_head:
             if delivery_id in self._answering:

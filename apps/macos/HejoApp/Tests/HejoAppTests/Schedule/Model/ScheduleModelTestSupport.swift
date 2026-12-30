@@ -304,6 +304,7 @@ final class ScheduleFakeLinks: ScheduleLinkService, @unchecked Sendable {
             if let note = changes.pauseNote { link.pauseNote = note }
             if let at = changes.pausedAt { link.pausedAt = at }
             if let seen = changes.seenExecutionID { link.seenExecutionID = seen }
+            if let choiceOnly = changes.choiceOnly { link.choiceOnly = choiceOnly }
             reply.schedules.removeAll { $0.jobID == jobID }
             reply.schedules.append(link)
             return link

@@ -22,8 +22,10 @@ PREFIXES = {
     "setting_card": "scd_",
     "app_open": "opn_",
     "sms_card": "smc_",
+    "choice_card": "chc_",
     "sms_wake": "swk_",
     "note": "note_",
+    "topic_group": "tgrp_",
 }
 
 

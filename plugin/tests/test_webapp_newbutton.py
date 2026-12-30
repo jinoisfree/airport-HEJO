@@ -145,7 +145,7 @@ async def test_ac4_2_the_last_row_clears_the_button(browser, hermes_home, name):
                 return scroll.scrollTop > 0;
             })(document.querySelector('.drawer-scroll'))""")
             await settled(page)
-            assert (await page.texts(".drawer-row"))[-1].startswith(row)
+            assert (await page.texts(".drawer-row .drawer-name"))[-1] == row
             at = await boxes(page)
             assert at["top"]["bottom"] < at["row"]["bottom"] <= at["button"]["top"], at
 

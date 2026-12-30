@@ -1,6 +1,7 @@
 // 화면 상태와 그 상태를 바꾸는 순수 규칙. 통신과 순서는 session.js가 맡는다.
 // 상태는 불변이다. 바뀐 가지만 새 객체로 만들고, 바뀐 것이 없으면 받은 상태를 그대로 돌려준다.
 import { LIMITS, initialState } from './contract.js';
+import { choiceCards } from './choicecards.js';
 
 const ACTIVITIES_MAX = 50;
 const FRAME_FALLBACK_MS = 100;
@@ -118,8 +119,9 @@ export function applyEvent(state, event) {
       return applyRowEvent(applyMessageEvent(state, event), event);
     case 'message.delta':
     case 'message.activity':
-    case 'setting.changed': // 이 둘은 서버의 이벤트가 아니다. 설정·문자 카드의 응답을 session이 이 모양으로 넣는다
+    case 'setting.changed': // 서버의 이벤트가 아니다. 카드의 응답을 session이 이 모양으로 넣는다
     case 'sms.changed':
+    case 'choice.changed':
       return applyMessageEvent(state, event);
     case 'approval.requested':
     case 'question.requested':
@@ -149,16 +151,25 @@ export function applyChatEvent(chat, { type, data }, replay = false) {
   if (type === 'message.completed') return putMessage(dropStream(chat, data.message.id), data.message);
   if (type === 'setting.changed') return putAttached(chat, 'setting_changes', data.changes);
   if (type === 'sms.changed') return putAttached(chat, 'sms_cards', [data.card]);
+  if (type === 'choice.changed') return putAttached(chat, 'choice_cards', [data.card]);
   return chat;
 }
 
-/** 답의 `key` 칸에 붙은 것(설정 변경, 문자 카드)을 id로 맞춰 새 값으로 바꾼다. */
+/** 답의 `key` 칸에 붙은 카드를 id로 맞춰 새 값으로 바꾼다. */
 function putAttached(chat, key, values) {
   const fresh = new Map(values.map((value) => [value.id, value]));
-  const has = (message) => message[key]?.some(({ id }) => fresh.has(id));
+  const has = (message) => Array.isArray(message[key]) && message[key].some((item) => fresh.has(item?.id));
   if (!chat.items.some(has)) return chat;
   return { ...chat, items: chat.items.map((message) => (has(message)
-    ? { ...message, [key]: message[key].map((value) => fresh.get(value.id) ?? value) } : message)) };
+    ? { ...message, [key]: message[key].map((value) => fresh.get(value?.id) ?? value) } : message)) };
+}
+
+/** 답했거나 닫힌 카드는 늦게 온 페이지나 완료 이벤트로 다시 열지 않는다. */
+function keepClosedChoices(local, incoming) {
+  if (!local?.choice_cards || !Array.isArray(incoming.choice_cards)) return incoming;
+  const closed = choiceCards(local).filter(({ state }) => ['answered', 'expired', 'stale'].includes(state));
+  if (!closed.length) return incoming;
+  return { ...incoming, choice_cards: incoming.choice_cards.map((card) => closed.find(({ id }) => id === card?.id) ?? card) };
 }
 
 const isFinished = (message) => message.state !== 'streaming';
@@ -194,6 +205,7 @@ function keepBubbleEnds(known, message) {
 function putMessage(chat, received) {
   const index = chat.items.findIndex((item) => item.id === received.id);
   const known = chat.items[index];
+  received = keepClosedChoices(known, received);
   // 이벤트에는 평가가 실리지 않는다(계약 5절). 자리가 옮겨져도 알고 있던 평가를 지우지 않는다.
   const rated = known?.rating === undefined || 'rating' in received ? received : { ...received, rating: known.rating };
   const message = keepBubbleEnds(known, rated);
@@ -384,15 +396,21 @@ const descending = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 /** 마지막 글의 최근순 */
 export const byRecent = (a, b) => descending(a.last_message_at ?? a.created_at, b.last_message_at ?? b.created_at) || descending(a.created_at, b.created_at);
 
-/** 계약 6절 priority=true에서 위로 올리는 주제: 고정·진행 중·새 글 */
-export function isPriority(topic, unread) {
-  return topic.pin_order != null || topic.status !== 'DEPARTED' || Boolean(topic.waiting_on?.length)
-    || (topic.dev_link != null && topic.dev_link.status !== 'departed') || Boolean(unread[topic.id]);
-}
+/** 계약 6절의 맡긴 일 또는 개발 중인 짝. */
+export const hasOpenWork = (topic) => Boolean(topic.waiting_on?.length)
+  || (topic.dev_link != null && topic.dev_link.status !== 'departed');
 
-/** 계약 6절 priority=true의 순서: 고정한 순서, 진행 중·새 글, 나머지. 뒤의 둘은 각각 최근순이다. */
-export const byPriority = (unread) => (a, b) => (a.pin_order ?? Number.MAX_SAFE_INTEGER) - (b.pin_order ?? Number.MAX_SAFE_INTEGER)
-  || Number(isPriority(b, unread)) - Number(isPriority(a, unread)) || byRecent(a, b);
+/** 진행 중인 주제(계약 6절 filter=active). */
+export const isActive = (topic) => topic.status !== 'DEPARTED' || hasOpenWork(topic);
+
+/** 계약 6절 priority=true의 자리: 0 진행 중·새 글('지금 볼 것'), 1 고정, 2 나머지. 위로 올라간 고정 주제는 0이다. */
+export const rankOf = (topic, unread) => (isActive(topic) || unread[topic.id] ? 0 : topic.pin_order != null ? 1 : 2);
+
+/** 계약 6절 priority=true의 순서. 고정은 고정한 순서이고 나머지 둘은 각각 최근순이다. */
+export const byPriority = (unread) => (a, b) => {
+  const rank = rankOf(a, unread);
+  return rank - rankOf(b, unread) || (rank === 1 ? a.pin_order - b.pin_order : 0) || byRecent(a, b);
+};
 
 /** 이벤트 하나를 줄에 반영한다. 목록에 없던 주제는 `canAdd(topic)`일 때만 넣는다. 바뀐 것이 없으면 받은 배열을 그대로 돌려준다. */
 function changeRows(items, { type, data }, canAdd, { isHidden = () => false, compare = byRecent } = {}) {
@@ -421,10 +439,12 @@ function applyRecentEvent(state, event) {
   const canAdd = (topic) => projects.some((item) => item.id === topic.project_id && item.kind !== 'finance');
   const items = changeRows(recents.items, event, canAdd, { isHidden: isQuietCustomer });
   if (items === recents.items) return state;
-  // 서버와 같이 고정한 주제만 한도를 넘어도 남긴다.
-  const limit = Math.max(LIMITS.recents, items.filter((topic) => topic.pin_order != null).length);
-  if (items.length <= limit) return { ...state, recents: { ...recents, items } };
-  const kept = new Set(items.toSorted(byPriority(state.unread)).slice(0, limit));
+  // 서버와 같이 고정한 주제는 한도를 넘어도 모두 남기고, 남는 자리에 진행 중·새 글부터 둔다.
+  const isPinned = (topic) => topic.pin_order != null;
+  const pins = items.filter(isPinned);
+  if (items.length <= Math.max(LIMITS.recents, pins.length)) return { ...state, recents: { ...recents, items } };
+  const others = items.filter((topic) => !isPinned(topic)).sort(byPriority(state.unread));
+  const kept = new Set([...pins, ...others.slice(0, Math.max(0, LIMITS.recents - pins.length))]);
   return { ...state, recents: { ...recents, items: items.filter((topic) => kept.has(topic)), truncated: true } };
 }
 
@@ -435,7 +455,40 @@ function applyFoundEvent(state, event) {
   return items === found.items ? state : { ...state, found: { ...found, items } };
 }
 
-const applyRowEvent = (state, event) => applyFoundEvent(applyRecentEvent(applyTopicEvent(state, event), event), event);
+/** 묶음 화면의 줄. 프로젝트의 보관하지 않은 주제 전부이며 차례는 표시할 때 정한다. */
+function applyGroupEvent(state, event) {
+  const { grouping } = state;
+  if (!grouping) return state;
+  const rows = changeRows(grouping.rows, event, (topic) => topic.project_id === grouping.projectId);
+  return rows === grouping.rows ? state : { ...state, grouping: { ...grouping, rows } };
+}
+
+const applyRowEvent = (state, event) => applyGroupEvent(applyFoundEvent(applyRecentEvent(applyTopicEvent(state, event), event), event), event);
+
+/** 묶음 화면의 줄에 읽은 쪽을 더하고(`replace`면 바꾸고) 요청 중에 온 이벤트를 다시 적용한다. */
+export function mergeGroupRows(state, items, events, { replace = false, ...values } = {}) {
+  const rows = new Map(replace ? [] : state.grouping.rows.map((topic) => [topic.id, topic]));
+  for (const topic of items) rows.set(topic.id, topic);
+  const kept = [...rows.values()];
+  const next = kept.length > LIMITS.fullRows ? kept.map(slimTopic) : kept;
+  return alignGroups(events.reduce(applyGroupEvent, { ...state, grouping: { ...state.grouping, ...values, rows: next } }));
+}
+
+/** 주제가 많으면 목록에 그리고 찾는 데 쓰는 값만 남긴다. 주제를 열 때는 `isPartial`을 보고 다시 읽는다. */
+const slimTopic = ({ id, project_id, title, flight_no, flight_code, status, archived, created_at, last_message_at, origin, pin_order, secret, waiting_on, dev_link, group_id }) => ({
+  id, project_id, title, flight_no, flight_code, status, archived, created_at, last_message_at, origin, isPartial: true,
+  ...(pin_order != null && { pin_order }), ...(secret && { secret }), ...(group_id !== undefined && { group_id }),
+  ...(waiting_on?.length && { waiting_on }), ...(dev_link && { dev_link: { status: dev_link.status, attention: dev_link.attention } }),
+});
+
+/** 다른 목록의 줄이 가진 묶음을 방금 읽은 묶음 화면의 것에 맞춘다. */
+function alignGroups(state) {
+  const groups = new Map(state.grouping.rows.map((topic) => [topic.id, topic.group_id]));
+  const isOld = (topic) => groups.has(topic.id) && groups.get(topic.id) !== topic.group_id;
+  const align = (list) => (list?.items.some(isOld)
+    ? { ...list, items: list.items.map((topic) => (isOld(topic) ? { ...topic, group_id: groups.get(topic.id) } : topic)) } : list);
+  return { ...state, topics: align(state.topics), recents: align(state.recents), found: align(state.found) };
+}
 
 /** `GET /recent-topics` 응답으로 바꾸고 요청 중에 온 이벤트를 다시 적용한다. */
 export function mergeRecents(state, { items, truncated }, events) {
@@ -450,7 +503,9 @@ export function mergeFound(state, { items, truncated }, events) {
 /** 두 목록에서 `isGone(topic)`인 줄을 뺀다. */
 export function dropRows(state, isGone) {
   const left = (list) => list && { ...list, items: list.items.filter((topic) => !isGone(topic)) };
-  return { ...state, recents: left(state.recents), found: left(state.found) };
+  const { grouping } = state;
+  return { ...state, recents: left(state.recents), found: left(state.found),
+    grouping: grouping && { ...grouping, rows: grouping.rows.filter((topic) => !isGone(topic)) } };
 }
 
 function applyAgentStatus(state, { project_id: projectId, profile, status }) {
@@ -534,7 +589,7 @@ export function mergeMessagePage(state, topicId, page, mode) {
 function mergeMessage(local, message, streams) {
   if (isFinished(message)) {
     delete streams[message.id];
-    return message;
+    return keepClosedChoices(local, message);
   }
   if (local && isFinished(local)) return local;
   const stream = streams[message.id];
@@ -718,14 +773,14 @@ const SILENT_CHARS = 64;
 
 const isSilentText = (text) => text.length <= SILENT_CHARS && SILENT_REPLIES.includes(text.trim().toLowerCase());
 
-/** Hermes의 '답하지 않음' 표시뿐인 답. 말풍선을 그리지 않고 새 답으로도 세지 않는다. 실패한 답은 오류를, 설정 줄이나 문자 카드가 붙은 답은 그것을 보여야 하므로 아니다. */
+/** Hermes의 '답하지 않음' 표시뿐인 답. 실패한 답과 설정 줄이나 카드가 붙은 답은 보여야 한다. */
 export function isSilent(message) {
   return message.author_kind === 'agent' && message.state !== 'failed' && !message.card && !message.setting_changes && !message.sms_cards
-    && isSilentText(message.text);
+    && !choiceCards(message).length && isSilentText(message.text);
 }
 
-/** 글은 '답하지 않음' 표시뿐이고 문자 카드가 붙은 답. 표시는 보이지 않고 카드만 보인다. */
-export const isSmsOnly = (message) => Boolean(message.sms_cards) && isSilentText(message.text);
+/** 글은 '답하지 않음' 표시뿐이면 문자·고르기 카드만 보인다. */
+export const isCardOnly = (message) => Boolean(message.sms_cards || choiceCards(message).length) && isSilentText(message.text);
 
 /** 읽음을 세는 글: 끝까지 쓴 직원 글. 고객 채널에서 가져온 글과 예약 결과처럼 전달이 없는 글도 센다(계약 6절 GET /unread-topics). */
 export const isReply = (message) => message.author_kind === 'agent' && message.state === 'completed';

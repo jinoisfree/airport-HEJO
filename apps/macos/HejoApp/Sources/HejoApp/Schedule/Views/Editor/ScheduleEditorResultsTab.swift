@@ -42,6 +42,13 @@ struct ScheduleEditorResultsTab: View {
         if desk.toHejo || desk.draft.scriptOnly {
             ScheduleEditorRow(label: "HEJO 대화") { ScheduleEditorTopicMenu(desk: $desk, state: state) }
         }
+        if state.choiceSupported {
+            ScheduleEditorRow(label: "고르기 카드", note: cardNote) {
+                ScheduleChoice("카드로만 받기", selected: desk.draft.choiceOnly, id: "schedule.editor.choiceOnly") {
+                    desk.draft.choiceOnly.toggle()
+                }
+            }
+        }
         if desk.room != nil {
             ScheduleEditorRow(label: "단체 대화방", note: "Hermes 단체 대화방의 번호를 적어 주세요.") {
                 ScheduleEditorField(label: "방 번호", text: Binding(get: { desk.room ?? "" }, set: { desk.room = $0 }), placeholder: "방 번호", width: 300,
@@ -70,6 +77,16 @@ struct ScheduleEditorResultsTab: View {
     }
 
     private var canReceive: Bool { desk.toHejo || desk.defaultDestination(topics: state.topics, projects: state.projects) != .none }
+
+    private var cardNote: String {
+        if state.initial.choiceOnly && !desk.draft.choiceOnly {
+            return "끄면 기다리던 카드가 닫히고, 연결한 대화에 다음 예약부터 결과 원문이 올라와요."
+        }
+        if state.initial.choiceOnly && desk.draft.destination != state.initial.destination {
+            return "받을 대화를 바꾸거나 연결을 끊으면 이전 대화에서 기다리던 카드가 닫혀요."
+        }
+        return "예약 결과 원문을 올리지 않고 직원이 준비한 카드만 일반 대화 한 곳에 올려요."
+    }
 
     private func option(_ token: String) -> some View {
         ScheduleChoice(place(token), selected: deliver.contains(token), id: "schedule.editor.to.\(token)") { desk.toggle(token) }

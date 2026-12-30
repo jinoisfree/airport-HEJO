@@ -13,6 +13,14 @@
 .card-caption, .card-body, .card-heading, .card-badge { min-width: 0; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .card-caption { color: var(--card-dim); font-size: 11px; }
 .card-heading { font-size: 14px; font-weight: 700; }
+
+/* 직원의 고르기 카드. 작은 화면에서도 각 선택지는 한 줄 전체를 누를 수 있다. */
+.choice-cards { display: grid; gap: 8px; width: 100%; max-width: var(--chatrow-max); }
+.choice-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; border: 1px solid var(--agent-border);
+  border-radius: 12px; background: var(--agent); color: var(--card-ink); overflow-wrap: anywhere; font-size: 13px; line-height: 1.4; }
+.choice-card[data-state="waiting"] { border-color: var(--ticket); }
+.choice-state { color: var(--card-dim); font-size: 12px; }
+.choice-card .approval-btn { min-height: var(--tap); justify-content: center; text-align: center; font-size: 14px; }
 .card-divider { align-self: stretch; height: 1px; margin: 2px 0; background: color-mix(in srgb, var(--card-ink) 12%, transparent); }
 .card-row > .card-divider { flex: 1 1 8px; align-self: center; }
 .card-badge { padding: 1px 7px; border: 1px solid color-mix(in srgb, var(--card-tone, var(--card-dim)) 40%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--card-tone, var(--card-dim)) 16%, transparent);

@@ -1,6 +1,6 @@
 import Foundation
 
-// 계약 11절 이벤트 10종의 타입 있는 `data`.
+// 계약 11절 이벤트 11종의 타입 있는 `data`.
 
 public struct MessageCreatedData: Sendable, Equatable, Codable {
     public var topicID: String
@@ -269,7 +269,7 @@ public struct TopicUpdatedData: Sendable, Equatable, Codable {
     }
 }
 
-/// 이벤트 10종. 모르는 이름은 `.unknown`(스트림을 끊지 않는다).
+/// 이벤트 11종. 모르는 이름은 `.unknown`(스트림을 끊지 않는다).
 public enum HejoEvent: Sendable, Equatable {
     case messageCreated(MessageCreatedData)
     case messageDelta(MessageDeltaData)
@@ -281,6 +281,7 @@ public enum HejoEvent: Sendable, Equatable {
     case agentStatus(AgentStatusData)
     case topicUpdated(TopicUpdatedData)
     case messageActivity(MessageActivityData)
+    case topicGroupsUpdated(TopicGroupsUpdatedData)
     case unknown(name: String)
 
     /// 계약 11.2절의 이벤트 이름.
@@ -296,6 +297,7 @@ public enum HejoEvent: Sendable, Equatable {
         case .agentStatus: return "agent.status"
         case .topicUpdated: return "topic.updated"
         case .messageActivity: return "message.activity"
+        case .topicGroupsUpdated: return "topic_groups.updated"
         case .unknown(let name): return name
         }
     }
@@ -315,6 +317,7 @@ public enum HejoEvent: Sendable, Equatable {
             case "agent.status": return .agentStatus(try decoder.decode(AgentStatusData.self, from: data))
             case "topic.updated": return .topicUpdated(try decoder.decode(TopicUpdatedData.self, from: data))
             case "message.activity": return .messageActivity(try decoder.decode(MessageActivityData.self, from: data))
+            case "topic_groups.updated": return .topicGroupsUpdated(try decoder.decode(TopicGroupsUpdatedData.self, from: data))
             default: return .unknown(name: name)
             }
         } catch {

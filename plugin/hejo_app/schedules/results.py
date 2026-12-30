@@ -11,9 +11,11 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 
+from .. import choice_cards
 from ..announce import Announcer
 from ..clock import Clock, parse_ts
 from ..constants import HEAD_PROJECT_KIND
+from ..dev_announce import emit_dev
 from ..events import EventBus
 from ..follow_up import MARKER_MAX_CHARS, SILENCE_MARKERS, canonical, is_silence, strip_edges, visible
 from ..hermes_cron import CronRun, HermesCron
@@ -31,6 +33,7 @@ _UNREAD_LIMIT = timedelta(minutes=30)  # 이보다 오래 결과를 읽지 못�
 FAILURE_MARKER = "[CRON_FAILURE]"     # Hermes `cron/scheduler_turn_verdict.py`
 FAILED_TEXT = "예약한 일을 마치지 못했어요."
 NO_ANSWER_TEXT = f"{FAILED_TEXT} 남긴 답이 없어요."
+CHOICE_FAILED_TEXT = "고르기 카드를 준비하지 못했어요."
 
 
 @dataclass
@@ -150,11 +153,30 @@ class Results:
             row = self.book.get(profile, job_id)  # 읽는 사이에 연결이 바뀌었을 수 있다
             if row is None or row.signal or row.topic_id is None or run.started_at < row.since:
                 return
-            project_id = self._open_project(row.topic_id, profile)
+            project_id = self._open_project(row.topic_id, profile, choice_only=row.choice_only)
             if text is not None and project_id is None:
                 text, reason = None, "topic_closed"
             if text is not None:
                 message_id = new_id("message")
+            if row.choice_only:
+                if self.book.seen_run(profile, run.key):
+                    return
+                # 답과 실패 사유에는 외부 원문이 섞일 수 있다. 도구가 준비한 카드만 공개하고 본문은 서버가 정한다.
+                if (row.draft or {}).get("transfer"):  # 새 직원이 이어서 묻는다. 옛 직원의 남은 실행까지 물으면 두 번 묻게 된다
+                    choice_cards.discard_run(self.store, profile, job_id, run.key)
+                    text, message_id, reason = None, None, "transferred"
+                elif message_id and ok:
+                    count = choice_cards.publish_run(self.store, profile, job_id, run.key, row.topic_id, row.since,
+                                                     message_id, run.ended_at)
+                    if count < 0:
+                        text, message_id, reason = None, None, "no_new_choices"
+                    else:
+                        ok = count > 0
+                        text = choice_cards.CARD_TEXT if ok else CHOICE_FAILED_TEXT
+                else:
+                    choice_cards.discard_run(self.store, profile, job_id, run.key)
+                    text = CHOICE_FAILED_TEXT if message_id else None
+                    reason = "choice_not_published"
             if not self.book.record(profile=profile, run_key=run.key, job_id=job_id, topic_id=row.topic_id, message_id=message_id,
                                     name=row.name, ok=ok):
                 return
@@ -176,7 +198,7 @@ class Results:
             row = self.book.get(profile, job_id)  # 읽는 사이에 연결이 바뀌었을 수 있다
             if row is None or row.signal or row.topic_id is None or row.topic_id in unread.told:
                 return
-            project_id = self._open_project(row.topic_id, profile)
+            project_id = self._open_project(row.topic_id, profile, choice_only=row.choice_only)
             if project_id is None:
                 return
             message_id = new_id("message")
@@ -184,9 +206,11 @@ class Results:
         unread.told.add(row.topic_id)
         self._announce(message_id, row.topic_id, project_id, profile)
 
-    def _open_project(self, topic_id: str, profile: str, *, left: bool = False) -> str | None:
+    def _open_project(self, topic_id: str, profile: str, *, left: bool = False, choice_only: bool = False) -> str | None:
         """그 직원의 글을 받을 수 있는 대화면 프로젝트 id. 보관한 대화, 고객 주제, 그 직원이 빠진 프로젝트에는 넣지 않는다.
-        관제실은 구성원이 아닌 직원의 결과도 받는다. `left`는 빠진 직원의 예약을 멈췄다는 안내다."""
+        관제실은 구성원이 아닌 직원의 일반 결과도 받는다. 카드에는 그 예외를 적용하지 않는다. `left`는 빠진 직원의 예약을 멈췄다는 안내다."""
+        if choice_only:
+            return choice_cards.eligible(self.store, topic_id, profile)
         return self.store.scalar(
             "SELECT p.id FROM topics t JOIN projects p ON p.id = t.project_id WHERE t.id = ? AND t.archived = 0 AND t.origin IS NULL "
             "AND (? OR p.kind = ? OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.profile = ?))",
@@ -202,9 +226,11 @@ class Results:
                        (at, topic_id, at))
 
     def _announce(self, message_id: str, topic_id: str, project_id: str, profile: str) -> None:
-        self.bus.emit("message.created", {"topic_id": topic_id, "message": self.views.message_by_id(message_id), "deliveries": []})
+        message = self.views.message_by_id(message_id)
+        self.bus.emit("message.created", {"topic_id": topic_id, "message": message, "deliveries": []})
         self.announcer.agent(project_id, profile, topic_id)
-        self.announcer.topic(topic_id, takeoff_allowed=False)
+        if not self.announcer.topic(topic_id, takeoff_allowed=False) and message.get("choice_cards"):
+            emit_dev(self.bus, self.views, topic_id)
 
 
 # -- 판정 ----------------------------------------------------------------------------------------------------------

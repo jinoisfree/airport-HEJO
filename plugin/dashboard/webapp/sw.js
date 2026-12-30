@@ -37,7 +37,7 @@ async function show({ id, title, body, topicId }) {
     await self.registration.showNotification(UNREADABLE);
   }
   // 복귀 전에 알림을 지워도 열린 웹앱이 같은 카드를 배너로 또 표시하지 않게 한다.
-  if (isText(id) && id.startsWith('card:')) {
+  if (isText(id) && (id.startsWith('card:') || id.startsWith('choice:'))) {
     for (const app of await appWindows()) {
       try {
         app.postMessage({ type: 'cardShown', id });

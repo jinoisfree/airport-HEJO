@@ -1,0 +1,73 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_41/choice-cards/chc_example_1/respond",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "option_id": "new_memo"
+    }
+  },
+  "status": 200,
+  "response": {
+    "card": {
+      "id": "chc_example_1",
+      "question": "이번 메일을 어떻게 정리할까요?",
+      "summary": "메일 17 · 연결 3",
+      "options": [
+        {
+          "id": "new_both",
+          "label": "노션+메모에 새로 만들기"
+        },
+        {
+          "id": "new_memo",
+          "label": "메모에 새로 만들기"
+        },
+        {
+          "id": "update_both",
+          "label": "노션+메모 업데이트"
+        },
+        {
+          "id": "update_memo",
+          "label": "메모만 업데이트"
+        },
+        {
+          "id": "close",
+          "label": "이번 메일 종결"
+        }
+      ],
+      "state": "answered",
+      "selected_id": "new_memo",
+      "created_at": "2026-01-01T00:00:00Z",
+      "expires_at": "2026-01-02T00:00:00Z",
+      "resolved_at": "2026-01-01T00:10:00Z"
+    },
+    "topic": {
+      "id": "topic_example_41",
+      "project_id": "proj_example_1",
+      "title": "선택 알림",
+      "flight_no": 41,
+      "flight_code": "HJ041",
+      "status": "BOARDING",
+      "archived": false,
+      "agents": [
+        "atlas"
+      ],
+      "default_recipient": {
+        "profile": "atlas",
+        "reason": "last_responder"
+      },
+      "pending_count": 0,
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:00Z",
+      "last_message_at": "2026-01-01T00:10:00Z",
+      "origin": null,
+      "dev_link": null,
+      "group_id": null,
+      "setting_waiting": true
+    }
+  }
+}

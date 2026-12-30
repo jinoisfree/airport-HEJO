@@ -19,15 +19,13 @@ const isWriting = (field) => field === document.activeElement && field.value !==
 
 /**
  * 입력창은 양쪽 모두 같은 거리에서 전환한다. 보내기에서 출발한 끌기는 누름도 취소한다.
- * button은 카드 밖에 뜨기도 하는 전환 단추다. 거기서 시작한 손가락도 받지만 움직이는 것은 카드뿐이다.
  */
-export function bindComposerSwipe(card, { button, phone, read, flip, releaseHold }) {
+export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   let finger = null;
   let animation = null;
   let swallow = false;
 
-  const owns = (target) => card.contains(target) || button.contains(target);
   const carets = () => [...card.querySelectorAll('textarea')].map((field) => `${field.selectionStart},${field.selectionEnd}`).join();
 
   function slide(from, bounce = false) {
@@ -75,7 +73,7 @@ export function bindComposerSwipe(card, { button, phone, read, flip, releaseHold
         return;
       }
     }
-    if (!phone.matches || !event.isPrimary || event.button !== 0 || !owns(event.target) ||
+    if (!phone.matches || !event.isPrimary || event.button !== 0 || !card.contains(event.target) ||
         (event.target.matches('textarea') && isWriting(event.target)) || event.target.closest('input, select, [contenteditable], .attach-strip, .menu, .composer-plus-list, .composer-picker')) return;
     const state = read();
     const { pointerId: id, clientX: x, clientY: y, timeStamp: time } = event;
@@ -117,7 +115,7 @@ export function bindComposerSwipe(card, { button, phone, read, flip, releaseHold
 
   // 실제 다음 누름은 pointerdown에서 풀린다. 키보드와 화면 읽기의 click은 항상 통과한다.
   function click(event) {
-    if (!swallow || !event.detail || !owns(event.target)) return;
+    if (!swallow || !event.detail || !card.contains(event.target)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     swallow = false;

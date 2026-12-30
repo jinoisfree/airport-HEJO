@@ -55,6 +55,7 @@
         "artifact_id": "art_example_1"
       }
     ],
-    "moving": 0
+    "moving": 0,
+    "choice_supported": true
   }
 }

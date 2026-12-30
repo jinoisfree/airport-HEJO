@@ -4,11 +4,12 @@ import { LIMITS, errorText } from '../contract.js';
 import { buttonState, layoutOf, sendIdOf, summaryOf } from '../customercard.js';
 import { avatarColor, h, icon, setText, shortTime } from '../dom.js';
 import { markdownUpdater } from '../markdown.js';
-import { bubbleEnds, isSmsOnly } from '../store.js';
+import { bubbleEnds, isCardOnly } from '../store.js';
 import { artifactChip } from './artifact.js';
 import { createCard } from './card.js';
 import { createSettingChanges } from './settingchanges.js';
 import { createSmsCards } from './smscards.js';
+import { createChoiceCards } from './choicecards.js';
 
 const COPIED_MS = 1500;
 const AVATAR_PX = 66;                 // 지름 22px을 3배 화면에 그리는 크기
@@ -163,7 +164,7 @@ function createBody({ store, session, window }, card) {
 
 /** 경계는 모두 첫 결과물보다 앞에 있다. 칩과 그 뒤의 본문은 마지막 말풍선에 함께 남긴다. */
 function byBubble(message, pieces) {
-  if (message.card || message.author_kind !== 'agent' || !message.delivery_id || isSmsOnly(message)) return [pieces];
+  if (message.card || message.author_kind !== 'agent' || !message.delivery_id || isCardOnly(message)) return [pieces];
   const saved = message.preludes;
   if (Array.isArray(saved) && saved.length) {
     const groups = [];
@@ -225,7 +226,7 @@ function textView(message) {
 /** 본문의 조각. 내 글은 결과물 모양이 있어도 글로 둔다. 그릴 수 없는 카드는 어떤 모양일지 몰라 글자인지 본다. */
 function piecesOf(message) {
   const text = message.text || message.card?.markdown;
-  if (!text || typeof text !== 'string' || isSmsOnly(message)) return [];
+  if (!text || typeof text !== 'string' || isCardOnly(message)) return [];
   return message.author_kind === 'user' ? [{ text }] : chatPieces(text, message.artifacts, message.state === 'streaming');
 }
 
@@ -314,8 +315,9 @@ function mountAgent(node, body, deps, profile, card) {
   const links = h('div', { class: 'chatrow-links' });
   const settings = createSettingChanges(deps);
   const sms = createSmsCards(deps);
+  const choices = createChoiceCards(deps);
   const recovery = h('div', { class: 'chatrow-recovery' });
-  node.append(head, frame, card.actions, files.node, links, settings.node, sms.node, h('div', { class: 'chatrow-foot' }, flight.node, recovery), tail, rateError);
+  node.append(head, frame, card.actions, files.node, links, settings.node, sms.node, choices.node, h('div', { class: 'chatrow-foot' }, flight.node, recovery), tail, rateError);
 
   let message = null;
   let context = null;
@@ -400,6 +402,7 @@ function mountAgent(node, body, deps, profile, card) {
   ]);
 
   function renderRecovery() {
+    if (message.choice_reply) return drawRecovery(false, false);
     if (!context.retryable) retried = null; // 다시 쓰기 시작했다. 또 실패하면 다시 누를 수 있다
     drawRecovery(context.retryable && (retried === message.delivery_id ? 'done' : 'ready'), message.state === 'cancelled' && (isUndone ? 'done' : 'ready'));
   }
@@ -428,7 +431,7 @@ function mountAgent(node, body, deps, profile, card) {
       button.setAttribute('aria-pressed', String(value === choice));
     }
     rateError.hidden = rating.hidden || !context.rating?.error;
-    copy.hidden = !message.text.trim() || isSmsOnly(message);
+    copy.hidden = !message.text.trim() || isCardOnly(message);
 
     const canFold = !context.isLatest && !(rating.hidden && copy.hidden);
     if (canFold !== isPast()) {
@@ -461,6 +464,7 @@ function mountAgent(node, body, deps, profile, card) {
       drawLinks((message.delegations || []).map((item) => ({ topicId: item.topic_id, isReport: item.role === 'report', text: delegationText(item, context) })));
       settings.update(message, context.settingAnswers ?? {});
       sms.update(message, context.smsAnswers ?? {});
+      choices.update(message, context.choiceAnswers ?? {});
       flight.update(message);
       renderRecovery();
     },

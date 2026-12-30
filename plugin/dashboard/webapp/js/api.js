@@ -234,6 +234,10 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     startTopic: (projectId, body) => plugin(`/projects/${seg(projectId)}/topics/start`, { method: 'POST', body, waitMs: TIMING.uploadMs }),
     renameTopic: (id, title) => plugin(`/topics/${seg(id)}`, { method: 'PATCH', body: { title } }),
     pinTopic: (id, pinned) => plugin(`/topics/${seg(id)}/pin`, { method: 'PUT', body: { pinned } }),
+    topicGroups: (projectId) => plugin(`/projects/${seg(projectId)}/topic-groups`),
+    /** `body`는 {revision, op, …}(계약 6절 **주제 묶음**). */
+    changeTopicGroups: (projectId, body) => plugin(`/projects/${seg(projectId)}/topic-groups`, { method: 'POST', body }),
+    classifyTopics: (projectId, body) => plugin(`/projects/${seg(projectId)}/topic-groups/classify`, { method: 'POST', body }),
     archiveTopic: (id) => plugin(`/topics/${seg(id)}/archive`, { method: 'POST', body: {} }),
     deleteTopic: (id) => plugin(`/topics/${seg(id)}`, { method: 'DELETE' }),
     uploadAttachment: (topicId, body) => plugin(`/topics/${seg(topicId)}/attachments`, { method: 'POST', body, waitMs: TIMING.uploadMs }),
@@ -258,6 +262,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     undoSetting: (id) => plugin(`/head/setting-changes/${seg(id)}`, { method: 'POST', body: { action: 'undo' }, waitMs: TIMING.settingMs }),
     /** `action`은 'send'나 'deny'다. 실제 문자가 나가므로 결과를 몰라도 다시 보내지 않는다. */
     answerSmsCard: (id, action) => plugin(`/head/sms-cards/${seg(id)}`, { method: 'POST', body: { action }, waitMs: TIMING.smsMs }),
+    answerChoiceCard: (topicId, id, optionId) => plugin(`/topics/${seg(topicId)}/choice-cards/${seg(id)}/respond`, { method: 'POST', body: { option_id: optionId } }),
 
     /** 서명에 쓸 한 번짜리 번호와 등록된 기기. 번호는 60초 뒤 무효다. */
     studioConsent: () => plugin('/studio/consent', { method: 'POST', body: {} }),

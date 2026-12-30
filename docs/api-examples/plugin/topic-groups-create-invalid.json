@@ -1,0 +1,26 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects/proj_example_1/topic-groups",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "revision": 2,
+      "op": "create",
+      "name": "앱개발"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "같은 이름의 묶음이 있어요.",
+      "details": {
+        "field": "name"
+      }
+    }
+  }
+}

@@ -1051,10 +1051,11 @@ struct MessageList: View {
         // 나타내는 중인 답의 글자 수는 아직 화면 높이가 아니므로 넣지 않는다(`onRowGrowth`가 대신 알린다).
         let text = MessageScrollPolicy.growthSignature(
             lastID: last?.id, textLength: revealingReply(last) == nil ? last?.text.count ?? 0 : 0, state: last.map { "\($0.state)" } ?? "", activityCount: last?.activities.count ?? 0)
-        // 설정 줄과 문자 카드는 처리되거나 실패 까닭이 붙으면 높이가 바뀐다.
+        // 카드가 처리되거나 실패 까닭이 붙으면 높이가 바뀐다.
         let settings = (last?.settingChanges ?? []).map { "|set|\($0.state)" }.joined()
         let sms = (last?.smsCards ?? []).map { "|sms|\($0.state)" }.joined()
-        return text + settings + sms
+        let choices = (last?.choiceCards ?? []).map { "|choice|\($0.state)" }.joined()
+        return text + settings + sms + choices
     }
 
     private func measure(id: String?, seq: Int?, destination: MessageScrollPolicy.Destination?) -> some View {
@@ -1528,6 +1529,12 @@ struct MessageRow: View {
                 SmsCardView(card: card, message: message, name: name, model: model).bubbleWidth(.card)
             }
 
+            if message.state == .completed {
+                ForEach(message.choiceCards ?? []) { card in
+                    ChoiceCardView(card: card, message: message, name: name, model: model).bubbleWidth(.card)
+                }
+            }
+
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.
             VStack(alignment: .leading, spacing: 4) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -1633,7 +1640,7 @@ struct MessageRow: View {
     }
 
     /// 메시지 아래 버튼 줄: 실패한 답 아래 '다시 시도'(H7), 중지된 답 아래 '되돌리기 요청'(H8).
-    /// '다시 시도'는 S16이 끄면 숨는다. '되돌리기 요청'은 메시지 버튼이 아니라 중지 뒤 조치라 항상 보인다.
+    /// 고르기 답에는 결과를 확인하기 전에 새 지시를 보내는 단추를 두지 않는다.
     @ViewBuilder private var recoveryButtons: some View {
         let shown = visibleButtons
         HStack(spacing: 6) {
@@ -1643,7 +1650,7 @@ struct MessageRow: View {
                     model.submit(.retryDelivery(deliveryID: deliveryID))
                 }
             }
-            if message.state == .cancelled {
+            if message.state == .cancelled && !message.choiceReply {
                 let done = model.undoRequested.contains(message.id)
                 recoveryButton(done ? "되돌리기 요청함" : "되돌리기 요청", icon: "arrow.uturn.backward", disabled: done, id: "message.undo") {
                     model.submit(.requestUndo(messageID: message.id))

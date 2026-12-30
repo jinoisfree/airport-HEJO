@@ -32,7 +32,8 @@
         "stage": "plan",
         "status": "paging",
         "hold": null
-      }
+      },
+      "group_id": null
     },
     "previous_status": "DEPARTED",
     "reason": "status",

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
+import logging
 import os
 import re
 import stat
@@ -19,7 +20,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from . import CONTRACT_VERSION, PLUGIN_VERSION
+from . import CONTRACT_VERSION, PLUGIN_VERSION, choice_cards, choice_tool, dev_announce
 from . import attachments as attachments_mod, workspace as workspace_mod
 from .announce import Announcer
 from .artifacts.repo import ArtifactRepo
@@ -287,6 +288,7 @@ def build_runtime(
             _attach_local_studio(runtime)
             _attach_staff(runtime)
         if recover:
+            choice_cards.expire(store)
             engine.recover()
         sessions = _recent_sessions(store, clock) if hasattr(runner, "watch_sessions") else None
         if local:
@@ -349,6 +351,7 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
                 sms=lambda: service.head_sms)
     head.worker.admin = service.admin
     head.worker.internal_conflicts = service.internal_conflicts
+    head.worker.groups = service.groups
     service.head_desk = HeadDesk(service, head)
     head.external.data.tell = service.head_desk.leave_note
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
@@ -616,6 +619,12 @@ def _attach_staff(runtime):
 async def _schedule_ticks(schedules: Schedules) -> None:
     while True:
         await schedules.tick()  # 실패는 안에서 막고 종류만 남긴다
+        try:
+            results = schedules.results
+            for topic_id in choice_cards.expire(results.store):
+                dev_announce.emit_dev(results.bus, results.views, topic_id)
+        except Exception as exc:
+            logging.getLogger("hejo_app").warning("고르기 카드 만료 처리 실패: %s", type(exc).__name__)
         await asyncio.sleep(SCHEDULE_POLL_SECONDS)
 
 
@@ -708,6 +717,19 @@ def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
     if jobs is None:
         return refuse_api(ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요."))
     return DevroomOps(jobs).handle(profile, session_id, args)
+
+
+def dispatch_choice(profile: str, session_id: str, args: dict) -> str:
+    with _lock:
+        current = _current
+    if not current or current.owner_pid != os.getpid():
+        return '{"error":"unavailable"}'
+    try:
+        if _wake_turn(profile, session_id):
+            return json.dumps(choice_cards.DENIED)
+        return json.dumps(choice_tool.dispatch(current, profile, session_id, args), ensure_ascii=False)
+    except Exception:
+        return '{"error":"unavailable"}'
 
 
 def dispatch_device(profile: str, session_id: str, args: dict) -> str:
@@ -907,6 +929,7 @@ RELAYED_TOOLS: dict[str, Callable[[str, str, Any], str]] = {
     "hejo_finance": dispatch_finance,
     "hejo_head": _relay_head,
     "hejo_device": dispatch_device,
+    "hejo_choice": dispatch_choice,
     "hejo_vault_request": _relay_vault,
     # 훅: 도구 관문과 학습 알림
     "guard": _relay_guard,

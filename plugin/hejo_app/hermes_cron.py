@@ -125,6 +125,7 @@ class CronRun:
     end_reason: str | None
     text: str
     stopped: bool = False              # 사용자가 중지했다(`HermesCron.run_status`로 알아낸다)
+    tip_session_id: str | None = None  # 압축 뒤 이어진 세션. 실행 번호·원래 세션은 바꾸지 않는다
 
 
 class CronNotFound(Exception):
@@ -677,7 +678,7 @@ def _run(store: Any, entry: Any, tail: Any) -> CronRun:
     return CronRun(
         key=str(entry.cron_execution_id or session_id), session_id=session_id, started_at=_epoch(first.started_at),
         ended_at=_epoch(last.ended_at) if ended else None, end_reason=last.end_reason if ended else None,
-        text=_answer(store.messages.read_transcript(last_id, tail)) if ended else "")
+        text=_answer(store.messages.read_transcript(last_id, tail)) if ended else "", tip_session_id=str(last.session_id))
 
 
 def _epoch(value: Any) -> str:

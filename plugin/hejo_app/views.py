@@ -7,7 +7,7 @@ import sqlite3
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import agent_grants, attachments as attachments_mod, routing, status, voice_guide
+from . import agent_grants, attachments as attachments_mod, choice_cards, routing, status, topic_groups, voice_guide
 from .clock import format_ts, parse_ts
 from .constants import FOLLOW_UP_WATCH_HOURS
 from .store import Store
@@ -110,6 +110,7 @@ class Views:
         if (row["author_kind"] == "agent" and row["delivery_id"]
                 and self.store.scalar("SELECT follow_up_of FROM deliveries WHERE id = ?", (row["delivery_id"],))):
             message["follow_up"] = True  # 후속 답에만(계약 5절). 다른 메시지에는 키가 없다
+        choice_cards.decorate(self.store, row, message)
         voice_route = voice_guide.route(row["voice"])
         if voice_route:  # 음성으로 보낸 글과 그 답에만(계약 5절 Message.voice). 저장된 통화 맥락은 내지 않는다
             message["voice"] = {"route": voice_route}
@@ -303,8 +304,8 @@ class Views:
 
     # -- 주제 -----------------------------------------------------------------------------------------------
     def topic(self, row: sqlite3.Row, project: sqlite3.Row | None = None, state: str | None = None,
-              waiting: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        """`state`와 `waiting`은 여러 주제를 그리는 쪽이 한 번에 읽어 둔 값이다. 없으면 이 주제 것만 읽는다."""
+              waiting: list[dict[str, Any]] | None = None, groups: dict[str, str | None] | None = None) -> dict[str, Any]:
+        """`state`·`waiting`·`groups`는 여러 주제를 그리는 쪽이 한 번에 읽어 둔 값이다. 없으면 이 주제 것만 읽는다."""
         project = project or self.store.one("SELECT * FROM projects WHERE id = ?", (row["project_id"],))
         if state is None:
             state = status.topic_status(self.store, row["project_id"], row["id"])
@@ -338,12 +339,16 @@ class Views:
         }
         if row["pin_order"] is not None:
             view["pin_order"] = row["pin_order"]
+        if groups is None:
+            groups = topic_groups.memberships(self.store, [row["id"]])
+        if row["id"] in groups:  # 묶는 주제에만 키가 있다(계약 5절)
+            view["group_id"] = groups[row["id"]]
         if row["secret"]:  # 시크릿 대화에만 키가 있다(계약 5절)
             view["secret"] = True
         if waiting:  # 기다리는 직원이 있을 때만 키가 있다(계약 5절)
             view["waiting_on"] = waiting
         marks = self._setting_marks(row["id"])  # 표시가 있을 때만 키가 있다(계약 5절)
-        if "waiting" in marks or self._sms_waiting(row["id"]):
+        if "waiting" in marks or self._sms_waiting(row["id"]) or choice_cards.waiting(self.store, row["id"]):
             view["setting_waiting"] = True
         if "app" in marks:
             view["app_request"] = True

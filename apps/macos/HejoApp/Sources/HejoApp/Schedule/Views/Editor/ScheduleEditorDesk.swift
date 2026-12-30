@@ -173,7 +173,7 @@ struct ScheduleEditorDesk {
         case .none: break
         case .topic(let id):
             let topic = topics.first { $0.id == id }
-            if topic.map({ Self.canUse($0, profile) }) == true { break }
+            if topic.map(draft.canUse) == true { break }
             dropped.append("받을 대화" + (topic.map { " ‘\(ScheduleWords.topic($0))’" } ?? ""))
             draft.destination = .none
         case .newTopic(let id):
@@ -183,9 +183,6 @@ struct ScheduleEditorDesk {
             draft.destination = .none
         }
     }
-
-    /// 관제실은 어느 직원의 결과든 받는다.
-    static func canUse(_ topic: ScheduleTopicChoice, _ profile: String) -> Bool { topic.isHead || topic.members.contains(profile) }
 
     /// 새 직원의 선택지가 오면 없는 것을 뺀다. 바꾸지 않은 직원의 모르는 값은 건드리지 않는다.
     mutating func settle(_ choices: ScheduleChoices) {
@@ -236,7 +233,7 @@ struct ScheduleEditorDesk {
     }
 
     func defaultDestination(topics: [ScheduleTopicChoice], projects: [ScheduleProjectChoice]) -> ScheduleDraft.Destination {
-        let usable = topics.filter { Self.canUse($0, draft.profile) }
+        let usable = topics.filter(draft.canUse)
         if let topic = usable.first(where: \.isHead) ?? usable.first { return .topic(topic.id) }
         return projects.first { $0.members.contains(draft.profile) }.map { .newTopic(projectID: $0.id) } ?? .none
     }
@@ -321,7 +318,7 @@ struct ScheduleEditorDesk {
         let d = draft, plain = ScheduleDraft()
         return switch tab {
         case .basic: false
-        case .results: !d.deliver.isEmpty || room != nil || address != nil || d.failure != plain.failure || d.wrap != nil || d.attach
+        case .results: d.choiceOnly || !d.deliver.isEmpty || room != nil || address != nil || d.failure != plain.failure || d.wrap != nil || d.attach
         case .materials:
             !d.skills.isEmpty || d.remembers || !d.references.isEmpty || d.monitor != plain.monitor || !d.script.isEmpty || d.scriptOnly
                 || !d.interpreter.isEmpty || !d.workdir.isEmpty

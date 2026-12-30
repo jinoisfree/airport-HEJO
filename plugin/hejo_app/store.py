@@ -626,6 +626,27 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4)]
 
 
+_TOPIC_GROUP_TABLES = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS topics_project_id ON topics(project_id, id)",  # 아래 복합 외래 키가 가리킨다
+    "CREATE TABLE IF NOT EXISTS topic_groups ("
+    "id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, code TEXT, name TEXT NOT NULL, "
+    "name_key TEXT NOT NULL, color_key TEXT NOT NULL, position INTEGER NOT NULL, "
+    "UNIQUE(project_id, name_key), UNIQUE(project_id, code), UNIQUE(project_id, id))",
+    "CREATE TABLE IF NOT EXISTS topic_group_members ("
+    "topic_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, group_id TEXT, source TEXT NOT NULL CHECK (source IN ('auto', 'manual')), "
+    "FOREIGN KEY (project_id, topic_id) REFERENCES topics(project_id, id) ON DELETE CASCADE, "
+    "FOREIGN KEY (project_id, group_id) REFERENCES topic_groups(project_id, id) ON DELETE CASCADE)",
+    "CREATE INDEX IF NOT EXISTS topic_group_members_group ON topic_group_members(project_id, group_id)",
+    "CREATE TABLE IF NOT EXISTS topic_group_state ("
+    "project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, revision INTEGER NOT NULL, request_id TEXT, state TEXT, "
+    "total INTEGER NOT NULL DEFAULT 0, processed INTEGER NOT NULL DEFAULT 0, assigned INTEGER NOT NULL DEFAULT 0, "
+    "failed INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS topic_group_queue ("
+    "topic_id TEXT PRIMARY KEY REFERENCES topics(id) ON DELETE CASCADE, "
+    "project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, request_id TEXT NOT NULL, title_digest TEXT NOT NULL)",
+)
+
+
 class StoreError(Exception):
     """DB를 열 수 없거나 이행할 수 없음. API에서는 503 `db_unavailable`."""
 
@@ -725,9 +746,21 @@ class Store:
         self._ensure_vault()
         self._ensure_push()
         self._ensure_schedules()
+        self._ensure_choices()
         self._ensure_topic_reads()
         self._ensure_secret()
         self._ensure_topic_pins()
+        self._ensure_topic_groups()
+
+    def _ensure_topic_groups(self) -> None:
+        """계약 10절 **주제 묶음**: 번호를 올리지 않는 표와 색인 추가. 기존 행은 고치지 않는다(모두 미분류로 시작한다). 복합 외래 키가
+        주제와 묶음이 같은 프로젝트의 것임을 지킨다. 쓰는 모듈은 `topic_groups.py`뿐이다."""
+        try:
+            with self.txn():
+                for sql in _TOPIC_GROUP_TABLES:
+                    self.run(sql)
+        except sqlite3.Error as exc:
+            raise StoreError(f"스키마 이행 실패(주제 묶음): {type(exc).__name__}") from exc
 
     def _ensure_topic_pins(self) -> None:
         """계약 10절 주제 고정. 기존 주제는 고정하지 않은 상태(NULL)로 시작하고 스키마 번호는 유지한다.
@@ -789,6 +822,31 @@ class Store:
                          "WHERE artifact_id IS NOT NULL")
         except sqlite3.Error as exc:
             raise StoreError(f"스키마 이행 실패(예약 표): {type(exc).__name__}") from exc
+
+    def _ensure_choices(self) -> None:
+        """기존 예약은 본문 전달을 유지한다. 예약 글과 카드는 같은 트랜잭션에서 순서와 무관하게 쓴다."""
+        with self.txn():
+            for table, column, definition in (("schedule_jobs", "choice_only", "INTEGER NOT NULL DEFAULT 0"),
+                                              ("deliveries", "choice_card_id", "TEXT")):
+                if column not in {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.execute("""
+                CREATE TABLE IF NOT EXISTS choice_cards (
+                  id TEXT PRIMARY KEY, profile TEXT NOT NULL, ref TEXT NOT NULL, revision INTEGER NOT NULL,
+                  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+                  message_id TEXT REFERENCES messages(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+                  source TEXT NOT NULL, job_id TEXT, since TEXT, payload TEXT NOT NULL,
+                  state TEXT NOT NULL, selected_id TEXT, created_at TEXT NOT NULL,
+                  expires_at TEXT NOT NULL, resolved_at TEXT, UNIQUE(profile, ref, revision)
+                )""")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS choices_message ON choice_cards(message_id)")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS choices_waiting ON choice_cards(state, expires_at, topic_id)")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS choices_source ON choice_cards(source, profile, job_id)")
+            self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS choices_delivery ON deliveries(choice_card_id) "
+                              "WHERE choice_card_id IS NOT NULL")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS choices_reply ON deliveries(message_id) WHERE choice_card_id IS NOT NULL")
+            self.conn.execute("CREATE TABLE IF NOT EXISTS choice_duplicates (profile TEXT, job_id TEXT, source TEXT, "
+                              "PRIMARY KEY(profile, job_id, source))")
 
     def _ensure_vault(self) -> None:
         # 버전 3의 기존 표는 변경하지 않는다. 이름이 같은 다른 구조는 사용하지 않는다.

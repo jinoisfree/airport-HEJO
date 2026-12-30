@@ -264,6 +264,14 @@ class MemoryStore:
             params.append(upto_seq)
         return [self._conv(r) for r in self.store.all(sql + " ORDER BY seq", params)]
 
+    def title_sources(self, topic_ids: Iterable[str]) -> list[ConvMessage]:
+        """그 주제들에 글을 쓰거나 받은 직원의 서로 다른 조합(글자는 읽지 않는다). 지우거나 실패한 글도 제목에 쓰였을 수 있어 함께 준다."""
+        return [ConvMessage(id="", topic_id=r["topic_id"], seq=0, author_kind=r["author_kind"], author_profile=r["author_profile"],
+                            recipients=_json_list(r["recipients"]), text="", created_at="")
+                for r in self.store.all(
+                    "SELECT DISTINCT topic_id, author_kind, author_profile, recipients FROM messages "
+                    "WHERE topic_id IN (SELECT value FROM json_each(?))", (json.dumps(list(topic_ids)),))]
+
     def hejo_candidates(self, query: str, limit: int = 100) -> list[ConvMessage]:
         """범위 판정 전 후보. 호출자가 Scope로 현재 권한을 확인한다."""
         if not query.strip() or len(query) > 512 or not 1 <= limit <= 100:

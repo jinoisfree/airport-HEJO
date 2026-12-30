@@ -66,6 +66,9 @@ def _tool_failed(payload: dict[str, Any]) -> bool:
     return False
 
 
+_PRIVATE_TOOLS = ("hejo_choice", "hejo_device", "hejo_vault_request", "hejo_vault_wait", "hejo_secure_input", "hejo_browser")
+
+
 def _context(payload: dict[str, Any]) -> str | None:
     value = payload.get("context")
     return value if isinstance(value, str) and value.strip() else None
@@ -113,16 +116,19 @@ class FrameTranslator:
             name = str(payload.get("name") or "tool")
             key = str(payload.get("tool_id") or f"anon:{name}")
             if kind == "tool.start":
-                private = name in ("hejo_device", "hejo_vault_request", "hejo_vault_wait", "hejo_secure_input", "hejo_browser")
+                private = name in _PRIVATE_TOOLS
                 if name in ("computer_use", "terminal", "tool_call") and payload.get("context"):
-                    from .head.mac_motion import contains_input
-                    private = contains_input(name, payload.get("args"))
+                    from .head.mac_motion import calls, contains_input
+                    args = payload.get("args")
+                    private = contains_input(name, args)
+                    if name == "tool_call" and not private:
+                        private = any(tool in _PRIVATE_TOOLS for tool, _ in calls(name, args))
                 state, context = "running", None if private else _context(payload)
                 self._running_tool = name
             else:
                 state, context = ("failed" if _tool_failed(payload) else "done"), None
                 self._running_tool = None
-            # 입력 동작 구분에만 인자를 쓴다. 인자·결과 원문은 활동으로 넘기지 않는다.
+            # 비공개 도구와 입력 동작 구분에만 인자를 쓴다. 인자·결과 원문은 활동으로 넘기지 않는다.
             return [{"type": "activity", "key": key, "kind": activity_kind(name), "name": name, "context": context, "state": state}]
         if kind == "tool.generating":
             name = str(payload.get("name") or "tool")
