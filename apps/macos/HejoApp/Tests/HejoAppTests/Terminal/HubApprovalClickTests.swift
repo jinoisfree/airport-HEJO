@@ -140,3 +140,41 @@ extension HubApprovalClickTests {
         try #require(await waitUntil { hub.details.placement != nil })
     }
 }
+
+extension HubApprovalClickTests {
+    @Test(arguments: ["123", "12", "12-empty"])
+    func lowerCardReplacementUnderPointer(_ mode: String) async throws {
+        let one = Self.card(1, "echo 1"), two = Self.card(2, "echo 2"), three = Self.card(3, "echo 3")
+        let initial = mode == "123" ? [one, two, three] : [one, two]
+        let (h, w, hub, done) = try await window(initial)
+        defer { done() }
+        let client = try #require(h.model.pluginClient)
+        let item = try #require(hub.current)
+        try #require(await waitUntil { buttons(w).count == initial.count })
+        let target = buttons(w).sorted { $0.midY > $1.midY }[1]
+        func refresh(_ cards: [String]) async {
+            h.server.plugin("POST", "/studio/jobs", .ok(Self.detail(cards)))
+            await hub.details.read(item, client: client, force: true)
+        }
+        if mode == "12-empty" {
+            await refresh([])
+            try #require(await waitUntil { buttons(w).isEmpty })
+            await refresh(initial)
+            try #require(await waitUntil { buttons(w).count == initial.count })
+            #expect(hub.details.placement == nil)
+            await refresh([])
+            try #require(await waitUntil { buttons(w).isEmpty })
+        }
+        await refresh([one, three])
+        try await Task.sleep(for: .milliseconds(150))
+        try await press(w, target, interval: 0, count: 1)
+        let token = try #require(hub.details.placement)
+        for _ in 0..<3 { await refresh([one, three]) }
+        #expect(hub.details.placement == token)
+        #expect(h.server.sent("POST", "/studio/jobs").allSatisfy { $0.json["command"] != .string("hub_answer") })
+        try #require(await waitUntil { hub.details.placement == nil })
+        await refresh([one, three])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(hub.details.placement == nil)
+    }
+}

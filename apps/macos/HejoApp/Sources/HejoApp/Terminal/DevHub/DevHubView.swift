@@ -46,7 +46,7 @@ struct DevHubView: View {
                 HubWall(hub: hub, client: client, active: watching, selected: back ? hub.selected : nil, close: close) { item in
                     guard !flip.state.blocksInput else { return }
                     model.navigation.clearFocus()
-                    hub.selected = item.id
+                    hub.choose(item.id, headRequests: requests)
                     if !back { turn() }
                 }
                 VStack(spacing: 6) {
@@ -119,15 +119,15 @@ private struct HubConversation: View {
                 composer(item).id(item.id)
             } else { Text("목록에서 이 개발을 찾을 수 없어요.") }
         }
-        .onChange(of: firstRequest, initial: true) { _, key in hub.details.showing(key) }
+        .onChange(of: displayedRequests, initial: true) { _, keys in hub.details.showing(keys) }
         .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(palette.cardInk)
         .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 18))
     }
 
-    private var firstRequest: HubAnswerKey? {
-        guard let item = hub.current, let request = hub.details.page(item)?.questions.first else { return nil }
-        return HubAnswerKey(item, request)
+    private var displayedRequests: [HubAnswerKey] {
+        guard let item = hub.current, let page = hub.details.page(item) else { return [] }
+        return page.questions.map { HubAnswerKey(item, $0) }
     }
 
     private func ticket(_ item: HubItem) -> some View {

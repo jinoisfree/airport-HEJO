@@ -32,6 +32,10 @@ final class DevFlipModel {
         if !state.blocksInput { focusRequest += 1 }
     }
 
+    func markSeen(_ requests: Set<String>) {
+        state.markSeen(requests)
+    }
+
     /// 앞면 요청을 보고 필요하면 스스로 뒤집는다(`DevFlipState.follow`). 초점을 떼는 것은 보통 뒤집기와 같지만,
     /// 사용자가 누른 것이 아니므로 카드 밖에서 쓰던 글 칸의 초점은 빼앗지 않는다.
     func follow(requests: Set<String>, held: Bool, reduceMotion: Bool, clearFocus: () -> Void) {

@@ -77,6 +77,11 @@ struct HubAnswerKey: Hashable {
         get { work.drafts[selected ?? ""] ?? "" }
         set { if let selected { work.drafts[selected] = newValue } }
     }
+    func choose(_ id: String, headRequests: Set<String>) {
+        flip.markSeen(headRequests)
+        selected = id
+    }
+
     var messages: [String] { work.history[selected ?? ""] ?? [] }
     var sending: Bool { work.pending.contains(selected ?? "") }
     var canSend: Bool {

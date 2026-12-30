@@ -30,12 +30,12 @@ extension HubItem {
     }
 
     // 모니터의 미리 읽기는 제외한다. 전환 중 잠시 비는 자리도 직전 요청과 비교한다.
-    private var lastShown: HubAnswerKey?
+    private var lastShown: [HubAnswerKey] = []
 
-    func showing(_ key: HubAnswerKey?) {
-        guard let key, key != lastShown else { return }
-        if lastShown != nil { placement = UUID() }
-        lastShown = key
+    func showing(_ keys: [HubAnswerKey]) {
+        guard !keys.isEmpty, keys != lastShown else { return }
+        if !lastShown.isEmpty { placement = UUID() }
+        lastShown = keys
     }
 
     // 새 카드가 화면에 배치된 뒤부터 잰다. 판을 벗어나면 SwiftUI가 대기를 취소한다.

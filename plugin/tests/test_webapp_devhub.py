@@ -457,3 +457,59 @@ async def test_external_card_replacement_locks_only_new_position(browser, hermes
                 assert answers == []
                 await asyncio.sleep(1.05)
         assert answers == ["req2"]
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("before,after,empty", [
+    ("123", "13", False), ("12", "13", False), ("12", "13", True),
+    ("12", "12", True), ("12", "12", False), ("12", "123", False),
+    ("123", "132", False), ("12", "132", False),
+])
+@async_test
+async def test_guard_tracks_all_displayed_cards(browser, hermes_home, width, before, after, empty):
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}, still=True) as room:
+        page, route = room.page, room.server._route
+        answers = []
+        item = dict(server_id="demo", agent_id="a", name="사진", state="waiting",
+                    permissions=len(before), questions=0, updated_at="2026-12-30T11:30:00Z")
+        order = before
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            request = json.loads(body)
+            if request["command"] == "hub_list":
+                return await _json(send, 200, dict(state="connected", items=[item]))
+            if request["command"] == "hub_answer":
+                answers.append(request["question_id"])
+                return await _json(send, 200, dict(state="accepted"))
+            cards = [dict(id="req"+i, kind="tool", title="요청 "+i, blocked="", masked=False,
+                          detail="date", fingerprint=i*64, questions=[],
+                          actions=[dict(id="accept", label="허용", behavior="allow")]) for i in order]
+            return await _json(send, 200, dict(state="connected", timeline=[
+                dict(kind="assistant_message", text=item["updated_at"], masked=False, truncated=False)],
+                questions=cards))
+
+        room.server._route = fake
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.tap(".hub-wall button:first-child")
+        target = ".hub-request:nth-of-type(2) .hub-answer"
+        await page.shows(target)
+        await asyncio.sleep(1.05)
+        for minute, order in enumerate(([""] if empty else []) + [after]*3, 31):
+            item.update(permissions=len(order), updated_at=f"2026-12-30T11:{minute}:00Z")
+            await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            await page.shows(".hub-log", item["updated_at"])
+            if not order:
+                assert await page.count(".hub-request") == 0
+                continue
+            if minute == (32 if empty else 31) and before != after:
+                await asyncio.sleep(.15)
+                await page.tap(target)
+                await asyncio.sleep(.1)
+                assert answers == []
+                await asyncio.sleep(.85)
+        await page.tap(target)
+        await page.shows(".hub-request:nth-of-type(2)", "답변을 전달했어요")
+        assert answers == ["req"+after[1]]

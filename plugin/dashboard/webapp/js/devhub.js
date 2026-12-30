@@ -189,7 +189,7 @@ function openHub(room, { store, api, newId }, close, work) {
     }
     seen = asked;
   }
-  let shown, version, messages, lastRequest;
+  let shown, version, messages, lastRequests;
   function renderChat() {
     const item = current();
     flip.hidden = !selected;
@@ -231,11 +231,11 @@ function openHub(room, { store, api, newId }, close, work) {
     if (initial) log.scrollTop = first ? first.offsetTop : log.scrollHeight;
     else if (messages !== sent && !first) log.scrollTop = log.scrollHeight;
     else log.scrollTop = top;
-    // 목록 갱신이나 잠깐 빈 화면이 아니라 첫 요청의 교체만 잠근다.
+    // 잠깐 비어 있는 동안에는 직전 목록을 유지한다. 대화 갱신은 잠금을 연장하지 않는다.
     if (first) {
-      const request = JSON.stringify([selected, first.dataset.request]);
-      if (lastRequest && request !== lastRequest) details.guardPlacement();
-      lastRequest = request;
+      const requests = JSON.stringify([selected, ...Array.from(log.querySelectorAll('.hub-request'), box => box.dataset.request)]);
+      if (lastRequests && requests !== lastRequests) details.guardPlacement();
+      lastRequests = requests;
     }
     shown = selected;
     version = next;
