@@ -118,8 +118,8 @@
 /* 막힌 버튼을 눌러도 이벤트가 바깥으로 가서 키보드가 닫히지 않는다 */
 .composer-card button:disabled { pointer-events: none; }
 
-/* 폰은 원래 26px인 직원 줄 또는 36px인 도구 줄 안에서만 전환한다. */
-.composer-card[data-swipe="off"] { touch-action: pan-y pinch-zoom; }
+/* 폰에서는 가로 밀기를 swipe.js가 받는다. 글 쓰는 칸은 스스로 스크롤하는 상자라 따로 적는다. 쓰고 있는 글이 있으면 글자 동작에 맡긴다 */
+.composer-card[data-swipe="off"], .composer-mobile, .composer-card[data-swipe="off"] .composer-input:is(:not(:focus), :placeholder-shown) { touch-action: pan-y pinch-zoom; }
 .composer-card[data-swipe="off"] .composer-input { -webkit-user-select: text; user-select: text; }
 .composer-mobile {
   flex: none; display: grid; place-items: center; min-width: 46px; height: var(--tap);
@@ -128,6 +128,13 @@
 }
 .composer-mobile span { display: flex; align-items: center; justify-content: center; height: 22px;
   min-width: 100%; border-radius: 7px; padding: 0 7px; background: var(--key); }
+/* 직원이 한 명이면 카드 밖 오른쪽 위에 띄운다. 자리를 차지하는 줄이라 대화의 마지막 글, 대기 글, 승인 카드는 이 위에서 끝난다.
+   줄의 빈 곳은 대화 화면이라 누름이 지나간다. 단추의 누르는 자리는 카드의 위 여백까지 12px 내려온다 */
+.composer > .composer-float { z-index: 1; display: flex; justify-content: flex-end; height: 28px; margin-bottom: -4px; pointer-events: none; }
+.composer-float > .composer-mobile { align-content: start; margin: 0; padding-top: 6px; pointer-events: auto; }
+.composer-float > .composer-mobile span { box-shadow: 0 0 0 1px var(--rim), 0 2px 8px rgb(0 0 0 / .28); }
+/* 카드 위로 뜨는 목록과 바로 보내기가 열려 있는 동안 비켜난다 */
+.composer:has(.composer-steer:not([hidden]), .composer-plus-list:not([hidden]), .composer-card .menu) .composer-float > * { visibility: hidden; }
 .composer-compact:not(.composer-solo) :is(.composer-chat-people, .composer-recipients) {
   display: flex; align-items: center; gap: 6px; height: 26px; min-width: 0; margin-right: 3px;
 }

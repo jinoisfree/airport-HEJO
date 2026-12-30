@@ -261,9 +261,8 @@ export function mountComposer(root, deps) {
   }, icon('stop'));
   const actions = h('div', { class: 'composer-actions' }, steerButton, sendButton, stopButton);
   const people = h('div', { class: 'composer-chat-people' }, pill);
-  const slot = h('div', { class: 'composer-side-slot' });
   const card = h('div', { class: 'composer-face' }, notice, only, people, picker, h('div', {}, stripRoot, field),
-    h('div', { class: 'composer-row' }, plusButton, plusList, settingsRoot, slot, actions));
+    h('div', { class: 'composer-row' }, plusButton, plusList, settingsRoot, actions));
   const sideButton = (side, title) => h('button', {
     type: 'button', data: { side }, on: { click: () => switchTo(side) },
   }, title);
@@ -272,12 +271,13 @@ export function mountComposer(root, deps) {
   const sides = h('div', { class: 'composer-sides', role: 'group', 'aria-label': '입력창 전환' }, fresh, chat);
   const phone = globalThis.matchMedia?.('(max-width: 560px), (pointer: coarse) and (orientation: landscape) and (max-height: 520px)');
   const mode = h('span');
-  const flip = h('button', { type: 'button', class: 'composer-mobile', testid: 'composer-switch',
+  const flip = h('button', { type: 'button', class: 'composer-mobile', testid: 'composer-switch', data: { swipe: 'off' },
     on: { click: () => switchTo(flip.dataset.next) } }, mode);
+  const float = h('div', { class: 'composer-float', hidden: true });
   const start = h('div', { hidden: true });
   const frame = h('div', { class: 'composer-card' }, sides, card, start);
   const announcement = h('span', { class: 'sr-only', role: 'status' });
-  const panel = h('div', { class: 'composer', hidden: true }, list, frame, announcement);
+  const panel = h('div', { class: 'composer', hidden: true }, list, float, frame, announcement);
   root.replaceChildren(panel);
 
   const typing = createTyping(input);
@@ -289,9 +289,11 @@ export function mountComposer(root, deps) {
   function swipeState() {
     const state = store.get();
     const project = startProject(state, topic);
+    // state.drawer는 닫히기 시작할 때 비워진다. 판이 다 들어갈 때까지는 서랍의 것이다.
+    const drawer = state.drawer || document.querySelector('.drawer[data-shown]');
     return {
       key: inline ?? topicId,
-      blocked: state.epoch !== epoch || state.topicId !== topicId || state.sheet || state.drawer || state.confirm ||
+      blocked: state.epoch !== epoch || state.topicId !== topicId || state.sheet || drawer || state.confirm ||
         state.artifact || state.secureScreen || typing.composing || inline?.isComposing(),
       locked: !project || state.starts[project]?.state === 'sending' ||
         state.sends.some((item) => item.topicId === topicId && item.state === 'sending'),
@@ -377,18 +379,19 @@ export function mountComposer(root, deps) {
     const many = state.projects.find((item) => item.id === projectId)?.members?.length > 1;
     panel.classList.toggle('composer-compact', Boolean(compact));
     panel.classList.toggle('composer-solo', Boolean(compact && !many));
-    const rows = inline?.rows ?? { people, slot };
+    const rows = inline?.rows ?? { people };
     // 직원이 한 명이면 받는 직원 줄이 없다. 시크릿도 아래 도구 줄에 둔다.
     if (rows.secret) {
       const place = compact && !many ? rows.slot : rows.people;
       if (rows.secret.parentNode !== place) place.append(rows.secret);
     }
+    float.hidden = !compact || many;
     if (!compact) flip.remove();
     if (!projectId) return;
     const hasNew = hasContent(state, projectId);
     const hasChat = draftOf(state).text || state.uploads[topicId]?.length;
     if (compact) {
-      const place = many ? rows.people : rows.slot;
+      const place = many ? rows.people : float; // 직원 줄이 없으면 카드 밖 오른쪽 위에 띄운다.
       if (flip.parentNode !== place) place.append(flip);
       const name = inline ? 'New topic' : 'Chat';
       setText(mode, name);
@@ -753,7 +756,7 @@ export function mountComposer(root, deps) {
 
   let menu = null;
   if (phone) swipe = bindComposerSwipe(frame, {
-    phone, read: swipeState, flip: (from) => switchTo(inline ? 'chat' : 'new', from), releaseHold: release,
+    button: flip, phone, read: swipeState, flip: (from) => switchTo(inline ? 'chat' : 'new', from), releaseHold: release,
   });
   render();
   const unsubscribe = store.subscribe(refresh); // 아래 부품들보다 먼저 그려 그들이 새 view를 읽게 한다.

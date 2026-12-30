@@ -1489,7 +1489,8 @@ async def test_ac1_the_last_message_stays_above_a_growing_composer(browser, herm
     """대화는 입력창 뒤까지 이어지지만 마지막 글은 언제나 그 위에서 끝난다."""
     async with stage(browser, hermes_home, before=long_chat) as s:
         last = "[...document.querySelectorAll('[data-testid=\"message\"]')].at(-1).getBoundingClientRect().bottom"
-        top = "document.querySelector('.composer-card').getBoundingClientRect().top"
+        # 직원이 한 명이면 카드 밖에 전환 단추의 줄이 있다. 마지막 글은 그 단추에도 가리지 않는다.
+        top = "document.querySelector('.composer-float').getBoundingClientRect().top"
         await s.page.shows(TEXT, "80번 글.")
 
         async def above() -> bool:
