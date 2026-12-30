@@ -261,11 +261,11 @@ async def test_development_blocks_stay_between_pin_and_title(browser, hermes_hom
             if item["project_id"] == pid:
                 n = int(item["title"].split()[-1])
                 if n <= 25:
-                    item["dev_link"] = {"status": "departed"}
+                    item["dev_link"] = {"status": {1: "delayed", 2: "boarding"}.get(n, "departed")}
                     if n == 5:
                         item["flight_no"], item["flight_code"] = 1000, "HJ1000"
                     if n not in (9, 10):
-                        item["status"] = {1: "DELAYED", 2: "BOARDING"}.get(n, "DEPARTED")
+                        item["status"] = "DEPARTED"
             return item
 
         views.topic = topic

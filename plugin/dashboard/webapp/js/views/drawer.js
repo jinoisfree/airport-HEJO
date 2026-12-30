@@ -5,7 +5,7 @@ import { STATUS_TONE, errorText } from '../contract.js';
 import { marksOf, topicSummary } from '../counts.js';
 import { h, icon, setText } from '../dom.js';
 import { UNGROUPED, UNGROUPED_NAME, fitTabs, pickTopics, tabsOf } from '../groups.js';
-import { byPriority, rankOf, waitingTopicIds } from '../store.js';
+import { byPriority, hasOpenWork, rankOf, waitingTopicIds } from '../store.js';
 import { bindSwipe } from '../swipe.js';
 
 const FIRST_ROWS = 4;
@@ -41,19 +41,25 @@ export function whenText(value, now = new Date()) {
   return year === now.getFullYear() ? `${month}월 ${day}일` : `${year}. ${month}. ${day}.`;
 }
 
-/** 줄 오른쪽의 알림표. 답할 것이 있으면 일하는 중이어도 그것을 보인다. @param {Set<string>} asked 답할 주제의 id */
-export function badgeOf(topic, asked) {
-  const tone = STATUS_TONE[topic.status];
-  if (asked.has(topic.id) || tone === 'waiting') return { tone: 'waiting', text: '확인 필요' };
-  return tone === 'running' ? { tone, text: '진행 중' } : null;
+/** 계약 8절의 표시 순서. 원래 상태와 목록의 개수는 그대로 둔다. */
+function rowStatus(topic, asked) {
+  if (topic.archived) return topic.status;
+  if (asked.has(topic.id) || topic.dev_link?.attention != null) return 'PAGING';
+  if (STATUS_TONE[topic.status] === 'waiting') return topic.status;
+  if (topic.dev_link?.status === 'delayed' || topic.waiting_on?.some((item) => item.state === 'failed')) return 'DELAYED';
+  return hasOpenWork(topic) ? 'BOARDING' : topic.status;
 }
 
-/** 배지와 개발 표시가 함께 쓰는 상태. 확인·진행이 먼저이고 끝난 주제의 새 답은 도착으로 표시한다. */
-function boardStatus(topic, mark, unread) {
-  if (mark) return { kind: mark.tone === 'waiting' ? 'paging' : 'boarding', text: mark.text };
-  if (STATUS_TONE[topic.status] === 'error') return { kind: 'error', text: topic.status };
-  if (topic.status === 'DEPARTED' && unread) return { kind: 'arrived', text: 'ARRIVED' };
-  return { kind: 'departed', text: topic.status };
+/** 프로젝트 안에서는 글자와 블록에 같은 상태를 쓴다. 최근 대화와 전체 검색은 확인·진행 배지만 보인다. */
+export function badgeOf(topic, asked, board = false, unread = false) {
+  const status = rowStatus(topic, asked);
+  const tone = STATUS_TONE[status];
+  if (tone === 'waiting') return { kind: 'paging', tone, text: '확인 필요' };
+  if (tone === 'running') return { kind: 'boarding', tone, text: '진행 중' };
+  if (!board) return null;
+  if (tone === 'error') return { kind: 'error', text: status };
+  if (status === 'DEPARTED' && unread && !topic.archived) return { kind: 'arrived', text: 'ARRIVED' };
+  return { kind: 'departed', text: status };
 }
 
 /** 같은 줄을 보고 있을 때 끝난 경우에만 불을 끈다. 새 줄과 목록 밖에서 끝난 줄은 꺼진 채로 그린다. */
@@ -273,24 +279,23 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
         const when = whenText(topic.last_message_at ?? topic.created_at, time);
         const project = state.projects.find((item) => item.id === topic.project_id)?.name;
         const details = (query || inProject === null ? [project, when] : [when, topic.flight_code]).filter(Boolean);
-        const mark = badgeOf(topic, asked);
         const isUnread = Boolean(state.unread[topicId]);
         const isPinned = topic.pin_order != null;
-        isAsked = mark?.tone === 'waiting';
+        const display = badgeOf(topic, asked, board, isUnread);
+        isAsked = display?.tone === 'waiting';
         pin.hidden = !isPinned;
         setText(title, name);
         setText(secret, topic.secret ? '시크릿' : '');
         secret.hidden = !topic.secret;
         setText(front, details[0] ?? '');
         setText(back, details.length > 1 ? ` · ${details[1]}` : '');
-        const display = board ? boardStatus(topic, mark, isUnread) : mark;
         if (board) {
           badge.dataset.kind = display.kind;
           updateBlocks(slot, topic.dev_link ? display.kind : null, Boolean(state.drawer));
         }
         setText(badge, display?.text ?? '');
-        badge.hidden = !board && !mark;
-        if (mark) badge.dataset.tone = mark.tone;
+        badge.hidden = !display;
+        if (display?.tone) badge.dataset.tone = display.tone;
         else delete badge.dataset.tone;
         dot.classList.toggle('drawer-dot-on', isUnread || isAsked);
         if (isGrouped) {

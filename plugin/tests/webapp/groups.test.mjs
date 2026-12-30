@@ -150,10 +150,11 @@ test('짧은 쪽이어도 이어 읽고, 실패하면 읽은 줄을 둔 채 그 
 });
 
 test('300개를 넘으면 찾는 데 쓰는 값만 남기고, 그 주제를 열 때 전체를 읽는다', async () => {
-  const lab = await setup({ rows: Array.from({ length: 301 }, (_, i) => topic(i + 1, { project_id: 'p2', group_id: 'g1', pin_order: i === 0 ? 3 : undefined })) });
+  const lab = await setup({ rows: Array.from({ length: 301 }, (_, i) => topic(i + 1, { project_id: 'p2', group_id: 'g1', dev_link: i === 0 ? { status: 'paging', attention: 'start' } : null, pin_order: i === 0 ? 3 : undefined })) });
   await lab.groups.open('p2');
   const [first] = lab.grouping.rows;
   assert.deepEqual([lab.grouping.rows.length, first.isPartial, first.default_recipient, first.pin_order, first.group_id], [301, true, undefined, 3, 'g1']);
+  assert.equal(first.dev_link.attention, 'start');
   await lab.session.selectTopic('t301');
   assert.equal(lab.last('topic')[1], 't301');
   assert.deepEqual(lab.session.currentTopic().default_recipient, { profile: 'atlas', reason: 'lead' });

@@ -396,9 +396,12 @@ const descending = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 /** 마지막 글의 최근순 */
 export const byRecent = (a, b) => descending(a.last_message_at ?? a.created_at, b.last_message_at ?? b.created_at) || descending(a.created_at, b.created_at);
 
-/** 진행 중인 주제(계약 6절 filter=active). 개발 짝이 일하거나 위임을 기다리는 주제도 든다. */
-export const isActive = (topic) => topic.status !== 'DEPARTED' || Boolean(topic.waiting_on?.length)
+/** 계약 6절의 맡긴 일 또는 개발 중인 짝. */
+export const hasOpenWork = (topic) => Boolean(topic.waiting_on?.length)
   || (topic.dev_link != null && topic.dev_link.status !== 'departed');
+
+/** 진행 중인 주제(계약 6절 filter=active). */
+export const isActive = (topic) => topic.status !== 'DEPARTED' || hasOpenWork(topic);
 
 /** 계약 6절 priority=true의 자리: 0 진행 중·새 글('지금 볼 것'), 1 고정, 2 나머지. 위로 올라간 고정 주제는 0이다. */
 export const rankOf = (topic, unread) => (isActive(topic) || unread[topic.id] ? 0 : topic.pin_order != null ? 1 : 2);
@@ -475,7 +478,7 @@ export function mergeGroupRows(state, items, events, { replace = false, ...value
 const slimTopic = ({ id, project_id, title, flight_no, flight_code, status, archived, created_at, last_message_at, origin, pin_order, secret, waiting_on, dev_link, group_id }) => ({
   id, project_id, title, flight_no, flight_code, status, archived, created_at, last_message_at, origin, isPartial: true,
   ...(pin_order != null && { pin_order }), ...(secret && { secret }), ...(group_id !== undefined && { group_id }),
-  ...(waiting_on?.length && { waiting_on }), ...(dev_link && { dev_link: { status: dev_link.status } }),
+  ...(waiting_on?.length && { waiting_on }), ...(dev_link && { dev_link: { status: dev_link.status, attention: dev_link.attention } }),
 });
 
 /** 다른 목록의 줄이 가진 묶음을 방금 읽은 묶음 화면의 것에 맞춘다. */

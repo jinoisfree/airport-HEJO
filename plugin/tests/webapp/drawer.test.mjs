@@ -1295,3 +1295,35 @@ test('개발 토픽은 연결이 있을 때만 상태 칸과 같은 블록을 �
     assert.equal(mark.classList.contains('switch-off'), false);
   }
 });
+
+test('맡긴 일과 개발 작업은 원래 주제 상태를 바꾸지 않고 글자와 블록에 같은 상태를 표시한다', async (t) => {
+  const running = { status: 'boarding' };
+  const delayed = { status: 'delayed' };
+  const failed = [{ state: 'failed' }];
+  const cases = [
+    [{ dev_link: running }, '진행 중', 'boarding'],
+    [{ dev_link: delayed }, 'DELAYED', 'error'],
+    [{ waiting_on: [{ state: 'working' }] }, '진행 중', 'boarding'],
+    [{ waiting_on: failed, status: 'BOARDING' }, 'DELAYED', 'error'],
+    [{ dev_link: running, waiting_on: failed }, 'DELAYED', 'error'],
+    [{ dev_link: { ...delayed, attention: 'start' } }, '확인 필요', 'paging'],
+    [{ dev_link: delayed, status: 'HOLDING' }, '확인 필요', 'paging'],
+    [{ dev_link: delayed, status: 'PAGING' }, '확인 필요', 'paging'],
+    [{ dev_link: { status: 'departed' } }, 'ARRIVED', 'arrived'],
+    [{ dev_link: delayed }, '확인 필요', 'paging'],
+  ];
+  const rows = cases.map(([data], i) => web(String(i), i, data));
+  const lab = await inside(t, rows, {
+    unread: { 0: { projectId: 'web' }, 1: { projectId: 'web' }, 8: { projectId: 'web' } },
+    pending: [{ topic_id: 'staff', project_id: 'other', origin: { topic_id: '9', project_id: 'web' } }],
+  });
+  const actual = rows.map(({ id }) => {
+    const nodes = [...within(lab.row(id))];
+    const badge = nodes.find((node) => node.classList.contains('drawer-badge'));
+    const blocks = nodes.find((node) => node.classList.contains('dev-blocks'));
+    return [badge.textContent, badge.dataset.kind, blocks?.dataset.kind];
+  });
+  assert.deepEqual(actual, cases.map(([data, text, kind]) => [text, kind, data.dev_link ? kind : undefined]));
+  assert.equal(rows[0].status, 'DEPARTED');
+  assert.equal(badgeOf({ ...rows[0], archived: true }, new Set(['0'])), null);
+});

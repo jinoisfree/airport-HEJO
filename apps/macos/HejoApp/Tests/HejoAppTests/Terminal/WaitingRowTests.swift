@@ -61,14 +61,15 @@ import Testing
         return true
     }
 
-    /// 편명·제목·상태 글자판만 있는 줄: 칸 66·나머지·108, 사이 8, 좌우 4, 높이 40.
+    /// 편명·제목·상태 글자판만 있는 줄: 칸 66·나머지·108, 사이 8, 좌우 4, 높이 40. 제목 앞에는 개발 표시 18과 간격 6을 비운다.
     private func plainRow(_ title: String, word: TopicStatus) -> some View {
         let past = word == .departed
         return HStack(spacing: 8) {
             Text("HJ001").font(.mono(12, .medium)).lineLimit(1)
                 .foregroundStyle(Color(hex: past ? 0x5D6470 : 0xCFD3DA)).frame(width: 66, alignment: .leading)
             Text(title).font(.system(size: 13)).lineLimit(1)
-                .foregroundStyle(Color(hex: past ? 0x6B7280 : 0xE9E4D4)).frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(Color(hex: past ? 0x6B7280 : 0xE9E4D4))
+                .padding(.leading, 18 + 6).frame(maxWidth: .infinity, alignment: .leading)
             BoardStatusTiles(presentation: BoardPresentation(status: word, hasUnreadReply: false, isInstagramUnread: false))
                 .frame(width: 108, alignment: .trailing)
         }
@@ -120,7 +121,8 @@ import Testing
         let first = try #require((0..<short.width).first { x in (0..<40).contains { RGBAImage.close(short.rgb(x, $0), ink, tolerance: 8) } })
         // 제목이 차지한 칸은 그대로이고, 제목의 마지막 글자와 사진 사이는 한 글자 폭이 안 된다.
         #expect(same(short, plain, x: 0..<(first - 4)))
-        let titleEnd = try #require((78..<first).last { x in
+        let titleStart = 4 + 66 + 8 + 18 + 6
+        let titleEnd = try #require((titleStart..<first).last { x in
             (0..<40).contains { !RGBAImage.close(plain.rgb(x, $0), 0x0A0D12, tolerance: 8) }
         })
         #expect(first - titleEnd <= 12, "제목 끝 \(titleEnd), 사진 시작 \(first)")
