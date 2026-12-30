@@ -539,6 +539,49 @@ private struct SeededRandom: RandomNumberGenerator {
         }
     }
 
+    @Test(arguments: [false, true])
+    func resizingReadingPoint(drag: Bool) async throws {
+        try await ListScene.run(.init(seed: 4, height: 700, count: 100, devRoom: false, streaming: true)) { scene in
+            @MainActor func change(_ from: Int, _ to: Int) async throws {
+                let step = drag ? (to > from ? 20 : -20) : to - from
+                for width in stride(from: from + step, through: to, by: step) {
+                    scene.resize(CGFloat(width), 700)
+                    if drag { try await Task.sleep(for: .milliseconds(16)) }
+                }
+            }
+            @MainActor func checkBottom() async throws {
+                let end = try #require(await scene.watch(for: .milliseconds(700)).last)
+                #expect(scene.distance(end) <= MessageFollowScrollTests.tolerance)
+            }
+            scene.resize(420, 700)
+            try #require(await waitUntil(timeout: .seconds(5)) {
+                scene.place.map { scene.distance($0) <= MessageFollowScrollTests.tolerance } == true
+            })
+            try await checkBottom()
+            try await change(420, 760)
+            try await checkBottom()
+            try await change(760, 420)
+            try await checkBottom()
+            try scene.scrollUp(by: 1500)
+            try await Task.sleep(for: .milliseconds(300))
+            let before = try #require(scene.h.model.readingPositions["topic_a"])
+            for (from, to) in [(420, 760), (760, 420)] {
+                try await change(from, to)
+                if from == 420 { try await scene.growReply() }
+                _ = await scene.watch(for: .milliseconds(700))
+                let after = try #require(scene.h.model.readingPositions["topic_a"])
+                #expect(after.id == before.id)
+                #expect(abs(after.fraction - before.fraction) < 0.02)
+            }
+            scene.resize(440, 700)
+            try await Task.sleep(for: .milliseconds(16))
+            try scene.scrollUp(by: 900)
+            let moved = try #require(scene.place)
+            let end = try #require(await scene.watch(for: .milliseconds(700)).last)
+            #expect(abs(end.top - moved.top) <= 2)
+        }
+    }
+
     // 말로 한 푸시(계약 6절): 빈 화면을 되살리는 동안 온 안내 글도 되살아난 화면에 실제로 보였을 때만 본 것이다.
     // 맨 아래를 보고 있었으면 되살아나며 보인다. 위로 올려 읽고 있었으면 내려가 보기 전까지 본 것이 아니다.
     @Test(arguments: [false, true]) func aNoticeArrivingWhileFillingTheBlankCountsOnlyWhenItIsOnScreen(readingAbove: Bool) async throws {

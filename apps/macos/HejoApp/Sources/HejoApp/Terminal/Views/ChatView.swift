@@ -520,6 +520,9 @@ private struct PushTargetVisibility: ViewModifier {
 /// 하단 표식(`bottom`)은 정착 보정에만 쓴다. '맨 아래에 붙어 있는가'는 실제 스크롤 위치(`ChatScrollReading`)로 정한다.
 struct ChatViewport: PreferenceKey, Equatable, Sendable {
     var first: ChatReadingPosition.Row?
+    var firstHeight: CGFloat = 0
+    var firstOffset: CGFloat = 0
+    var width: CGFloat?
     var bottom = false
     /// 지난 글 자리(`OlderMessages`)가 보이는 높이.
     var olderRoom: CGFloat = 0
@@ -532,7 +535,12 @@ struct ChatViewport: PreferenceKey, Equatable, Sendable {
 
     static func reduce(value: inout Self, nextValue: () -> Self) {
         let next = nextValue()
-        if value.first == nil { value.first = next.first }
+        if value.first == nil, next.first != nil {
+            value.first = next.first
+            value.firstHeight = next.firstHeight
+            value.firstOffset = next.firstOffset
+            value.width = next.width
+        }
         value.bottom = value.bottom || next.bottom
         value.olderRoom = max(value.olderRoom, next.olderRoom)
         value.showsOlderRow = value.showsOlderRow || next.showsOlderRow
@@ -814,12 +822,9 @@ struct MessageList: View {
                         top: visible.minY, distance: proxy.size.height - visible.maxY, height: visible.height, width: visible.width)
                 } action: { sample in
                     guard let sample else { return }
-                    // 폭이 바뀌어 문서가 줄면 옛 좌표가 잠깐 맨 아래에 걸린다. 그대로 두면 고정이 다시 켜져
-                    // 높이를 다시 잰 뒤에도 맨 아래로 끌려간다. 올려 읽던 중이면 그 글 안의 읽던 지점을 화면에 둔다.
-                    if let width = scrollReading.width, width != sample.width, !pinnedToBottom,
-                       destination == nil, settledTopicID == topic.id, sample.distance <= MessageScrollPolicy.bottomTolerance,
-                       let row = model.readingPositions[topic.id] {
-                        proxy.scrollTo(rowID(of: row.id), anchor: UnitPoint(x: 0, y: row.fraction))
+                    if let width = scrollReading.width, width != sample.width, settledTopicID == topic.id,
+                       destination == nil || (destination == .latest && pinnedToBottom) {
+                        resizeList(proxy, sample: sample)
                     }
                     scrollChanged(sample)
                 }
@@ -864,6 +869,7 @@ struct MessageList: View {
                 }
             }
             .onDisappear {
+                scrollReading.endResize()
                 entrance.onRowGrowth = nil
                 reveal.onFinished = nil
             }
@@ -1068,9 +1074,12 @@ struct MessageList: View {
     private func measure(id: String?, seq: Int?, destination: MessageScrollPolicy.Destination?) -> some View {
         GeometryReader { geometry in
             let height = geometry.size.height
-            let fraction = MessageScrollPolicy.visibleFraction(height: height, viewport: geometry.bounds(of: .scrollView))
+            let visible = geometry.bounds(of: .scrollView)
+            let fraction = MessageScrollPolicy.visibleFraction(height: height, viewport: visible)
             if let id, let fraction {
-                Color.clear.preference(key: ChatViewport.self, value: ChatViewport(first: .init(id: id, seq: seq, fraction: fraction)))
+                Color.clear.preference(key: ChatViewport.self, value: ChatViewport(
+                    first: .init(id: id, seq: seq, fraction: fraction),
+                    firstHeight: height, firstOffset: visible?.minY ?? 0, width: visible?.width))
             } else if id == nil, fraction != nil {
                 Color.clear.preference(key: ChatViewport.self, value: ChatViewport(bottom: true))
             }
@@ -1098,7 +1107,8 @@ struct MessageList: View {
 
     /// 맨 아래에 고정돼 있으면 읽던 위치를 지우고(다시 열면 최신), 아니면 보이는 첫 행을 기억한다.
     private func remember() {
-        guard model.selectedTopicID == topic.id, !model.presentation.switching else { return }
+        guard scrollReading.resizeTask == nil, viewport.width == nil || viewport.width == scrollReading.width,
+              model.selectedTopicID == topic.id, !model.presentation.switching else { return }
         if pinnedToBottom && !model.messages.hasMoreBelow {
             model.readingPositions.remove(topicID: topic.id)
         } else if let first = viewport.first {
@@ -1182,7 +1192,10 @@ struct MessageList: View {
                 followPass += 1
             }
         } while continues || MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: viewport.bottom)
-        if settledTopicID != topic.id { scrollReading.follow.start() }
+        if settledTopicID != topic.id {
+            scrollReading.follow.start()
+            if destination == .latest { scrollReading.follow.isAway = false }
+        }
         settledTopicID = topic.id
         latestRequested = false
         if ownTarget != nil {
@@ -1196,7 +1209,10 @@ struct MessageList: View {
         }
         scrollReading.followPending = MessageScrollPolicy.staysPending(
             followPending: scrollReading.followPending, distance: scrollReading.distance)
-        if destination == .latest { pinnedToBottom = true }
+        if destination == .latest {
+            // 보정이 끝나는 순간에도 실제로 올린 목록의 고정을 다시 켜지 않는다.
+            pinnedToBottom = !scrollReading.follow.isAway
+        }
         if model.presentation.pendingFocusTopicID == topic.id {
             model.presentation.pendingFocusTopicID = nil
         }
@@ -1225,9 +1241,61 @@ struct MessageList: View {
         let reading = scrollReading
         DispatchQueue.main.async {
             guard settledTopicID != topic.id else { return reading.follow.scrollToBottom() }
+            // 배치 전 거리로 이미 끝에 닿은 목록에 목표를 남기면 다음 수동 스크롤이 되돌아간다.
+            guard !reading.follow.atBottom || !viewport.bottom else { return }
             guard MessageScrollPolicy.needsScrollToBottom(
                 bottomVisible: viewport.bottom, followPending: reading.followPending, distance: reading.distance) else { return }
             proxy.scrollTo("bottom", anchor: .bottom)
+        }
+    }
+
+    /// 폭을 끄는 동안 첫 배치 직전의 행을 유지한다. 새 폭에서 같은 좌표를 차지한 행은 저장하지 않는다.
+    private func resizeList(_ proxy: ScrollViewProxy, sample: ChatScrollReading.Sample) {
+        let reading = scrollReading
+        if reading.resizeTask == nil {
+            if !pinnedToBottom {
+                guard let row = model.readingPositions[topic.id] else { return }
+                reading.resizeRow = row
+            }
+            reading.follow.onManualScroll = { [weak reading] in reading?.endResize() }
+        }
+        reading.resizeTask?.cancel()
+        // 문서가 줄어 끝에 걸린 첫 배치에서 바로 행을 찾는다. 다음 실행 순서까지 기다리면 끝이 먼저 보인다.
+        if reading.resizeRow == nil { reading.follow.placed() } else { reading.follow.locating() }
+        let clipped = sample.distance <= MessageScrollPolicy.bottomTolerance
+        if let row = reading.resizeRow, clipped, !restsAtBottom(row) {
+            proxy.scrollTo(rowID(of: row.id), anchor: .top)
+        }
+        reading.resizeTask = Task { @MainActor in
+            // 게으른 행을 먼저 화면에 올린 뒤 실측 높이로 맞춘다. TailRow가 폭 변경 뒤 300ms에 다시 재는 경우도 포함한다.
+            for pass in 0...6 {
+                if pass > 0 { try? await Task.sleep(for: MessageScrollPolicy.settleCorrectionDelay) }
+                guard !Task.isCancelled else { return }
+                guard model.selectedTopicID == topic.id, ownTarget == nil, model.presentation.pendingFocusTopicID != topic.id,
+                      !model.presentation.switching else { reading.endResize(); return }
+                if let row = reading.resizeRow {
+                    guard !latestRequested else { reading.endResize(); return }
+                    // 첫 이동이 처리되기 전의 좌표로 보정하면 뒤늦게 도착한 행 머리 이동이 보정을 덮는다.
+                    if clipped && pass == 0 { continue }
+                    if viewport.first?.id == row.id, viewport.width == reading.width {
+                        reading.follow.keepReading(offset: row.fraction * viewport.firstHeight - viewport.firstOffset)
+                    } else if viewport.bottom, restsAtBottom(row) {
+                        reading.follow.keepReading(offset: 0)
+                    } else if pass <= 2 {
+                        reading.follow.locating()
+                        proxy.scrollTo(rowID(of: row.id), anchor: .top)
+                    }
+                } else {
+                    reading.follow.isAway = false
+                    reading.follow.scrollToBottom()
+                    reading.follow.placed()
+                }
+            }
+            guard !Task.isCancelled else { return }
+            reading.follow.isAway = reading.resizeRow != nil
+            reading.endResize()
+            evaluateSoon()
+            rememberIfSettled()
         }
     }
 
@@ -1270,7 +1338,7 @@ struct MessageList: View {
     private func evaluatePinned() {
         let reading = scrollReading
         reading.evaluationPending = false
-        guard let distance = reading.distance else { return }
+        guard reading.resizeTask == nil, let distance = reading.distance else { return }
         // 정착 전에는 직전 값을 믿지 않는다: 빈 목록에서 참이 된 고정이, 글이 들어와도 위쪽 좌표가 그대로라 남는다(지난 글을 못 불러와 맨 위에 멈춘 때).
         let settled = MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID)
         let pinned = settled ? !reading.follow.isAway
@@ -1359,6 +1427,15 @@ private struct LatestMessageSlot: View {
     let follow = ListFollow()
     /// 보이는 첫 행(읽던 위치)과 하단 표식.
     var viewport = ChatViewport()
+    var resizeTask: Task<Void, Never>?
+    var resizeRow: ChatReadingPosition.Row?
+
+    func endResize() {
+        resizeTask?.cancel()
+        resizeTask = nil
+        resizeRow = nil
+        follow.onManualScroll = nil
+    }
     var top: CGFloat?
     var distance: CGFloat?
     var height: CGFloat?
