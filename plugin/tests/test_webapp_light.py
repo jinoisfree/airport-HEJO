@@ -857,6 +857,7 @@ async def _drawer_project(s: Stage) -> None:
 
 @scene("drawer-right", "drawer-new", "topic-item", within=DRAWER)
 async def _drawer_right(s: Stage) -> None:
+    await s.page.shows(TEXT, ANSWER)  # 첫 주제가 열리기 전에 만들면 앱이 새 주제를 연다
     await s.env.ok(await s.env.post(f"/projects/{s.project}/topics", {"title": "내일 할 일"}), 201)
     await s.page.swipe(".chat-scroll", -200, 0)
     await s.page.shows(css("topic-item"), "내일 할 일")

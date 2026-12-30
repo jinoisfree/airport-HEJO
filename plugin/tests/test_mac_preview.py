@@ -5,6 +5,7 @@ import base64
 import io
 import json
 from contextlib import asynccontextmanager
+from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -990,6 +991,60 @@ async def test_slow_service_blocks_only_screen_tools_of_a_confirmed_head(hermes_
         callbacks.ask = slow(True)
         with pytest.raises(RelayError):
             callbacks.before("browser_exec", "session", "six", {})
+
+
+@async_test
+async def test_only_a_confirmed_head_waits_longer_for_a_stuck_service(hermes_home, monkeypatch, plugin_root, body):
+    async with server(hermes_home, monkeypatch):
+        ctx = HookCtx("mira")
+        assert plugin_root._register_tool_guard(ctx)
+        relay = import_module(plugin_root.__name__ + ".hejo_app.tool_relay")
+        real, waits, stuck = relay.request, [], True
+
+        def request(*args, timeout=None):
+            waits.append(timeout)
+            if stuck:
+                raise relay.RelayError(True, "reply")
+            return real(*args, timeout=timeout)
+
+        monkeypatch.setattr(relay, "request", request)
+
+        def before(session, call, name="computer_use"):
+            waits.clear()
+            return dict(ctx.hooks)["pre_tool_call"](name, CAP, "task", session_id=session, tool_call_id=call), list(waits)
+
+        assert before("session", "one") == (None, [2]), "확인하지 못한 세션은 짧게 기다리고 통과한다"
+        assert before("outside", "two") == (None, [2])
+        stuck = False
+        assert before("outside", "three") == (None, [2]), "헤드가 아니면 한 번만 묻는다"
+        monkeypatch.setattr(mac_capture, "sensitive", lambda: True)
+        monkeypatch.setattr(mac_preview, "_HOLD_SECONDS", 0)
+        assert before("session", "four") == (BLOCK, [2, 6]), "헤드의 첫 호출도 본인에게 보이는 시간까지 기다린다"
+        assert before("session", "five") == (BLOCK, [6])
+        stuck = True
+        assert before("session", "six") == (UNVERIFIED, [6])
+        assert before("session", "seven", "browser_exec") == (UNVERIFIED, [2])
+        assert before("outside", "eight") == (None, [2])
+
+
+@async_test
+async def test_confirming_a_head_never_opens_a_call_or_skips_the_check(hermes_home, monkeypatch):
+    async with server(hermes_home, monkeypatch) as env:
+        ask = dict(phase="confirm", name="computer_use", call="one", filter=True, local=True, copy=False, probe=False)
+        monkeypatch.setattr(mac_capture, "sensitive", lambda: True)
+        assert env.preview.hook("mira", "session", ask) == {"head": True}
+        assert env.preview._answers["delivery"].checks == {} and env.preview._answers["delivery"].withheld is False
+        assert env.preview.hook("mira", "outside", ask) is None
+        callbacks = guards()
+        real = callbacks.ask
+
+        def stuck_after_confirm(*args, **kwargs):
+            if args[3]["phase"] == "before":
+                raise RelayError(True, "reply")
+            return real(*args, **kwargs)
+
+        callbacks.ask = stuck_after_confirm
+        assert callbacks.before("computer_use", "session", "one", CAP) == UNVERIFIED
 
 
 @async_test

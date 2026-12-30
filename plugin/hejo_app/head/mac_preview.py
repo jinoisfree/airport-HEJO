@@ -119,6 +119,8 @@ class MacPreview:
         installed = mac_capture.installed()
         if not installed and not manual():
             return None
+        if phase == "confirm":
+            return {"head": True}
         if query.get("filter") is not True or not isinstance(call, str) or not 0 < len(call) <= 256:
             return UNVERIFIED
         name = query.get("name")

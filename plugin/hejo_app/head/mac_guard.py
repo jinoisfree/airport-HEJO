@@ -79,23 +79,37 @@ class ResultGuard:
         query = dict(phase="before", name=name, call=token, filter=self.ready, local=local, typing=typing,
                      copy=blocked_copy, probe=probe)
         try:
-            answer = self._query(session, query)
+            # 화면 조작은 본인에게 보이는 동안 답이 늦다. 헤드인지 먼저 짧게 물어, 다른 세션은 오래 기다리지 않게 한다.
+            confirm = name == "computer_use" and not self._is_head(session)
+            answer = self._query(session, dict(query, phase="confirm") if confirm else query)
+            if confirm and answer == {"head": True}:
+                self._mark(session, True)
+                answer = self._query(session, query)
         except Exception as exc:
-            if getattr(exc, "sent", True) and session in self._heads:
+            if getattr(exc, "sent", True) and self._is_head(session):
                 return UNVERIFIED
             raise
+        self._mark(session, answer is not None)
+        if answer is None:
+            return None
         with self._lock:
-            if session in self._heads:
-                self._heads.remove(session)
-            if answer is None:
-                return None
-            self._heads.append(session)
             if answer != {"check_result": True}:
                 return answer
             if not self.ready or len(self._calls) >= 1024 or key in self._calls:
                 return UNVERIFIED
             self._calls[key] = token, capture, name, probe
         return None
+
+    def _is_head(self, session):
+        with self._lock:
+            return session in self._heads
+
+    def _mark(self, session, head):
+        with self._lock:
+            if session in self._heads:
+                self._heads.remove(session)
+            if head:
+                self._heads.append(session)
 
     def _query(self, session, query):
         return json.loads(self.ask("guard", self.profile, session, query, hook=True))

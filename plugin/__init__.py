@@ -121,7 +121,8 @@ def _ask_body(tool, profile, session, args, *, hook=False) -> str:
     from .hejo_app.tool_relay import RelayError, request
 
     if hook:
-        hold = tool == "guard" and isinstance(args, dict) and args.get("name") == "computer_use"
+        # 거절하기 전 본인에게 보이는 시간까지 기다린다. 이 물음은 헤드로 확인된 세션에서만 온다(`ResultGuard.before`).
+        hold = tool == "guard" and isinstance(args, dict) and (args.get("phase"), args.get("name")) == ("before", "computer_use")
         return request(process_hermes_home(), tool, profile, session, args, timeout=6 if hold else HOOK_SECONDS)
     try:
         return request(process_hermes_home(), tool, profile, session, args)
