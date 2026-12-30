@@ -1,4 +1,4 @@
-"""예약 경로 8개(계약 6절 **예약**, 5절 **ScheduleLink**, 12절). Hermes는 `FakeCron` 대역이다."""
+"""예약 경로 9개(계약 6절 **예약**, 5절 **ScheduleLink**, 12절). Hermes는 `FakeCron` 대역이다."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from hejo_app.hermes_cron import CronConflict, CronDraft, CronIncident, CronNote
 from hejo_app.runner import HermesError, HermesUnavailable, HermesUnsupported
 from hejo_app.runtime import reset
 from hejo_app.store import StoreError
+from schedule_examples import complete_once, prepare_schedule_example
 from seed import Seeder
 
 EXAMPLES = {path.name: json.loads(path.read_text(encoding="utf-8"))
@@ -49,7 +50,7 @@ def _example_world(env: Env, name: str) -> None:
     seed.topic("topic_example_1", "proj_example_1", 1, "뉴스")
     seed.topic("topic_example_archived", "proj_example_1", 2, "지난 뉴스", archived=True)
     seed.baseline()
-    add_job(env, "atlas", **({"state": "completed"} if name == "schedules-rearm-ok.json" else {}))
+    add_job(env, "atlas")
     book = env.runtime.service.schedules.book
     env.cron.stored["atlas", JOB].notes["last_topic"] = CronNote("last_topic", "어제는 반도체 소식을 다뤘다", "2026-01-02T00:01:00Z")
     env.cron.incident_rows["atlas"] = [CronIncident("inc_example_1", "alerted", JOB, "timeout", "2026-01-01T00:00:00Z",
@@ -62,11 +63,12 @@ def _example_world(env: Env, name: str) -> None:
         env.cron.start("atlas", JOB)
     elif name == "schedules-notepad-hermes-error.json":
         env.cron.fail("notes", HermesUnsupported("이 Hermes에서는 지원하지 않습니다."))
+    prepare_schedule_example(env, name)
 
 
 @async_test
 async def test_every_contract_example_replays_with_the_same_values(tmp_path, monkeypatch):
-    assert len(EXAMPLES) == 16
+    assert len(EXAMPLES) == 19
     for name, example in EXAMPLES.items():
         async with make_env(tmp_path / name) as env:
             _example_world(env, name)
@@ -83,7 +85,7 @@ async def test_every_contract_example_replays_with_the_same_values(tmp_path, mon
             assert response.status_code == example["status"], (name, response.text)
             assert response.headers["cache-control"] == "no-store", name
             want, got = example["response"], response.json()
-            if example["status"] < 400:
+            if example["status"] < 400 or name in ("schedules-resume-conflict.json", "schedules-put-signal-conflict.json"):
                 assert got == want, name
             else:
                 assert {k: v for k, v in got["error"].items() if k != "message"} == \
@@ -108,6 +110,7 @@ async def test_list_shows_only_known_jobs_and_counts_daily_jobs_still_to_move(tm
         book.put("mira", JOB, {"name": "아침", "topic_id": topic})
         listed = await env.ok(await env.get("/schedules"))
         assert listed["moving"] == 1 and [s["job_id"] for s in listed["schedules"]] == [JOB]
+        assert store.scalar("SELECT COUNT(*) FROM daily_jobs") == 1  # 목록은 옛 예약을 직접 옮기지 않는다
         assert env.cron.calls == []
 
 
@@ -238,6 +241,7 @@ HERMES_ROUTES = [
     ("PUT", "notepad", {"key": "k", "value": "v"}, "set_note"),
     ("POST", "cancel", {"reason": ""}, "cancel"),
     ("POST", "rearm", {"at": "2026-01-05T09:00:00+09:00"}, "rearm"),
+    ("POST", "resume", None, "jobs"),
 ]
 
 
@@ -307,7 +311,7 @@ async def test_hermes_is_called_off_the_web_loop(tmp_path):
             await env.request(method, f"{PATH}/{tail}", body=body)
         await env.get("/schedules/mira/incidents")
         await env.post("/schedules/mira/incidents/inc_1/ack")
-        assert set(seen) == {"notes", "set_note", "cancel", "rearm", "incidents", "ack"}
+        assert set(seen) == {"notes", "set_note", "cancel", "rearm", "jobs", "resume", "incidents", "ack"}
         assert loop_thread not in seen.values()
 
 
@@ -348,6 +352,86 @@ async def test_note_limits_follow_hermes(tmp_path):
 
 # -- 중지와 되살리기 -----------------------------------------------------------------------------------------------------
 @async_test
+async def test_resume_does_not_replay_a_missed_slot_or_start_twice(tmp_path):
+    async with make_env(tmp_path / "h") as env:
+        env.cron.verified = True
+        add_job(env, next_run_at="2025-12-31T09:00:00Z")
+        for body in ({}, {"profile": "다른 직원"}, []):
+            await refused(await env.post(PATH + "/resume", body), 400, "invalid_request")
+        assert env.cron.calls == []
+        for _ in range(2):
+            reply = await env.post(PATH + "/resume")
+            assert await env.ok(reply) == {"next_run_at": "2026-01-01T09:00:00Z"}
+            assert reply.headers["cache-control"] == "no-store"
+            assert env.cron.fire_due() == []
+        assert env.cron.names().count("resume") == 1
+        env.clock.advance(9 * 3600)
+        assert env.cron.fire_due() == [("mira", JOB)]
+        assert env.cron.fire_due() == []
+
+
+@async_test
+async def test_the_shipped_version_turns_on_a_long_paused_schedule_and_tells_reasons_apart(tmp_path):
+    async with make_env(tmp_path / "h") as env:
+        add_job(env, next_run_at="2025-12-31T09:00:00Z")
+        for _ in range(2):
+            assert (await env.post(PATH + "/resume")).status_code == 200
+        assert env.cron.names().count("resume") == 1 and env.cron.stored["mira", JOB].job.enabled
+        assert env.cron.fire_due() == [("mira", JOB)] and env.cron.fire_due() == []  # 지난 차례는 한 번으로 합쳐진다
+        once = env.cron.create("mira", CronDraft("한 번", "확인", "2026-01-01T00:01:00Z"), "")
+        env.clock.advance(3600)
+        past = await refused(await env.post(f"/schedules/mira/{once}/resume"), 409, "conflict")
+        book = env.runtime.service.schedules.book
+        book.put("mira", once, {"name": "한 번"})
+        book.patch(f"job:mira:{once}", transferring_to="staff:x")
+        busy = await refused(await env.post(f"/schedules/mira/{once}/resume"), 409, "conflict")
+        assert "지난 한 번짜리" in past["message"] and "잠시 뒤" in busy["message"]
+
+
+@pytest.mark.parametrize("seconds", [0, 120, 121])
+@async_test
+async def test_completed_resume_is_conflict_without_sending_a_command(tmp_path, seconds):
+    async with make_env(tmp_path / "h") as env:
+        job = env.cron.create("mira", CronDraft("예약", "확인", "2026-01-01T00:00:00Z"), "")
+        env.cron.resume("mira", job)
+        assert env.cron.fire_due() == [("mira", job)]
+        env.clock.advance(seconds)
+        env.cron.calls.clear()
+        await refused(await env.post(f"/schedules/mira/{job}/resume"), 409, "conflict")
+        assert env.cron.names() == ["jobs"]
+
+
+@async_test
+async def test_application_cannot_retarget_or_resume_financial_signal(tmp_path):
+    async with make_env(tmp_path / "h") as env:
+        _, topic = await new_topic(env)
+        add_job(env)
+        book = env.runtime.service.schedules.book
+        book.begin("signal", profile="mira", owner="head", name="개인 이름", topic_id=topic, signal="finance",
+                   draft={"prompt": "개인 내용", "schedule": "0 9 * * *", "timezone": "Asia/Seoul"})
+        book.created("signal", JOB)
+        book.ready("signal")
+        original = book.get("mira", JOB)
+        for changes in ({"name": None}, {"topic_id": None}, {"name": "다른 이름", "pause_note": "메모"},
+                        {"topic_id": "없는 주제", "seen_execution_id": "다른 실행"}):
+            await refused(await env.put(PATH, changes), 409, "conflict")
+            assert book.get("mira", JOB) == original
+        await refused(await env.post(PATH + "/resume"), 409, "conflict")
+        reply = await env.ok(await env.put(PATH, {"pause_note": "개인 메모"}))
+        assert reply["name"] == "금융 예약" and reply["destination"] == "none" and reply["signal"] == "finance"
+        assert reply["topic_id"] is None and reply["pause_note"] is None
+        assert "개인" not in str(reply) and env.cron.calls == []
+        saved = book.get("mira", JOB)
+        # 신호의 실행과 내용은 원래 대화에 있다. Hermes를 부르지 않고 까닭을 적어 거절한다.
+        for path, body, why in (("cancel", {"reason": "그만"}, "대화에서 멈춰"), ("rearm", {"at": "2026-02-01T09:00:00+09:00"}, "되살릴 수 없습니다"),
+                                ("notepad", {"key": "k", "value": "개인 메모"}, "메모를 적을 수 없습니다")):
+            reply = await (env.put if path == "notepad" else env.post)(f"{PATH}/{path}", body)
+            assert why in reply.json()["error"]["message"]
+            await refused(reply, 409, "conflict")
+        assert env.cron.calls == [] and book.get("mira", JOB) == saved
+
+
+@async_test
 async def test_cancel_passes_the_reason_and_says_whether_a_run_was_stopped(tmp_path):
     async with make_env(tmp_path / "h") as env:
         add_job(env)
@@ -364,7 +448,8 @@ async def test_cancel_passes_the_reason_and_says_whether_a_run_was_stopped(tmp_p
 @async_test
 async def test_rearm_takes_only_a_later_moment_with_an_offset(tmp_path):
     async with make_env(tmp_path / "h") as env:  # 지금은 2026-01-01T00:00:00Z
-        add_job(env, state="completed", enabled=False)
+        add_job(env)
+        complete_once(env, "mira", JOB)
         for at in (None, 5, "", "내일", "2026-01-05", "2026-01-05T09:00:00", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00.900000Z",
                    "2026-01-01T08:59:59+09:00", "9999-12-31T23:59:59-23:00"):
             await refused(await env.post(f"{PATH}/rearm", {"at": at}), 400, "invalid_value", "at")

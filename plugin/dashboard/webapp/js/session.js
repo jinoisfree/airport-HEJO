@@ -716,7 +716,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
 
   async function loadRecents(_run, isCurrent) {
     patchRecents({ loading: true, error: null });
-    const result = await request(() => api.recentTopics({ limit: LIMITS.recents }));
+    const result = await request(() => api.recentTopics({ limit: LIMITS.recents, priority: true }));
     if (result.stale || !isCurrent()) return;
     if (result.ok) store.update((state) => mergeRecents(state, ...livingRows(result)));
     else patchRecents({ loading: false, error: shownError(result.error) });
@@ -752,7 +752,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     const run = ++foundRun;
     const kept = found?.projectId === projectId && found.q === q ? found : { projectId, q, items: [], truncated: false };
     patch({ found: { ...kept, loading: true, error: null } });
-    const result = await request(() => api.recentTopics({ projectId, q, limit: LIMITS.found }));
+    const result = await request(() => api.recentTopics({ projectId, q, limit: LIMITS.found, priority: true }));
     if (result.stale || run !== foundRun) return;
     if (result.ok) store.update((state) => mergeFound(state, ...livingRows(result)));
     else patch({ found: { ...store.get().found, loading: false, error: shownError(result.error) } });
@@ -902,10 +902,22 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     return outcome(result);
   }
 
+  const pinTopic = (id, pinned) => once(`pin ${id} ${pinned}`, async () => {
+    const result = await act(id, () => api.pinTopic(id, pinned));
+    if (result.ok && !result.stale) {
+      const order = result.value.pin_order;
+      // 같은 고정이 이미 이벤트로 왔다면 그 뒤 다른 기기에서 바꾼 상태가 더 최신이다.
+      const applied = result.events.some(({ type, data }) => type === 'topic.updated' && data.topic.id === id
+        && (data.topic.archived || data.topic.pin_order === order));
+      if (!applied) changeTopic(id, { pin_order: order });
+    }
+    return outcome(result);
+  });
+
   const archiveTopic = (id) => once(`archive ${id}`, async () => {
     const result = await act(id, () => api.archiveTopic(id));
     if (result.ok && !result.stale) {
-      changeTopic(id, { archived: true });
+      changeTopic(id, { archived: true, pin_order: undefined });
       if (store.get().topicId === id) {
         leaveTopic();
         openFirst();
@@ -1257,7 +1269,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   return {
     boot, login, logout, onUnauthorized, request, reload,
     selectProject, selectTopic, openFromLink, clearFocus, refreshHead, loadMoreTopics, loadOlder, setDraft,
-    renameTopic, archiveTopic, deleteTopic, interrupt, retryDelivery, rate, skipSetting, answerSettingCard, undoSetting, answerSmsCard, markSeen,
+    renameTopic, pinTopic, archiveTopic, deleteTopic, interrupt, retryDelivery, rate, skipSetting, answerSettingCard, undoSetting, answerSmsCard, markSeen,
     noteDeliveries: (deliveries) => putDeliveries(deliveries),
     /** 열린 주제의 최신 값. 보관한 주제는 topics.items에 없다. 주제가 없거나 아직 읽지 못했으면 null. */
     currentTopic: () => (openTopic?.id === store.get().topicId ? openTopic : null),

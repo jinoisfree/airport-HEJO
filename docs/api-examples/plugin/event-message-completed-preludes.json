@@ -1,0 +1,56 @@
+{
+  "event": "message.completed",
+  "id": "a1b2-111",
+  "data": {
+    "topic_id": "topic_example_1",
+    "message": {
+      "id": "msg_example_6",
+      "topic_id": "topic_example_1",
+      "seq": 6,
+      "author_kind": "agent",
+      "author_profile": "atlas",
+      "delivery_id": "dlv_example_4",
+      "text": "프리뷰 페이지를 비교했어요. 푸터가 빠져 있었습니다.",
+      "state": "completed",
+      "recipients": null,
+      "cleared": true,
+      "error": null,
+      "created_at": "2026-01-01T00:10:00Z",
+      "completed_at": "2026-01-01T00:15:00Z",
+      "activities": [
+        {
+          "id": "act_example_1",
+          "kind": "tool",
+          "name": "web_search",
+          "label": "web_search",
+          "context": "프리뷰 페이지 비교용 레퍼런스 검색",
+          "state": "done",
+          "started_at": "2026-01-01T00:11:00Z",
+          "ended_at": "2026-01-01T00:14:00Z"
+        }
+      ],
+      "activities_truncated": false,
+      "card": null,
+      "preludes": [
+        {
+          "index": 0,
+          "text": "프리뷰를 확인할게요.",
+          "in_text": false
+        }
+      ]
+    },
+    "delivery": {
+      "id": "dlv_example_4",
+      "message_id": "msg_example_4",
+      "recipient_profile": "atlas",
+      "topic_session_id": "tsess_example_2",
+      "state": "done",
+      "reply_message_id": "msg_example_6",
+      "error": null
+    },
+    "context": {
+      "used": 12840,
+      "limit": 200000
+    }
+  }
+}

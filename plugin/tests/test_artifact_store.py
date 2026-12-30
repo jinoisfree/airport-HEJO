@@ -80,9 +80,11 @@ def check_left(env, kept: str, *, protected: bool) -> None:
     assert counts == {"artifacts": 1, "artifact_versions": 1, "artifact_repeats": 0, "artifact_blobs": 1, "artifact_collections": 1,
                       "artifact_collection_items": 1, "artifact_requests": 0}
     assert store.scalar("SELECT COUNT(*) FROM daily_jobs") == 0
+    assert not store.all("SELECT * FROM schedule_jobs WHERE artifact_id IS NOT NULL OR topic_id IS NOT NULL")
     assert store.scalar("SELECT message_id FROM artifact_versions") is None
     assert store.all("PRAGMA foreign_key_check") == []
     detail = env.runtime.service.artifacts.detail(kept)
+    assert detail["artifact"]["daily"] is False
     assert detail["revise_block"] == "topic_deleted" and detail["artifact"]["protected"] is protected
     assert env.runtime.service.artifacts.blob(kept, 1).data == b"a,b\n1,2\n"
 

@@ -6,6 +6,9 @@ const ACTIVITIES_MAX = 50;
 const FRAME_FALLBACK_MS = 100;
 const CLOCK_SKEW_MS = 5000;
 
+// 도구를 시작할 때까지 받은 글 끝. 같은 답의 화면 사본에만 따라다니고 JSON에는 들어가지 않는다.
+export const bubbleEnds = Symbol('bubbleEnds');
+
 /** @typedef {import('./contract.js').State} State */
 /** @typedef {import('./contract.js').Message} Message */
 
@@ -111,9 +114,10 @@ export function applyEvent(state, event) {
   switch (type) {
     case 'message.created':
       return applyRowEvent(applyMessageEvent(settleSend(state, data), event), event);
+    case 'message.completed':
+      return applyRowEvent(applyMessageEvent(state, event), event);
     case 'message.delta':
     case 'message.activity':
-    case 'message.completed':
     case 'setting.changed': // 이 둘은 서버의 이벤트가 아니다. 설정·문자 카드의 응답을 session이 이 모양으로 넣는다
     case 'sms.changed':
       return applyMessageEvent(state, event);
@@ -123,7 +127,7 @@ export function applyEvent(state, event) {
     case 'question.resolved':
       return applyPendingEvent(state, event);
     case 'topic.updated':
-      return applyRowEvent(applyPendingEvent(applyTopicEvent(state, data.topic), event), event);
+      return applyRowEvent(applyPendingEvent(state, event), event);
     case 'agent.status':
       return applyAgentStatus(state, data);
     default:
@@ -131,17 +135,17 @@ export function applyEvent(state, event) {
   }
 }
 
-function applyMessageEvent(state, event) {
-  const chat = applyChatEvent(state.chat, event);
+function applyMessageEvent(state, event, replay = false) {
+  const chat = applyChatEvent(state.chat, event, replay);
   return chat === state.chat ? state : { ...state, chat };
 }
 
 /** 대화 하나에 메시지 이벤트를 반영한다. 열린 대화와 메모리에 둔 대화가 함께 쓴다. */
-export function applyChatEvent(chat, { type, data }) {
+export function applyChatEvent(chat, { type, data }, replay = false) {
   if (chat.topicId === null || data.topic_id !== chat.topicId) return chat;
   if (type === 'message.created') return applyMoved(addCreated(chat, data.message), data.moved);
   if (type === 'message.delta') return addDelta(chat, data);
-  if (type === 'message.activity') return addActivity(chat, data);
+  if (type === 'message.activity') return addActivity(chat, data, replay);
   if (type === 'message.completed') return putMessage(dropStream(chat, data.message.id), data.message);
   if (type === 'setting.changed') return putAttached(chat, 'setting_changes', data.changes);
   if (type === 'sms.changed') return putAttached(chat, 'sms_cards', [data.card]);
@@ -176,6 +180,13 @@ function withSeq(message, seq) {
   return seq > message.seq ? { ...message, seq } : message;
 }
 
+/** 완료 본문·재조회에 같은 앞말이 들어 있을 때만 그 경계를 이어 쓴다. */
+function keepBubbleEnds(known, message) {
+  const ends = known?.[bubbleEnds];
+  if (!ends || known.delivery_id !== message.delivery_id || !message.text.startsWith(known.text.slice(0, ends.at(-1)))) return message;
+  return { ...message, [bubbleEnds]: ends };
+}
+
 /**
  * 가진 글의 맨 끝에서 번호를 건너뛰어 붙은 글과 그 뒤의 글에는 afterGap을 달아 둔다. hasGap이 보고, 페이지가 이어지면 지운다.
  * 답이 옮겨져 중간에 빈 번호에는 달지 않는다.
@@ -184,7 +195,8 @@ function putMessage(chat, received) {
   const index = chat.items.findIndex((item) => item.id === received.id);
   const known = chat.items[index];
   // 이벤트에는 평가가 실리지 않는다(계약 5절). 자리가 옮겨져도 알고 있던 평가를 지우지 않는다.
-  const message = known?.rating === undefined || 'rating' in received ? received : { ...received, rating: known.rating };
+  const rated = known?.rating === undefined || 'rating' in received ? received : { ...received, rating: known.rating };
+  const message = keepBubbleEnds(known, rated);
   if (known && message.seq <= known.seq) {
     const kept = withSeq(message, known.seq);
     return { ...chat, items: chat.items.with(index, known.afterGap ? { ...kept, afterGap: true } : kept) };
@@ -260,7 +272,7 @@ function streamText({ first, parts, base }) {
   return base + joined.slice(covered);
 }
 
-function addActivity(chat, { message_id: id, activity }) {
+function addActivity(chat, { message_id: id, delivery_id: delivery, activity, prelude }, replay) {
   const at = chat.items.findIndex((item) => item.id === id);
   if (at < 0) return chat;
   const message = chat.items[at];
@@ -270,7 +282,24 @@ function addActivity(chat, { message_id: id, activity }) {
   // 끝난 답의 활동은 완료 본문에 모두 들어 있다.
   if (index < 0 && isFinished(message)) return chat;
   const next = index >= 0 ? activities.with(index, activity) : [...activities, activity].slice(-ACTIVITIES_MAX);
-  return { ...chat, items: chat.items.with(at, { ...message, activities: next }) };
+  const updated = { ...message, activities: next };
+  const preludes = message.preludes ?? [];
+  if (prelude && message.state === 'streaming' && message.author_kind === 'agent' && delivery && message.delivery_id === delivery
+    && Array.isArray(preludes) && prelude.index === preludes.length) {
+    updated.preludes = [...preludes, prelude];
+  }
+  const stream = streamsOf(chat)[id];
+  // 조각이 빠졌거나 페이지를 읽은 뒤 재생한 활동이면 글에서의 위치를 알 수 없다.
+  if (!updated.preludes && !replay && stream && !stream.waiting && index < 0 && activity.state === 'running'
+    && (activity.kind === 'tool' || activity.kind === 'skill') && message.author_kind === 'agent' && message.delivery_id) {
+    const ends = message[bubbleEnds] ?? [];
+    const text = message.text;
+    // 코드·결과물 펜스부터는 기존 파서가 끝까지 한 번에 읽게 둔다.
+    if (text.slice(ends.at(-1) ?? 0).trim() && !text.includes('```') && !text.includes('~~~')) {
+      updated[bubbleEnds] = [...ends, text.length];
+    }
+  }
+  return { ...chat, items: chat.items.with(at, updated) };
 }
 
 const fileKey = (files) => (files || []).map((file) => file.id).sort().join();
@@ -341,12 +370,11 @@ function applyPendingEvent(state, { type, data }) {
 
 const byFlight = (a, b) => b.flight_no - a.flight_no;
 
-function applyTopicEvent(state, topic) {
-  if (state.projectId === null || topic.project_id !== state.projectId) return state;
-  const rest = state.topics.items.filter((item) => item.id !== topic.id);
-  if (topic.archived && rest.length === state.topics.items.length) return state;
-  const items = topic.archived ? rest : [...rest, topic].sort(byFlight);
-  return { ...state, topics: { ...state.topics, items } };
+function applyTopicEvent(state, event) {
+  const { projectId, topics } = state;
+  if (projectId === null) return state;
+  const items = changeRows(topics.items, event, (topic) => topic.project_id === projectId, { compare: byFlight });
+  return items === topics.items ? state : { ...state, topics: { ...topics, items } };
 }
 
 // 최근 대화(recents)와 찾은 목록(found)의 줄. 넣고 빼는 규칙과 순서는 서버와 같다(계약 6절 GET /recent-topics).
@@ -356,36 +384,48 @@ const descending = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 /** 마지막 글의 최근순 */
 export const byRecent = (a, b) => descending(a.last_message_at ?? a.created_at, b.last_message_at ?? b.created_at) || descending(a.created_at, b.created_at);
 
-/** 줄 하나를 넣거나 새 값으로 바꾸고 다시 정렬한다. 마지막 글의 때는 뒤로 가지 않는다. */
-function putRow(items, topic) {
-  const at = items.findIndex((item) => item.id === topic.id);
-  if (at < 0) return [topic, ...items].sort(byRecent);
-  const { last_message_at: last } = items[at];
-  return items.with(at, (last ?? '') > (topic.last_message_at ?? '') ? { ...topic, last_message_at: last } : topic).sort(byRecent);
+/** 계약 6절 priority=true에서 위로 올리는 주제: 고정·진행 중·새 글 */
+export function isPriority(topic, unread) {
+  return topic.pin_order != null || topic.status !== 'DEPARTED' || Boolean(topic.waiting_on?.length)
+    || (topic.dev_link != null && topic.dev_link.status !== 'departed') || Boolean(unread[topic.id]);
 }
 
+/** 계약 6절 priority=true의 순서: 고정한 순서, 진행 중·새 글, 나머지. 뒤의 둘은 각각 최근순이다. */
+export const byPriority = (unread) => (a, b) => (a.pin_order ?? Number.MAX_SAFE_INTEGER) - (b.pin_order ?? Number.MAX_SAFE_INTEGER)
+  || Number(isPriority(b, unread)) - Number(isPriority(a, unread)) || byRecent(a, b);
+
 /** 이벤트 하나를 줄에 반영한다. 목록에 없던 주제는 `canAdd(topic)`일 때만 넣는다. 바뀐 것이 없으면 받은 배열을 그대로 돌려준다. */
-function changeRows(items, { type, data }, canAdd, isHidden = () => false) {
+function changeRows(items, { type, data }, canAdd, { isHidden = () => false, compare = byRecent } = {}) {
+  if (type !== 'topic.updated' && type !== 'message.created' && type !== 'message.completed') return items;
   const id = type === 'topic.updated' ? data.topic.id : data.topic_id;
-  const known = items.find((item) => item.id === id);
-  if (type === 'message.created') {
-    const { created_at: at } = data.message;
-    return known && at > (known.last_message_at ?? '') ? putRow(items, { ...known, last_message_at: at }) : items;
+  const index = items.findIndex((item) => item.id === id);
+  const known = items[index];
+  if (type !== 'topic.updated') {
+    const at = type === 'message.completed' ? data.message.completed_at ?? data.message.created_at : data.message.created_at;
+    if (!known || !at || at <= (known.last_message_at ?? '')) return items;
+    const updated = items.with(index, { ...known, last_message_at: at });
+    return compare === byFlight ? updated : updated.sort(compare);
   }
-  if (type !== 'topic.updated') return items;
   if (data.topic.archived || isHidden(data.topic)) return known ? items.filter((item) => item !== known) : items;
-  return known || canAdd(data.topic) ? putRow(items, data.topic) : items;
+  if (!known) return canAdd(data.topic) ? [data.topic, ...items].sort(compare) : items;
+  // 늦은 주제 이벤트가 마지막 글의 때를 되돌리지 않는다.
+  const { last_message_at: last } = known;
+  const next = (last ?? '') > (data.topic.last_message_at ?? '') ? { ...data.topic, last_message_at: last } : data.topic;
+  return items.with(index, next).sort(compare);
 }
 
 function applyRecentEvent(state, event) {
   const { recents, projects } = state;
-  const isQuietCustomer = (topic) => topic.origin?.kind === 'customer' && !CUSTOMER_WAITS.includes(topic.status);
+  const isQuietCustomer = (topic) => topic.pin_order == null && topic.origin?.kind === 'customer' && !CUSTOMER_WAITS.includes(topic.status);
   // 내장 금융 공간은 보고 있을 때 projects에 들어 있을 수 있지만 최근 대화에는 나오지 않는다.
   const canAdd = (topic) => projects.some((item) => item.id === topic.project_id && item.kind !== 'finance');
-  const items = changeRows(recents.items, event, canAdd, isQuietCustomer);
+  const items = changeRows(recents.items, event, canAdd, { isHidden: isQuietCustomer });
   if (items === recents.items) return state;
-  const isOver = items.length > LIMITS.recents;
-  return { ...state, recents: { ...recents, items: isOver ? items.slice(0, LIMITS.recents) : items, truncated: recents.truncated || isOver } };
+  // 서버와 같이 고정한 주제만 한도를 넘어도 남긴다.
+  const limit = Math.max(LIMITS.recents, items.filter((topic) => topic.pin_order != null).length);
+  if (items.length <= limit) return { ...state, recents: { ...recents, items } };
+  const kept = new Set(items.toSorted(byPriority(state.unread)).slice(0, limit));
+  return { ...state, recents: { ...recents, items: items.filter((topic) => kept.has(topic)), truncated: true } };
 }
 
 function applyFoundEvent(state, event) {
@@ -395,7 +435,7 @@ function applyFoundEvent(state, event) {
   return items === found.items ? state : { ...state, found: { ...found, items } };
 }
 
-const applyRowEvent = (state, event) => applyFoundEvent(applyRecentEvent(state, event), event);
+const applyRowEvent = (state, event) => applyFoundEvent(applyRecentEvent(applyTopicEvent(state, event), event), event);
 
 /** `GET /recent-topics` 응답으로 바꾸고 요청 중에 온 이벤트를 다시 적용한다. */
 export function mergeRecents(state, { items, truncated }, events) {
@@ -462,7 +502,8 @@ export function mergeMessagePage(state, topicId, page, mode) {
   const incoming = new Map();
   for (const message of page.items) {
     const local = incoming.get(message.id) || known.get(message.id);
-    const merged = withSeq(mergeMessage(local, message, streams), Math.max(message.seq, local?.seq ?? 0));
+    const reply = keepBubbleEnds(local, mergeMessage(local, message, streams));
+    const merged = withSeq(reply, Math.max(message.seq, local?.seq ?? 0));
     // 옮겨지기 전에 읽은 페이지는 옮겨진 자리의 앞이 이어졌는지 알려 주지 않는다.
     incoming.set(message.id, local?.afterGap && local.seq > message.seq ? { ...merged, afterGap: true } : merged);
   }
@@ -505,7 +546,9 @@ function mergeMessage(local, message, streams) {
   } else {
     delete streams[message.id];
   }
-  return { ...message, text, activities: mergeActivities(local?.activities || [], message.activities || []) };
+  const merged = { ...message, text, activities: mergeActivities(local?.activities || [], message.activities || []) };
+  if (local?.preludes?.length > (message.preludes?.length ?? 0)) merged.preludes = local.preludes;
+  return merged;
 }
 
 /** 페이지보다 먼저 도착한 활동 이벤트를 되돌리지 않는다. */
@@ -523,7 +566,7 @@ function mergeActivities(local, incoming) {
 
 /** 페이지 요청 중에 온 메시지 이벤트를 다시 적용한다. 조각은 streams에 있고 대기 표시는 이미 끝났다. */
 export function replayMessages(state, events) {
-  return events.filter((event) => event.type !== 'message.delta').reduce(applyMessageEvent, state);
+  return events.filter((event) => event.type !== 'message.delta').reduce((next, event) => applyMessageEvent(next, event, true), state);
 }
 
 /** 연결이 끊겼던 동안의 조각은 다시 오지 않는다. 진행 중인 답은 페이지를 읽을 때까지 새 조각을 모으기만 한다. */
@@ -560,8 +603,7 @@ export function mergeTopicPage(state, projectId, page, mode, events, open = null
   for (const topic of page.items) items.set(topic.id, topic);
   const { after } = page.page;
   const topics = { items: [...items.values()].sort(byFlight), after, loading: false, error: null, complete: after === null };
-  return events.filter((event) => event.type === 'topic.updated')
-    .reduce((next, event) => applyTopicEvent(next, event.data.topic), { ...state, topics });
+  return events.reduce(applyTopicEvent, { ...state, topics });
 }
 
 /**

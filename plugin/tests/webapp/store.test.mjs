@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 import {
   answerTopic, applyEvent, clearPrivate, createStore, dropRows, hasGap, isAnswerableIn, isReply, isSilent, mergeFound, mergeMessagePage, mergePending,
-  mergeProjects, mergeRecents,removeTopic, waitingCount, waitingTopicIds,
+  mergeProjects, mergeRecents, mergeTopicPage, removeTopic, waitingCount, waitingTopicIds,
 } from '../../dashboard/webapp/js/store.js';
 
 const T = 'topic_example_1';
@@ -501,12 +501,44 @@ test('새 글은 목록에 있는 주제를 올리고, 늦게 온 옛 글과 주
   assert.deepEqual([nos(state.recents), state.recents.items[0].title, state.recents.items[0].last_message_at], [['2', '1'], '옛 때', at(40)]);
 });
 
-test('최근 대화는 30줄까지만 두고 넘치면 더 있다고 알린다', () => {
-  const rows = Array.from({ length: 30 }, (_, i) => row(i + 1, 59 - i));
+test('상태가 그대로여도 답이 끝난 때를 반영하고 늦은 재생으로 되돌리지 않는다', () => {
+  const rows = [row(1, 30), row(2, 20)];
+  const state = { ...listed(rows), found: { projectId: 'p1', q: '', items: rows } };
+  const answer = (minute) => completed(message(2, { topic_id: 'topic_2', completed_at: at(minute) }));
+  const next = apply(state, answer(40), answer(25));
+  assert.deepEqual([nos(next.recents), nos(next.found), next.found.items[0].last_message_at], [['2', '1'], ['2', '1'], at(40)]);
+  const opened = mergeTopicPage({ ...state, projectId: 'p1' }, 'p1', page(rows), 'first', [answer(40), updated(rows[1])]);
+  const latest = apply(opened, posted(1, 55));
+  assert.deepEqual(latest.topics.items.map(({ flight_no, last_message_at }) => [flight_no, last_message_at]),
+    [[2, at(40)], [1, at(55)]], '편명 페이지에는 새 시각만 반영하고 순서는 바꾸지 않는다');
+});
+
+test('최근 대화는 일반 주제를 포함해 30줄까지만 두고 넘치면 더 있다고 알린다', () => {
+  const rows = Array.from({ length: 30 }, (_, i) => row(i + 1, 59 - i, { status: 'DEPARTED' }));
   let state = apply(listed(rows), updated(row(2, 58, { status: 'HOLDING' })));
   assert.deepEqual([state.recents.items.length, state.recents.truncated], [30, false]);
   state = apply(state, updated(row(99, 59, { created_at: at(1) })));
   assert.deepEqual([state.recents.items.length, state.recents.truncated, nos(state.recents)[0], nos(state.recents).includes('30')], [30, true, '99', false]);
+});
+
+test('이벤트가 오면 최근 30개보다 오래된 고정·진행 중·새 글도 남기고 일반 주제부터 자른다', () => {
+  const rows = Array.from({ length: 30 }, (_, i) => row(i + 1, 59 - i, { status: 'DEPARTED' }));
+  const state = apply({ ...listed(rows), unread: { topic_30: { projectId: 'p1' } } },
+    updated(row(31, 1, { status: 'DEPARTED', ...customer, pin_order: 2 })), updated(row(32, 2)));
+  assert.deepEqual(nos(state.recents), [...rows.slice(0, 27).map(({ flight_no }) => String(flight_no)), '30', '32', '31']);
+  const unpinned = apply(state, updated(row(31, 1, { status: 'DEPARTED', ...customer })));
+  assert.ok(!nos(unpinned.recents).includes('31'));
+});
+
+test('진행 중·새 글만 30개를 넘기면 오래된 것부터 잘리고, 고정한 주제는 30개를 넘어도 모두 남는다', () => {
+  const rows = Array.from({ length: 30 }, (_, i) => row(i + 1, 59 - i));
+  const state = apply(listed(rows), updated(row(31, 1, { status: 'DELAYED' })));
+  assert.deepEqual([nos(state.recents), state.recents.truncated], [rows.map(({ flight_no }) => String(flight_no)), true]);
+  const replaced = apply(state, updated(row(31, 1, { status: 'DEPARTED', pin_order: 5 })));
+  assert.deepEqual(nos(replaced.recents), [...rows.slice(0, 29).map(({ flight_no }) => String(flight_no)), '31']);
+  const pins = rows.map((topic, i) => ({ ...topic, pin_order: i + 1 }));
+  const all = apply(listed(pins), updated(row(31, 1, { pin_order: 31 })), updated(row(32, 58)));
+  assert.deepEqual([nos(all.recents), all.recents.truncated], [[...pins.map(({ flight_no }) => String(flight_no)), '31'], true]);
 });
 
 test('찾은 목록에는 검색어가 없고 같은 프로젝트일 때만 새로 넣고, 고객 주제도 남긴다', () => {

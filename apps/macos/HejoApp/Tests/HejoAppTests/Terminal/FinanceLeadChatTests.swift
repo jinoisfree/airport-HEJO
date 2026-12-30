@@ -133,6 +133,58 @@ enum FinanceScene {
 
     // MARK: T7 — 금융 진입·복원, 목록 숨김, 턴 완료 다시 읽기, 안내
 
+    @Test func financeFirstConversationFollowsFlightPageEvenWithHigherPriorityRows() async throws {
+        let scene = try await open()
+        defer { scene.desk.close(); scene.model.shutdown(); scene.harness.cleanup() }
+        let rows = [FinanceScene.topic(), FinanceScene.topic("other", title: "수입", no: 9, status: "BOARDING")]
+        scene.server.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page(rows)))
+        await scene.desk.refreshLead()
+        try #require(await waitUntil { scene.desk.topicRows.count == 2 })
+        _ = scene.desk.topicSelection(search: .constant(""), filter: .constant(.all))
+        #expect(scene.desk.topicRows.first?.id == "other")
+        #expect(scene.model.financeWindow?.firstVisibleTopic?() == FinanceScene.topicID)
+    }
+
+    // 서버의 새 글 목록은 금융 공간을 뺀다(계약 6절). 금융 창을 열기 전에 온 답도 주기 조회가 읽음으로 바꾸지 않는다.
+    @Test func financeReplyStaysUnreadThroughThePeriodicCheck() async throws {
+        let other = FinanceScene.topic("other", title: "수입", no: 9)
+        let h = await TerminalHarness.make(ready: false) {
+            FinanceScene.install($0)
+            $0.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page([FinanceScene.topic(), other])))
+            $0.plugin("GET", "/unread-topics", .ok(#"{"items":[]}"#))
+        }
+        let model = h.model
+        defer { model.shutdown(); h.cleanup() }
+        model.unreadRefreshInterval = .milliseconds(50)
+        await h.waitReady()
+        func checkAgain() async throws {
+            let count = h.server.sent("GET", "/unread-topics").count
+            try #require(await waitUntil { h.server.sent("GET", "/unread-topics").count >= count + 3 })
+        }
+        h.server.emit("topic.updated", id: "other-status", data:
+            #"{"topic":\#(other),"previous_status":"BOARDING","reason":"status","takeoff":false}"#)
+        for (topic, id) in [("other", "fin"), ("topic_a", "general")] {
+            h.server.emit("message.completed", id: id, data: EventJSON.completed(
+                topic: topic, message: Fixture.message("msg_\(id)", topic: topic, seq: 7, text: "답", delivery: "dlv_\(id)"),
+                delivery: Fixture.delivery("dlv_\(id)", message: "msg_q", state: "done", reply: "msg_\(id)")))
+        }
+        try #require(await waitUntil { model.hasUnreadReply("other") })
+        try await checkAgain()
+        #expect(model.hasUnreadReply("other"))
+        #expect(!model.hasUnreadReply("topic_a"), "금융이 아닌 주제는 다른 기기에서 읽은 것이다")
+
+        let desk = FinanceDesk(ledger: FinanceModel(client: try #require(model.pluginClient), profiles: ["nova"]), terminal: model)
+        defer { desk.close() }
+        await desk.open()
+        try #require(await waitUntil { desk.topicRows.count == 2 && desk.selectedTopicID == FinanceScene.topicID })
+        try await checkAgain()
+        #expect(desk.topicRows.map(\.id) == ["other", FinanceScene.topicID])
+        desk.selectTopic("other")
+        model.replyDisplayed(Message(id: "msg_fin", topicID: "other", seq: 7, authorKind: .agent,
+                                     deliveryID: "dlv_fin", text: "답", state: .completed, createdAt: Fixture.ts))
+        #expect(!model.hasUnreadReply("other"))
+    }
+
     @Test func deletingFinanceTopicRespectsSearchAndCompletionFilter() async throws {
         let scene = try await open()
         defer { scene.desk.close(); scene.model.shutdown(); scene.harness.cleanup() }
@@ -151,7 +203,7 @@ enum FinanceScene {
         scene.server.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page(rows)))
         target.confirm()
         #expect(await waitUntil { scene.desk.selectedTopicID == "visible" })
-        #expect(scene.desk.topicRows.map(\.id) == ["other", "busy", "visible"])
+        #expect(scene.desk.topicRows.map(\.id) == ["busy", "other", "visible"])
         scene.server.plugin("DELETE", "/topics/visible", .ok(#"{"id":"visible","deleted":true}"#))
         scene.server.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page(Array(rows.prefix(2)))))
         #expect(await scene.model.perform(.deleteTopic(id: "visible")) == nil)

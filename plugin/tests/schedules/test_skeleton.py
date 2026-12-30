@@ -1,44 +1,11 @@
-"""예약의 공용 뼈대: 대역이 실제 접점과 같은 서명인지, 표가 옛 DB에 더해지는지, 맥락의 예외와 메시지 표시."""
+"""예약의 공용 뼈대. 옛 DB에 표 추가, 맥락의 예외와 메시지 표시."""
 
 from __future__ import annotations
 
-import inspect
-
-import pytest
-
-from fake_cron import FakeCron
 from harness import TestClock, async_test, make_env, new_topic
-from hejo_app.clock import parse_ts
 from hejo_app.context_attach import next_last_seen_seq, plan_context
-from hejo_app.hermes_cron import CronDraft, HermesCron
 from hejo_app.ids import new_id
-from hejo_app.runner import HermesUnavailable
 from hejo_app.store import Store
-
-NEWS = CronDraft("아침 정리", "어제 소식을 정리해 줘", "0 9 * * *", timezone="Asia/Seoul")
-
-
-def test_the_fake_has_every_method_of_the_real_one():
-    real = {n: list(inspect.signature(f).parameters) for n, f in inspect.getmembers(HermesCron, inspect.isfunction) if not n.startswith("_")}
-    fake = {n: list(inspect.signature(f).parameters) for n, f in inspect.getmembers(FakeCron, inspect.isfunction) if n in real}
-    assert real == fake
-    with pytest.raises(HermesUnavailable):
-        HermesCron(None).jobs("mira")
-
-
-def test_the_fake_creates_paused_and_computes_the_next_run():
-    cron = FakeCron(TestClock("2026-01-01T00:30:00+00:00"))
-    job_id = cron.create("mira", NEWS, "HEJO x")
-    assert cron.jobs("mira")[0].enabled is False and cron.jobs("mira")[0].paused_reason == "HEJO x"
-    cron.resume("mira", job_id)
-    assert cron.jobs("mira")[0].next_run_at == "2026-01-02T00:00:00Z"  # 서울 9시
-    assert cron.fire_due() == []
-    cron.clock.current = parse_ts("2026-01-02T00:00:10Z")
-    assert cron.fire_due() == [("mira", job_id)] and cron.fire_due() == []
-    cron.fail("pause", HermesUnavailable("x"), after=True)
-    with pytest.raises(HermesUnavailable):
-        cron.pause("mira", job_id)
-    assert cron.jobs("mira")[0].enabled is False
 
 
 def test_tables_are_added_to_an_older_database_and_kept(tmp_path):

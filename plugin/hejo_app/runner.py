@@ -174,7 +174,7 @@ def read_question_timeout(config: dict[str, Any]) -> tuple[int, tuple[str, str]]
 
 
 # TurnEvent는 `type`으로 구분하는 dict이다(계약 2절 표):
-#   started | delta{text} | approval{request_id, tool_name, command, description, pattern_key, offers}
+#   started | delta{text} | interim{text} | approval{request_id, tool_name, command, description, pattern_key, offers}
 #   | question{request_id, questions[{qid, question, choices, multi_select}]}
 #   | request_cancelled{request_id, reason} | usage{used, limit}
 #   | activity{key, kind: tool|skill|thinking, name, context, state: running|done|failed}

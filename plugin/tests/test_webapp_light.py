@@ -977,7 +977,7 @@ async def _newtopic_unknown(s: Stage) -> None:
     await lose_answer(s, held)
 
 
-@scene("topicmenu", "chathead-copy", "chathead-shield", "topicmenu-rename", "topicmenu-archive", "topicmenu-delete", "sheet-close", within=SHEET)
+@scene("topicmenu", "chathead-copy", "chathead-shield", "topicmenu-pin", "topicmenu-rename", "topicmenu-archive", "topicmenu-delete", "sheet-close", within=SHEET)
 async def _topicmenu(s: Stage) -> None:
     await open_sheet(s.page, "chathead-menu", "topicmenu")
 

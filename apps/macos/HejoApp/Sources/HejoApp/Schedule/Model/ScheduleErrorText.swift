@@ -26,6 +26,7 @@ enum ScheduleErrorText {
         if error.isUnsupportedByServer, case .http(405, _) = error { return outdated }
         switch error {
         case .notFound(.topic, _): return "결과를 받을 대화가 없어졌어요. 다른 대화를 골라 주세요."
+        case .notFound(.profile, _): return "이 직원을 찾지 못했어요."
         case .conflict(.topicArchived, _): return "보관한 대화로는 결과를 받을 수 없어요. 다른 대화를 골라 주세요."
         case .invalidValue(let message) where message.details["field"] == .string("topic_id"):
             return "이 직원이 없는 대화예요. 다른 대화를 골라 주세요."
@@ -52,6 +53,12 @@ enum ScheduleErrorText {
     }
 
     private static let reasons = [
+        ("예약을 옮기거나 정리하는 중", "예약을 옮기거나 정리하는 중이에요. 잠시 뒤에 다시 해 주세요."),
+        ("지난 한 번짜리 예약", "언제: 이미 지난 시각이에요. ‘다시 예약’에서 시각을 정해 주세요."),
+        ("금융 예약은 헤드에게", "금융 예약은 헤드에게 다시 켜 달라고 해 주세요."),
+        ("신호 예약의 이름과 결과 주제", "이 예약의 이름과 받을 곳은 여기서 바꿀 수 없어요. 헤드에게 요청해 주세요."),
+        ("이미 시작한 금융·아티팩트 작업", "이미 시작한 일은 결과를 받는 대화에서 멈춰 주세요."),
+        ("금융·아티팩트 예약", "금융·아티팩트 예약은 여기서 바꿀 수 없어요. 헤드에게 요청해 주세요."),
         ("already running", "이미 실행 중이에요."),
         ("runs elsewhere", "이 직원의 예약은 다른 컴퓨터에서 돌아서 여기서 바꿀 수 없어요."),
         ("has finished", "이미 끝난 예약이에요."),

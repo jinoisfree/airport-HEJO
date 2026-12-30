@@ -90,6 +90,8 @@ class Views:
             "activities_truncated": bool(row["activities_truncated"]),
             "card": json.loads(row["card"]) if row["card"] else None,
         }
+        if row["preludes"]:
+            message["preludes"] = json.loads(row["preludes"])
         if row["author_kind"] == "user" and row["attachment_ids"]:
             attachments = self._message_attachments(row["topic_id"], json.loads(row["attachment_ids"]))
             if attachments:
@@ -334,6 +336,8 @@ class Views:
             "origin": json.loads(row["origin"]) if row["origin"] else None,
             **self._dev_link(row["id"]),
         }
+        if row["pin_order"] is not None:
+            view["pin_order"] = row["pin_order"]
         if row["secret"]:  # 시크릿 대화에만 키가 있다(계약 5절)
             view["secret"] = True
         if waiting:  # 기다리는 직원이 있을 때만 키가 있다(계약 5절)

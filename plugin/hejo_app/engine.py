@@ -115,6 +115,31 @@ class _ReplyStream:
     mark: topic_title.MarkStream | None = None
     whole: bool = False
     admission_id: str | None = None
+    split: bool = True
+    preludes: list[dict[str, Any]] = field(default_factory=list)
+    next_chunk: int = 0
+    interim: str = ""
+
+    def seal(self) -> dict[str, Any] | None:
+        """새 도구 앞의 공개된 글만 닫는다. 본문 조각이 없는 모델에서는 interim을 쓴다."""
+        if self.whole or not self.split:
+            return None
+        raw = "".join(self.chunks[self.next_chunk:])
+        in_text = bool(raw.strip())
+        text = raw if in_text else self.interim
+        self.interim = ""
+        if not text.strip():
+            return None
+        if "```" in text or "~~~" in text:
+            self.split = False
+            return None
+        if follow_up.is_silence(text):
+            return None
+        if in_text:
+            self.next_chunk = len(self.chunks)
+        part = {"index": len(self.preludes), "text": text, "in_text": in_text}
+        self.preludes.append(part)
+        return part
 
 
 @dataclass(frozen=True)
@@ -164,14 +189,22 @@ class Engine:
         while True:
             try:
                 await self.tick_daily()
-            except Exception:
-                log.exception("매일 예약 확인 실패")
-            try:
-                if self.artifacts is not None:
-                    self.artifacts.purge()
-            except Exception:
-                log.exception("지운 아티팩트 정리 실패")
+            except Exception as exc:
+                log.warning("매일 예약 확인 실패: %s", type(exc).__name__)
+            self._maintain()
             await asyncio.sleep(15)
+
+    def _maintain(self) -> None:
+        """예약과 무관하게 금고 기록과 휴지통을 각각 정리한다."""
+        try:
+            self.store.expire_vault_history()
+        except Exception as exc:
+            log.warning("금고 기록 정리 실패: %s", type(exc).__name__)
+        try:
+            if self.artifacts is not None:
+                self.artifacts.purge()
+        except Exception as exc:
+            log.warning("지운 아티팩트 정리 실패: %s", type(exc).__name__)
 
     # -- 작업 관리 ----------------------------------------------------------------------------------------------
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
@@ -669,7 +702,7 @@ class Engine:
             voice_turn=voice_route == voice_guide.ROUTE_FAST,
         )
         # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
-        st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)
+        st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None, split=not customer)
         assignment = None
         if (self.head is not None and not relay_id and user_msg["author_kind"] == "user"
                 and not user_msg["head_route"] and not user_msg["card"] and not finance_topic):
@@ -731,6 +764,9 @@ class Engine:
                         if not text:
                             continue
                     self._emit_delta(d, st, text)
+                elif kind == "interim" and st.split and not st.whole:
+                    text = ev["text"]
+                    st.interim = topic_title.strip_mark(text)[0] if st.mark is not None else text
                 elif kind in ("approval", "question") and wake:  # 깨우기 턴은 사용자 카드를 만들지 않는다
                     await self._decline(ref, ev)
                 elif kind == "completed":
@@ -952,7 +988,10 @@ class Engine:
                 is_head = self.head is not None and self.head.scope.is_head(d["recipient_profile"], d["topic_id"])
                 ratings.record_delivery(self.store, reply["id"], is_head, ())
                 for ev in early:
-                    self._on_activity(d, reply["id"], ev)
+                    if ev["type"] == "interim":
+                        st.interim = ev["text"]
+                    else:
+                        self._on_activity(d, reply["id"], ev)
             return st
 
         try:
@@ -971,6 +1010,11 @@ class Engine:
                     text = hold.feed(str(ev.get("text", "")))
                     if text:
                         self._emit_delta(d, bubble(), text)
+                elif kind == "interim":
+                    if st is None:
+                        early.append(ev)
+                    else:
+                        st.interim = ev["text"]
                 elif kind == "activity":
                     if ev.get("kind") != "thinking" and ev.get("state") == "running":
                         rest = hold.finish()  # 도구가 시작되면 앞 글 덩어리는 끝났다
@@ -986,8 +1030,8 @@ class Engine:
                     await self._on_event(d, bubble().reply_id, turn.session, ev, approvals)
                 elif kind == "completed":
                     shown = "".join(st.chunks) if st is not None else ""
-                    text = follow_up.final_text(str(ev.get("text") or ""), shown, hold.finish(),
-                                                complete=ev.get("status") == "complete")
+                    rest = hold.finish()
+                    text = follow_up.final_text(str(ev.get("text") or ""), shown, rest, complete=ev.get("status") == "complete")
                     if st is None and follow_up.is_blank(text) and not self._delegated(d["id"]):
                         usage = ev.get("usage") or {}
                         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
@@ -1001,7 +1045,9 @@ class Engine:
                         blobs = await self._artifact_files(base, text)
                         if not self._is_open(d["id"]):
                             return
-                    bubble()
+                    stream = bubble()
+                    if shown and rest and text == shown + rest:  # 붙잡아 둔 끝까지가 답이다: 누적 본문에도 넣어 앞말이 본문 안에 남게 한다
+                        self._emit_delta(d, stream, rest)
                     self._on_completed(d, {**ev, "text": text}, text, None, at=at, artifacts=blobs)
                     return
                 elif kind in ("request_cancelled", "usage"):
@@ -1102,14 +1148,25 @@ class Engine:
         return None
 
     # -- 활동(도구·스킬·생각) -----------------------------------------------------------------------------------
-    def _emit_activity(self, d: Any, message_id: str, row: Any) -> None:
+    def _emit_activity(self, d: Any, message_id: str, row: Any, prelude: dict[str, Any] | None = None) -> None:
         self.bus.emit(
             "message.activity",
             {"topic_id": d["topic_id"], "message_id": message_id, "delivery_id": d["id"],
-             "author_profile": d["recipient_profile"], "activity": self.views.activity(row)},
+             "author_profile": d["recipient_profile"], "activity": self.views.activity(row),
+             **({"prelude": prelude} if prelude else {})},
         )
 
-    def _create_activity(self, d: Any, message_id: str, kind: str, name: str, context: str | None, state: str) -> str:
+    def _seal_prelude(self, delivery_id: str) -> dict[str, Any] | None:
+        stream = self._streams.get(delivery_id)
+        if stream is None:
+            return None
+        part = stream.seal()
+        if part:
+            self.store.run("UPDATE messages SET preludes = ? WHERE id = ?", (json.dumps(stream.preludes, ensure_ascii=False), stream.reply_id))
+        return part
+
+    def _create_activity(self, d: Any, message_id: str, kind: str, name: str, context: str | None, state: str,
+                         *, starts_tool: bool = False) -> str:
         now = self.store.now_ts()
         activity_id = new_id("activity")
         label = THINKING_LABEL if kind == "thinking" else name
@@ -1119,6 +1176,7 @@ class Engine:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (activity_id, message_id, kind, name, label, context, state, now, None if state == "running" else now),
             )
+            prelude = self._seal_prelude(d["id"]) if starts_tool else None
             excess = int(self.store.scalar("SELECT COUNT(*) FROM message_activities WHERE message_id = ?", (message_id,), 0)) - ACTIVITIES_MAX
             if excess > 0:  # 오래된 것부터 버리고 알린다
                 self.store.run(
@@ -1127,10 +1185,11 @@ class Engine:
                     (message_id, excess),
                 )
                 self.store.run("UPDATE messages SET activities_truncated = 1 WHERE id = ?", (message_id,))
-        self._emit_activity(d, message_id, self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,)))
+        self._emit_activity(d, message_id, self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,)), prelude)
         return activity_id
 
-    def _update_activity(self, d: Any, message_id: str, activity_id: str, *, state: str | None = None, context: str | None = None) -> None:
+    def _update_activity(self, d: Any, message_id: str, activity_id: str, *, state: str | None = None, context: str | None = None,
+                         starts_tool: bool = False) -> None:
         """상태·맥락을 바꾸고 달라졌을 때만 이벤트를 낸다. 50개 상한으로 이미 버려진 활동이면 아무것도 하지 않는다."""
         row = self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,))
         if row is None:
@@ -1141,10 +1200,12 @@ class Engine:
         if state is not None and state != row["state"] and row["state"] == "running":
             sets["state"] = state
             sets["ended_at"] = self.store.now_ts()
-        if not sets:
-            return
-        self.store.run(f"UPDATE message_activities SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?", (*sets.values(), activity_id))
-        self._emit_activity(d, message_id, self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,)))
+        prelude = self._seal_prelude(d["id"]) if starts_tool else None
+        if sets:
+            self.store.run(f"UPDATE message_activities SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?", (*sets.values(), activity_id))
+            row = self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,))
+        if sets or prelude:
+            self._emit_activity(d, message_id, row, prelude)
 
     def _on_activity(self, d: Any, message_id: str, ev: dict[str, Any]) -> None:
         """`TurnEvent activity`(SPEC 6절) → 활동 행과 `message.activity`. `key`(Hermes tool_id)로 같은 활동을 합친다."""
@@ -1167,13 +1228,16 @@ class Engine:
         if state == "running":
             self._close_thinking(d, message_id, st)
         activity_id = st.keys.get(key)
+        # 준비 신호가 이미 활동을 만들었어도 실제 시작에서 앞말을 한 번 닫는다.
+        starts_tool = activity_id is None and state == "running" and not key.startswith("gen:")
         if activity_id is None and not key.startswith("gen:") and f"gen:{name}" in st.keys:
             activity_id = st.keys.pop(f"gen:{name}")  # `tool.generating` 뒤 같은 이름의 `tool.start`·`tool.complete`는 그 활동으로 합친다
             st.keys[key] = activity_id
         if activity_id is None:
-            st.keys[key] = self._create_activity(d, message_id, kind, name, context, state)
+            st.keys[key] = self._create_activity(d, message_id, kind, name, context, state, starts_tool=starts_tool)
         else:
-            self._update_activity(d, message_id, activity_id, state=None if state == "running" else state, context=context)
+            self._update_activity(d, message_id, activity_id, state=None if state == "running" else state,
+                                  context=context, starts_tool=starts_tool)
 
     def _close_thinking(self, d: Any, message_id: str, st: _ActivityState) -> None:
         if st.thinking is not None:
@@ -1554,9 +1618,16 @@ class Engine:
                 self.head.reminders.release(d["head_wake"])
             ordinal = self.store.next_ord()
             final_text = reply["text"] if text is None else text
+            # 비어 있는 완료·중단은 누적 본문을 쓴다. 마지막 보고가 따로 왔으면 앞말은 더 이상 본문의 일부가 아니다.
+            preludes = reply["preludes"]
+            if preludes and final_text != reply["text"]:
+                parts = json.loads(preludes)
+                for part in parts:
+                    part["in_text"] = False
+                preludes = json.dumps(parts, ensure_ascii=False)
             self.store.run(
-                "UPDATE messages SET text = ?, state = ?, error_code = ?, error_message = ?, completed_at = ?, completed_ord = ? WHERE id = ?",
-                (final_text, message_state, error_code, error_message, now, ordinal, reply["id"]),
+                "UPDATE messages SET text = ?, preludes = ?, state = ?, error_code = ?, error_message = ?, completed_at = ?, completed_ord = ? WHERE id = ?",
+                (final_text, preludes, message_state, error_code, error_message, now, ordinal, reply["id"]),
             )
             self.store.run(
                 "UPDATE deliveries SET state = ?, error_code = ?, error_message = ?, finished_at = ?, finished_ord = ?, tokens = ? WHERE id = ?",

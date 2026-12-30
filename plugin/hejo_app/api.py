@@ -56,7 +56,7 @@ class HejoRoute(APIRoute):
                                           add_artifact_version, get_artifact_version, get_artifact_file,
                                           get_push, put_push_subscription, delete_push_subscription, push_presence, push_test,
                                           get_schedules, put_schedule, get_schedule_notepad, put_schedule_notepad,
-                                          cancel_schedule_run, rearm_schedule, get_schedule_incidents, ack_schedule_incident)
+                                          cancel_schedule_run, rearm_schedule, resume_schedule, get_schedule_incidents, ack_schedule_incident)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -262,6 +262,11 @@ async def delete_topic(request: Request) -> Response:
 @router.patch("/topics/{topic_id}", include_in_schema=False)
 async def rename_topic(request: Request) -> Response:
     return _ok(_svc().rename_topic(_p(request, "topic_id"), await _body(request)))
+
+
+@router.put("/topics/{topic_id}/pin", include_in_schema=False)
+async def pin_topic(request: Request) -> Response:
+    return _ok(_svc().pin_topic(_p(request, "topic_id"), await _body(request)))
 
 
 @router.post("/topics/{topic_id}/archive", include_in_schema=False)
@@ -1599,3 +1604,8 @@ async def cancel_schedule_run(request: Request) -> Response:
 @router.post("/schedules/{agent_profile}/{job_id}/rearm", include_in_schema=False)
 async def rearm_schedule(request: Request) -> Response:
     return await schedules_api.rearm(request, _svc())
+
+
+@router.post("/schedules/{agent_profile}/{job_id}/resume", include_in_schema=False)
+async def resume_schedule(request: Request) -> Response:
+    return await schedules_api.resume(request, _svc())

@@ -1,0 +1,21 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/pin",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "pinned": true
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "topic_pin_limit",
+      "message": "프로젝트마다 주제를 3개까지 고정할 수 있습니다."
+    }
+  }
+}

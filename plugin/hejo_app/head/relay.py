@@ -13,6 +13,7 @@ from typing import Callable
 
 from ..constants import HEAD_RELAY_MARKER, HEAD_RELAY_MAX_ATTEMPTS, HEAD_RELAY_MAX_CHARS
 from ..routing import flight_code
+from . import finance_schedule
 from .types import (
     DELEGATION_REPORTING,
     DELEGATION_SENT,
@@ -57,6 +58,8 @@ class Relay:
 
     def _skip_or_post(self, d: Delegation, req: RelayRequest) -> bool:
         """건너뛰기 조건이면 skipped로 닫고 거짓. 아니면 `post`하고 새 전달이 생겼으면 참."""
+        if d.digest.startswith(finance_schedule.PREFIX):
+            finance_schedule.close_request(self.mem, d)
         if self._should_skip(d):
             self.mem.delegation_skip(d.id)
             return False
@@ -159,6 +162,13 @@ class Relay:
             else:
                 state_label = f"실패({reply.error_code})" if reply.error_code else "실패"
             body = self.mask(reply.text or "")
+            if d.digest.startswith(finance_schedule.PREFIX):
+                data = finance_schedule.decode(self.mem.schedule_brief(d.target_message_id))
+                if data and data["schedule"]["state"] == "done":
+                    state_label = "금융 예약 처리 확인"
+                else:
+                    state_label = "금융 예약 처리 미확인"
+                    body = "처리 여부를 확인할 수 없습니다. 성공으로 알리거나 다시 실행하지 말고 예약과 전달 기록부터 확인하세요."
             if not body.strip():
                 body = _EMPTY_BODY
             elif len(body) > HEAD_RELAY_MAX_CHARS:

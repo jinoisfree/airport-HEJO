@@ -264,8 +264,15 @@ final class TerminalModel {
     private(set) var topics = ListState<Topic>() { didSet { syncTickets() } }
     private var instagram = InstagramActivity()
     private var replyReads = ReplyReadTracker()
-    /// 읽은 순번을 서버에 알린다. 이 앱의 새 글 표시에는 쓰지 않는다.
+    /// 상태가 바뀌지 않으면 topic.updated가 오지 않는다. 이 연결에서 직접 본 마지막 글 시각이다.
+    private var messageTimes: [String: String] = [:]
+    /// 목록 순서와 새 글 점이 같은 읽은 자리를 본다.
     @ObservationIgnored private(set) lazy var readReporter = makeReadReporter()
+    @ObservationIgnored var unreadRefreshInterval: Duration = .seconds(30)
+    /// 편명 페이지 밖의 우선 주제. 페이지 커서와 첫 대화 선택에는 영향을 주지 않는다.
+    private var priorityRows: [String: Topic] = [:]
+    @ObservationIgnored private var changedDuringPriorityRead: Set<String>?
+    @ObservationIgnored private var pinRequests: [String: (pinned: Bool, received: Bool)] = [:]
     /// 주제 줄을 도는 비행기의 기억. 창 모드를 바꾸거나 다시 연결해도 남고, 다른 서버로 옮기면 비운다.
     let waitingFlights = WaitingFlightStore()
     /// 이벤트를 놓쳤을 수 있다. 다음에 읽은 목록에 없는 주제의 비행은 끝났는지 알 길이 없어 버린다.
@@ -332,13 +339,17 @@ final class TerminalModel {
     private(set) var selectedTopicID: String? {
         didSet {
             guard selectedTopicID != oldValue else { return }
+            replyBubbles = ReplyBubbles()
             browserScrollTarget = nil
             macMonitor.clear()
             browserHistory.select(topicID: selectedTopicID)
             syncSecureInputs()
             syncTickets()
-            returnsToStart = false
-            if oldValue != nil, overlay == nil { parkTopicStart() }
+            if let oldValue, writingNewTopic {
+                startTopicIDs.insert(oldValue)
+                parkTopicStart()
+            }
+            startTopicIDs.formIntersection(returnTopicIDs)
         }
     }
     private(set) var topicFilter: TopicFilter = .all
@@ -372,8 +383,11 @@ final class TerminalModel {
             cancelRecallChat()
             // 기존 질문창의 명시적 취소는 폐기다. 다른 창을 열 때는 입력면의 초안만 접는다.
             if oldValue == .newTopic { topicStart = nil }
-            else if topicStart != nil { returnsToStart = true; parkTopicStart() }
-            if overlay == .newTopic { returnsToStart = false; openTopicStart() }
+            else if topicStart != nil {
+                if let selectedTopicID { startTopicIDs.insert(selectedTopicID) }
+                parkTopicStart()
+            }
+            if overlay == .newTopic { openTopicStart() }
             else { uncoverComposer() }
         }
     }
@@ -392,8 +406,15 @@ final class TerminalModel {
     /// 전송을 예약한 뒤 원래 면으로 돌아와도 그 전의 키 입력은 무효다.
     private(set) var composerGeneration = 0
     private var parkedStarts: [String: TopicStartCard] = [:]
-    /// 다른 창이나 화면이 입력창을 가려 New topic을 접었다. 가린 것이 사라지면 그 면으로 돌아간다.
-    @ObservationIgnored private var returnsToStart = false
+    /// New topic을 고른 채 가려졌거나 앱이 잠깐 떠난 주제. 그 주제가 다시 보이면 New topic으로 돌아간다.
+    @ObservationIgnored private var startTopicIDs: Set<String> = []
+    /// 앱이 잠깐 다른 대화를 보이는 동안 돌아오려고 적어 둔 주제(아티팩트·예약, 라이트 모드, 금융이나 끊긴 연결).
+    private var returnTopicIDs: Set<String> {
+        let general = selectedProjectID == nil || isFinanceSelected ? generalReturn : nil
+        // 관제실에서 라이트 모드로 갔으면 돌아와도 주제를 되돌리지 않는다.
+        let full = presentation.returnSelection.flatMap { $0.projectID == headProject?.id ? nil : $0 }
+        return Set([deskReturn?.topicID, full?.topicID, general?.topicID].compactMap { $0 })
+    }
     var hasParkedStart: Bool { parkedStarts.values.contains { $0.hasContent } }
     /// 앱의 시계(질문창 `다시 보내기` 기한 판정. 시험에서 바꾼다).
     @ObservationIgnored var now: @Sendable () -> Date = { Date() }
@@ -440,6 +461,8 @@ final class TerminalModel {
     private(set) var drafts: [String: TopicDraft] = [:]
     /// 서버가 받았다고 답하기 전의 내 글(주제별 보낸 순서). **메모리에만** 둔다.
     private(set) var outgoing = OutgoingMessages()
+    /// 메시지가 바뀔 때 그 행만 다시 그리므로 경계 자체는 목록이 관찰하지 않는다.
+    @ObservationIgnored private(set) var replyBubbles = ReplyBubbles()
     /// 채팅 목록이 그리는 줄: 서버 목록에 보내는 중인 내 글을 합친 것.
     var chatRows: [ChatRow] { selectedTopicID.map { outgoing.rows(topicID: $0, items: messages.items) } ?? [] }
     /// 내 글별 전달 상태(읽음 판정). **메모리에만** 둔다. 입력창 위 전달 줄(`drafts`의 `deliveries`)과 따로 든다.
@@ -704,7 +727,7 @@ final class TerminalModel {
     /// 지금 고른 프로젝트가 내장 금융 공간인가(금융 창이 일반 채팅 화면을 금융 주제로 쓰는 중).
     var isFinanceSelected: Bool { selectedProjectID != nil && selectedProjectID == financeProject?.id }
 
-    var displayedTopics: [Topic] {
+    private var listedTopics: [Topic] {
         guard !arrivalTopics.isEmpty else { return topics.items }
         let listed = Set(topics.items.map(\.id))
         let extra = arrivalTopics.values.filter {
@@ -713,17 +736,39 @@ final class TerminalModel {
         return instagram.ordered(topics.items + extra)
     }
 
+    /// 편명 페이지와 처음 열 대화는 그대로 두고 화면에 놓을 줄만 정렬한다.
+    var displayedTopics: [Topic] {
+        var rows = listedTopics
+        if !priorityRows.isEmpty {
+            let listed = Set(rows.map(\.id))
+            rows += priorityRows.values.filter { !listed.contains($0.id) && topicFilter.includes($0) }
+                .sorted { $0.flightNo > $1.flightNo }
+        }
+        return TopicOrder.sorted(rows, messageTimes: messageTimes) { id in
+            hasUnreadReply(id) || isInstagramUnread(id)
+        }
+    }
+
+    private func noteActivity(_ message: Message, at time: String) {
+        let id = message.topicID
+        if time > (messageTimes[id] ?? "") { messageTimes[id] = time }
+        if message.authorKind == .agent, message.state == .completed, !SilentReply.isSilent(message) {
+            readReporter.arrived(topicID: id, seq: message.seq)
+        }
+    }
+
     func isInstagramUnread(_ topicID: String) -> Bool {
         instagram.isUnread(topicID: topicID)
     }
 
     func hasUnreadReply(_ topicID: String) -> Bool {
-        replyReads.hasUnreadReply(topicID)
+        readReporter.unread[topicID] != nil || replyReads.hasUnreadReply(topicID)
     }
 
     /// GATES 프로젝트 박스 표시: 그 프로젝트의 주제 중 안 읽은 직원 답이나 인스타 메시지가 있는가.
     func hasUnread(projectID: String) -> Bool {
-        replyReads.hasUnreadReply(projectID: projectID) || instagram.hasUnread(projectID: projectID)
+        readReporter.unread.values.contains { $0.projectID == projectID }
+            || replyReads.hasUnreadReply(projectID: projectID) || instagram.hasUnread(projectID: projectID)
     }
 
     /// 그 프로젝트에서 안 읽은 답을 쓴 직원(프로필 이름).
@@ -777,7 +822,7 @@ final class TerminalModel {
         guard message.topicID == selectedTopicID, overlay == nil,
               message.authorKind == .agent, message.state == .completed else { return }
         readReporter.shown(topicID: message.topicID, seq: message.seq)
-        // 고객 채널에서 가져온 글과 예약 결과에는 전달이 없다. 이 앱의 새 글 표시는 이들을 세지 않는다.
+        // 전달 없는 고객 글과 예약 결과는 기존 직원별 답 기록을 지우지 않는다.
         if message.deliveryID != nil { replyReads.markRead(topicID: message.topicID, through: message.seq) }
     }
 
@@ -800,7 +845,7 @@ final class TerminalModel {
 
     var selectedTopic: Topic? {
         guard let id = selectedTopicID else { return nil }
-        return topics.items.first { $0.id == id } ?? arrivalTopics[id] ?? (fallbackTopic?.id == id ? fallbackTopic : nil)
+        return topics.items.first { $0.id == id } ?? arrivalTopics[id] ?? priorityRows[id] ?? (fallbackTopic?.id == id ? fallbackTopic : nil)
     }
 
     var connectionText: ConnectionStatusText { ConnectionStatusText.make(phase: phase, stream: eventStream) }
@@ -987,7 +1032,7 @@ final class TerminalModel {
         drafts.removeAll()
         draftHeads.removeAll()
         topicStart = nil
-        returnsToStart = false
+        startTopicIDs.removeAll()
         parkedStarts.removeAll()
         dropSends()
         overlay = nil
@@ -1030,8 +1075,12 @@ final class TerminalModel {
         refreshingProjects.removeAll()
         refreshAgain.removeAll()
         arrivalTopics.removeAll()
+        priorityRows.removeAll()
+        changedDuringPriorityRead = nil
+        pinRequests.removeAll()
         instagram = InstagramActivity()
         replyReads = ReplyReadTracker()
+        messageTimes.removeAll()
         readReporter.reset()
         eventTask?.cancel()
         eventTask = nil
@@ -1225,6 +1274,7 @@ final class TerminalModel {
             topicDuringReload = nil
         }
         topics = state
+
         // 목록의 주제마다 프로젝트 사본을 갱신한다. 값이 같으면 다시 쓰지 않아 화면을 불필요하게 다시 그리지 않는다.
         var reads = replyReads
         for topic in state.items {
@@ -1237,6 +1287,7 @@ final class TerminalModel {
         }
         if state.generation != topicsGeneration {
             topicsGeneration = state.generation
+            if state.hasLoadedInitialPage { loadPriorityTopics() }
             if let id = fallbackTopic?.id, let listed = state.items.first(where: { $0.id == id }) { fallbackTopic = listed }
             takeoff.record(snapshot: state.items)
             runway.snapshot(state.items)
@@ -1259,7 +1310,7 @@ final class TerminalModel {
         guard selectedTopicID == nil, presentation.mode == .full || (isHeadSelected && presentation.validated) else { return }
         if isFinanceSelected, let firstVisible = financeWindow?.firstVisibleTopic {
             if let id = firstVisible() { selectTopic(id, markRead: false) }
-        } else if let first = displayedTopics.first {
+        } else if let first = listedTopics.first {
             selectTopic(first.id, markRead: false)
         }
     }
@@ -1271,10 +1322,12 @@ final class TerminalModel {
         guard let clients else { return }
         if selectedProjectID == id, topicID == nil || topicID == selectedTopicID { return }
         let projectChanged = selectedProjectID != id
+        let starts = startTopicIDs.intersection(returnTopicIDs)
         if projectChanged { cancelRecallChat() }
         if projectChanged { crossFinanceBoundary(to: id) }
         selectedProjectID = id
         if projectChanged {
+            resetPriorityTopics()
             beltUsage.selectProject(id)
             crewManager = nil
             topicsGeneration = -1
@@ -1294,7 +1347,11 @@ final class TerminalModel {
                 lookupUnlistedProject(id)
             }
         }
-        if let topicID { selectTopic(topicID, known: known) }
+        if let topicID {
+            selectTopic(topicID, known: known)
+            if starts.contains(topicID) { startTopicIDs.insert(topicID) }
+            uncoverComposer()
+        }
     }
 
     // MARK: 금융 창(내장 금융 공간, V7.4)
@@ -1710,6 +1767,9 @@ final class TerminalModel {
                     break
                 }
                 guard let self, self.selectedTopicID == id else { break }
+                if self.messages.generation != state.generation || self.messages.items.first?.id != state.items.first?.id {
+                    self.replyBubbles.keepListed(state.items)
+                }
                 self.messages = ListState(state)
                 self.pruneOutgoing()
                 self.syncBrowserHistory()
@@ -1721,6 +1781,8 @@ final class TerminalModel {
         settingsChangedWhileRunning = false
         if let known, known.id == id {
             if !topics.items.contains(where: { $0.id == id }) { fallbackTopic = known }
+        } else if let topic = priorityRows[id] {
+            fallbackTopic = topic
         } else if arrivalTopics[id] == nil && !topics.items.contains(where: { $0.id == id }) {
             Task { [weak self] in
                 let result = await Self.attempt { try await Self.readTopic(id, plugin: clients.plugin) }
@@ -1752,6 +1814,7 @@ final class TerminalModel {
     func setFilter(_ filter: TopicFilter) {
         guard filter != topicFilter, let clients, let projectID = selectedProjectID else { return }
         topicFilter = filter
+        resetPriorityTopics()
         topicsGeneration = -1
         topics = ListState()
         observers["topics"]?.cancel()
@@ -1791,17 +1854,44 @@ final class TerminalModel {
         Task { await loader.itemAppeared(id) }
     }
 
+    private func resetPriorityTopics() {
+        observers.removeValue(forKey: "priority")?.cancel()
+        changedDuringPriorityRead = nil
+        priorityRows.removeAll()
+    }
+
+    /// 편명 쪽을 끝까지 훑지 않고 한 번만 조회한다. 그 사이 보관·삭제된 주제를 되살리지 않는다.
+    private func loadPriorityTopics() {
+        guard let plugin = pluginClient, let project = selectedProjectID, let loader = topicsLoader,
+              topics.hasMoreBelow || topics.hasMoreAbove else { resetPriorityTopics(); return }
+        observers["priority"]?.cancel()
+        changedDuringPriorityRead = []
+        observers["priority"] = Task { [weak self] in
+            let rows = try? await plugin.priorityTopics(projectID: project)
+            guard !Task.isCancelled, let self else { return }
+            let changed = changedDuringPriorityRead ?? []
+            changedDuringPriorityRead = nil
+            guard let rows else {
+                // 확장 조회가 없는 옛 서버는 진행 중 주제가 더 있을 때만 바로 다음 쪽까지 보충한다.
+                if topicFilter == .all, topics.hasMoreBelow,
+                   (topics.counts?.active ?? 0) > topics.items.filter({ TopicFilter.active.includes($0) }).count {
+                    await loader.loadBelow()
+                }
+                return
+            }
+            let known = Set(topics.items.map(\.id))
+            var extra = priorityRows.filter { changed.contains($0.key) }
+            for row in rows where row.projectID == project && !row.archived && !known.contains(row.id)
+                && !changed.contains(row.id) && !deletedTopics.contains(row.id) {
+                extra[row.id] = row
+            }
+            priorityRows = extra
+        }
+    }
+
     func topicRowAppeared(_ id: String) {
         guard let loader = topicsLoader else { return }
-        guard !arrivalTopics.isEmpty else {
-            Task { await loader.itemAppeared(id) }
-            return
-        }
-        // 화면의 아래쪽 행이 편명 순서에서도 아래쪽이라는 보장이 없다.
-        let rows = displayedTopics
-        guard let index = rows.firstIndex(where: { $0.id == id }), !topics.items.isEmpty else { return }
-        let anchor = topics.items[max(0, index - (rows.count - topics.items.count))].id
-        Task { await loader.itemAppeared(anchor) }
+        Task { await loader.itemAppeared(id) }
     }
 
     func messageRowAppeared(_ id: String) {
@@ -2198,6 +2288,7 @@ final class TerminalModel {
     }
 
     private func openTopicStart() {
+        if let selectedTopicID { startTopicIDs.remove(selectedTopicID) }
         topicStart = selectedProjectID.flatMap { parkedStarts.removeValue(forKey: $0) }
             ?? TopicStartCard(clientMessageID: makeClientMessageID(), projectID: selectedProjectID,
                               head: isHeadSelected ? head?.profile : nil)
@@ -2221,15 +2312,14 @@ final class TerminalModel {
 
     /// 다른 화면이 입력창을 가렸다. 고른 면은 기억하고 접어 두어, 늦은 응답이 그 화면을 가로채지 않게 한다.
     func coverComposer() {
-        guard writingNewTopic, recallChat == nil else { return }
-        returnsToStart = true
+        guard writingNewTopic, recallChat == nil, let selectedTopicID else { return }
+        startTopicIDs.insert(selectedTopicID)
         parkTopicStart()
     }
 
     /// 가린 창이나 화면이 사라졌다. 가려지기 전에 New topic이었으면 그 면으로 돌아간다.
     func uncoverComposer() {
-        guard returnsToStart, overlay == nil, offersComposerSwitch else { return }
-        returnsToStart = false
+        guard let selectedTopicID, startTopicIDs.contains(selectedTopicID) else { return }
         switchComposer(toNew: true)
     }
 
@@ -3334,12 +3424,36 @@ final class TerminalModel {
         }
     }
 
+    /// 메뉴를 연 행에만 적용한다. 응답보다 먼저 도착한 이벤트나 다른 기기의 후속 변경을 덮지 않는다.
+    func setTopicPinned(_ topic: Topic, pinned: Bool) async {
+        let id = topic.id
+        guard let plugin = pluginClient, !topic.archived, !deletedTopics.contains(id), pinRequests[id] == nil,
+              selectedProjectID == topic.projectID, (topic.pinOrder != nil) != pinned else { return }
+        pinRequests[id] = (pinned, false)
+        defer { if pluginClient?.connectionID == plugin.connectionID { pinRequests[id] = nil } }
+        do {
+            let result = try await plugin.setTopicPinned(id: id, pinned: pinned)
+            guard pluginClient?.connectionID == plugin.connectionID, pinRequests[id]?.received == false, result.id == id,
+                  !deletedTopics.contains(id) else { return }
+            arrivalTopics[id]?.pinOrder = result.pinOrder
+            guard selectedProjectID == topic.projectID else { return }
+            changedDuringPriorityRead?.insert(id)
+            priorityRows[id]?.pinOrder = result.pinOrder
+            if fallbackTopic?.id == id { fallbackTopic?.pinOrder = result.pinOrder }
+            await topicsLoader?.modify(id: id) { $0.pinOrder = result.pinOrder }
+        } catch {
+            if pluginClient?.connectionID == plugin.connectionID { notice = describe(error) }
+        }
+    }
+
     /// 주제 보관(C7). 보관한 주제는 목록에서 빠지고, 보고 있던 주제면 선택을 푼다. 진행 중인 일이 있으면 409로 거절된다.
     func archiveTopic(id: String) async -> Bool {
         guard let plugin = clients?.plugin else { return false }
         notice = nil
         do {
             _ = try await plugin.archiveTopic(id: id)
+            priorityRows[id] = nil
+            changedDuringPriorityRead?.insert(id)
             discardArrivalTopic(id)
             // 보관한 주제를 먼저 목록에서 빼고(보고 있었다면 선택도 풀고) 서버 기준으로 다시 맞춘다(카운트 포함).
             _ = await topicsLoader?.remove(id: id)
@@ -3627,6 +3741,7 @@ final class TerminalModel {
     }
 
     private func deselectProject() {
+        resetPriorityTopics()
         if selectedProjectID != nil { beltUsage.selectProject(nil) }
         selectedProjectID = nil
         generalReturn = GeneralSelection()
@@ -3653,7 +3768,19 @@ final class TerminalModel {
                 guard !Task.isCancelled else { return }
                 let reconnecting = eventStream != .idle
                 eventStream = .live
+                // 읽음에는 이벤트가 없으므로 연결 중에도 다른 기기의 읽은 자리를 주기적으로 확인한다.
+                observers["unread"]?.cancel()
+                observers["unread"] = Task { [weak self] in
+                    while !Task.isCancelled, let delay = self?.unreadRefreshInterval {
+                        await self?.refreshUnreadTopics(plugin: plugin)
+                        try? await Task.sleep(for: delay)
+                    }
+                }
+                defer {
+                    if !Task.isCancelled { observers.removeValue(forKey: "unread")?.cancel() }
+                }
                 if reconnecting {
+                    replyBubbles.reconnected()
                     voiceCall.eventsRestarted()
                     // 헤드 읽기가 늦거나 실패해도 이벤트는 바로 읽는다.
                     Task { [weak self] in await self?.refreshHead() }
@@ -3711,6 +3838,28 @@ final class TerminalModel {
                 return
             }
         }
+    }
+
+    /// 금융 창을 열기 전에는 금융 공간의 id를 모른다. 그동안은 목록에 없는 프로젝트의 주제를 금융으로 본다.
+    private func mayBeFinance(topicID: String) -> Bool {
+        let project = takeoff.knownProject[topicID]
+        if let finance = financeProject?.id { return project == finance }
+        guard let project else { return true }
+        return project != headProject?.id && !projects.items.contains { $0.id == project }
+    }
+
+    private func refreshUnreadTopics(plugin: PluginClient) async {
+        let known = readReporter.unread
+        guard let snapshot = try? await plugin.unreadTopics(), !Task.isCancelled,
+              pluginClient?.connectionID == plugin.connectionID else { return }
+        // 서버 목록에는 금융 공간이 없다(계약 6절). 빠졌다고 읽은 것이 아니므로 이 Mac에서 읽을 때까지 남긴다.
+        // 프로젝트를 아는 항목은 서버 목록에 실린 적이 있으므로 금융이 아니다.
+        let previous = known.filter { $0.value.projectID != nil || !mayBeFinance(topicID: $0.key) }
+        for (id, old) in previous where snapshot[id] == nil && readReporter.unread[id]?.seq == old.seq {
+            replyReads.markRead(topicID: id, through: old.seq)
+            instagram.markRead(topicID: id)
+        }
+        readReporter.refresh(snapshot.filter { !deletedTopics.contains($0.key) }, replacing: previous)
     }
 
     /// 목록과 대기 항목을 서버 기준으로 다시 맞춘다(이벤트를 놓쳤을 수 있을 때). 보이는 내용은 지우지 않는다.
@@ -3800,6 +3949,12 @@ final class TerminalModel {
         artifacts.handle(event)
         switch event {
         case .topicUpdated(let data):
+            let id = data.topic.id
+            if pinRequests[id]?.pinned == (data.topic.pinOrder != nil) || data.topic.archived { pinRequests[id]?.received = true }
+            if data.topic.projectID == selectedProjectID {
+                changedDuringPriorityRead?.insert(id)
+                if priorityRows[id] != nil { priorityRows[id] = data.topic.archived ? nil : data.topic }
+            }
             answerSignRequest(data.topic)
             replyReads.noteProject(topicID: data.topic.id, projectID: data.topic.projectID)
             waitingFlights.refresh(waitingEntry(data.topic))
@@ -3834,7 +3989,10 @@ final class TerminalModel {
         case .agentStatus:
             await projectsLoader?.apply(event)
         case .messageCreated(let data):
-            if data.topicID == data.message.topicID { receiveCustomerMessage(data.message) }
+            if data.topicID == data.message.topicID {
+                noteActivity(data.message, at: data.message.createdAt)
+                receiveCustomerMessage(data.message)
+            }
             // 내 글은 목록에 붙기 전에 읽음 장부에 적는다(펫 답장·다른 기기의 글은 이 이벤트로만 온다).
             if data.message.authorKind == .user {
                 readReceipts.record(messageID: data.message.id, topicID: data.message.topicID, deliveries: data.deliveries)
@@ -3849,12 +4007,25 @@ final class TerminalModel {
             }
         case .messageDelta, .messageActivity:
             if case .messageActivity(let data) = event { tickets.apply(data) }
-            if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
+            if let topicID = selectedTopicID, let loader = messagesLoader {
+                if case .messageDelta(let delta) = event, delta.topicID == topicID {
+                    replyBubbles.received(delta)
+                } else if case .messageActivity(let data) = event, data.topicID == topicID,
+                          replyBubbles.needsText(data), selectedTopic?.isCustomer == false,
+                          // 화면은 여러 이벤트를 모아 그릴 수 있다. 바로 앞 조각까지 반영한 로더에서 읽는다.
+                          let before = await loader.state.items.first(where: { $0.id == data.messageID }),
+                          loader === messagesLoader {
+                    replyBubbles.record(data, before: before)
+                }
+                await loader.apply(event, topicID: topicID)
+            }
         case .messageCompleted(let data):
+            if data.topicID == selectedTopicID { replyBubbles.completed(data.message) }
             tickets.seed(data.message)
             // 카드 없이 바로 바꾼 서버 설정은 이 이벤트로만 알 수 있다.
             reloadAfterSettings(data.message.settingChanges ?? [])
             if data.topicID == data.message.topicID {
+                noteActivity(data.message, at: data.message.completedAt ?? data.message.createdAt)
                 // 프로젝트를 모르면 nil로 넘겨 안 읽음은 주제 기준으로만 남긴다(틀린 프로젝트에 표시하지 않는다).
                 let project = takeoff.knownProject[data.topicID]
                     ?? topics.items.first { $0.id == data.topicID }?.projectID
@@ -4017,7 +4188,7 @@ extension TerminalModel: PetPluginSource {}
 extension TerminalModel: TopicDeletionObserver {
     private func deletionCandidate(_ id: String) -> Topic? {
         guard case .connected = phase, !changingAddress, !deletedTopics.contains(id),
-              let topic = displayedTopics.first(where: { $0.id == id }) ?? (selectedTopicID == id ? selectedTopic : nil),
+              let topic = listedTopics.first(where: { $0.id == id }) ?? priorityRows[id] ?? (selectedTopicID == id ? selectedTopic : nil),
               topic.projectID == selectedProjectID else { return nil }
         return topic
     }
@@ -4153,7 +4324,9 @@ extension TerminalModel: TopicDeletionObserver {
         discardArrivalTopic(id)
         instagram.remove(topicID: id)
         replyReads.remove(topicID: id)
+        messageTimes[id] = nil
         readReporter.remove(topicID: id)
+        priorityRows[id] = nil
         waitingFlights.forget(id)
         pending = withoutDeletedTopics(pending)
         readingPositions.remove(topicID: id)

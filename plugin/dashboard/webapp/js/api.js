@@ -192,7 +192,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     topics: (projectId, { before, after, limit = LIMITS.topics } = {}) =>
       plugin(withQuery(`/projects/${seg(projectId)}/topics`, { limit, before, after })),
     /** 모든 프로젝트(또는 그 프로젝트)의 주제를 마지막 글의 최근순으로. 빈 `q`는 싣지 않는다. @returns {Promise<{items: object[], truncated: boolean}>} */
-    recentTopics: ({ projectId, q, limit } = {}) => plugin(withQuery('/recent-topics', { limit, project_id: projectId, q: q || null })),
+    recentTopics: ({ projectId, q, limit, priority } = {}) => plugin(withQuery('/recent-topics', { limit, project_id: projectId, q: q || null, priority })),
     /** 새 글이 있는 주제와 마지막 새 글의 순번. @returns {Promise<{items: {topic_id: string, project_id: string, seq: number}[]}>} */
     unreadTopics: () => plugin('/unread-topics'),
     /** 그 순번까지 읽었다고 적는다. 서버의 읽은 자리는 앞으로만 간다. */
@@ -233,6 +233,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     createTopic: (projectId, body) => plugin(`/projects/${seg(projectId)}/topics`, { method: 'POST', body }),
     startTopic: (projectId, body) => plugin(`/projects/${seg(projectId)}/topics/start`, { method: 'POST', body, waitMs: TIMING.uploadMs }),
     renameTopic: (id, title) => plugin(`/topics/${seg(id)}`, { method: 'PATCH', body: { title } }),
+    pinTopic: (id, pinned) => plugin(`/topics/${seg(id)}/pin`, { method: 'PUT', body: { pinned } }),
     archiveTopic: (id) => plugin(`/topics/${seg(id)}/archive`, { method: 'POST', body: {} }),
     deleteTopic: (id) => plugin(`/topics/${seg(id)}`, { method: 'DELETE' }),
     uploadAttachment: (topicId, body) => plugin(`/topics/${seg(topicId)}/attachments`, { method: 'POST', body, waitMs: TIMING.uploadMs }),

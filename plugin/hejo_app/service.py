@@ -61,6 +61,7 @@ from .constants import (
     SEND_TEXT_MAX_CHARS,
     SUMMARY_OFFSET_MAX,
     SUMMARY_OFFSET_MIN,
+    TOPIC_PIN_LIMIT,
     TOPIC_TITLE_MAX_CHARS,
     TOPICS_LIMIT_DEFAULT,
     TOPICS_LIMIT_MAX,
@@ -73,7 +74,7 @@ from .runner import (
     HermesAdmin, HermesConfirmationRequired, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, HermesUnsupported,
     SessionRef,
 )
-from .schedules import Schedules
+from .schedules import Book, Schedules
 from .store import Store
 from .studio.development import JobService
 from .views import Views, approval_choices, topic_flight_code
@@ -387,36 +388,40 @@ class Service:
         return result, ""
 
     async def tick_daily(self):
-        """옛 실행기: 아티팩트 예약, 금융 공간의 매일 예약, 아직 Hermes로 옮기지 못한 매일 예약, 금고 기록 정리."""
+        """옛 실행기: 아직 Hermes로 넘어가지 않은 매일 예약. 한 예약의 실패가 다른 예약을 막지 않는다."""
         now = self.clock.now().astimezone(ZoneInfo("Asia/Seoul"))
-        for job in self.store.all("SELECT * FROM daily_jobs WHERE due<=?", (format_ts(now),)):
-            due = parse_ts(job["due"]).astimezone(now.tzinfo)
-            today = due.replace(year=now.year, month=now.month, day=now.day)
-            fire = today <= now
-            next_due = today + timedelta(days=int(fire))
-            profile, topic_id = job["profile"], job["topic_id"]
-            with self.store.txn():
-                if not self.store.run("UPDATE daily_jobs SET due=? WHERE id=? AND due=?",
-                                      (format_ts(next_due), job["id"], job["due"])).rowcount:
-                    continue
-                topic = self.store.one("SELECT * FROM topics WHERE id=?", (topic_id,))
-                if (not fire or not topic or topic["origin"] or topic["archived"]
-                        or profile not in routing.project_members(self.store, topic["project_id"])):
-                    continue
-                context = None
-                if job["artifact_id"]:  # 매일 새로 만들기: 최신 판을 고쳐 달라는 요청으로 보낸다. 지운 것은 다음 날로 넘긴다
-                    artifact = self.artifacts.row(job["artifact_id"])
-                    if artifact is None or self.artifacts.revise_block(artifact) is not None:
-                        continue
-                    context = ArtifactContext("revise", artifact["id"], artifact["version"])
-                prompt = f"[HEJO 매일 실행 {job['id']}] {job['prompt']}"
-                message, deliveries = self._insert_user_message(
-                    topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now), written_by="system")
-                if context is not None:
-                    self.artifacts.add_request(message, topic_id, context)
-            self.engine.schedule_after_send(message, deliveries)
-        # 승인 화면을 열지 않은 동안에도 기존 예약 점검 주기에 정리한다.
-        self.store.expire_vault_history()
+        for job in Book(self.store).due_dailies(format_ts(now)):
+            try:
+                self._run_daily(job, now)
+            except Exception as exc:  # noqa: BLE001 - 차례를 넘기지 않았으므로 다음 점검에서 다시 한다
+                log.warning("매일 예약 실행 실패(예약 %s): %s", job["id"], type(exc).__name__)
+
+    def _run_daily(self, job: Any, now: datetime) -> None:
+        due = parse_ts(job["due"]).astimezone(now.tzinfo)
+        today = due.replace(year=now.year, month=now.month, day=now.day)
+        fire = today <= now
+        next_due = today + timedelta(days=int(fire))
+        profile, topic_id = job["profile"], job["topic_id"]
+        with self.store.txn():
+            if not self.store.run("UPDATE daily_jobs SET due=? WHERE id=? AND due=?",
+                                  (format_ts(next_due), job["id"], job["due"])).rowcount:
+                return
+            topic = self.store.one("SELECT * FROM topics WHERE id=?", (topic_id,))
+            if (not fire or not topic or topic["origin"] or topic["archived"]
+                    or profile not in routing.project_members(self.store, topic["project_id"])):
+                return
+            context = None
+            if job["artifact_id"]:  # 매일 새로 만들기: 최신 판을 고쳐 달라는 요청으로 보낸다. 지운 것은 다음 날로 넘긴다
+                artifact = self.artifacts.row(job["artifact_id"])
+                if artifact is None or self.artifacts.revise_block(artifact) is not None:
+                    return
+                context = ArtifactContext("revise", artifact["id"], artifact["version"])
+            prompt = f"[HEJO 매일 실행 {job['id']}] {job['prompt']}"
+            message, deliveries = self._insert_user_message(
+                topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now), written_by="system")
+            if context is not None:
+                self.artifacts.add_request(message, topic_id, context)
+        self.engine.schedule_after_send(message, deliveries)
 
     # -- 조회 보조 ------------------------------------------------------------------------------------------------
     def _project_row(self, project_id: str) -> Any:
@@ -688,6 +693,7 @@ class Service:
             for row in self.store.all("SELECT id FROM topics WHERE project_id = ? AND secret = 1", (project_id,)):
                 self.bus.forget_topic(row["id"])  # 시크릿 대화의 글은 이벤트 기록에도 남기지 않는다
             # 외래 키 연쇄 삭제. 여기서 Hermes 세션은 지우지 않는다(시크릿 대화의 세션은 장부 `secret_sessions`를 보고 따로 지운다)
+            Book(self.store).detach_project(project_id)
             self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))
         for head_topic_id in unlinked or ():
             dev_announce.emit_dev(self.bus, self.views, head_topic_id)  # 남는 헤드 주제의 `dev_link`가 사라졌다
@@ -795,6 +801,13 @@ class Service:
         return self.views.project_by_id(project_id)
 
     # -- 주제 -------------------------------------------------------------------------------------------------------
+    def _active_topics(self, rows: list[sqlite3.Row], state_of: Callable[[sqlite3.Row], str],
+                       waiting: dict[str, list[dict[str, Any]]]) -> set[str]:
+        """개발 작업과 짝이거나 위임을 기다리면 주제 상태가 DEPARTED여도 active다."""
+        developing = self._developing_topics()
+        return {r["id"] for r in rows
+                if state_of(r) in ACTIVE_TOPIC_STATUSES or r["id"] in developing or r["id"] in waiting}
+
     def list_topics(self, project_id: str, query: dict[str, str]) -> dict[str, Any]:
         project = self._project_row(project_id)
         limit = pages.parse_limit(query.get("limit"), TOPICS_LIMIT_DEFAULT, TOPICS_LIMIT_MAX)
@@ -807,11 +820,8 @@ class Service:
         include_archived = archived_raw == "true"
         states = status.topic_status_map(self.store, project_id)
         rows = self.store.all("SELECT * FROM topics WHERE project_id = ? ORDER BY flight_no DESC", (project_id,))
-        # 반영 전인 개발 작업과 짝이거나 맡긴 일을 기다리는 헤드 주제는 자신의 상태가 DEPARTED여도 active로 가른다(`status` 값은 그대로 둔다)
-        developing = self._developing_topics()
         waiting = self.views.waiting_on([r["id"] for r in rows])
-        active = {r["id"] for r in rows
-                  if states[r["id"]] in ACTIVE_TOPIC_STATUSES or r["id"] in developing or r["id"] in waiting}
+        active = self._active_topics(rows, lambda r: states[r["id"]], waiting)
         live = [r for r in rows if not r["archived"]]
         counts = {
             "all": len(live),
@@ -835,8 +845,12 @@ class Service:
         return result
 
     def recent_topics(self, query: dict[str, str]) -> dict[str, Any]:
-        """웹앱 서랍의 최근 대화(계약 6절 `GET /recent-topics`). 읽기만 한다."""
+        """최근 대화(계약 6절 `GET /recent-topics`). priority를 요청한 목록만 고정·진행 중·새 글을 먼저 준다."""
         limit = pages.parse_limit(query.get("limit"), TOPICS_LIMIT_DEFAULT, TOPICS_LIMIT_MAX)
+        priority_raw = query.get("priority", "false")
+        if priority_raw not in ("true", "false"):
+            raise errors.invalid_request("priority는 true 또는 false여야 합니다.", "priority")
+        priority = priority_raw == "true"
         q = unicodedata.normalize("NFC", query.get("q", "").strip())
         if len(q) > RECENT_QUERY_MAX_CHARS:
             raise errors.invalid_request(f"q는 {RECENT_QUERY_MAX_CHARS}자 이하여야 합니다.", "q")
@@ -844,7 +858,7 @@ class Service:
         project_id = query.get("project_id")
         if project_id is None:
             where, param = "project_id IN (SELECT id FROM projects WHERE kind <> ?)", FINANCE_PROJECT_KIND
-        elif self._project_row(project_id)["kind"] == FINANCE_PROJECT_KIND:
+        elif self._project_row(project_id)["kind"] == FINANCE_PROJECT_KIND and not priority:
             raise errors.invalid_request("내장 금융 공간의 주제는 이 목록에 없습니다.", "project_id")
         else:
             where, param = "project_id = ?", project_id
@@ -864,14 +878,21 @@ class Service:
         for row in rows:
             if needle and needle not in _search_form(row["title"]) and needle not in _search_form(topic_flight_code(row)):
                 continue
-            if waiting_customers_only and _from_customer(row) and state_of(row) not in ("HOLDING", "PAGING"):
+            if (waiting_customers_only and not (priority and row["pin_order"] is not None)
+                    and _from_customer(row) and state_of(row) not in ("HOLDING", "PAGING")):
                 continue
             picked.append(row)
-            if len(picked) > limit:  # 하나 더 있으면 넘친 것이다. 나머지는 보지 않는다
+            if not priority and len(picked) > limit:
                 break
+        waiting = self.views.waiting_on([r["id"] for r in (picked if priority else picked[:limit])])
+        if priority and picked:
+            active = self._active_topics(picked, state_of, waiting)
+            unread = {item["topic_id"] for item in self.unread_topics()["items"]}
+            # SQL에서 정한 최근순은 같은 그룹 안에서 그대로 유지한다. limit을 넘겨서도 주는 것은 고정한 주제뿐이다.
+            picked.sort(key=lambda r: (r["pin_order"] is None, r["pin_order"], r["id"] not in active and r["id"] not in unread))
+            limit = max(limit, sum(r["pin_order"] is not None for r in picked))
         shown = picked[:limit]
         projects = {pid: self._project_row(pid) for pid in {r["project_id"] for r in shown}}
-        waiting = self.views.waiting_on([r["id"] for r in shown])
         return {
             "items": [self.views.topic(r, projects[r["project_id"]], state_of(r), waiting.get(r["id"], [])) for r in shown],
             "truncated": len(picked) > limit,
@@ -1031,6 +1052,31 @@ class Service:
     def get_topic(self, topic_id: str) -> dict[str, Any]:
         return self.views.topic(self._topic_row(topic_id))
 
+    def pin_topic(self, topic_id: str, body: Any) -> dict[str, Any]:
+        body = _require_object(body)
+        _only_fields(body, {"pinned"})
+        pinned = body.get("pinned")
+        if not isinstance(pinned, bool):
+            raise errors.invalid_request("pinned는 true 또는 false여야 합니다.", "pinned")
+        # 동시에 요청해도 한도 검사와 순번 부여가 같은 쓰기 트랜잭션에서 일어난다.
+        with self.store.txn():
+            row = self._topic_row(topic_id)
+            if row["archived"]:
+                raise errors.ApiError(409, "topic_archived", "보관된 주제는 고정할 수 없습니다.")
+            changed = (row["pin_order"] is not None) != pinned
+            order = None
+            if changed and pinned:
+                count = self.store.scalar("SELECT COUNT(pin_order) FROM topics WHERE project_id = ?", (row["project_id"],))
+                if count >= TOPIC_PIN_LIMIT:
+                    raise errors.ApiError(409, "topic_pin_limit", f"프로젝트마다 주제를 {TOPIC_PIN_LIMIT}개까지 고정할 수 있습니다.")
+                order = self.store.scalar("SELECT MAX(pin_order) FROM topics", default=0) + 1
+            if changed:
+                self.store.run("UPDATE topics SET pin_order = ?, updated_at = ? WHERE id = ?", (order, self.store.now_ts(), topic_id))
+        topic = self.views.topic_by_id(topic_id)
+        if changed:
+            self.bus.emit("topic.updated", {"topic": topic, "previous_status": topic["status"], "reason": "status", "takeoff": False})
+        return topic
+
     def rename_topic(self, topic_id: str, body: Any) -> dict[str, Any]:
         row = self._topic_row(topic_id)
         body = _require_object(body)
@@ -1077,6 +1123,7 @@ class Service:
         self.bus.forget_topic(topic_id)
         self.store.run("DELETE FROM topic_departures WHERE topic_id = ?", (topic_id,))
         mem.out_zone(topic_ids=[topic_id], unmanaged=unmanaged_profiles(mem))
+        Book(self.store).detach_topic(topic_id)
         self.store.run("DELETE FROM topics WHERE id = ?", (topic_id,))
         # 마지막 실패·성공이 사라지면 다음 상태 이벤트의 비교 기준도 달라진다.
         for recipient in recipients:
@@ -1092,7 +1139,7 @@ class Service:
         if not row["archived"]:
             if self._topic_busy(topic_id):
                 raise errors.ApiError(409, "topic_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 보관할 수 없습니다.")
-            self.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic_id,))
+            self.store.run("UPDATE topics SET archived = 1, pin_order = NULL WHERE id = ?", (topic_id,))
             if self.head_settings is not None:
                 self.head_settings.topic_archived(topic_id)  # 기다리는 설정 카드를 닫는다(아래 알림이 바뀐 값을 싣는다)
             if self.head_sms is not None:

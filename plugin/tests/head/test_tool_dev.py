@@ -198,8 +198,9 @@ def test_schema_has_no_target_or_decision_fields():
         "action", "project_id", "query", "refresh", "kind", "include_old", "limit", "memory_id", "topic_id", "seq_from", "seq_to",
         "profile", "title", "memory_ids", "note", "instruction", "file_ids", "path", "name", "file_id", "line", "body", "replaces",
         "remind_at", "requested", "photo", "tab", "prompt", "when", "job_id", "reason", "area", "key", "value", "screen",
-        "unread", "chat_id", "message_id", "before", "to", "text", "start", "do", "approval_id", "dev", "in"}
-    assert set(props["start"]["type"]) == {"object", "boolean"}
+        "unread", "chat_id", "message_id", "before", "to", "text", "start", "do", "approval_id", "dev", "in", "to_profile", "finance"}
+    assert set(props["start"]["type"]) == {"object", "boolean", "string", "null"}
+    assert props["to_profile"]["type"] == "string" and props["finance"]["type"] == "boolean"
     assert props["do"]["enum"] == ["push", "release"]
     assert [a for a in props["action"]["enum"] if a.startswith("dev")] == ["dev_list", "dev_start", "dev_tell", "dev_ship"]
 
@@ -214,7 +215,7 @@ def test_target_and_decision_fields_are_invalid(d, field):
 
 def test_description_and_guide_explain_the_pair_rule():
     """T-4.1a: 보내는 기준 (가)~(마), 짝 규칙, 결과가 보고로 오는 것을 안내문과 도구 설명이 같이 말한다."""
-    assert HEAD_GUIDE_GEN == 14  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
+    assert HEAD_GUIDE_GEN == 15  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
     for text in (TOOL_SCHEMA["description"], GUIDE_TEXT):
         for phrase in ("connect 대신 dev_list·dev_start·dev_tell", "저장소는 airport-HEJO 하나이며 고를 수 없습니다",
                        "개발실·개발팀·개발팀장을 직접 말하면 되묻지 않고 보냅니다", "맡길 일을 한 줄로 보이고 먼저 묻습니다",
@@ -282,7 +283,7 @@ def test_start_values_go_to_the_service_as_given(d, given, passed, shown):
     assert row["start"] == shown
 
 
-@pytest.mark.parametrize("start", [True, 0, 1, "", "false", "cross", [], ["cross"], {"plan": {"model": "a\x00"}}, {"메\ud800": 1}])
+@pytest.mark.parametrize("start", [True, 0, 1, "", "false", "cross", "2026-01-02", [], ["cross"], {"plan": {"model": "a\x00"}}, {"메\ud800": 1}])
 def test_start_of_another_shape_is_an_argument_error(d, start):
     assert d.call({**START, "start": start}) == {"ok": False, "error": INVALID_ARGS}
     assert d.dev.calls == []

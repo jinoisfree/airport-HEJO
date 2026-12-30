@@ -3,7 +3,7 @@
 import { STATUS_TONE, errorText } from '../contract.js';
 import { marksOf, topicSummary } from '../counts.js';
 import { h, icon, setText } from '../dom.js';
-import { byRecent, waitingTopicIds } from '../store.js';
+import { byPriority, isPriority, waitingTopicIds } from '../store.js';
 import { bindSwipe } from '../swipe.js';
 
 const FIRST_ROWS = 4;
@@ -104,6 +104,7 @@ function foundNote(found, { isSearch, side, count }) {
   if (!items.length) return { text: isSearch ? '검색 결과가 없어요.' : '주제가 없어요.', isEmpty: true };
   if (!truncated) return null;
   const advice = isSearch ? '검색어를 더 적어 보세요.' : side === 'right' ? '오래된 주제는 왼쪽 서랍에서 검색해 주세요.' : '오래된 주제는 검색으로 찾아 주세요.';
+  if (count > items.length) return { text: `주제 ${count}개를 보여요. ${advice}` };
   return { text: `최근 ${items.length}개만 보여요. ${advice}` };
 }
 
@@ -133,6 +134,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window, mac
   let typing = null;       // 검색 입력이 멈추기를 기다리는 타이머
   let making = null;       // 서랍에서 연 새 주제 창. {topicId: 그때 열려 있던 주제}
   let hold = null;         // 누르고 있는 줄 {x, y, timer}
+  let released = null;     // pointerup에 이어 오는 click을 처리한 뒤에 목록을 갱신한다
   let isEating = false;    // 길게 눌러 창을 연 손가락이 떨어질 때의 click을 버린다
 
   const isHome = () => !query && inProject === null;
@@ -150,7 +152,12 @@ export function mountDrawer(root, { store, session, ui, timers, now, window, mac
   }
 
   function dropHold() {
-    if (hold) timers.clear(hold.timer);
+    if (!hold) return;
+    timers.clear(hold.timer);
+    if (hold.changed) {
+      timers.clear(released);
+      released = timers.set(draw, 0);
+    }
     hold = null;
   }
 
@@ -162,6 +169,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window, mac
 
   function createTopicRow(topicId) {
     const dot = h('span', { class: 'drawer-dot', 'aria-hidden': 'true' });
+    const pin = h('span', { class: 'drawer-pin', hidden: true }, icon('pin'));
     const title = h('span', { class: 'drawer-name' });
     const secret = h('span', { class: 'drawer-secret', hidden: true });
     const front = h('span', { class: 'drawer-front' });
@@ -187,7 +195,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window, mac
           if (!isEating) openMenu(topicId, node);
         },
       },
-    }, dot, h('span', { class: 'drawer-text' }, h('span', { class: 'drawer-title' }, title, secret), h('span', { class: 'drawer-detail' }, front, back)), badge);
+    }, dot, h('span', { class: 'drawer-text' }, h('span', { class: 'drawer-title' }, pin, title, secret), h('span', { class: 'drawer-detail' }, front, back)), badge);
 
     return {
       node,
@@ -198,7 +206,9 @@ export function mountDrawer(root, { store, session, ui, timers, now, window, mac
         const details = (query || inProject === null ? [project, when] : [when, topic.flight_code]).filter(Boolean);
         const mark = badgeOf(topic, asked);
         const isUnread = Boolean(state.unread[topicId]);
+        const isPinned = topic.pin_order != null;
         isAsked = mark?.tone === 'waiting';
+        pin.hidden = !isPinned;
         setText(title, name);
         setText(secret, topic.secret ? '시크릿' : '');
         secret.hidden = !topic.secret;
@@ -208,43 +218,52 @@ export function mountDrawer(root, { store, session, ui, timers, now, window, mac
         badge.hidden = !mark;
         if (mark) badge.dataset.tone = mark.tone;
         dot.classList.toggle('drawer-dot-on', isUnread || isAsked);
-        node.setAttribute('aria-label', [name, topic.secret && '시크릿', ...details, mark?.text, isUnread && '새 글'].filter(Boolean).join(', '));
+        node.setAttribute('aria-label', [name, isPinned && '고정됨', topic.secret && '시크릿', ...details, mark?.text, isUnread && '새 글'].filter(Boolean).join(', '));
         if (state.topicId === topicId) node.setAttribute('aria-current', 'true');
         else node.removeAttribute('aria-current');
       },
     };
   }
 
-  /**
-   * 주제 목록 하나. 다 읽은 뒤 처음 그린 순서를 renew를 부를 때까지 지킨다. 그동안 새로 생긴 주제는 넣지 않고 사라진 줄만 뺀다.
-   * 남은 줄이 없으면 어긋날 순서도 없으므로 새로 그린다.
-   */
+  /** 다 읽은 순서를 지키되 고정이 바뀌거나 새 우선 주제가 들어오면 다시 놓는다. */
   function createTopics(name) {
     const box = h('div', { class: 'drawer-rows', role: 'group', 'aria-label': name });
     const rows = new Map();
     let ids = [];
-    let isFixed = false;
+    let fixedPins = null;
+    let isStale = false;   // 누르는 동안 순서가 바뀔 일이 생겼다. 손을 떼면 다시 놓는다
     return {
       box,
-      renew() { isFixed = false; },
+      renew() { fixedPins = null; },
+      includes(id) { return (fixedPins !== null || hold !== null) && rows.has(id); },
       clear() {
         rows.clear();
         ids = [];
-        isFixed = false;
+        fixedPins = null;
         box.replaceChildren();
       },
       /** @returns {number} limit로 가리기 전의 줄 수 */
       draw(items, { isRead, limit = Infinity }, context) {
         const known = new Map(items.map((topic) => [topic.id, topic]));
-        const kept = isFixed ? ids.filter((id) => known.has(id)) : [];
-        ids = kept.length ? kept : [...known.keys()];
-        isFixed ||= isRead;
+        const { unread } = context.state;
+        const pins = items.filter((topic) => topic.pin_order != null).sort((a, b) => a.pin_order - b.pin_order).map((topic) => topic.id);
+        const previous = new Set(ids);
+        const fixed = !isStale && fixedPins?.length === pins.length && pins.every((id, i) => id === fixedPins[i])
+          && !items.some((topic) => !previous.has(topic.id) && isPriority(topic, unread));
+        const kept = fixed || hold ? ids.filter((id) => known.has(id)) : [];
+        const focused = box.contains(document.activeElement) ? document.activeElement : null;
+        ids = kept.length ? kept : items.toSorted(byPriority(unread)).map((topic) => topic.id);
+        isStale = hold !== null && !fixed;
+        // 누르다가 응답을 받은 경우에는 임시 순서를 확정하지 않는다.
+        if (!hold) fixedPins = isRead ? pins : null;
+        else if (isStale) hold.changed = true;
         for (const id of [...rows.keys()]) if (!known.has(id)) rows.delete(id);
         place(box, ids.slice(0, limit).map((id) => {
           if (!rows.has(id)) rows.set(id, createTopicRow(id));
           rows.get(id).update(known.get(id), context);
           return rows.get(id).node;
         }));
+        if (focused && box.contains(focused) && focused !== document.activeElement) focused.focus({ preventScroll: true });
         return ids.length;
       },
     };
@@ -322,10 +341,16 @@ export function mountDrawer(root, { store, session, ui, timers, now, window, mac
   const find = () => session.findTopics(query ? { q: query } : { projectId: inProject });
 
   /** 프로젝트 안이나 검색 결과의 줄. 오른쪽 서랍은 다 읽기 전에도 이미 가진 주제를 보인다. */
-  function foundRows({ found: list, projectId, topics }) {
+  function foundRows({ found: list, projectId, topics, unread }) {
     if (isHome()) return [];
     const isWaiting = !list || (!list.items.length && (list.loading || list.error));
-    if (side === 'right' && isWaiting && inProject === projectId) return topics.items.toSorted(byRecent);
+    if (side === 'right' && isWaiting && inProject === projectId) return topics.items;
+    // 응답에서 빠진 우선 줄도 편명 페이지에 있으면 보인다. 일이나 읽기가 끝나도 서랍을 닫기 전에는 빼지 않는다.
+    if (!query && inProject === projectId && list?.truncated) {
+      const shown = new Set(list.items.map((item) => item.id));
+      const extra = topics.items.filter((item) => !shown.has(item.id) && (isPriority(item, unread) || found.includes(item.id)));
+      return [...list.items, ...extra];
+    }
     return list?.items ?? [];
   }
 
@@ -710,6 +735,7 @@ export function mountDrawer(root, { store, session, ui, timers, now, window, mac
     for (const off of offs) off();
     for (const [node, type, fn, isCapture] of listeners) node.removeEventListener(type, fn, isCapture);
     dropHold();
+    timers.clear(released);
     timers.clear(typing);
     timers.clear(closing);
     root.replaceChildren();

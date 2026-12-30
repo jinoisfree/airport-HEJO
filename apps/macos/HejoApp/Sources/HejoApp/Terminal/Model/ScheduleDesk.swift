@@ -59,7 +59,15 @@ extension TerminalModel {
         host.dailyArtifacts = { [weak self] in
             guard let plugin = self?.pluginClient else { return [] }
             do {
-                return try await plugin.artifacts(ArtifactQuery(scope: .daily), limit: 40).items
+                var items: [Artifact] = [], seen: Set<String> = []
+                var after: String?
+                repeat {
+                    let page = try await plugin.artifacts(ArtifactQuery(scope: .daily), limit: 40, after: after)
+                    items += page.items
+                    after = page.page.after
+                    if let after, !seen.insert(after).inserted { throw HejoError.unexpected("예약 목록의 쪽이 반복돼요.") }
+                } while after != nil
+                return items
             } catch let error as HejoError where error.isUnsupportedByServer {
                 return []
             }

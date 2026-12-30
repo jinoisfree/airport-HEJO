@@ -17,6 +17,8 @@
 /* 넘치지 않는 표와 코드는 가로 움직임을 가져가지 않는다. 그 위에서도 서랍을 밀어 열 수 있다. 넘치는지는 chatrow.js가 표시한다 */
 .chatrow :is(.md-table, .md-code pre):not([data-wide]) { touch-action: pan-y pinch-zoom; }
 .chatrow-text { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.chatrow-text > .chatrow-bubble { align-self: flex-start; max-width: 100%; }
+.chatrow-text > .chatrow-bubble:has(.md-table) { width: 100%; }
 .chatrow-mine > .chatrow-bubble { max-width: min(82%, 860px); padding: 9px 15px; border-radius: 20px 20px 6px 20px; background: var(--user); color: var(--user-ink); }
 /* 작은 사진 둘(136 + 4 + 136)이 한 줄에 놓이는 폭은 남긴다 */
 .chatrow-mine > .chatrow-bubble:has(.chatrow-photo-small) { max-width: min(100%, max(82%, 306px)); }

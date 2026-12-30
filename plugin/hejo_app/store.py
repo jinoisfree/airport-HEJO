@@ -702,7 +702,7 @@ class Store:
         self._ensure_delivery_browser_used()
         self._ensure_finance_columns()
         self._ensure_message_voice()
-        self._ensure_message_written_by()
+        self._ensure_message_metadata()
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS daily_jobs ("
             "id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE, "
@@ -727,6 +727,18 @@ class Store:
         self._ensure_schedules()
         self._ensure_topic_reads()
         self._ensure_secret()
+        self._ensure_topic_pins()
+
+    def _ensure_topic_pins(self) -> None:
+        """계약 10절 주제 고정. 기존 주제는 고정하지 않은 상태(NULL)로 시작하고 스키마 번호는 유지한다.
+        이 열을 모르는 옛 판으로 되돌린 동안 보관한 주제에는 고정이 남으므로 시작할 때마다 푼다."""
+        try:
+            with self.txn():
+                if "pin_order" not in {r["name"] for r in self.all("PRAGMA table_info(topics)")}:
+                    self.run("ALTER TABLE topics ADD COLUMN pin_order INTEGER")
+                self.run("UPDATE topics SET pin_order = NULL WHERE archived = 1 AND pin_order IS NOT NULL")
+        except sqlite3.Error as exc:
+            raise StoreError(f"스키마 이행 실패(주제 고정): {type(exc).__name__}") from exc
 
     def _ensure_topic_reads(self) -> None:
         """계약 10절 **읽은 자리**: 번호를 올리지 않는 표 추가. 표를 처음 만들 때만 그때 있던 글을 모두 읽은 것으로 채운다."""
@@ -762,11 +774,19 @@ class Store:
             raise StoreError(f"스키마 이행 실패(아이폰 알림 표): {type(exc).__name__}") from exc
 
     def _ensure_schedules(self) -> None:
-        """계약 10절 **예약**: 번호를 올리지 않는 표 추가. 있는 표와 행은 건드리지 않는다."""
+        """새 설치와 옛 DB에 같은 세 열을 더한다. 기존 일반 예약은 모두 NULL로 읽힌다."""
         try:
-            for statement in _SCHEDULE_TABLES.split(";"):
-                if statement.strip():
-                    self.conn.execute(statement)
+            with self.txn():
+                for statement in _SCHEDULE_TABLES.split(";"):
+                    if statement.strip():
+                        self.conn.execute(statement)
+                columns = {r["name"] for r in self.all("PRAGMA table_info(schedule_jobs)")}
+                for name, kind in (("signal", "TEXT CHECK(signal IN ('finance','artifact'))"), ("due", "TEXT"),
+                                   ("artifact_id", "TEXT REFERENCES artifacts(id) ON DELETE SET NULL")):
+                    if name not in columns:
+                        self.run(f"ALTER TABLE schedule_jobs ADD COLUMN {name} {kind}")
+                self.run("CREATE UNIQUE INDEX IF NOT EXISTS schedule_jobs_artifact ON schedule_jobs(artifact_id) "
+                         "WHERE artifact_id IS NOT NULL")
         except sqlite3.Error as exc:
             raise StoreError(f"스키마 이행 실패(예약 표): {type(exc).__name__}") from exc
 
@@ -943,18 +963,19 @@ class Store:
             self.conn.execute("ROLLBACK")
             raise StoreError(f"스키마 이행 실패(음성 표시 열): {type(exc).__name__}") from exc
 
-    def _ensure_message_written_by(self) -> None:
-        """계약 10절 '스키마 4 안의 열 추가(글쓴이)': `messages.written_by`(`user`·`head`·`system`, 모르면 NULL)를 번호를 올리지 않고
-        더한다. 기존 행은 NULL로 읽힌다."""
+    def _ensure_message_metadata(self) -> None:
+        """계약 10절 글쓴이와 직원 답의 앞말. 버전을 바꾸지 않고 추가하며 기존 행은 NULL이다."""
         try:
             self.conn.execute("BEGIN IMMEDIATE")
             columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(messages)").fetchall()}
             if "written_by" not in columns:
                 self.conn.execute("ALTER TABLE messages ADD COLUMN written_by TEXT")
+            if "preludes" not in columns:
+                self.conn.execute("ALTER TABLE messages ADD COLUMN preludes TEXT")
             self.conn.execute("COMMIT")
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")
-            raise StoreError(f"스키마 이행 실패(글쓴이 열): {type(exc).__name__}") from exc
+            raise StoreError(f"스키마 이행 실패(메시지 표시 열): {type(exc).__name__}") from exc
 
     def _ensure_artifacts(self) -> None:
         """계약 10절 '스키마 4 안의 추가(아티팩트)': 번호를 올리지 않는 표·열·색인·트리거 추가. 있는 것은 건드리지 않는다."""

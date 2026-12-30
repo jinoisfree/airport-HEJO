@@ -51,6 +51,7 @@ extension ScheduleModel {
         raw.jobs = raw.jobs.filter { profile, _ in staff.contains { $0.profile == profile } }
         if case .success(let links?) = known {
             raw.links = Dictionary(links.schedules.map { (.job(profile: $0.profile, jobID: $0.jobID), $0) }) { $1 }
+            raw.linksRead = true
             raw.moving = links.moving
         }
         if case .success(let artifacts) = artifacts { raw.artifacts = artifacts }
@@ -150,7 +151,7 @@ extension ScheduleModel {
         var queue: [ScheduleJob] = []
         for job in raw.jobs.values.joined() {
             let id = ScheduleID(job), stamp = Self.stamp(job), log = raw.logs[id]
-            if !Self.hasRun(job) {
+            if isSignal(job) || !Self.hasRun(job) {
                 raw.logs[id] = ScheduleLog(stamp: stamp, limit: ScheduleRaw.recentPage, phase: .ready)
             } else if log == nil || log?.stamp != stamp || log?.phase.isFailed == true, log?.phase != .loading {
                 queue.append(job)
@@ -168,7 +169,7 @@ extension ScheduleModel {
 
     func readLog(_ job: ScheduleJob, limit: Int? = nil) async {
         let id = ScheduleID(job)
-        guard let service, raw.logs[id]?.phase != .loading else { return }
+        guard let service, !isSignal(job), raw.logs[id]?.phase != .loading else { return }
         var log = raw.logs[id] ?? ScheduleLog(stamp: "", limit: ScheduleRaw.recentPage)
         log.stamp = Self.stamp(job)
         log.limit = limit ?? log.limit

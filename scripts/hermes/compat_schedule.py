@@ -4,8 +4,8 @@
 - 플러그인: 복사한 HEJO의 `service.schedules`(HermesCron·Maker·Results)와 예약 REST. HEJO는 이 프로세스의 웹 서버로 띄운다.
 - 앱: 웹앱(`hermes dashboard`)의 `/api/cron/…`. HEJO가 만든 예약을 다시 읽어 맞춰 보는 데도 쓴다.
 
-예약의 할 일과 답은 가짜 모델(`fake_model_server.py --schedule`)의 고정 표식이다. 대부분은 `hermes cron run`으로 앞당기고, 한 번짜리와
-매일 예약 옮기기만 실제 시각을 기다린다. 앞당긴 실행은 예정된 차례를 쓰지 않아 그것으로는 '끝남'과 '하루 한 번'을 볼 수 없다.
+예약의 할 일과 답은 가짜 모델(`fake_model_server.py --schedule`)의 고정 표식이다. 신호, 재개, 전문 조회 후 첫 실행, 한 번짜리,
+매일 예약 옮기기는 실제 시각을 기다린다. `hermes cron run`으로 앞당긴 실행은 예정된 차례를 쓰지 않는다.
 
 장면이 중단되면 그 장면이 FAIL이고 뒤 항목은 확인하지 못한 것이다. 출력에는 이름·상태·고정 표식만 쓴다(본문·번호·경로 없음).
 판정 함수 자체 시험은 `test_schedule_compat.py`.
@@ -20,13 +20,16 @@ import os
 import re
 import secrets
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import traceback
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from check_compat import Api, login, wait_until
 from compat_follow_up import Hejo, ProbeFailure
@@ -35,10 +38,14 @@ EMPLOYEE = "hejo-cron"
 ZONE = "Asia/Seoul"
 RUN_SECONDS = 180       # 실행 하나: 명령 시작 → 직원 답 → 기록
 SHOW_SECONDS = 60       # 화면이나 목록에 보이기까지
-TICKER_SECONDS = 240    # 예정 시각 → Hermes 점검(60초마다) → 실행 끝
 MOVE_AHEAD = 13         # 분. 옮기기는 예정 시각 10분 안쪽에서 시작하지 않는다
+TICKER_SECONDS = 240    # 예정 시각 → Hermes 점검(60초마다) → 실행 끝
 NUMBER = re.compile(r"\b(?:[a-z]+_)?[0-9a-f]{10,}\b")
 LEGACY_TURN = "[HEJO 매일 실행 "
+SIGNAL_NAME = "HEJO_SIGNAL_TITLE"
+SIGNAL_PROMPT = "[[cron:finance_signal]]"
+SIGNAL_ANSWER = "HEJO_CRON_DONE_finance_signal"
+SIGNAL_MARKS = (SIGNAL_NAME, SIGNAL_PROMPT, SIGNAL_ANSWER)
 
 
 # -- 판정(순수 함수) -------------------------------------------------------------------------------------------------
@@ -103,6 +110,57 @@ def judge_daily(messages, job_id, runs, asked, due, next_run_at, mark):
     return "; ".join(reason for reason in reasons if reason)
 
 
+def judge_signal(*, before, after, due, messages, model_calls, delivery_calls, deliveries, evidence):
+    """Hermes가 신호만 실행한 구간과 HEJO가 대화에서 답을 받은 구간을 따로 센다."""
+    reasons = [mismatch({"name": "금융 예약", "prompt": "", "workdir": None, "script": "hejo-signal.py", "enabled": True,
+                         "deliver": "local", "no_agent": True, "catch_up": True, "next_run_at": due}, flat(before))]
+    last = moment(after.get("last_run_at"))
+    if not last or last < due - timedelta(minutes=1) or before.get("last_run_at") is not None:
+        reasons.append("정시 실행으로 바뀐 마지막 시각 없음")
+    if model_calls:
+        reasons.append(f"신호 실행 중 모델 요청 {model_calls}번")
+    turns = sum(m["author_kind"] == "user" and SIGNAL_PROMPT in m["text"] for m in messages)
+    answers = sum(m["author_kind"] == "agent" and m.get("delivery_id") is not None and m["state"] == "completed"
+                  and SIGNAL_ANSWER in m["text"] for m in messages)
+    if (turns, deliveries, delivery_calls, answers) != (1, 1, 1, 1) or results(messages):
+        reasons.append(f"원래 요청 {turns}개, 전달 {deliveries}개, 답 요청 {delivery_calls}번, 답 {answers}개, 복사 {len(results(messages))}개")
+    text = json.dumps([before, after, *evidence], ensure_ascii=False)
+    leaks = sum(text.count(marker) for marker in SIGNAL_MARKS)
+    if leaks:
+        reasons.append(f"표식 노출 {leaks}건")
+    return "; ".join(filter(None, reasons))
+
+
+def judge_resume(*, before, after, expected, reported, runs, asked):
+    """실행된 차례 수와 남은 횟수, 원래 설정, 응답·목록의 다음 차례를 각각 확인한다."""
+    want = {key: before[key] for key in ("id", "schedule", "timezone", "grace_minutes", "catch_up", "repeat")}
+    reasons = [mismatch({**want, "enabled": True, "next_run_at": expected}, flat(after))]
+    if reported != expected:
+        reasons.append("응답 시각이 다름")
+    if runs or asked:
+        reasons.append(f"멈춘 동안 지난 차례를 실행함(실행 {runs}번, 모델 요청 {asked}번)")
+    return "; ".join(filter(None, reasons))
+
+
+def judge_weekly(*, due, job, messages, deliveries, model_calls):
+    """주간 신호가 이미 돌고 HEJO가 하루 늦게 확인한 경우다."""
+    last = moment(job.get("last_run_at"))
+    if not last or last < due - timedelta(minutes=1):
+        return "주간 신호의 실제 실행이 없음"
+    expected = {"author_kind": "agent", "state": "completed", "delivery_id": None,
+                "text": "예약 시각이 지나 이번 차례를 실행하지 못했어요."}
+    if deliveries or model_calls or len(messages) != 1 or results(messages) or mismatch(expected, messages[0]):
+        return f"안내만 하나 있어야 함(글 {len(messages)}개, 전달 {deliveries}개, 모델 요청 {model_calls}번)"
+    return mismatch({"catch_up": True, "next_run_at": due + timedelta(days=7)}, flat(job))
+
+
+def judge_options(job, skills):
+    """여러 스킬의 순서, 이어 보기, 추론, 모델과 놓친 차례 설정을 원본과 복사본 모두에서 확인한다."""
+    return mismatch({"skills": skills, "model": "hejo-fake-alt", "provider": "hejo-alt", "reasoning_effort": "high",
+                     "context_from": ["self"], "repeat": {"times": 4, "completed": 0}, "catch_up": False,
+                     "enabled": False}, job)
+
+
 def judge_near(messages, runs, due, next_run_at, mark):
     """예정 시각이 가까워 옛 실행기가 돌린 예약: 그날 한 번만 돌고, 옮긴 예약은 다음 날부터다."""
     reasons = []
@@ -125,6 +183,61 @@ def requests(log, scenario):
 def whole_minute(at):
     """그 시각이거나 그 뒤의 첫 정각 분."""
     return (at + timedelta(seconds=59, microseconds=999999)).replace(second=0, microsecond=0)
+
+
+def seed_legacy(home, rows, interrupted=None):
+    """격리한 HEJO를 내린 동안에만 0.8.19의 표와 이전 도중 끊긴 행을 재현한다."""
+    path = home / "hejo_app/hejo.db"
+    if not isolated(home) or path.resolve() != home.resolve() / "hejo_app/hejo.db" or not path.is_file():
+        raise ProbeFailure("격리한 시험 DB가 없음")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("CREATE TABLE IF NOT EXISTS daily_jobs ("
+                   "id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE, "
+                   "profile TEXT NOT NULL, prompt TEXT NOT NULL, due TEXT NOT NULL, "
+                   "artifact_id TEXT REFERENCES artifacts(id) ON DELETE CASCADE, UNIQUE(topic_id, profile, prompt, due))")
+        db.execute("CREATE INDEX IF NOT EXISTS daily_due ON daily_jobs(due)")
+        db.executemany("INSERT INTO daily_jobs(id, topic_id, profile, prompt, due) VALUES (?, ?, ?, ?, ?)",
+                       [(key, topic, EMPLOYEE, prompt, due) for key, topic, prompt, due in rows])
+        if interrupted:
+            (key, topic, prompt, due), = rows
+            old = dict(id=key, topic_id=topic, profile=EMPLOYEE, prompt=prompt, due=due, artifact_id=None)
+            draft = {**interrupted, "first": due, "moved": old}
+            db.execute("INSERT INTO schedule_jobs(key,profile,owner,state,name,draft,wants_topic,topic_id,since) "
+                       "VALUES (?,?,'chat','making',?,?,1,?,?)",
+                       ("daily:" + key, EMPLOYEE, prompt, json.dumps(draft), topic, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
+
+
+def stage_script(home):
+    """호환 검사 사본의 새 시험 직원에게만 설치 때의 파일을 준비한다. 기존 파일은 덮지 않는다."""
+    source = home / "plugins/hejo_app/hejo_app/schedules/hejo-signal.py"
+    employee = home / "profiles" / EMPLOYEE
+    scripts = employee / "scripts"
+    if (not isolated(home) or not employee.is_dir()
+            or any(p.resolve() != home.resolve() / p.relative_to(home) for p in (scripts, source))):
+        raise ProbeFailure("격리한 신호 시험 경로가 아님")
+    scripts.mkdir(mode=0o700, exist_ok=True)
+    try:
+        with (scripts / source.name).open("xb") as target:
+            os.fchmod(target.fileno(), 0o700)
+            target.write(source.read_bytes())
+    except FileExistsError as exc:
+        raise ProbeFailure("같은 이름의 신호 파일이 이미 있음") from exc
+
+
+def signal_log_leaks(home):
+    """격리한 검사 로그와 예약 출력에서 표식이 나온 파일 수만 돌려준다."""
+    from compat_secret import log_files, logs_with
+
+    if not isolated(home):
+        raise ProbeFailure("격리한 로그 경로가 아님")
+    root = home.parent.parent
+    output = [path for folder in (home, home / "profiles" / EMPLOYEE)
+              for path in (folder / "cron/output").rglob("*") if path.is_file()]
+    files = log_files(home, [root / "gateway.log", root / "web.log", *output])
+    if not files or any(not path.resolve().is_relative_to(root.resolve()) for path in files):
+        raise ProbeFailure("검사할 로그가 없거나 격리 범위를 벗어남")
+    return len(logs_with(files, SIGNAL_MARKS, home))
 
 
 # -- 출력 ----------------------------------------------------------------------------------------------------------
@@ -263,14 +376,15 @@ class Probe:
         self.cron.resume(EMPLOYEE, job_id)
         return job_id, topic
 
-    def old_daily(self, topic, text, due, old_id=None):
-        """이전 매일 예약의 행을 옛 모양 그대로 넣는다."""
+    def upgrade(self, rows, interrupted=None):
+        """점검이 도는 새 DB에 행을 끼워 넣지 않고 기동 때의 이전 경로를 탄다."""
         from hejo_app.clock import format_ts
 
-        old_id = old_id or secrets.token_hex(5)
-        self.runtime.store.run("INSERT INTO daily_jobs(id, topic_id, profile, prompt, due) VALUES (?, ?, ?, ?, ?)",
-                               (old_id, topic, EMPLOYEE, text, format_ts(due)))
-        return old_id
+        self.hejo.stop()
+        try:
+            seed_legacy(self.args.home, [(key, topic, text, format_ts(due)) for key, topic, text, due in rows], interrupted)
+        finally:
+            self.hejo.start()
 
     def old_row(self, old_id):
         return self.runtime.store.one("SELECT due FROM daily_jobs WHERE id = ?", (old_id,))
@@ -306,14 +420,238 @@ class Probe:
         self.say(f"{title}의 세션 끝={run.end_reason if run else '끝나지 않음'}, 대화에 든 글 {len(messages)}개"
                  + "".join(f"(ok={str(m['schedule']['ok']).lower()}, {m['text'].splitlines()[0]})" for m in messages))
 
+    def resume(self, job_id, want=200):
+        return self.call(self.hejo.api, "POST", f"/schedules/{EMPLOYEE}/{job_id}/resume", want=want)
+
+    # -- 모델을 쓰지 않는 신호와 대화의 답을 분리해 센다 --
+    def signal_job(self, due, schedule):
+        from hejo_app.clock import format_ts
+        from hejo_app.hermes_cron import CronDraft
+
+        topic = self.post(f"/projects/{self.finance}/topics", {"title": "신호 검사"})["id"]
+        draft = CronDraft(SIGNAL_NAME, SIGNAL_PROMPT, schedule, timezone=ZONE, signal="finance")
+        made = self.schedules.make("probe:" + secrets.token_hex(8), profile=EMPLOYEE, draft=draft,
+                                   owner="head", topic_id=topic, first=format_ts(due))
+        self.resume(made.job_id, want=409)
+        return topic, made.job_id
+
+    def while_offline(self, job_id, due, *, late=0, tomorrow=False):
+        """HEJO만 내린다. 별도 프로세스인 Hermes 웹앱에서 읽고 이 동안의 모델 요청을 전부 센다."""
+        from hejo_app.clock import SystemClock
+
+        self.hejo.stop()
+        try:
+            start = self.args.model_log.stat().st_size
+            if datetime.now(timezone.utc) >= due - timedelta(minutes=1):
+                raise ProbeFailure("정시 실행 전 HEJO 중단을 확인할 시간이 부족함")
+            until = due + timedelta(seconds=late)
+            time.sleep(max(0, (until - datetime.now(timezone.utc)).total_seconds()))
+
+            def completed():
+                job = self.raw(job_id) or {}
+                last = moment(job.get("last_run_at"))
+                return job if last and last >= due - timedelta(minutes=1) and not job.get("live_execution") else None
+
+            after = wait_until(completed, TICKER_SECONDS, 1) or {}
+            with self.args.model_log.open("rb") as log:
+                log.seek(start)
+                calls = sum(b"POST " in line for line in log)
+        finally:
+            if tomorrow:
+                # 날짜 경계는 HEJO의 시계만 주입한다. Hermes·시스템 시각은 바꾸지 않는다.
+                with patch.object(SystemClock, "now", return_value=due + timedelta(days=1)):
+                    self.hejo.start()
+                    self.tick()
+                    self.tick()
+            else:
+                self.hejo.start()
+        return after, calls
+
+    def signal(self):
+        from hejo_app import hermes_cron as gate
+        from hejo_app.clock import format_ts
+        from hejo_app.hermes_cron import CronDraft
+
+        stage_script(self.args.home)
+        state = self.call(self.hejo.api, "POST", "/finance", {"action": "chat_state"})["rows"][0]
+        self.call(self.hejo.api, "POST", "/finance", {"action": "chat_assign", "revision": state["revision"], "profile": EMPLOYEE})
+        self.finance = state["project_id"]
+        due = whole_minute(datetime.now(timezone.utc) + timedelta(minutes=3))
+        with patch.object(gate, "_spawn", wraps=gate._spawn) as invoked:
+            topic, job_id = self.signal_job(due, format_ts(due))
+        commands = [item.args[1] for item in invoked.call_args_list]
+        self.check("신호: 실제 만들기 명령 하나", sum(args[0] == "create" for args in commands) == 1)
+        before = self.raw(job_id)
+        links = self.call(self.hejo.api, "GET", "/schedules")
+
+        # 주기 예약도 같은 시각에 첫 차례를 기다린다. HEJO 재기동 전까지는 멈춰 있어야 한다.
+        first_topic = self.topic("늦은 시작")
+        first = self.schedules.make("probe:" + secrets.token_hex(8), profile=EMPLOYEE,
+                                    draft=CronDraft("늦은 시작", "[[cron:late_start]]", "every 6h", timezone=ZONE, catch_up=True),
+                                    topic_id=first_topic, owner="head", start=format_ts(due), first=format_ts(due))
+        self.check("첫 차례: 시작을 기다리는 동안 멈춤", not self.job(first.job_id).enabled)
+        after, calls = self.while_offline(job_id, due, late=121)
+
+        def answered():
+            self.tick()
+            return any(SIGNAL_ANSWER in m["text"] and m["state"] == "completed" for m in self.messages(topic))
+
+        wait_until(answered, RUN_SECONDS, 1)
+        self.shown(first_topic, 1)
+        self.hejo.restart()
+        self.tick()
+        count = self.runtime.store.scalar(
+            "SELECT count(*) FROM deliveries d JOIN messages m ON d.message_id=m.id "
+            "WHERE m.topic_id=? AND m.written_by='system' AND d.recipient_profile=? AND instr(m.text,?)>0",
+            (topic, EMPLOYEE, SIGNAL_PROMPT))
+        evidence = [commands, links, self.call(self.hejo.api, "GET", "/schedules"), self.rest("GET", f"/jobs/{job_id}/runs"),
+                    self.messages(first_topic)]
+        self.same("신호: 모델 0회, 완료 시각 변화, 121초 뒤 원래 대화에 한 번만 전달, 표식 노출 0건", judge_signal(
+            before=before, after=after, due=due, messages=self.messages(topic), model_calls=calls, deliveries=count,
+            delivery_calls=len(self.asked("cron_finance_signal")), evidence=evidence))
+        leaks = signal_log_leaks(self.args.home)
+        self.check("신호: 로그와 예약 출력에 표식 없음", leaks == 0, f"표식 노출 파일 {leaks}개")
+        runs = self.runs(first.job_id)
+        self.check("첫 차례: HEJO가 늦게 켜져도 주기 예약은 한 번", len(runs) == len(self.asked("cron_late_start")) == 1
+                   and moment(runs[0].started_at) >= due, f"실행 {len(runs)}번")
+        self.same("첫 차례: 원래 대화에 결과 하나", judge_results(self.messages(first_topic), first.job_id, ["HEJO_CRON_DONE_late_start"]))
+
+    def weekly(self):
+        due = whole_minute(datetime.now(timezone.utc) + timedelta(minutes=3))
+        local = due.astimezone(timezone(timedelta(hours=9)))
+        topic, job_id = self.signal_job(due, f"{local.minute} {local.hour} * * {local.isoweekday() % 7}")
+        self.cron.run(EMPLOYEE, job_id)
+        early = wait_until(lambda: moment((self.raw(job_id) or {}).get("last_run_at")), SHOW_SECONDS)
+        self.tick()
+        self.check("신호: 이른 수동 실행으로는 전달하지 않음", bool(early and early < due - timedelta(minutes=1))
+                   and not self.messages(topic) and flat(self.raw(job_id))["next_run_at"] == due)
+        job, calls = self.while_offline(job_id, due, tomorrow=True)
+        self.hejo.restart()
+        self.tick()
+        self.same("신호: 하루 늦은 HEJO 시계에서 주간 차례 안내 한 번", judge_weekly(
+            due=due, job=job, messages=self.messages(topic), model_calls=calls,
+            deliveries=self.runtime.store.scalar("SELECT count(*) FROM deliveries WHERE topic_id=?", (topic,))))
+
+    def detail(self):
+        """허용판을 정하기 위한 검사라서 이 프로세스의 선택 함수 판정만 잠깐 연다."""
+        from hejo_app import hermes_cron as gate
+
+        name, text = "전문 조회", "가" * 120 + " [[cron:detail]]"
+        with patch.object(gate, "_detail_allowed", return_value=True):
+            first, same = self.make(name, text), self.make(name, text + " 둘")
+            try:
+                self.cron.detail(EMPLOYEE, first)
+            except gate.HermesUnsupported:
+                refused = True
+            else:
+                refused = False
+            self.check("전문: 같은 이름이 둘이면 거절", refused and self.raw(first)["prompt"] == text
+                       and self.raw(same)["prompt"] == text + " 둘")
+            self.cron.remove(EMPLOYEE, same)
+            self.check("전문: 멈춘 예약의 100자 뒤까지 같음", self.cron.detail(EMPLOYEE, first).prompt == text)
+            named = gate._named_job
+
+            def race(profile, key):
+                self.cron.remove(profile, first)
+                return named(profile, key)
+
+            with patch.object(gate, "_named_job", side_effect=race) as read:
+                try:
+                    self.cron.detail(EMPLOYEE, first)
+                except gate.HermesUnsupported:
+                    refused = True
+                else:
+                    refused = False
+            self.check("전문: 목록을 읽은 뒤 사라진 이름으로 만들지 않음", refused and read.call_count == 1
+                       and not any(job["name"] == name for job in self.rest("GET", "/jobs")))
+
+            at = whole_minute(datetime.now(timezone.utc) + timedelta(minutes=3))
+            job_id, topic = self.linked("켜진 전문", text, schedule=at.isoformat())
+            before = self.raw(job_id)
+            draft = self.cron.detail(EMPLOYEE, job_id)
+            self.check("전문: 켜진 예약의 전문과 실행기 재등록 전후 설정 보존", draft.prompt == text
+                       and not mismatch({k: before[k] for k in ("id", "enabled", "next_run_at", "repeat", "schedule", "prompt")},
+                                        self.raw(job_id)))
+            self.detail_job = job_id, topic, at
+
+    def detail_run(self):
+        job_id, topic, at = self.detail_job
+        left = (at - datetime.now(timezone.utc)).total_seconds()
+        self.same("전문: 조회 후 실제 시간이 되면 결과 하나", judge_results(
+            self.shown(topic, 1, max(0, left) + TICKER_SECONDS), job_id, ["HEJO_CRON_DONE_detail"]))
+        runs = self.runs(job_id)
+        self.check("전문: 조회 뒤에도 한 번만 실행", len(runs) == len(self.asked("cron_detail")) == 1
+                   and moment(runs[0].started_at) >= at - timedelta(minutes=1))
+
+    def options(self):
+        from hejo_app import hermes_cron as gate
+
+        config = self.call(self.hejo.api, "GET", f"/agents/{EMPLOYEE}/config")
+        skills = [item["name"] for item in config["skills"] if item["enabled"]][:2]
+        if len(skills) != 2:
+            raise ProbeFailure("여러 스킬을 비교할 수 없음")
+        draft = gate.CronDraft("설정 원본", "[[cron:options]]", "0 9 * * *", timezone=ZONE, skills=tuple(skills),
+                               model="hejo-fake-alt", provider="hejo-alt", reasoning_effort="high",
+                               continuity=True, repeat=4, catch_up=False)
+        original = self.cron.create(EMPLOYEE, draft, "HEJO 시험")
+        self.same("설정: 켜지 않고 스킬 둘·모델·추론·이어 보기·횟수·따라잡기 끔 저장", judge_options(self.raw(original), skills))
+        with patch.object(gate, "_detail_allowed", return_value=True):
+            saved = self.cron.detail(EMPLOYEE, original)
+        self.cron.remove(EMPLOYEE, original)
+        copy_id = self.cron.create(EMPLOYEE, saved, "HEJO 시험")
+        self.same("설정: 전문을 읽어 다시 만들어도 같은 설정", judge_options(self.raw(copy_id), skills))
+        self.cron.remove(EMPLOYEE, copy_id)
+
+    def pause_both(self):
+        from hejo_app.hermes_cron import CronDraft
+
+        self.paused = []
+        self.pause_due = whole_minute(datetime.now(timezone.utc) + timedelta(minutes=3))
+        local = self.pause_due.astimezone(timezone(timedelta(hours=9)))
+        for key in ("resume", "changed"):
+            draft = CronDraft(key, f"[[cron:{key}]]", f"{local.minute} {local.hour} * * *", timezone=ZONE,
+                              grace_minutes=95, catch_up=True, repeat=3)
+            job_id = self.cron.create(EMPLOYEE, draft, "HEJO 시험")
+            self.cron.resume(EMPLOYEE, job_id)
+            self.cron.pause(EMPLOYEE, job_id)
+            expected = self.pause_due + timedelta(days=1)
+            if key == "changed":
+                expected = self.pause_due + timedelta(hours=6)
+                self.cron.edit(EMPLOYEE, job_id, {"schedule": f"{local.minute} {(local.hour + 6) % 24} * * *"})
+            before = self.raw(job_id)
+            self.same(f"잠시 멈춤({key}): 차례·유예·횟수 유지", mismatch(
+                {"enabled": False, "next_run_at": self.pause_due, "grace_minutes": 95,
+                 "repeat": {"times": 3, "completed": 0}, "catch_up": True}, flat(before)))
+            self.paused.append((key, before, expected))
+
+    def resume_both(self):
+        from hejo_app import hermes_cron as gate
+
+        time.sleep(max(0, (self.pause_due - datetime.now(timezone.utc)).total_seconds() + 2))
+        resumed = []
+        with patch.object(gate, "_detail_allowed", return_value=True):
+            for key, before, expected in self.paused:
+                job_id = before["id"]
+                reported = moment(self.resume(job_id)["next_run_at"])
+                self.check(f"다시 켜기({key}): 같은 요청을 반복해도 같은 다음 시각", moment(self.resume(job_id)["next_run_at"]) == reported)
+                resumed.append((key, before, expected, reported))
+        time.sleep(65)  # 다음 실행기 점검이 지나서도 지난 차례가 실행되지 않아야 한다.
+        for key, before, expected, reported in resumed:
+            job_id = before["id"]
+            self.same(f"다시 켜기({key}): 지난 차례 실행 없이 다음 차례, 원래 유예·횟수 유지", judge_resume(
+                before=before, after=self.raw(job_id), expected=expected, reported=reported,
+                runs=len(self.runs(job_id)), asked=len(self.asked("cron_" + key))))
+            self.cron.remove(EMPLOYEE, job_id)
+
     # -- 오래 걸리는 것을 먼저 시작한다 --
     def start_waits(self):
         now = datetime.now(timezone.utc)
         text = "옮길 일 [[cron:moved]]"
+        self.check("새 설치: 옛 매일 예약 없음", self.runtime.store.scalar("SELECT COUNT(*) FROM daily_jobs") == 0)
         due, topic = whole_minute(now + timedelta(minutes=MOVE_AHEAD)), self.topic("옮길 예약")
         near_due, near_topic = whole_minute(now + timedelta(minutes=3)), self.topic("곧 도는 예약")
-        near = self.old_daily(near_topic, "곧 할 일 [[cron:near]]", near_due)
-        old = self.old_daily(topic, text, due)
+        near, old = secrets.token_hex(5), secrets.token_hex(5)
+        self.upgrade([(near, near_topic, "곧 할 일 [[cron:near]]", near_due), (old, topic, text, due)])
         self.near = {"old": near, "topic": near_topic, "due": near_due}
         row = self.moved(old)
         jobs = [job for job in self.rest("GET", "/jobs") if job["name"] == text]
@@ -502,8 +840,10 @@ class Probe:
 
         text, topic, old = "끊긴 일 [[cron:broken]]", self.topic("끊긴 옮기기"), secrets.token_hex(5)
         due = whole_minute(datetime.now(timezone.utc) + timedelta(hours=6))
-        made = self.cron.create(EMPLOYEE, daily_draft(text, due, self.work), f"HEJO daily:{old}")
-        self.old_daily(topic, text, due, old)
+        draft = daily_draft(text, due, self.work)
+        made = self.cron.create(EMPLOYEE, draft, f"HEJO daily:{old}")
+        fields = ("name", "prompt", "schedule", "timezone", "workdir", "grace_minutes")
+        self.upgrade([(old, topic, text, due)], {k: getattr(draft, k) for k in fields})
         row = self.moved(old)
         same = [job["id"] for job in self.rest("GET", "/jobs") if job["name"] == text]
         self.check("끊긴 옮기기: 이미 만든 예약을 이어 씀", row is not None and row.job_id == made and same == [made],
@@ -547,11 +887,15 @@ class Probe:
         self.say(f"지켜볼 스크립트와 주소를 함께 두면 HTTP {both}")
         self.rest("PUT", path, {"updates": {"monitor_script": None, "monitor_url": None}})
         before = flat(self.raw(job_id))
-        self.rest("POST", path + "/resume")
+        resumed = self.resume(job_id)
         after = flat(self.raw(job_id))
+        self.check("앱 REST: HEJO가 확인한 다음 시각과 Hermes 목록이 같음", moment(resumed["next_run_at"]) == after["next_run_at"])
         self.same("앱 REST: 켠 뒤 다시 읽어도 값이 같음", mismatch(
             {**{key: before[key] for key in (*six, "name", "prompt", "expr", "timezone", "model", "provider", "monitor_url")},
              "enabled": True, "state": "scheduled"}, after) or ("" if after["next_run_at"] else "다음 실행 시각이 없음"))
+        self.rest("POST", path + "/pause")
+        self.rest("POST", path + "/resume")
+        self.check("옛 앱 REST: 직접 켜기도 유지", self.raw(job_id)["enabled"] is True)
 
         topic = self.topic("앱 예약")
         self.link(job_id, body["name"], topic)
@@ -635,6 +979,8 @@ class Probe:
         done = wait_until(lambda: next((job for job in [self.job(job_id)] if job and job.state == "completed"), None), SHOW_SECONDS, 1)
         if not self.check("한 번짜리: 끝난 예약으로 남음", done is not None and not done.enabled, "completed가 아님"):
             return
+        self.resume(job_id, want=409)
+        self.check("다시 켜기: 끝난 한 번짜리는 거절하고 유지", self.job(job_id) == done)
         rearm = "/schedules/" + EMPLOYEE + "/{}/rearm"
         at = whole_minute(datetime.now(timezone.utc) + timedelta(minutes=1))
         body = {"at": at.isoformat()}
@@ -665,9 +1011,11 @@ class Probe:
             self.messages(topic), len(self.runs(row.job_id)), due, got["next_run_at"], "HEJO_CRON_DONE_near"))
 
 
-SCENES = (("한 바퀴", "round_trip"), ("메모장", "notepad"), ("문제 기록", "incidents"), ("떼어 실행", "detached"),
-          ("끊긴 옮기기", "broken_move"), ("앱 REST", "app"), ("한 번짜리", "one_shot"), ("옮긴 예약의 하루", "moved_day"),
-          ("곧 도는 예약의 하루", "near_day"))
+SCENES = (("신호와 늦은 첫 차례", "signal"), ("오래 걸리는 준비", "start_waits"),
+          ("전문 조회", "detail"), ("잠시 멈춤", "pause_both"), ("설정 복사", "options"), ("한 바퀴", "round_trip"), ("메모장", "notepad"),
+          ("문제 기록", "incidents"), ("떼어 실행", "detached"), ("끊긴 옮기기", "broken_move"), ("앱 REST", "app"),
+          ("한 번짜리", "one_shot"), ("전문 조회 뒤 실행", "detail_run"), ("다시 켜기", "resume_both"),
+          ("옮긴 예약의 하루", "moved_day"), ("곧 도는 예약의 하루", "near_day"), ("늦은 주간 신호", "weekly"))
 
 
 def run(args):
@@ -678,7 +1026,7 @@ def run(args):
         probe = Probe(args, report)
     except Exception as exc:  # noqa: BLE001 - 준비 실패는 모든 장면의 실패다
         return report.check("준비", False, failure(exc))
-    for title, name in (("오래 걸리는 준비", "start_waits"), *SCENES):
+    for title, name in SCENES:
         began = time.monotonic()
         try:
             getattr(probe, name)()
@@ -709,7 +1057,8 @@ def detach(home, job_id):
 def isolated(home, src=None):
     """이 도구가 만든 임시 환경에서만 돈다."""
     root = home.resolve().parent.parent
-    return (home.resolve() == Path(os.environ.get("HERMES_HOME", "/")).resolve() and bool(re.fullmatch(r"hcc\.[a-zA-Z0-9]{6}", root.name))
+    return (home.resolve() == root / "h/.hermes" == Path(os.environ.get("HERMES_HOME", "/")).resolve()
+            and bool(re.fullmatch(r"hcc\.[a-zA-Z0-9]{6}", root.name))
             and (src is None or src.resolve() == root / "hermes"))
 
 

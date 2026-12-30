@@ -5,6 +5,7 @@
     "scripts/hermes/check_compat.py(후보 Hermes의 plugin_api.json·OpenRPC·메서드 장부와 대조). required=false는 장부 결정이 undecided인 선택 경로다."
   ],
   "hermes_min": "1.0.2",
+  "cron_detail_verified": [],
   "imports": [
     {"module": "hermes_cli.chat_launch", "name": "hermes_command", "required": true},
     {"module": "hermes_constants", "name": "get_default_hermes_root", "required": true},
@@ -22,6 +23,7 @@
     {"module": "agent.secret_scope", "name": "set_secret_scope", "required": true},
     {"module": "agent.secret_scope", "name": "reset_secret_scope", "required": true},
     {"module": "hermes_cli.version_info", "name": "hermes_user_agent", "required": true},
+    {"module": "cron.plugin_api", "name": "ensure_named_job", "required": false},
     {"module": "tools.skills_tool", "name": "find_all_skills", "required": true},
     {"module": "tools.registry", "name": "registry", "required": true},
     {"module": "persistence_assembly", "name": "open_persistence_reader", "required": true},
