@@ -61,10 +61,10 @@
 - 사용자는 헤드하고만 대화한다. 헤드는 금융 총괄에게 예약 만들기·이름·할 일·일정 변경·멈춤·켜기·지금 실행·삭제를 시키고 목록과 결과를 본다. 기존 예약을 제자리에서 고친다. 요일·주기·한 번짜리를 모두 지원한다.
 - 금융 예약의 실제 이름·할 일·요청·답은 헤드 기억·검색·브리핑에서 빼지 않는다. 인증 정보 가림과 금융 처리의 기존 승인 절차를 유지한다. 부록 E1·G2의 헤드 제외 문구보다 이 결정이 우선한다.
 - 서버가 꺼져 놓친 주간 차례도 가장 최근 한 건을 처리하거나 너무 늦었으면 한 번 알린다. 직원별 신호 파일은 설치 때 준비한다.
-- **G1~G3:** 질문 도구의 답 "지금처럼 금융 대화에서"(옛 실행기 유지)는 취소됐다. 금융과 아티팩트의 예약도 Hermes 예약 하나로 저장하고 시각을 관리한다. Hermes는 때만 알리고, 일은 HEJO가 그 대화에 전달해 그 대화의 세션에서 한다. 실행이 2분쯤까지 늦는 것은 괜찮다(사용자 확인). 금융 전용 저장소나 실행기를 만들지 않는다. 옮긴 뒤 옛 실행기를 지운다. 가계부 도구의 보호 규칙은 바꾸지 않는다.
+- **G1~G3:** 질문 도구의 답 "지금처럼 금융 대화에서"(옛 실행기 유지)는 취소됐다. 금융과 아티팩트의 예약도 Hermes 예약 하나로 저장하고 시각을 관리한다. Hermes는 때만 알리고, 일은 HEJO가 그 대화에 전달해 그 대화의 세션에서 한다. 실행이 2분쯤까지 늦는 것은 괜찮다(사용자 확인). 금융 전용 저장소나 실행기를 만들지 않는다. 옛 실행기는 신호로 넘어가지 않은 매일 예약을 계속 돌린다(0-1절 3번). 가계부 도구의 보호 규칙은 바꾸지 않는다.
 - F1: 반복 예약의 첫 실행 날짜를 정하고, 바꾸고, 없앨 수 있다. 금융과 일반, 요일과 주기 모두.
 - F2: 모든 예약에서 할 일 전문 읽기, 결과 주제 바꾸기, 실행 직원 바꾸기를 더한다. 금융 예약을 금융 밖으로 옮기는 것은 막는다. `hejo-recall`로 시작하는 예약은 지금처럼 고칠 수 없다.
-- E1의 "다시 켜면 다음 시각부터"는 **모든 예약**에 적용한다. 멈춘 동안 지난 차례는 켤 때 실행하지 않는다.
+- E1의 "다시 켜면 다음 시각부터"는 **모든 예약**에 적용한다. 원래 설정을 읽을 수 있다고 확인한 Hermes 판에서는 멈춘 동안 지난 차례를 켤 때 실행하지 않는다. 확인하지 못한 판에서는 0.8.19처럼 켜며 지난 차례가 한 번 실행될 수 있다(0-1절 1번).
 - 헤드의 아침 9시 새 모델 확인 예약은 그대로 둔다.
 
 ## 2. 없애는 것과 새로 만드는 것
@@ -73,7 +73,7 @@
 - `maker.make`의 `first`는 F1이 쓰므로 남긴다(HJ003 뒤로는 부르는 곳이 없다).
 
 **새로 만드는 것**
-- `schedule_jobs`의 열 `signal`·`due`·`artifact_id` 셋. 신호를 확인하고 전달하는 `schedules/signals.py`(없어지는 `tick_daily`의 전달 부분을 옮긴 것, 금융과 아티팩트가 함께 씀)와 아무 일도 하지 않는 `hejo-signal.py`. cron식의 다음 시각 계산(`clock.py`에 더함). 옛 행을 한 번 옮기는 함수 하나. 헤드 예약 도구의 인자(`schedule_list`의 `job_id`, `schedule_add`의 `start`·`finance`, `schedule_change`의 `start`·`topic_id`·`to_profile`). `ScheduleLink`의 `signal`·`artifact_id`. Hermes 공개 함수 `cron.plugin_api.ensure_named_job`(선택 표면). 시험 환경에 `croniter`(Hermes가 이미 쓰는 것).
+- `schedule_jobs`의 열 `signal`·`due`·`artifact_id` 셋. 신호를 확인하고 전달하는 `schedules/signals.py`(금융과 아티팩트가 함께 씀. 넘어가지 않은 매일 예약은 `tick_daily`가 전달)와 아무 일도 하지 않는 `hejo-signal.py`. cron식의 다음 시각 계산(`clock.py`에 더함). 옛 행을 신호로 넘기는 `Maker._take_over`·`Book.hand_over`와 기동 때 맞추는 `Book.reconcile`. 헤드 예약 도구의 인자(`schedule_list`의 `job_id`, `schedule_add`의 `start`·`finance`, `schedule_change`의 `start`·`topic_id`·`to_profile`). `ScheduleLink`의 `signal`·`artifact_id`. Hermes 공개 함수 `cron.plugin_api.ensure_named_job`(선택 표면). 시험 환경에 `croniter`(Hermes가 이미 쓰는 것).
 - 다시 켜기: 지난 차례를 비우는 걸음 하나(F1과 함께 씀), `POST /schedules/{profile}/{job_id}/resume`(앱의 켜기가 이 길을 쓴다).
 - 새 표, 새 헤드 도구 동작, 금융 전용 저장소·실행기·화면은 없다. 금융 총괄은 기존 `hejo_finance`에서 위임받은 예약 동작 하나만 처리한다. 위임은 기존 `head_delegations`와 버전이 있는 `messages.head_brief`를 쓴다.
 
@@ -144,13 +144,13 @@
 - HEJO가 만들지 않은 예약에 걸 때는 `schedule_jobs`에 행을 하나 두고 점검(30초)이 이어 간다.
 
 ### 다시 켜기 (E1의 규칙을 모든 예약에)
-- 저장된 다음 차례가 이미 지났으면(1분 안에 올 것 포함) 켜기 전에 비운다: 일정을 먼 미래의 한 번짜리로 고침 → 켬 → 원래 일정으로 되돌림. 그러면 지금 뒤의 첫 시각부터 돈다. 지나지 않았으면 그냥 켠다.
-- 걸음마다 끊겨도 점검(30초)이 이어 간다. 원래 일정은 `schedule_jobs` 행에 먼저 적는다. 임시 일정은 먼 미래라 그 사이에 돌지 않는다. Hermes는 한 번짜리에서 반복으로 바꿀 때 `repeat`를 명시하지 않았고 `repeat.times == 1`이면 총횟수를 무제한으로 바꾼다. 남은 횟수와 구분해 원래 총횟수와 완료 수를 확인한다. 멈춘 신호의 임시 일정이 분 단위로만 보이고 초·오프셋을 확인할 수 없으면 원본과 진행 단계를 보존하고 재개를 거절한다. 이미 켜진 임시 일정은 실제 다음 시각과 대조한다.
-- 헤드의 `schedule_resume`과 앱의 켜기가 같은 함수를 쓴다. 금융은 총괄에게 위임하고 앱의 직접 요청은 거절한다. 앱은 `POST /schedules/{profile}/{job_id}/resume`을 부르고, 서버가 옛 판이라 이 길이 없으면 업데이트를 안내한다. HEJO가 명령 전에 해당 직원의 목록을 확인한다. 목록에 남은 완료 예약과 지난 한 번짜리는 유예와 무관하게 `resume`을 호출하지 않고 `409 conflict`로 거절한다. 정상 조회한 목록에 없으면 `404 not_found`다. `retire_expired_oneshot`은 실행 대기 중인 예약을 다루며 늦은 실행 허용·진행 중인 실행·장애 등의 예외가 있다.
+- 원래 설정을 읽을 수 있다고 확인한 판에서는 저장된 다음 차례가 이미 지났으면(1분 안에 올 것 포함) 켜기 전에 비운다: 일정을 먼 미래의 한 번짜리로 고침 → 켬 → 원래 일정으로 되돌림. 그러면 지금 뒤의 첫 시각부터 돈다. 지나지 않았으면 그냥 켠다. 확인하지 못한 판에서는 일정을 바꾸지 않고 0.8.19처럼 `resume`만 부르며, 지난 차례가 한 번 실행될 수 있다.
+- 확인한 판의 이 순서는 걸음마다 끊겨도 점검(30초)이 이어 간다. 원래 일정은 `schedule_jobs` 행에 먼저 적는다. 임시 일정은 먼 미래라 그 사이에 돌지 않는다. Hermes는 한 번짜리에서 반복으로 바꿀 때 `repeat`를 명시하지 않았고 `repeat.times == 1`이면 총횟수를 무제한으로 바꾼다. 남은 횟수와 구분해 원래 총횟수와 완료 수를 확인한다. 멈춘 신호의 임시 일정이 분 단위로만 보이고 초·오프셋을 확인할 수 없으면 원본과 진행 단계를 보존하고 재개를 거절한다. 이미 켜진 임시 일정은 실제 다음 시각과 대조한다.
+- 헤드의 `schedule_resume`과 앱의 켜기가 같은 함수를 쓴다. 금융은 총괄에게 위임하고 앱의 직접 요청은 거절한다. 앱은 `POST /schedules/{profile}/{job_id}/resume`을 부르고, 서버가 옛 판(0.8.19 이하)이라 이 길이 없으면 그 판의 앱처럼 Hermes에서 바로 켠다. 까닭을 적은 거절은 그대로 보이고 대신 켜지 않는다. HEJO가 명령 전에 해당 직원의 목록을 확인한다. 목록에 남은 완료 예약과 지난 한 번짜리는 유예와 무관하게 `resume`을 호출하지 않고 `409 conflict`로 거절한다. 정상 조회한 목록에 없으면 `404 not_found`다. `retire_expired_oneshot`은 실행 대기 중인 예약을 다루며 늦은 실행 허용·진행 중인 실행·장애 등의 예외가 있다.
 - Hermes의 자체 화면이나 터미널에서 켜는 것은 HEJO를 거치지 않아 Hermes의 동작 그대로다(지난 차례를 보존한 뒤 실행하거나 건너뜀). 이 경로는 HEJO가 멈춤과 켜기를 모두 관측했다고 보장할 수 없다. 신호는 등록된 차례 밖에서 실행하지 않는다.
 
 ### F2. 모든 예약의 수정
-- **할 일 읽기:** `schedule_list {profile, job_id}`는 그 예약 하나와 `prompt` 전문을 준다. 전체 목록에는 넣지 않는다. 게이트웨이 목록에서 번호를 확인하고 앞부분이 100자를 넘어 잘렸을 때만 공개 함수로 읽는다. 읽은 예약의 번호가 다르면 버린다. 같은 이름이 둘이면 이름을 먼저 바꾸라고 답하고, 읽지 못하면 앞부분만으로 고치지 않게 거절한다. 신호 예약의 할 일은 Hermes가 아니라 HEJO 행에서 읽으며 E1의 공개 범위를 따른다. 할 일은 로그에 남기지 않는다.
+- **할 일 읽기:** `schedule_list {profile, job_id}`는 그 예약 하나와 `prompt` 전문을 준다. 전체 목록에는 넣지 않는다. 게이트웨이 목록에서 번호를 확인하고 앞부분이 100자를 넘어 잘렸을 때만 공개 함수로 읽는다. 읽은 예약의 번호가 다르면 버린다. 같은 이름이 둘이면 이름을 먼저 바꾸라고 답하고, 읽지 못하면 전문 읽기만 거절한다. 할 일 전체를 새로 적은 고치기는 되고, 잘린 글을 그대로 넣은 고치기는 거절한다. 신호 예약의 할 일은 Hermes가 아니라 HEJO 행에서 읽으며 E1의 공개 범위를 따른다. 할 일은 로그에 남기지 않는다.
 - **결과 주제:** `schedule_change`의 `topic_id`. 예약 화면과 같은 `check_topic`과 `book.put`을 쓴다. 그 뒤에 시작한 실행부터 새 주제로 간다. 일반 예약은 금융·고객·시크릿 주제로, 금융 예약은 금융 밖으로 옮기지 못한다.
 - **실행 직원:** `schedule_change`의 `to_profile`(`profile`은 지금 직원). 새 직원도 관리 범위 안이어야 하고, 지금 결과 주제를 받을 수 없으면 `topic_id`를 함께 달라고 답한다. `maker.py`의 같은 순서를 쓴다.
   1. 옮길 내용과 옛 번호를 적는다(`key`는 `staff:<옛 직원>:<옛 번호>`). 2. 새 직원에게 멈춘 채 만들고 목록에서 확인한다. 메모장도 옮긴다. 3. 옛 예약을 멈추고 그 다음 차례를 새 예약의 `first`로 적는다. 4. 새 예약을 켠다. 5. 옛 예약을 지운다. 실행 중이면 끝나고 결과를 대화에 넣은 뒤에 지운다.
@@ -170,7 +170,7 @@
 | AC-C4 (E1·G1) | 금융·일반·아티팩트가 같은 `schedule_*`와 `maker.py`로 만들어지고 고쳐짐. 시각만, 할 일만, 이름만 바꾸면 나머지가 그대로이고 예약 수가 늘지 않음. 멈춘 동안 실행되지 않고 켜면 다음 시각부터. 요일·주기·한 번만이 제때 한 번 실행됨 | `schedules/test_signals.py`, `head/test_tool_schedule.py` |
 | AC-C5 (E1·G2) | 헤드에게만 말해 총괄에게 위임하고 한 번 처리·보고. 겸임·교체·미지정·재시도·다른 세션·위장한 글·보고 턴 검사. 실제 작업과 장부는 금융 대화에서만, 기존 승인 유지. 헤드는 실제 목록·전문·결과와 요청·답을 기억·검색·브리핑에 사용. 인증 정보는 가림. Hermes 예약 명령·기록·로그·무관한 대화·앱 연결·폰 알림에 내용 노출 없음 | `test_finance_tool.py`, `test_schedule_privacy.py`, `head/test_tool_schedule.py`, `head/test_connect.py` |
 | AC-C6 (F1) | 저녁 8시에 `내일부터 매일 밤 9시`면 오늘은 0회, 내일 밤 9시부터 하루 한 번. 매일·요일·주기, 금융·일반 모두. 기다리는 단계마다 끊고 다시 켜도, 첫 차례에 서버가 꺼져 있었어도 미리 실행·중복·조용한 누락 없음(늦은 신호는 실행 또는 안내 한 번). 돌던 예약에 시작 날짜를 붙이고 바꾸고 없앰. 가짜 Hermes가 실제의 `resume` 규칙(지난 차례를 살림)을 따르게 고친 뒤 시험 | `schedules/test_start_date.py`와 AC-C13 실제 검사 |
-| AC-C14 (다시 켜기) | 금융·일반·아티팩트, 요일·주기 모두 멈춘 동안 지난 차례가 켤 때 실행되지 않고 다음 시각부터 한 번. 앱에서 켤 수 있는 예약은 헤드와 동작이 같고 금융은 앱 직접 켜기 거절. 걸음마다 끊고 다시 켜도 원래 일정, 남은 횟수, 예약 수가 그대로. 멈춰 있던 예약에 시작 날짜를 붙여도 먼저 돌지 않음 | `schedules/test_resume.py`, `ScheduleLinkClientTests` |
+| AC-C14 (다시 켜기) | 원래 설정을 읽을 수 있다고 확인한 판에서 금융·일반·아티팩트, 요일·주기 모두 멈춘 동안 지난 차례가 켤 때 실행되지 않고 다음 시각부터 한 번. 앱에서 켤 수 있는 예약은 헤드와 동작이 같고 금융은 앱 직접 켜기 거절. 걸음마다 끊고 다시 켜도 원래 일정, 남은 횟수, 예약 수가 그대로. 멈춰 있던 예약에 시작 날짜를 붙여도 먼저 돌지 않음. 확인하지 못한 판에서는 0.8.19처럼 켜지고 지난 차례는 많아야 한 번 | `schedules/test_resume.py`, `ScheduleLinkClientTests` |
 | AC-C7 (F2) | 할 일·일정·시작 날짜·결과 주제·직원 가운데 하나만 바꾸면 나머지가 그대로이고 예약 수가 늘지 않음. 멈춘 예약은 멈춘 채. 100자를 넘는 할 일을 전문으로 읽고, 읽기가 예약을 만들지 않음 | `head/test_tool_schedule.py`, `test_hermes_cron.py` |
 | AC-C8 (F2) | 직원을 바꾸는 단계마다 앞뒤로 실패·재시작해도 예약이 정확히 하나 남고 한 차례에 한 번만 실행됨. 옮길 수 없는 설정, 금융 밖 직원·주제, 관리 밖 직원, `hejo-recall`은 거절되고 원래 예약은 그대로 | `schedules/test_change_staff.py` |
 | AC-C10 (G2) | 차례 전의 수동 실행, 등록되지 않은 예약, 같은 이름의 다른 예약, 다른 직원의 같은 번호, Hermes에서 바꾼 할 일·이름·일정으로 일을 시킬 수 없음. 같은 차례를 두 번 읽거나 점검이 겹쳐도 한 번. 글을 넣기 전과 뒤에 끊고 다시 켜도 빠지거나 두 번 돌지 않음. 사흘 만에 켜면 최근 차례 하나만 실행하거나 놓침을 한 번 알림. 밤 11시 59분 예약이 빠지지 않음 | `schedules/test_signals.py` |
@@ -189,11 +189,11 @@
 | ID | 맡는 일 | 전용 파일 | 선행 |
 | --- | --- | --- | --- |
 | GATE | Hermes 선택 표면, 목록·전문·설정, 신호 스크립트 확인과 명령 | P`hermes_cron.py`, P`hermes_surface.json`, P`schedules/hejo-signal.py`(새 파일), T`fake_cron.py`, T`test_fake_cron.py`, T`test_hermes_cron.py`, T`test_hermes_boundary.py` | 계약, 직원 파일은 설치 시 별도 준비 |
-| BOOK | 행 소유·이전, 생성 복구, 아티팩트와 신호의 저장 | P`schedules/book.py`, P`store.py`, T`schedules/test_{book,skeleton,adopt}.py`, T`legacy_daily.py`, T`test_topic_delete.py`, T`test_upgrade_from_0818.py` | 계약, SCHED와 함께 결합 |
+| BOOK | 행 소유·이전, 생성 복구, 아티팩트와 신호의 저장 | P`schedules/book.py`, P`store.py`, T`schedules/test_{book,skeleton,adopt}.py`, T`test_topic_delete.py`, T`test_upgrade_from_0818.py` | 계약, SCHED와 함께 결합 |
 | SCHED | 공통 생성·대기·재개, 총괄의 위임 처리, 주제·직원 변경, REST | P`head_schedule.py`, P`finance_tool.py`, P`schedules/{maker,api,timing,transfer}.py`, T`schedules/test_{api,head_schedule,maker,start_date,resume,change_staff}.py` | GATE·BOOK·HEAD 약속, BOOK과 함께 결합 |
 | SIGNAL | 신호 판정·전달·놓침 안내, 일반 결과와 분리 | P`clock.py`, P`schedules/{signals,results}.py`, T`schedules/test_{signals,results}.py`, T`test_schedule_privacy.py`(신규) | GATE·BOOK·SCHED·ART 약속 |
 | HEAD | 헤드 도구·위임·보고·안내, 기존 기억 검증 | P`head/{tool,types,recall,finance_schedule,connect,__init__,relay,memory_store}.py`, P`{hire,natural_control,finance_guide}.py`, T`head/test_{tool_schedule,tool_dev,recall,finance_schedule,connect,relay,tool,screen,summarizer,memory_store}.py`, T`test_natural_{control,hire}.py`, T`test_finance_talk.py` | SCHED와 위임 약속, SIGNAL과 전달 시험 |
-| ART | 매일 켜기·끄기와 옛 실행기 제거, 두 정리 작업 | P`artifacts/repo.py`, P`engine.py`, P`service.py`, T`test_artifact_{repo,store,integration}.py`, T`test_{vault_history,dev_message_origin,natural_integration,chat_schedule_removed}.py` | BOOK·SCHED 약속 |
+| ART | 매일 켜기·끄기와 옛 실행기의 예약별 격리, 두 정리 작업 | P`artifacts/repo.py`, P`engine.py`, P`service.py`, T`test_artifact_{repo,store,integration}.py`, T`test_{vault_history,dev_message_origin,natural_integration,chat_schedule_removed}.py` | BOOK·SCHED 약속 |
 | RESTORE | 옛 표 유무와 복원 시각까지의 신호 처리 | `scripts/hermes/hejo-data.py`, P`schedules/restore.py`, T`test_data_backup.py` | BOOK 이전·SCHED 재개 기준 |
 | APPS | 맥 예약 목록·켜기·아티팩트 문구 | M`HejoCore/Sources/HejoCore/{Models/ScheduleModels,Network/ScheduleClient,Network/ScheduleLinkClient}.swift`, M`HejoCore/Tests/HejoCoreTests/Schedule{,Link}ClientTests.swift`, M`HejoCore/Tests/HejoCoreTests/ContractExampleTests.swift`, M`HejoApp` 아래의 4개 묶음(아래), `scripts/ui-smoke/schedule_server.py` | 계약 예시·SCHED 응답 |
 | COMPAT | 격리한 실제 Hermes 호환 시험 작성 | `scripts/hermes/{compat_schedule.py,test_schedule_compat.py,README.md}` | GATE·SCHED·SIGNAL 약속, 실행은 결합 뒤 |
@@ -203,7 +203,7 @@
 
 ## 7. 승인한 계약과 설치 인계
 
-[계약 제안](contract-proposal.md)의 1.1·1.7·1.9.1·1.12·3·4·5·6·9.6·9.7·10·12·14·15절을 반영했다. 예약 HTTP 예시 19건 중 목록을 넓히고 신호 수정 거절과 다시 켜기 성공·거절을 추가했다. 계약 검사 585건을 먼저 통과시켰다.
+[계약 제안](contract-proposal.md)의 1.1·1.7·1.9.1·1.12·3·4·5·6·9.6·9.7·10·12·14·15절을 반영했다. 예약 HTTP 예시 19건 중 목록을 넓히고 신호 수정 거절과 다시 켜기 성공·거절을 추가했다. 계약 검사는 그때 585건, `next/base`를 두 번째로 합친 뒤 588건이다.
 
 ### 설치 담당이 따로 할 일
 
@@ -216,7 +216,7 @@
 
 ## 8. 유지와 되돌리기
 - 새 열은 NULL을 허용하고 스키마 번호는 올리지 않는다. 0.8.18·0.8.19로 되돌려도 플러그인이 뜨고, 넘어간 매일 예약은 `daily_jobs`의 사본으로 옛 실행기가 이어 돌린다. Hermes에 남은 신호 예약은 스크립트만 돌고 일은 하지 않는다. 다시 올리면 `Book.reconcile`이 그사이 끈 것과 다시 켠 것, 돌린 차례를 받는다.
-- 되돌린 동안 돌지 않는 것: 매일이 아닌(요일·주기·한 번) 금융 예약과 0.8.19가 모르는 시작일 대기. 원문은 `schedule_jobs`에 남아 다시 올리면 이어진다. 금융 예약 위임·직원 이전·임시 일정·재개가 진행 중일 때는 되돌리지 않는다.
+- 되돌린 동안 돌지 않는 것: 새 판에서 만든 금융 예약(매일이어도 `daily_jobs`에 사본이 없다), 매일이 아닌(요일·주기·한 번) 금융 예약과 0.8.19가 모르는 시작일 대기. 원문은 `schedule_jobs`에 남아 다시 올리면 이어진다. 금융 예약 위임·직원 이전·임시 일정·재개가 진행 중일 때는 되돌리지 않는다.
 - 신호의 실제 내용을 옛 생성기 필드에 넣지 않는 규칙은 그대로다.
 
 ## 부록. 사용자 지시 원문 (2026-12-28)

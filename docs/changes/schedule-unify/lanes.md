@@ -16,7 +16,7 @@
 
 1. **통합 선행.** 계약 원본·예시만 반영하는 단계에서 개인정보·예시 정합을 검사하고 승인본과 Git 기준을 전원에게 전달한다. 1단계의 `next_cron`, `signal_step`, `FakeCron` 수정까지 포함됐는지 확인한다. 도구 응답과 예시의 원본은 승인된 계약이다. 직원별 신호 파일 준비는 별도 설치 때에만 진행한다.
 2. **약속을 먼저 고정한다.** GATE의 명령 인자, BOOK의 행·이전·삭제, SCHED의 재개·총괄 처리, SIGNAL과 ART의 전달·삭제 호출, HEAD의 인자·위임·보고, 복원 시각, 앱의 응답을 아래 표대로 맞춘다. 담당은 그다음 각자 구현할 수 있다. ART·RESTORE는 BOOK과 SCHED의 이전·재개 기준까지 받아 시작한다.
-3. **BOOK과 SCHED는 반드시 함께 합친다.** 새 DB에서 `daily_jobs`를 없애면 `Maker.moving`을 부르는 목록 조회가 실패한다. `Maker.step`은 고아·미완료 복구를 먼저 시도하지만 `_movable`에서 실패하면 뒤의 정리와 안내가 빠진다. SCHED만 먼저 바꾸면 옛 행의 이전·복구가 빠진다. 둘의 단독 반영을 금지한다.
+3. **BOOK과 SCHED는 반드시 함께 합친다.** `daily_jobs`는 새 DB에도 두고 넘어가지 않은 매일 예약의 원본으로 쓴다. SCHED의 `Maker._take_over`는 BOOK의 `signal_dailies`·`begin_move`·`hand_over`를 부르므로 한쪽만 바꾸면 옛 행의 넘기기·복구가 빠진다. 둘의 단독 반영을 금지한다.
 4. **같은 전환본에서 검사한다.** GATE 경계와 대역을 확인한 뒤 BOOK·SCHED와 ART·RESTORE의 옛 표 조회 제거, SIGNAL 전달과 통합 담당의 기동·점검 연결을 함께 검사한다. HEAD와 SCHED는 위임부터 총괄의 처리와 보고까지 붙여 검사한다. HEAD의 기억·검색·브리핑 시험은 SIGNAL의 실제 요청·답까지 연결한다. APPS의 HTTP 시험은 SCHED 응답까지 확인한다. 새 DB·0.8.19 DB·구백업·재기동·옛 앱을 통과한 결합본으로 COMPAT를 실행한다. 일부 갈래만 서비스에 적용하지 않는다.
 
 | 제공 → 사용 | 내부 약속 |
@@ -24,9 +24,9 @@
 | HEAD ↔ SCHED | `ScheduleP.jobs(profiles, *, here)`, `job(profile, job_id, *, here)`, `add(*, origin_key, profile, topic_id, name, prompt, when, here, start, finance)`, `change(profile, job_id, *, here, name, prompt, when, start, topic_id, to_profile, finance)`, `pause/resume/run/remove(profile, job_id, *, here, finance)`. `here`는 도구 세션의 주제다. `head/types.py`에서 생략 표시 하나를 공유하고 변경의 명시적 null과 구분한다. `job`은 한 행, 도구 응답은 기존 rows 배열이다. |
 | HEAD ↔ SCHED ↔ 통합 | HEAD가 검증한 예약 동작·값을 `connect` 위임의 버전 있는 `messages.head_brief`에 묶고 현재 전달에 대응하는 요청 확인과 결과 기록을 맡는다. SCHED의 `FinanceOps.handle`은 신원 확인 뒤 동일한 `action` 하나만 받아 이 요청으로 공통 처리기를 호출한다. 통합 담당이 `runtime.py`에서 두 기능을 연결한다. 일반 위임 본문이나 17절 명령으로는 부를 수 없다. |
 | GATE → SCHED·SIGNAL | `CronJob`에 미리보기·시간대·스크립트·모델 없는 실행 여부를 기본값과 함께 덧붙인다. `HermesCron.detail(profile, job_id)`은 확인한 일반 예약의 전문과 보존할 설정만 준다. `CronDraft`는 기존 위치 인자 순서를 유지하고 신호 종류와 보존할 설정을 선택으로 받는다. SCHED의 `Maker._create`가 `Row.signal`로만 판정해 신호용 고정 이름과 빈 글을 전달한다. GATE는 이 명령용 값만 받고 저장용 `draft`를 보지 않는다. 대역도 서명과 오류가 같다. |
-| BOOK → SCHED·SIGNAL·ART | `Row.signal/due/artifact_id`는 선택 문자열, 시각은 UTC 초 단위다. `Book.adopt()`은 옮긴 수, `Book.signals()`는 확인할 행, `Book.advance(row, *, consumed_at, next_due, tell=None)`는 조건부 갱신 성공 여부를 준다. `Book.set_artifact(artifact, enabled)`와 활성 아티팩트 번호 조회식을 BOOK이 제공한다. ART가 주제 삭제 전에 호출할 정리 함수와 SCHED가 재사용할 고아 판정도 제공한다. 시간 계산은 시계 주입을 유지한다. 다른 모듈에 예약 표 SQL을 복사하지 않는다. |
+| BOOK → SCHED·SIGNAL·ART | `Row.signal/due/artifact_id`는 선택 문자열, 시각은 UTC 초 단위다. `Book.reconcile()`은 기동 때 맞추지 못한 행, `Book.signals()`는 확인할 행, `Book.advance(row, *, consumed_at, next_due, tell=None)`는 조건부 갱신 성공 여부를 준다. `Book.set_artifact(artifact, enabled)`와 활성 아티팩트 번호 조회식을 BOOK이 제공한다. ART가 주제 삭제 전에 호출할 정리 함수와 SCHED가 재사용할 고아 판정도 제공한다. 시간 계산은 시계 주입을 유지한다. 다른 모듈에 예약 표 SQL을 복사하지 않는다. |
 | SCHED ↔ SIGNAL ↔ 통합 | 헤드와 HTTP는 `Maker.resume(profile, job_id)`의 같은 절차로 확인한 다음 시각을 받는다. `Schedules.tick`에서 생성 복구·직원 변경 복구·신호·결과 처리를 각각 격리한다. 신호 담당은 `signals.py`에서 정기 확인과 즉시 전달을 제공한다. `runtime.py`가 주입한 서비스의 기존 글 저장·전달 함수를 쓴다. DB 트랜잭션 안에서 Hermes를 부르지 않는다. |
-| SCHED ↔ APPS | `POST /schedules/{profile}/{job_id}/resume`은 본문 없이 호출한다. 금융 신호는 앱에서 호출하지 않고 직접 요청은 409로 거절한다. 새 경로가 없으면 업데이트를 안내한다. `GET /schedules`는 기존 필수 키와 정수 `moving: 0`을 유지한다. 키가 없는 옛 응답도 해독한다. |
+| SCHED ↔ APPS | `POST /schedules/{profile}/{job_id}/resume`은 본문 없이 호출한다. 금융 신호는 앱에서 호출하지 않고 직접 요청은 409로 거절한다. 새 경로가 없으면(0.8.19 이하) Hermes에서 바로 켠다. `GET /schedules`는 기존 필수 키와 정수 `moving`(아직 옮기지 못한 일반 매일 예약의 수)을 유지한다. 키가 없는 옛 응답도 해독한다. |
 
 ## GATE · Hermes 경계 (AC-C5·C7·C8·C13·C14)
 
@@ -40,7 +40,7 @@
 
 ## BOOK · 스키마와 한 번만 옮기기 (AC-C10·C11·C12)
 
-스키마 4에 없는 세 열만 더하세요. 옛 아티팩트 열 추가와 새 `daily_jobs` 생성을 제거하세요. 기존 표가 없거나 비었거나 `artifact_id`가 빠진 경우를 구별하세요. 옛 행을 같은 트랜잭션에서 변환·제거하고 옛 `due`를 보존하세요. 기존 `daily:<id>` 생성 도중이었다면 이유와 번호를 이어 쓰고, 일치 여부를 모르면 지우지 마세요. 일반·금융·아티팩트·보관·멤버 이탈·실패 후 재시작·두 번째 기동을 검사하세요. `plugin/tests/test_upgrade_from_0818.py`의 `ADDED`에 `schedule_jobs`의 `signal`·`due`·`artifact_id`를 명시하고 전체 차이를 정확히 비교하세요. 다른 열이나 표가 변하면 실패해야 합니다.
+스키마 4에 없는 세 열만 더하세요. 옛 아티팩트 열 추가와 `daily_jobs` 생성은 그대로 두세요. 기존 표가 없거나 비었거나 `artifact_id`가 빠진 경우를 구별하세요. 옛 행은 신호로 넘어간 것을 확인할 때까지 원본으로 두고, 넘길 때 옛 `due`를 이어받고 옛 행은 되돌릴 때를 위한 사본으로 맞추세요. 기존 `daily:<id>` 생성 도중이었다면 이유와 번호를 이어 쓰고, 일치 여부를 모르면 지우지 마세요. 일반·금융·아티팩트·보관·멤버 이탈·실패 후 재시작·두 번째 기동을 검사하세요. `plugin/tests/test_upgrade_from_0818.py`의 `ADDED`에 `schedule_jobs`의 `signal`·`due`·`artifact_id`를 명시하고 전체 차이를 정확히 비교하세요. 다른 열이나 표가 변하면 실패해야 합니다.
 
 `Book.created`의 앱 행 합치기, `put`의 소유권 변경, `orphans`의 chat 제한을 점검하세요. 신호가 일반 결과 조회로 새지 않게 하고, 형식상 같은 번호인 다른 직원의 행을 건드리지 마세요. 삭제 시 정리할 번호를 남기되 주제나 실제 내용이 되살아나면 안 됩니다. 켜기 연타, 끄기 직후 재등록, 주제가 사라진 고정 아티팩트를 시험하세요. `advance`는 외부 트랜잭션에 참여해 중복, 일정·대상 변경과 끄기 경쟁에서 실패해야 합니다. `name` 열은 처음부터 고정하고 신호 종류는 `signal` 열에만 두세요. 승인된 대상과 마지막 소비 시각, 사라짐 표시는 `draft`에 남기세요. 소유자에 관계없이 삭제 시 실제 내용을 즉시 지우고 Hermes 정리에 필요한 식별자만 남기세요.
 
@@ -50,7 +50,7 @@
 
 금융 예약도 같은 예약 처리기를 씁니다. `finance_tool.py`에서 기존 현재 총괄·금융 세션 확인을 거치고 HEAD가 확인한 위임 전달에만 해당 예약 동작 하나를 허용하세요. 다른 인자·장부 경로·일반 위임·다른 세션·후속 답·변경된 대상·교체된 총괄을 거절하세요. 총괄이 헤드와 같을 때는 자기 위임을 만들지 않습니다. 중복 호출·응답 유실·재시작을 `test_finance_tool.py`와 예약 시험에서 확인하세요. 승인·장부 처리는 바꾸지 마세요. 앱 연결 정보에는 고정 이름과 빈 대상, 헤드에게는 실제 목록·주제와 한 건 조회의 할 일을 주세요. 사라진 예약과 중복 응답에도 적용하세요.
 
-`HeadSchedule`의 기존 변경·권한 경계와 `Maker`의 요청별 잠금·이유 검색·확인을 유지하세요. `_move`·`_open`·`_movable`·`moving` 및 10분 보호와 옛 표 조회는 제거하세요. 기존 `daily_draft`의 일반 예약 안내·작업 폴더·늦은 실행 규칙을 이관에도 보존하세요. 결과 불명과 미시도를 구별하고 중단 뒤 옛 번호 없는 행을 함부로 버리지 마세요.
+`HeadSchedule`의 기존 변경·권한 경계와 `Maker`의 요청별 잠금·이유 검색·확인을 유지하세요. `_move`·`_open`·`_movable`·`moving` 및 10분 보호와 옛 표 조회는 일반 매일 예약을 옮기는 데 계속 쓰세요. 기존 `daily_draft`의 일반 예약 안내·작업 폴더·늦은 실행 규칙을 이관에도 보존하세요. 결과 불명과 미시도를 구별하고 중단 뒤 옛 번호 없는 행을 함부로 버리지 마세요.
 
 일반·이전·직원 변경·재시도의 명령용 초안은 `Maker._create` 한 곳에서 만드세요. 신호의 저장 내용과 명령 인자를 분리하고, 옛 초안에 종류 표시가 없어도 실제 이름과 할 일이 나가면 안 됩니다. `Book.orphans`와 같은 판정을 `_settle`·`_drop_orphan`에서도 써서 chat 이외의 신호도 정리하세요. `_sweep/_forget`은 사라진 신호에 일반 정리를 적용하지 마세요. 두 번의 완전한 목록과 번호 재확인, 옛 앱 직접 삭제, 일시 실패·재등장, 삭제·이전과의 경쟁, 안내 한 번, 금융의 `missing` 조회·삭제와 아티팩트 끄기를 검사하세요.
 
@@ -82,7 +82,7 @@
 
 ## ART · 아티팩트와 남는 정리 작업 (AC-C11·C12)
 
-BOOK이 제공한 조회식으로 `_DAILY_IDS`, 상세·필터·개수를 함께 맞추세요. 등록과 끄기는 기존 PATCH 트랜잭션에 참여시키고 `_start_daily`·`_retitle_daily`와 옛 표 쓰기를 걷으세요. 제목 변경, 최신 판, 휴지통·복원, 보관과 직원 이탈, 오프라인에서 켠 뒤 끄기를 시험하세요. `Service.tick_daily`와 주입을 없애고 `engine._daily_loop`에서 금고 정리와 `purge`를 각각 보호하세요. 한쪽이 실패해도 다른 쪽이 도는지, 종료 때 작업이 남지 않는지 검사하세요. 채팅 예약 제거·개발 알림·글쓴이 시험의 목적을 새 전달 경로로 유지하세요. `Service.delete_topic_in_transaction`과 `delete_project` 모두 삭제 전에 같은 트랜잭션에서 BOOK의 신호 정리를 호출하세요. 프로젝트의 연쇄 삭제는 단건 삭제 함수를 거치지 않습니다.
+BOOK이 제공한 조회식으로 `_DAILY_IDS`, 상세·필터·개수를 함께 맞추세요. 등록과 끄기는 기존 PATCH 트랜잭션에 참여시키고 `_start_daily`·`_retitle_daily`는 `Book.set_artifact`·`Book.retitle_artifact`로 옮기세요. 켜면 옛 표에 적어 옛 실행기가 바로 맡고, 준비된 직원의 것은 점검이 신호로 넘깁니다. 제목 변경, 최신 판, 휴지통·복원, 보관과 직원 이탈, 오프라인에서 켠 뒤 끄기를 시험하세요. `Service.tick_daily`는 넘어가지 않은 예약을 하나씩 격리해 돌리고, `engine._daily_loop`에서 금고 정리와 `purge`를 각각 보호하세요. 한쪽이 실패해도 다른 쪽이 도는지, 종료 때 작업이 남지 않는지 검사하세요. 채팅 예약 제거·개발 알림·글쓴이 시험의 목적을 새 전달 경로로 유지하세요. `Service.delete_topic_in_transaction`과 `delete_project` 모두 삭제 전에 같은 트랜잭션에서 BOOK의 신호 정리를 호출하세요. 프로젝트의 연쇄 삭제는 단건 삭제 함수를 거치지 않습니다.
 
 ## RESTORE · 백업 복원 (AC-C12)
 
@@ -90,9 +90,9 @@ BOOK이 제공한 조회식으로 `_DAILY_IDS`, 상세·필터·개수를 함께
 
 ## APPS · 맥 앱과 대역 (AC-C4·C11·C14)
 
-`ScheduleLink`에 선택 키를 추가하고 기존 destination 세 값과 필수 moving 해독을 유지하세요. 켜기 세 곳은 `ScheduleLinkClient`로 보내고 Hermes 목록으로 확인하세요. 경로 부재와 예약·직원 없음, 응답 유실을 구별하세요. 서버가 오래됐으면 업데이트를 안내하고 직접 켜기로 재시도하지 마세요. 완료한 한 번짜리의 되살리기는 유지하세요.
+`ScheduleLink`에 선택 키를 추가하고 기존 destination 세 값과 필수 moving 해독을 유지하세요. 켜기 세 곳은 `ScheduleLinkClient`로 보내고 Hermes 목록으로 확인하세요. 경로 부재와 예약·직원 없음, 응답 유실을 구별하세요. 서버에 경로 자체가 없을 때만(0.8.19 이하) Hermes에서 바로 켜고, 까닭을 적은 거절이나 응답 유실에는 직접 켜지 마세요. 완료한 한 번짜리의 되살리기는 유지하세요.
 
-`apps/macos/HejoCore/Tests/HejoCoreTests/ContractExampleTests.swift`의 `schedulePluginExamples`에 신규 세 파일을 추가하고 각 요청과 응답을 클라이언트 시험에서 대조하세요. 현 제안과 기준이면 전체 500→503, 경로 133→134입니다. 실제 승인본에서 정확히 다시 세세요.
+`apps/macos/HejoCore/Tests/HejoCoreTests/ContractExampleTests.swift`의 `schedulePluginExamples`에 신규 세 파일을 추가하고 각 요청과 응답을 클라이언트 시험에서 대조하세요. 승인 당시에는 전체 500→503, 경로 133→134였고 `next/base`를 두 번째로 합친 뒤에는 전체 506, 경로 134입니다. 합칠 때마다 다시 세세요.
 
 금융은 보기만 허용하고 링크 조회에 실패한 신호도 일반 편집으로 열지 마세요. 아티팩트는 직원·번호와 artifact_id로 한 줄만 표시하세요. `+Render`, `ScheduleDesk`의 40건 경계, 상세 설명·켜기 완료 문구의 고정 8시, 옮기는 중 표시를 대조하세요. 기존 일반 예약의 화면 편집과 직원 변경 기능을 유지하세요. 옛 응답과 새 예시, 목록 실패·생성 대기·멈춤·주제 삭제를 Core·App 및 화면 대역에서 확인하세요. 맥 빌드·시험은 정해진 공용 잠금으로 직렬화하세요.
 
@@ -102,8 +102,8 @@ BOOK이 제공한 조회식으로 `_DAILY_IDS`, 상세·필터·개수를 함께
 
 ## 통합 담당
 
-1. `api.py`의 경로와 응답 보호 목록, `runtime.py`의 생성·시작 순서와 `FinanceOps` 위임·예약 주입, `schedules/__init__.py`의 한 점검 주기를 연결한다. 이전을 먼저 끝내고 옛 실행기와 새 전달이 동시에 돌지 않게 한다. `constants.py`의 안내 판과 옛 상수를 정리하고 `harness.py`를 맞춘다. 이미 반영한 시험용 `croniter==6.2.4`와 잠금 파일을 확인하고 실제 계산 시험이 생략되지 않는지 검사한다.
-   - `plugin/tests/test_contract_examples.py`는 통합 담당만 수정한다. `_prepare_schedules`와 `schedule_examples.py`에 바뀐 목록과 새 요청 세 가지의 앞 상태를 만들고 예시·경로 수를 승인본과 대조한다. 승인본은 HTTP 480→483, 경로 133→134다. APPS와 함께 이름·개수·응답을 정확히 비교한다. 예약 예시 19개를 전부 재생하고 `test_runtime.py`의 첫 기동·점검 격리와 `test_{request_body,secret_topic,topic_reads}.py`의 해당 경로도 확인한다.
+1. `api.py`의 경로와 응답 보호 목록, `runtime.py`의 생성·시작 순서와 `FinanceOps` 위임·예약 주입, `schedules/__init__.py`의 한 점검 주기를 연결한다. 한 예약은 옛 실행기와 신호 가운데 한쪽만 맡게 하고, 넘기는 것은 한 트랜잭션으로 한다. `constants.py`의 안내 판과 옛 상수를 정리하고 `harness.py`를 맞춘다. 이미 반영한 시험용 `croniter==6.2.4`와 잠금 파일을 확인하고 실제 계산 시험이 생략되지 않는지 검사한다.
+   - `plugin/tests/test_contract_examples.py`는 통합 담당만 수정한다. `_prepare_schedules`와 `schedule_examples.py`에 바뀐 목록과 새 요청 세 가지의 앞 상태를 만들고 예시·경로 수를 승인본과 대조한다. 승인 당시에는 HTTP 480→483, 경로 133→134였고 `next/base`를 두 번째로 합친 뒤에는 HTTP 485, 이벤트 20, 경로 134다. APPS와 함께 이름·개수·응답을 정확히 비교한다. 예약 예시 19개를 전부 재생하고 `test_runtime.py`의 첫 기동·점검 격리와 `test_{request_body,secret_topic,topic_reads}.py`의 해당 경로도 확인한다.
    - 직원별 신호 파일은 설치 인계만 한다. 설치 스크립트와 직원 폴더는 이번 작업에서 바꾸지 않는다. 임시 홈에서 누락·동명 충돌·소유·권한을 확인한다.
 2. 계약·개인정보와 영향 시험, 0.8.19 이전/복원, 옛 앱과 새 앱의 조합, 원래 일반 예약·내부 예약 회귀를 확인한다. [인계서 5절](handoff.md)의 AC별로 대역(수준 2)과 실제 계산·격리한 Hermes 실행(수준 3)을 나눠 기록한다. 실제 호환 시험은 프로젝트가 허용한 임시 검사만 쓴다. 전체 시험은 다음 단계의 승인 범위와 호스트 실행 규칙에 따른다.
 3. 운영 DB 건수 확인은 업데이트 직전 헤드가 맡는다. 미완료 이전·재개·시작 대기가 있으면 되돌리기 전에 정리한다. 8절을 따르고 구조 문서에는 직원별 스크립트·개인 DB의 소유와 수명, 변경 기록에는 실제로 적용한 범위만 적는다. 독립 검토와 시험 근거가 없는 전환은 완료로 보고하지 않는다.
@@ -113,6 +113,6 @@ BOOK이 제공한 조회식으로 `_DAILY_IDS`, 상세·필터·개수를 함께
 아래는 두 작업의 변경 위치를 대조한 결과다. 이번 예약 변경에는 메일 전용 필드와 경로를 넣지 않았다.
 
 - 양쪽 계약·경로 표, `schedules-list-ok.json`, 파이썬과 Swift 예시 시험의 행·파일 수를 합친 결과로 다시 센다. `api.py`의 응답 보호 목록, `runtime.py`의 도구 주입과 `schedules/__init__.py`의 점검 순서를 함께 확인한다.
-- `store.py`의 예약 열 추가와 `schedules/book.py`의 `_COLUMNS`, `Row.link`, `_row`, `created`, `put`에서 신호의 세 열과 메일의 `choice_only`를 맞춘다. `schedules/api.py`에서 `moving: 0`과 `choice_supported`를 유지한다. `check_topic`과 PUT에서 신호의 대상 변경 금지와 카드 전용 주제 검사가 함께 작동해야 한다.
+- `store.py`의 예약 열 추가와 `schedules/book.py`의 `_COLUMNS`, `Row.link`, `_row`, `created`, `put`에서 신호의 세 열과 메일의 `choice_only`를 맞춘다. `schedules/api.py`에서 정수 `moving`과 `choice_supported`를 유지하고 넘기는 중인 신호를 목록에서 빼는 것도 남긴다. `check_topic`과 PUT에서 신호의 대상 변경 금지와 카드 전용 주제 검사가 함께 작동해야 한다.
 - `maker.py`의 `_drop_link`에 메일의 닫힌 카드 처리를 합치고 `results.py`의 `_take`·`_tell_unread`에서 신호를 먼저 제외한다. `hermes_cron.py`의 실행 세션 번호, `service.py`와 `engine.py`의 호출 위치도 확인한다.
-- 맥의 `ScheduleLink` 해독에서 선택 키 `signal`·`artifact_id`와 메일의 선택 키를 모두 읽는다. `ScheduleLinkClient`, `ScheduleContracts`, `ScheduleDesk`, 목록·만들기·편집·동작과 시험 대역을 함께 확인한다. 이전 서버에 재개 경로가 없을 때 Hermes 직접 켜기로 돌아가지 않는다.
+- 맥의 `ScheduleLink` 해독에서 선택 키 `signal`·`artifact_id`와 메일의 선택 키를 모두 읽는다. `ScheduleLinkClient`, `ScheduleContracts`, `ScheduleDesk`, 목록·만들기·편집·동작과 시험 대역을 함께 확인한다. 이전 서버(0.8.19 이하)에 재개 경로가 없으면 Hermes에서 바로 켠다.
