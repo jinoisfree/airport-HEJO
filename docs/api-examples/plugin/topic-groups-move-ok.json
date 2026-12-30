@@ -1,0 +1,41 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects/proj_example_1/topic-groups",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "revision": 2,
+      "op": "move",
+      "topic_ids": [
+        "topic_example_1"
+      ],
+      "group_id": "tgrp_example_2"
+    }
+  },
+  "status": 200,
+  "response": {
+    "revision": 3,
+    "groups": [
+      {
+        "id": "tgrp_example_1",
+        "name": "앱 개발",
+        "color_key": "violet",
+        "position": 0,
+        "count": 0
+      },
+      {
+        "id": "tgrp_example_2",
+        "name": "자료 조사",
+        "color_key": "mist",
+        "position": 1,
+        "count": 1
+      }
+    ],
+    "ungrouped_count": 1,
+    "eligible_count": 1
+  }
+}

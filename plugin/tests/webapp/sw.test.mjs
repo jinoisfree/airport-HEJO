@@ -9,7 +9,7 @@ const UNREADABLE = 'HEJO · 확인할 것이 있어요';
 const payload = { v: 1, id: 'approval:p1', kind: 'approval', title: 'atlas · 허락이 필요해요', body: 'HJ108', topic_id: 't1', badge: 2 };
 
 /** 브라우저 없이 워커를 돌린다. 없는 이름을 쓰면 오류가 난다. */
-function load({ windows = [], failShow = 0, badge = true } = {}) {
+function load({ windows = [], failShow = 0, badge = true, expire = false } = {}) {
   const listeners = {};
   const env = { listeners, shown: [], badges: [], opened: [], waits: [], skipped: 0, claimed: 0 };
   const self = {
@@ -29,8 +29,11 @@ function load({ windows = [], failShow = 0, badge = true } = {}) {
     },
     navigator: badge ? { setAppBadge: async (count) => { env.badges.push(count); }, clearAppBadge: async () => { env.badges.push(0); } } : {},
   };
-  // 1.5초는 그대로 기다리지 않고 0초로 줄이되 요청한 시간을 적어 둔다.
-  const setTimer = (fn, ms, ...args) => { env.waits.push(ms); return setTimeout(fn, 20, ...args); };
+  // 답하는 창은 실제 MessageChannel로 기다리고, 무응답 시험만 시간 만료를 일으킨다.
+  const setTimer = (fn, ms, ...args) => {
+    env.waits.push(ms);
+    if (expire) queueMicrotask(() => fn(...args));
+  };
   vm.runInNewContext(SOURCE, { self, MessageChannel, setTimeout: setTimer, clearTimeout, encodeURIComponent });
   env.fire = async (type, event = {}) => {
     const jobs = [];
@@ -138,7 +141,7 @@ test('창을 앞으로 가져오지 못해도 주제는 전한다', async () => 
 });
 
 test('1.5초 안에 답이 없거나 열린 창이 없으면 주소로 연다', async () => {
-  const silent = load({ windows: [page({ answers: false })] });
+  const silent = load({ expire: true, windows: [page({ answers: false })] });
   await silent.press({ topicId: 'topic_1' });
   assert.deepEqual([silent.waits, silent.opened], [[1500], ['./index.html#topic=topic_1']]);
   const none = load();

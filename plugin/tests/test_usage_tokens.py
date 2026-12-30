@@ -179,13 +179,14 @@ def test_schema_3_database_without_the_column_gains_it_keeping_version_and_rows(
         store = Store(path, TestClock())
         cols = {r["name"]: r for r in store.all("PRAGMA table_info(deliveries)")}
         # 이 기능이 더한 열은 `tokens` 하나다. `head_relay`(V7.7 위임 보고)와 `head_wake`(V7.8 먼저 말 걸기)는 같은
-        # "번호를 올리지 않는 추가" 방식으로 더한 열이다. `browser_used`(브라우저 사용 표시, 계약 10절)와 `follow_up_of`(후속 답)도 같다
-        assert set(cols) - before == {"tokens", "head_relay", "head_wake", "browser_used", "follow_up_of"}
+        # "번호를 올리지 않는 추가" 방식으로 더한 열이다. `browser_used`(브라우저 사용 표시, 계약 10절), `follow_up_of`(후속 답), `choice_card_id`(고르기 카드)도 같다.
+        assert set(cols) - before == {"tokens", "head_relay", "head_wake", "browser_used", "follow_up_of", "choice_card_id"}
         assert cols["tokens"]["type"] == "INTEGER" and cols["tokens"]["notnull"] == 0 and cols["tokens"]["dflt_value"] is None
         assert store.schema_version == 4
         assert [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3, 4]
         assert store.epoch == "beef0003"
         row = store.one("SELECT * FROM deliveries WHERE id = 'dlv_v3'")
+        assert row["choice_card_id"] is None
         assert (row["state"], row["finished_at"], row["tokens"]) == ("done", "2026-01-01T00:00:00Z", None)
         assert store.scalar("SELECT text FROM messages WHERE id = 'msg_v3'") == "질문"
         store.close()

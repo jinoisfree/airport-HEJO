@@ -103,6 +103,12 @@ function mountMenu(body, arg, deps) {
   const pin = item('pin', pinLabel, ask(async () => {
     report(ui, await session.pinTopic(topicId, shouldPin));
   }), { testid: 'topicmenu-pin' });
+  const moveLabel = h('span');
+  const move = item('folder', moveLabel, () => {
+    const topic = session.topicOf(topicId);
+    if (topic) ui.open('movetopics', { projectId: topic.project_id, topicIds: [topicId] });
+  }, { testid: 'topicmenu-move' });
+  const several = item('check', '여러 개 고르기', () => arg.choose(), { testid: 'topicmenu-choose' });
   const rename = item('pencil', '제목 바꾸기…', () => ui.open('rename', arg), { testid: 'topicmenu-rename' });
   const keep = item('archive', '주제 보관', ask(archive), { testid: 'topicmenu-archive' });
   const erase = item('trash', '주제 삭제…', ask(remove), { testid: 'topicmenu-delete', class: 'chathead-item chathead-erase press-row' });
@@ -121,6 +127,13 @@ function mountMenu(body, arg, deps) {
     shouldPin = topic?.pin_order == null;
     setText(pinLabel, shouldPin ? '고정' : '고정 해제');
     keep.disabled = rename.disabled;
+    // 묶음이 없는 주제(시크릿·고객·금융, 옛 서버)에는 옮기기가 없다.
+    const { grouping } = state;
+    move.hidden = topic?.group_id === undefined || (grouping?.projectId === topic.project_id && grouping.supported === false);
+    move.disabled = rename.disabled;
+    const belong = grouping?.projectId === topic?.project_id ? grouping?.groups.find(({ id }) => id === topic?.group_id)?.name : null;
+    setText(moveLabel, belong ? `묶음 옮기기 · ${belong}` : '묶음 옮기기');
+    several.hidden = !arg.choose;
     erase.disabled = !topic;
     info.hidden = !topic && !code.textContent;
     if (!topic) return;
@@ -129,7 +142,7 @@ function mountMenu(body, arg, deps) {
   }
 
   render();
-  body.append(info, copy, shield, hub, pin, rename, keep, erase);
+  body.append(info, copy, shield, hub, pin, move, several, rename, keep, erase);
   const offs = [store.subscribe(render), watchCopy(render)];
   return () => { for (const off of offs) off(); };
 }

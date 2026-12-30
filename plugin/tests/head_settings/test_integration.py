@@ -314,22 +314,23 @@ async def test_mac_only_step_runs_on_the_mac_that_pressed(hermes_home):
         assert (await o.changes())[0]["state"] == "unconfirmed"
 
 
+@pytest.mark.parametrize("screen,place", [("vault", "설정 > 금고"), ("macPreview", "설정 > 관제실")])
 @async_test
-async def test_open_a_screen_on_the_mac(hermes_home):
+async def test_open_a_screen_on_the_mac(hermes_home, screen, place):
     """AC-12: 가장 최근에 쓴 맥 하나만 화면 열기를 받고, 열었다고 알리면 헤드가 안다."""
     async with office(hermes_home) as o:
         await o.report(device="mac-example-2")
         o.env.clock.advance(5)
         await o.report()
         seq = o.env.runtime.bus.last_seq
-        asked = asyncio.create_task(o.call(action="settings_open", screen="vault"))
+        asked = asyncio.create_task(o.call(action="settings_open", screen=screen))
         await wait_for(lambda: any(t.get("app_request") for t in o.events(seq)))
         assert "open" not in await o.env.ok(await o.env.get("/app-settings", device_id="mac-example-2"))
         request = (await o.env.ok(await o.env.get("/app-settings", device_id=MAC)))["open"]
-        assert request["screen"] == "vault"
+        assert request["screen"] == screen
         await o.report(opened=request["id"])
         row, = (await asked)["rows"]
-        assert row["opened"] is True and row["place"] == "설정 > 금고"
+        assert row["opened"] is True and row["place"] == place
 
 
 # -- 처음 문제: 개발팀장 -------------------------------------------------------------------------------------------------
@@ -387,7 +388,7 @@ ANCHOR_ROWS = {
     "hireTemplate": "head.hire_template", "agentHeadManaged": "agent.managed", "controlRoomBox": "app.control_room_box",
     "headProactive": "head.proactive_enabled", "ratingFeedback": "head.rating_feedback", "headVoice": "head.voice",
 }
-OPEN_ONLY = {"permission", "preview", "headMemory", "vault", "studioAccounts", "studioDevices"}
+OPEN_ONLY = {"permission", "preview", "macPreview", "headMemory", "vault", "studioAccounts", "studioDevices"}
 INFO_ONLY = {"status", "version", "logs", "diagnostics"}
 
 

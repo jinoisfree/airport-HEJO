@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from . import topic_groups
 from .constants import TITLE_MARK_SCAN_MAX_CHARS, TOPIC_DERIVED_TITLE_MAX_CHARS, TOPIC_TITLE_MAX_CHARS
 from .events import EventBus
 from .store import Store
@@ -34,6 +35,14 @@ GUIDE_TEXT = "\n".join([
     f"답의 맨 첫 줄에 {MARK_OPEN} 제목{MARK_CLOSE} 한 줄을 쓰세요. 제목은 이 대화의 주제를 20자 안팎으로 줄인 말입니다.",
     "그 줄은 화면에 보이지 않습니다. 다음 줄부터 평소대로 답하세요.",
 ])
+# 묶는 주제에는 제목 앞에 기본 분류표의 코드를 하나 더 부탁한다(계약 9.5절 10번)
+GUIDE_TEXT_CODED = "\n".join([
+    GUIDE_TEXT.split("\n")[0],
+    f"답의 맨 첫 줄에 {MARK_OPEN} {{코드}} 제목{MARK_CLOSE} 한 줄을 쓰세요. 제목은 이 대화의 주제를 20자 안팎으로 줄인 말이고, 코드는 "
+    f"{topic_groups.CODE_TABLE} 가운데 하나입니다. 맞는 것이 없거나 여러 가지면 {topic_groups.NO_CODE}입니다(예: {MARK_OPEN} {{G2}} 알림 지연 점검{MARK_CLOSE}).",
+    GUIDE_TEXT.split("\n")[2],
+])
+assert len(GUIDE_TEXT_CODED.split("\n")) <= 3
 assert len(GUIDE_TEXT.split("\n")) <= 3 and GUIDE_TEXT.startswith(GUIDE_MARKER) and MARK_OPEN in GUIDE_TEXT
 
 
@@ -82,9 +91,10 @@ def guide_needed(store: Store, topic_id: str, user_message: Any) -> bool:
                         (topic_id, user_message["seq"])) < 2
 
 
-def with_guide(context_block: str | None) -> str:
-    """제목 안내 + [`\\n\\n` + 맥락 블록]. 서식 안내는 이 결과 앞에 붙는다(`format_guide.with_guide`)."""
-    return GUIDE_TEXT if not context_block else f"{GUIDE_TEXT}\n\n{context_block}"
+def with_guide(context_block: str | None, *, coded: bool = False) -> str:
+    """제목 안내 + [`\\n\\n` + 맥락 블록]. 서식 안내는 이 결과 앞에 붙는다(`format_guide.with_guide`). `coded`는 묶는 주제다."""
+    guide = GUIDE_TEXT_CODED if coded else GUIDE_TEXT
+    return guide if not context_block else f"{guide}\n\n{context_block}"
 
 
 # -- 표식 줄 판정(순수 함수) -------------------------------------------------------------------------------------
@@ -136,7 +146,9 @@ def scan_mark(text: str, *, final: bool) -> MarkScan:
         if line_break != -1 or final or n >= limit:
             return _NONE
         return _PENDING
-    title = text[start:close].strip()[:TOPIC_TITLE_MAX_CHARS].rstrip()
+    title = text[start:close].strip()
+    code_chars = len(title) - len(topic_groups.split_code(title)[0])  # 코드는 제목이 아니므로 한도에서 뺀다(떼는 것은 `apply_title`)
+    title = title[:code_chars + TOPIC_TITLE_MAX_CHARS].rstrip()
     p = close + len(MARK_CLOSE)
     while p < n and text[p].isspace() and not _is_line_break(text[p]):
         p += 1
@@ -196,21 +208,30 @@ class MarkStream:
 
 # -- 제목 적용 ------------------------------------------------------------------------------------------------
 def apply_title(store: Store, topic_id: str, title: str) -> bool:
-    """표시가 있고 보관되지 않은 주제에만 한 번 적용한다: 표시 확인 → 제목 쓰기 → 표시 지우기(한 트랜잭션, `await` 없음).
+    """표시가 있고 보관되지 않은 주제에만 한 번 적용한다: 표시 확인 → 제목·묶음 쓰기 → 표시 지우기(한 트랜잭션, `await` 없음).
     제목이 실제로 바뀌었으면 True(그때만 `renamed`를 낸다). 빈 제목은 적용하지 않고 표시도 그대로 둔다."""
+    return _apply(store, topic_id, title)[0]
+
+
+def _apply(store: Store, topic_id: str, title: str) -> tuple[bool, str | None]:
+    """(제목이 바뀌었는가, 묶음이 정해졌으면 그 프로젝트 id)."""
+    code = None
+    if topic_groups.groupable(store, topic_id):  # 묶지 않는 주제에는 코드를 부탁하지 않았으므로 제목의 글자를 떼지 않는다
+        title, code = topic_groups.split_code(title)
     if not title:
-        return False
+        return False, None
     with store.txn():
         if not is_pending(store, topic_id):
-            return False
+            return False, None
         row = store.one("SELECT title, archived FROM topics WHERE id = ?", (topic_id,))
         if row is None or row["archived"]:
-            return False
+            return False, None
         changed = row["title"] != title
         if changed:
             store.run("UPDATE topics SET title = ?, updated_at = ? WHERE id = ?", (title, store.now_ts(), topic_id))
+        grouped = topic_groups.assign_titled(store, topic_id, code)
         clear_pending(store, topic_id)
-    return changed
+    return changed, grouped
 
 
 def emit_renamed(bus: EventBus, views: Views, topic_id: str) -> dict[str, Any]:
@@ -221,7 +242,9 @@ def emit_renamed(bus: EventBus, views: Views, topic_id: str) -> dict[str, Any]:
 
 
 def apply_and_announce(store: Store, bus: EventBus, views: Views, topic_id: str, title: str) -> bool:
-    changed = apply_title(store, topic_id, title)
+    changed, grouped = _apply(store, topic_id, title)
     if changed:
         emit_renamed(bus, views, topic_id)
+    if grouped:
+        topic_groups.announce(store, bus, grouped)
     return changed

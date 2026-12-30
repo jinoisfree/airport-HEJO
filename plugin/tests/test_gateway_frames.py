@@ -54,6 +54,15 @@ def test_approval_request_uses_prompt_id_and_description_as_the_pattern_key():
                   "description": "recursive delete", "pattern_key": "recursive delete", "offers": ["once", "deny", "session", "always"]}
 
 
+def test_private_tools_hide_context_even_inside_a_batch():
+    for name in ("hejo_choice", "hejo_device", "hejo_vault_request", "hejo_vault_wait", "hejo_secure_input", "hejo_browser"):
+        batch = {"calls": [{"name": "read_file", "arguments": {}}, {"name": name, "arguments": {}}]}
+        for tool, args in ((name, {}), ("tool_call", batch)):
+            payload = {"name": tool, "args": args, "context": "가릴 내용"}
+            activity, = FrameTranslator().translate({"method": "event", "params": {"type": "tool.start", "payload": payload}})
+            assert activity["context"] is None
+
+
 def test_approval_tool_name_comes_from_the_running_tool_start():
     t = FrameTranslator()
     t.translate({"jsonrpc": "2.0", "method": "event", "params": {"type": "tool.start", "payload": {"tool_id": "c1", "name": "terminal"}}})

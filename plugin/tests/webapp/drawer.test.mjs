@@ -156,6 +156,7 @@ function setup(t, { items = FIVE, ...own } = {}) {
     topicOf: (id) => [...store.get().topics.items, ...store.get().recents.items].find((item) => item.id === id) ?? null,
     deleteTopic: note('deleteTopic', async () => ({ ok: true, error: null })),
   };
+  const groups = { open: note('openGroups') };
   const room = new FakeElement('div');
   const root = new FakeElement('div');
   const opener = new FakeElement('button');
@@ -169,7 +170,7 @@ function setup(t, { items = FIVE, ...own } = {}) {
     api: { macPreview: note('macPreview', ({ enabled = true }) => ({ enabled })) }, ui, timers, window,
   });
   t.after(macPreview.destroy);
-  const unmount = mountDrawer(root, { store, session, ui, timers, now: () => NOW.getTime(), window, macPreview }, { room });
+  const unmount = mountDrawer(root, { store, session, groups, ui, timers, now: () => NOW.getTime(), window, macPreview }, { room });
 
   /** store의 알림은 다음 프레임에 온다. */
   const settle = async () => { for (let count = 0; count < 3; count += 1) await new Promise((resolve) => { setTimeout(resolve); }); };
@@ -252,6 +253,25 @@ test('4줄 이하면 더 보기가 없다', (t) => {
 });
 
 const hasDot = (row) => [...within(row)].some((node) => node.classList.contains('drawer-dot-on'));
+
+test('최근 대화와 전체 검색은 개발 지연·위임 실패 중에도 헤드의 답변 진행을 보인다', async (t) => {
+  const items = [
+    topic('a', 1, { status: 'BOARDING', dev_link: { status: 'delayed' } }),
+    topic('b', 2, { status: 'BOARDING', waiting_on: [{ state: 'failed' }] }),
+  ];
+  const lab = setup(t, { items });
+  const badges = () => items.map(({ id }) => lab.row(id).textContent.endsWith('진행 중'));
+  const recent = badges();
+  await lab.open();
+  lab.type('주제');
+  lab.pass(250);
+  await lab.found({ items });
+  assert.deepEqual({ recent, search: badges() }, { recent: [true, true], search: [true, true] });
+  for (const item of items) {
+    assert.equal(badgeOf(item, new Set([item.id])).text, '확인 필요');
+    assert.equal(badgeOf(item, new Set(), true).text, 'DELAYED');
+  }
+});
 
 test('줄에는 제목, 프로젝트와 때, 알림표, 새 글의 점이 보인다', async (t) => {
   const lab = setup(t, { items: [topic('a', 0, { title: '' }), topic('b', 8, { project_id: 'web', status: 'HOLDING' }), topic('c', 20, { status: 'BOARDING' }), topic('d', 1500, { project_id: 'new' })], unread: { d: { projectId: null } } });
@@ -432,7 +452,7 @@ test('프로젝트를 누르면 그 안의 주제가 나오고 뒤로 가면 원
   assert.match(lab.scroll.textContent, /불러오는 중/);
   await lab.found({ items: [topic('x', 3, { project_id: 'web' }), topic('b', 8, { project_id: 'web' })] });
   assert.equal(lab.titles(), 'xb');
-  assert.equal(lab.row('x').textContent, '주제 x3분 전 · HJ-x');
+  assert.equal(lab.row('x').textContent, 'HJ-x주제 xDEPARTED');
   assert.equal(lab.scroll.scrollTop, 0);
   await lab.found({ items: [topic('y', 0, { project_id: 'web' }), topic('b', 0, { project_id: 'web' }), topic('x', 3, { project_id: 'web' })] });
   assert.equal(lab.titles(), 'xb', '여기서도 순서를 지킨다');
@@ -817,11 +837,11 @@ test('최근 목록에서 잘린 진행 중·새 답 주제도 이 프로젝트�
   assert.equal(lab.titles(), 'xyz', '목록에서 사라지면 뺀다');
 });
 
-test('고정한 주제는 고정 순으로 맨 위에 두고 다른 기기에서 풀면 갱신한다', async (t) => {
+test('고정한 주제는 지금 볼 것 다음에 고정 순으로 두고 다른 기기에서 풀면 갱신한다', async (t) => {
   const items = [topic('a', 0), topic('b', 2, { status: 'DELAYED' }), topic('c', 30, { pin_order: 8 }), topic('d', 50, { pin_order: 4 })];
   const lab = setup(t, { items, topics: listed(items) });
   await lab.open();
-  assert.equal(lab.titles(), 'dcba');
+  assert.equal(lab.titles(), 'bdca');
   const pinned = () => lab.all('topic-item').filter((row) => [...within(row)].some((node) => node.dataset.icon === 'pin' && isShown(node)))
     .map((row) => row.dataset.topicId);
   assert.deepEqual(pinned(), ['d', 'c'], '고정한 줄에만 핀이 보인다');
@@ -829,13 +849,13 @@ test('고정한 주제는 고정 순으로 맨 위에 두고 다른 기기에서
   assert.doesNotMatch(lab.row('b').getAttribute('aria-label'), /고정/);
   assert.doesNotMatch(lab.row('d').textContent, /고정/);
   await lab.change({ recents: read([...items.slice(0, 3), topic('d', 50)]) });
-  assert.equal(lab.titles(), 'cbad');
+  assert.equal(lab.titles(), 'bcad');
   assert.deepEqual(pinned(), ['c']);
   assert.doesNotMatch(lab.row('d').getAttribute('aria-label'), /고정/);
   await lab.close();
   await lab.open('right');
   await lab.found({ items });
-  assert.equal(lab.titles(), 'dcba');
+  assert.equal(lab.titles(), 'bdca');
 });
 
 test('주제 관리 메뉴에서 고정과 해제를 요청하고 한도 초과를 알린다', async (t) => {
@@ -1115,4 +1135,214 @@ test('삭제 확인 글: 시크릿 주제는 Hermes 기록까지 지운다고, �
   assert.ok(plain.includes(kept));
   assert.ok(!plain.includes('기록까지 지웁니다'));
   lab.ui.answer(false);
+});
+
+// ── 프로젝트 안의 묶음 ──
+
+const GROUPS = [{ id: 'g1', name: '그림 작업', color_key: 'clay', position: 0, count: 0 }, { id: 'g2', name: '앱 개발', color_key: 'violet', position: 1, count: 0 }];
+const grouped = (rows, more = {}) => ({ projectId: 'web', supported: true, revision: 1, groups: GROUPS, ungrouped: 0, eligible: 0, job: null, rows, after: null, complete: true, loading: false, error: null, ...more });
+const web = (id, minutes, more) => topic(id, minutes, { project_id: 'web', group_id: null, ...more });
+const MIXED = [
+  web('a', 1), web('b', 2, { group_id: 'g1', status: 'BOARDING' }), web('c', 3, { group_id: 'g1', pin_order: 1 }), web('d', 4, { group_id: 'g2' }),
+  web('e', 60, { group_id: 'g2', pin_order: 2 }), web('f', 70, { group_id: 'g1' }), web('s', 80, { group_id: undefined, secret: true }),
+];
+async function inside(t, rows = MIXED, own = {}) {
+  const lab = right(t, { topics: listed(rows), grouping: grouped(rows), ...own });
+  await lab.open('right');
+  await lab.found({ items: rows });
+  lab.box = (name) => [...within(lab.panel)].find((node) => node.classList.contains(name));
+  lab.in = (name) => [...within(lab.box(name))].filter((node) => node.dataset.testid === 'topic-item').map((node) => node.dataset.topicId).join('');
+  lab.tab = (id) => [...within(lab.panel)].find((node) => node.dataset.testid === 'group-tab' && node.dataset.group === id);
+  lab.filter = (id) => lab.all('group-filter').find((node) => node.dataset.filter === id);
+  lab.counts = () => lab.all('group-filter').map((node) => node.textContent);
+  lab.seek = (text) => { lab.one('group-seek')?.click(); lab.one('group-search').value = text; fire(lab.one('group-search'), 'input'); };
+  return lab;
+}
+
+test('묶음: 지금 볼 것, 고정, 나머지의 세 칸이고 위로 간 고정 주제는 한 번만 보이며 핀을 지킨다', async (t) => {
+  const rows = MIXED.map((item) => (item.id === 'e' ? { ...item, status: 'PAGING' } : item));
+  const lab = await inside(t, rows, { unread: { f: { projectId: 'web' } } });
+  assert.deepEqual([lab.in('drawer-now'), lab.in('drawer-pins'), lab.in('drawer-rest')], ['bef', 'c', 'ads']);
+  assert.match(lab.box('drawer-now').textContent, /^지금 볼 것/);
+  assert.match(lab.row('e').getAttribute('aria-label'), /^앱 개발, 주제 e, 고정됨/);
+  await lab.close();
+  await lab.change({ grouping: grouped(MIXED), topics: listed(MIXED), unread: {} });
+  await lab.open('right');
+  await lab.found({ items: MIXED });
+  assert.deepEqual([lab.in('drawer-now'), lab.in('drawer-pins'), lab.in('drawer-rest')], ['b', 'ce', 'adfs'], '끝나면 고정 자리로 돌아간다');
+});
+
+test('묶음: 줄의 소속은 화면 읽기로만 안내한다', async (t) => {
+  const lab = await inside(t);
+  for (const [id, group] of [['b', '그림 작업'], ['d', '앱 개발'], ['a', '미분류'], ['s', null]]) {
+    const row = lab.row(id);
+    assert.equal(row.parentNode.dataset.tint, undefined);
+    if (group) assert.equal(row.getAttribute('aria-label').split(', ')[0], group);
+    else assert.doesNotMatch(row.getAttribute('aria-label'), /그림 작업|앱 개발|미분류/);
+    assert.doesNotMatch(row.textContent, /그림 작업|앱 개발|미분류/);
+    assert.equal([...within(row)].some((node) => node.classList.contains('drawer-flight')), true);
+  }
+});
+
+test('묶음: 탭을 고르면 그 안에서 같은 순서로 보이고 개수도 그 안에서 센다. 열린 대화와 읽음은 그대로다', async (t) => {
+  const lab = await inside(t, MIXED, { unread: { y: { projectId: 'web' } } });
+  assert.deepEqual(lab.counts(), ['ALL 7', 'ACTIVE 1', 'DONE 6']);
+  lab.tab('g1').click();
+  assert.equal(lab.titles(), 'bcf');
+  assert.equal(lab.tab('g1').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(lab.counts(), ['ALL 3', 'ACTIVE 1', 'DONE 2']);
+  lab.filter('done').click();
+  assert.equal(lab.titles(), 'cf');
+  lab.tab('ungrouped').click();
+  assert.equal(lab.titles(), 'a', '탭을 옮기면 필터는 처음으로 돌아간다');
+  assert.deepEqual([lab.store.get().topicId, lab.named('selectTopic').length, lab.store.get().unread], ['y', 0, { y: { projectId: 'web' } }]);
+});
+
+test('묶음: 찾기는 입력마다 바로 거르고 서버를 부르지 않는다. 없으면 지우기를, 필터에 없으면 해제를 준다', async (t) => {
+  const lab = await inside(t);
+  const before = lab.calls.length;
+  for (const text of ['그', '그림', '그림작', '그림 작업']) lab.seek(text);
+  assert.equal(lab.titles(), 'bcf');
+  lab.seek('hj-D');
+  assert.equal(lab.titles(), 'd');
+  lab.seek('없는 말');
+  assert.match(lab.panel.textContent, /일치하는 주제가 없어요/);
+  lab.one('drawer-note-action').click();
+  assert.deepEqual([lab.titles(), lab.one('group-search').value], ['bceadfs', '']);
+  lab.seek('주제 d');
+  lab.filter('active').click();
+  assert.match(lab.panel.textContent, /이 필터에 맞는 주제가 없어요/);
+  lab.one('drawer-note-action').click();
+  assert.equal(lab.titles(), 'd');
+  assert.equal(lab.calls.length, before, '요청 0회');
+  fire(lab.one('group-search'), 'keydown', { key: 'Escape' });
+  assert.deepEqual([lab.one('group-search'), lab.titles(), lab.store.get().drawer], [null, 'bceadfs', 'right'], 'Esc는 찾기부터 닫는다');
+});
+
+test('묶음: 읽는 중이면 있는 줄을 보이고, 이어 온 줄은 누르고 있는 줄을 움직이지 않고 손을 떼면 끼운다', async (t) => {
+  const rows = [web('a', 1), web('c', 30)];
+  const lab = await inside(t, rows, { topics: { ...listed([]), complete: false }, grouping: grouped(rows, { complete: false, loading: true, after: '2' }) });
+  assert.match(lab.panel.textContent, /더 찾는 중/);
+  const node = lab.row('c');
+  fire(node, 'pointerdown');
+  const more = [...rows, web('b', 10), web('d', 50)];
+  await lab.change({ grouping: grouped(more) });
+  assert.equal(lab.all('topic-item')[1], node);
+  fire(node, 'pointerup');
+  lab.pass(1);
+  await lab.settle();
+  assert.equal(lab.titles(), 'abcd');
+  assert.doesNotMatch(lab.panel.textContent, /더 찾는 중/);
+});
+
+test('묶음: 옛 서버와 금융에서는 탭과 필터 없이 전처럼 보이고 찾기는 된다', async (t) => {
+  const lab = await inside(t, MIXED, { grouping: grouped(MIXED, { supported: false, groups: [] }) });
+  assert.deepEqual([lab.one('group-shelf'), lab.one('group-filter'), lab.one('group-choose')], [null, null, null]);
+  assert.equal(lab.titles(), 'bceadfs');
+  assert.equal(lab.row('b').parentNode.dataset.tint, undefined);
+  lab.seek('주제 f');
+  assert.equal(lab.titles(), 'f');
+});
+
+test('묶음: 여러 개 고르면 줄을 눌러도 열리지 않고, 고른 것만 옮긴다. 묶지 않는 주제는 고를 수 없다', async (t) => {
+  const lab = await inside(t);
+  lab.one('group-choose').click();
+  assert.equal(lab.row('s').disabled, true);
+  lab.row('a').click();
+  lab.row('d').click();
+  lab.row('d').click();
+  assert.deepEqual([lab.named('selectTopic').length, lab.row('a').getAttribute('aria-pressed'), lab.one('drawer-new')], [0, 'true', null]);
+  assert.match(lab.panel.textContent, /1개 선택/);
+  lab.one('bulk-all').click();
+  assert.match(lab.panel.textContent, /6개 선택/);
+  lab.one('bulk-move').click();
+  const { name, arg } = lab.store.get().sheet;
+  assert.deepEqual([name, arg.projectId, arg.topicIds.toSorted().join('')], ['movetopics', 'web', 'abcdef']);
+  lab.ui.close();
+  arg.done();
+  assert.equal(lab.one('bulk-move'), null);
+});
+
+test('묶음: 여러 개를 고정하면 보이는 차례대로 하고, 3개를 넘으면 하나도 바꾸지 않는다', async (t) => {
+  const lab = await inside(t);
+  const pins = [];
+  lab.session.pinTopic = async (...args) => { pins.push(args); return { ok: true, error: null }; };
+  lab.one('group-choose').click();
+  lab.row('f').click();
+  lab.row('a').click();
+  lab.one('bulk-pin').click();
+  await lab.settle();
+  assert.deepEqual(pins, []);
+  assert.match(lab.store.get().toast.text, /3개까지/);
+  lab.row('a').click();
+  lab.one('bulk-pin').click();
+  await lab.settle();
+  assert.deepEqual(pins, [['f', true]]);
+  lab.row('e').parentNode.childNodes[1].firstChild.click(); // 줄 도구의 고정
+  await lab.settle();
+  assert.deepEqual(pins.at(-1), ['e', false]);
+  assert.equal(lab.named('selectTopic').length, 0, '도구를 눌러도 주제는 열리지 않는다');
+});
+
+test('묶음: 길게 누른 메뉴에서 옮기기와 여러 개 고르기로 간다. 묶지 않는 주제에는 옮기기가 없다', async (t) => {
+  const lab = await inside(t);
+  fire(lab.row('d'), 'contextmenu');
+  const { arg } = lab.store.get().sheet;
+  const open = (value) => { const body = new FakeElement('div'); t.after(topicmenu.mount(body, value, { ...lab, window })); return byTestid(body, 'topicmenu-move')[0]; };
+  const move = open(arg);
+  assert.equal(move.textContent, '묶음 옮기기 · 앱 개발');
+  move.click();
+  assert.deepEqual(lab.store.get().sheet, { name: 'movetopics', arg: { projectId: 'web', topicIds: ['d'] } });
+  assert.equal(open({ topicId: 's' }), undefined);
+  arg.choose();
+  assert.equal(lab.row('d').getAttribute('aria-pressed'), 'true');
+});
+
+test('개발 토픽은 연결이 있을 때만 상태 칸과 같은 블록을 한 번 안내한다', async (t) => {
+  const rows = ['BOARDING', 'PAGING', 'DEPARTED', 'DELAYED', 'DEPARTED', 'HOLDING'].map((status, n) =>
+    web(String(n), n, { status, dev_link: { status: 'departed' } }));
+  const lab = await inside(t, [...rows, web('x', 8, { title: '개발 토픽' })], { unread: { 2: { projectId: 'web' } } });
+  const blocks = (row) => [...within(row)].filter((node) => node.classList.contains('dev-blocks'));
+  assert.equal(blocks(lab.row('x')).length, 0);
+  for (const [n, kind] of ['boarding', 'paging', 'arrived', 'error', 'departed', 'paging'].entries()) {
+    const row = lab.row(String(n));
+    const [mark] = blocks(row);
+    assert.equal(mark.dataset.kind, kind);
+    assert.equal(mark.getAttribute('aria-hidden'), 'true');
+    assert.equal(row.getAttribute('aria-label').match(/개발 토픽/g)?.length, 1);
+    assert.equal([...within(row)].find((node) => node.classList.contains('drawer-badge')).dataset.kind, kind);
+    assert.equal(mark.classList.contains('switch-off'), false);
+  }
+});
+
+test('맡긴 일과 개발 작업은 원래 주제 상태를 바꾸지 않고 글자와 블록에 같은 상태를 표시한다', async (t) => {
+  const running = { status: 'boarding' };
+  const delayed = { status: 'delayed' };
+  const failed = [{ state: 'failed' }];
+  const cases = [
+    [{ dev_link: running }, '진행 중', 'boarding'],
+    [{ dev_link: delayed }, 'DELAYED', 'error'],
+    [{ waiting_on: [{ state: 'working' }] }, '진행 중', 'boarding'],
+    [{ waiting_on: failed, status: 'BOARDING' }, 'DELAYED', 'error'],
+    [{ dev_link: running, waiting_on: failed }, 'DELAYED', 'error'],
+    [{ dev_link: { ...delayed, attention: 'start' } }, '확인 필요', 'paging'],
+    [{ dev_link: delayed, status: 'HOLDING' }, '확인 필요', 'paging'],
+    [{ dev_link: delayed, status: 'PAGING' }, '확인 필요', 'paging'],
+    [{ dev_link: { status: 'departed' } }, 'ARRIVED', 'arrived'],
+    [{ dev_link: delayed }, '확인 필요', 'paging'],
+  ];
+  const rows = cases.map(([data], i) => web(String(i), i, data));
+  const lab = await inside(t, rows, {
+    unread: { 0: { projectId: 'web' }, 1: { projectId: 'web' }, 8: { projectId: 'web' } },
+    pending: [{ topic_id: 'staff', project_id: 'other', origin: { topic_id: '9', project_id: 'web' } }],
+  });
+  const actual = rows.map(({ id }) => {
+    const nodes = [...within(lab.row(id))];
+    const badge = nodes.find((node) => node.classList.contains('drawer-badge'));
+    const blocks = nodes.find((node) => node.classList.contains('dev-blocks'));
+    return [badge.textContent, badge.dataset.kind, blocks?.dataset.kind];
+  });
+  assert.deepEqual(actual, cases.map(([data, text, kind]) => [text, kind, data.dev_link ? kind : undefined]));
+  assert.equal(rows[0].status, 'DEPARTED');
+  assert.equal(badgeOf({ ...rows[0], archived: true }, new Set(['0'])), null);
 });

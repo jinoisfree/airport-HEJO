@@ -66,6 +66,7 @@
       "last_message_at": "2026-01-01T00:10:00Z",
       "origin": null,
       "dev_link": null,
+      "group_id": null,
       "setting_waiting": true
     }
   }

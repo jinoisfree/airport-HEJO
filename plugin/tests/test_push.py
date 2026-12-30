@@ -387,7 +387,7 @@ def test_silent_and_stopped_answers_are_not_notified(changes, quiet):
 def test_other_events_and_settled_requests_are_not_notified():
     data = {**completed(), "pending": {"id": "p", "state": "resolved", "profile": "mira", "flight_code": "HJ 1", "topic_id": "t"}}
     others = set(EVENT_TYPES) - {"message.completed", "approval.requested", "question.requested"}
-    assert len(others) == 7
+    assert len(others) == 8
     assert all(rules.notice(event, data) is None for event in (*others, "approval.requested", "question.requested"))
     assert rules.notice("message.completed", completed(author=None)).title == "atlas · 답이 끝났어요"
 

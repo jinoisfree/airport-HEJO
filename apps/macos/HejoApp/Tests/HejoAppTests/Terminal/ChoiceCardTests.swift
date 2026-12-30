@@ -155,13 +155,14 @@ struct ChoiceCardTests {
         let offer = String(plain.dropLast()) + #","choice_cards":[\#(card("chc_2").replacingOccurrences(of: "\n", with: ""))]}"#  // 이벤트 한 줄에 싣는다
         h.server.emit("message.created", id: "offer", data: #"{"topic_id":"topic_b","message":\#(offer),"deliveries":[]}"#)
         try #require(await waitUntil { m.hasUnreadReply("topic_b") })
-        #expect(order() == ["topic_a", "topic_b", "topic_c"])
+        // 새 글은 고정보다 먼저다. 카드 대기와 만료는 새 글과 고정의 순서를 바꾸지 않는다.
+        #expect(order() == ["topic_b", "topic_a", "topic_c"])
         for (id, extra) in [("wait", waits), ("expire", "")] {
             h.server.emit("topic.updated", id: id, data:
                 #"{"topic":\#(row("topic_b", 2, "20", extra)),"previous_status":"DEPARTED","reason":"status","takeoff":false}"#)
             let waiting = !extra.isEmpty
             try #require(await waitUntil { (m.topics.items.first { $0.id == "topic_b" }?.settingWaiting == true) == waiting })
-            #expect(m.hasUnreadReply("topic_b") && order() == ["topic_a", "topic_b", "topic_c"])
+            #expect(m.hasUnreadReply("topic_b") && order() == ["topic_b", "topic_a", "topic_c"])
         }
         #expect(m.selectedTopicID == "topic_a")
     }

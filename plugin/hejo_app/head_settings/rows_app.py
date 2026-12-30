@@ -214,6 +214,7 @@ SCREENS: dict[str, tuple[str, str]] = {
     "logs": ("로그 폴더 열기", "설정 > 정보"),
     "diagnostics": ("진단 정보 복사", "설정 > 정보"),
     "head": ("헤드 지정", "설정 > 관제실"),
+    "macPreview": ("서버 맥 미니 모니터", "설정 > 관제실"),
     "headMemoryProfile": ("기억 정리 담당", "설정 > 관제실"),
     "headScope": ("직원별 헤드 관리", "설정 > 관제실"),
     "headProactive": ("먼저 말 걸기", "설정 > 관제실"),

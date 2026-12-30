@@ -5,6 +5,9 @@ enum TopicBulkText {
     static let startMenuTitle = "여러 개 선택…"
     static let archiveTitle = "보관"
     static let cancelTitle = "취소"
+    static let moveTitle = "옮기기"
+    static let pinTitle = "고정"
+    static let unpinTitle = "고정 해제"
     static let deleteTitle = "삭제"
     static let deleteConfirmTitle = "주제 영구 삭제"
     /// 여러 주제를 한꺼번에 지우는 확인 글(선택 삭제·프로젝트 삭제) 끝에 붙인다.

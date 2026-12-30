@@ -30,6 +30,7 @@
     "origin": null,
     "dev_link": null,
     "setting_waiting": true,
-    "app_request": true
+    "app_request": true,
+    "group_id": null
   }
 }

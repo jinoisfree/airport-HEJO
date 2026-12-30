@@ -22,7 +22,7 @@ from hejo_app.studio.development import JobService
 from seed import Seeder
 
 LINK_KEYS = {"job_id", "topic_id", "flight", "title", "lead", "attention", "stage", "status", "hold"}
-BASE_KEYS = {"id", "project_id", "title", "flight_no", "flight_code", "status", "archived", "agents", "default_recipient", "pending_count",
+BASE_KEYS = {"group_id", "id", "project_id", "title", "flight_no", "flight_code", "status", "archived", "agents", "default_recipient", "pending_count",
              "created_at", "updated_at", "last_message_at", "origin"}
 
 
