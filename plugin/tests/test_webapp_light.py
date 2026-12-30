@@ -2831,7 +2831,7 @@ async def test_ac9_late_page_does_not_undo_a_rating(browser, hermes_home):
 @async_test
 async def test_ac9_topicmenu_delete_asks_first_and_deletes_once(browser, hermes_home):
     async with on_scene(browser, hermes_home, "confirm") as s:
-        await s.page.shows(css("confirm"))
+        await s.page.shows(css("confirm"), "연결된 개발팀장 작업 기록")
         await s.only("DELETE", f"/topics/{s.topic}")
         await s.page.tap(css("confirm-ok"))
         await s.only("DELETE", f"/topics/{s.topic}", None)

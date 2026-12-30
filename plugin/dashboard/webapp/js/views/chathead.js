@@ -40,7 +40,7 @@ async function remove({ session, ui }, topic) {
     : 'Hermes·Paseo 원본과 작업 폴더는 그대로 남습니다.';
   const agreed = await ui.confirm({
     title: '이 주제를 삭제할까요?',
-    body: `${nameLine(topic)}\n\n이 주제의 HEJO 대화와 첨부 파일, 연결된 AI 개발실 작업 기록을 영구 삭제합니다. 삭제 후에는 복구할 수 없습니다.`
+    body: `${nameLine(topic)}\n\n이 주제의 HEJO 대화와 첨부 파일, 연결된 개발팀장 작업 기록을 영구 삭제합니다. 삭제 후에는 복구할 수 없습니다.`
       + `\n\n${rest}\n\n고정한 아티팩트는 남아요.`,
     action: '삭제',
     danger: true,

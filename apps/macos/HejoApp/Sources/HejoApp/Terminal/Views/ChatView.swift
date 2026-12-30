@@ -1642,7 +1642,7 @@ struct MessageRow: View {
             Button("복사") { model.submit(.copyMessage(messageID: message.id)) }
             // 직원 글을 인용해 개발실 새 작업 초안으로 넘긴다(아이디어 10). 실제 발주는 개발실에서 사용자가 보낸다.
             if !isSecret, let epoch = model.clients?.health.dbEpoch {
-                Button("개발실에 맡기기") {
+                Button("개발팀장에게 맡기기") {
                     let profile = message.authorProfile ?? ""
                     let name = members.first { $0.profile == profile }?.displayNameOrProfile ?? profile
                     model.handOffToStudio(message, from: name, dbEpoch: epoch)
