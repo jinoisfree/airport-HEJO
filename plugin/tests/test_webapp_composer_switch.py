@@ -273,6 +273,26 @@ async def test_phone_keeps_the_original_writing_area_with_keyboard_and_files(bro
         await page.shows(css("agent-model"))
 
 
+@async_test
+async def test_open_topic_gains_a_recipient_row_when_a_second_member_joins(browser, hermes_home):
+    async with opened(browser, hermes_home, before=seeded) as room:
+        page = room.page
+        await open_drawer(page)
+        await page.tap(ROW, "영수증 모으기")
+        await page.shows(TITLE, "영수증 모으기")
+        await settled(page)
+        pill = ".composer-chat-people .composer-pill"
+        assert not await page.count(pill)
+        topic = room.topic_id("영수증 모으기")
+        project = room.one("SELECT project_id FROM topics WHERE id = ?", topic)
+        await room.env.ok(await room.env.post(f"/projects/{project}/members", {"profiles": ["atlas"]}))
+        # 직원 추가 자체는 이벤트가 없다. 답이 오며 주제 상태가 바뀌면 프로젝트를 다시 읽는다.
+        await room.answer("확인했어요.", topic=topic, profile="atlas")
+        await page.shows(pill)
+        assert (await page.box(".composer-chat-people"))["height"] > 0
+        await page.shows(TITLE, "영수증 모으기")
+
+
 @pytest.mark.parametrize("width", [320, 360, 390, 430])
 @async_test
 async def test_phone_multiple_recipients_use_the_original_recipient_row(browser, hermes_home, width):
@@ -721,6 +741,7 @@ async def test_a_screen_reader_can_still_switch(browser, hermes_home, title):
                      if not node["ignored"] and node.get("name", {}).get("value")]
             return ([name for role, name in found if role == "button" and "전환" in name], [name for role, name in found if role == "textbox"])
 
+        assert await page.evaluate("getComputedStyle(document.querySelector('.composer-spoken')).pointerEvents") == "none"
         await page.call("Accessibility.enable")
         # 입력칸의 이름은 안내 글에 기대지 않아 글을 써도 그대로다.
         assert await spoken() == (["New topic으로 전환"], ["메시지 입력"])
