@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // 계약 5절 리소스. `Topic.waiting_on`(없으면 키 생략) 말고는 모든 필드가 항상 존재하고 값이 없으면 null이다.
 // 그래서 선택 값은 직접 encode해 `null`을 그대로 다시 내보낸다(예시와 같은 JSON을 되돌려 만들 수 있다).
@@ -6,13 +7,24 @@ import Foundation
 
 /// 시각은 UTC ISO-8601 문자열이다(`2026-01-01T00:00:00Z`). 왕복 보존을 위해 문자열로 두고 변환 함수를 준다.
 public enum Timestamp {
+    /// 해석기를 만드는 값이 해석보다 훨씬 비싸 한 번만 만든다. 여러 스레드가 함께 써도 된다는 보장이 문서에 없어 잠그고 쓴다.
+    private static let parsers = OSAllocatedUnfairLock(uncheckedState: [
+        parser([.withInternetDateTime]), parser([.withInternetDateTime, .withFractionalSeconds]),
+    ])
+
+    private static func parser(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = options
+        return formatter
+    }
+
     public static func date(from string: String) -> Date? {
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let d = plain.date(from: string) { return d }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: string)
+        parsers.withLockUnchecked { parsers in
+            for parser in parsers {
+                if let date = parser.date(from: string) { return date }
+            }
+            return nil
+        }
     }
 }
 

@@ -140,6 +140,40 @@ struct ModelTests {
         #expect(Timestamp.date(from: "2026-01-01T00:00:00Z") == Date(timeIntervalSince1970: 1_767_225_600))
         #expect(Timestamp.date(from: "not a date") == nil)
     }
+
+    @Test("한 번 만든 해석기를 여러 스레드가 함께 써도 새로 만든 해석기와 결과가 같다")
+    func timestampParsersAreSharedSafely() async {
+        func fresh(_ text: String) -> Date? {
+            for options: ISO8601DateFormatter.Options in [[.withInternetDateTime], [.withInternetDateTime, .withFractionalSeconds]] {
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = options
+                if let date = formatter.date(from: text) { return date }
+            }
+            return nil
+        }
+        // 소수 초, 시간대, 윤일, 넘치는 값, 빠진 부분, 앞뒤 군더더기를 섞는다.
+        let texts = [
+            "2026-01-01T00:00:00Z", "2026-01-01T00:00:00.5Z", "2026-01-01T00:00:00.123Z", "2026-01-01T00:00:00.123456Z",
+            "2026-01-01T09:00:00+09:00", "2026-01-01T09:00:00.250+09:00", "2025-12-31T19:00:00-05:00", "2024-02-29T23:59:59Z",
+            "2026-02-29T00:00:00Z", "2026-13-01T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:00:60Z", "2026-01-01T00:00:00",
+            "2026-01-01 00:00:00Z", "2026-01-01", "1969-12-31T23:59:59Z", " 2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z ", "", "not a date",
+        ]
+        let expected = texts.map(fresh)
+        #expect(expected[0] == Date(timeIntervalSince1970: 1_767_225_600))
+        #expect(expected[4] == expected[0])
+        let mismatches = await withTaskGroup(of: [String].self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    (0..<200).compactMap { round in
+                        let index = (round + worker * 7) % texts.count
+                        return Timestamp.date(from: texts[index]) == expected[index] ? nil : texts[index]
+                    }
+                }
+            }
+            return await group.reduce(into: []) { $0 += $1 }
+        }
+        #expect(mismatches.isEmpty)
+    }
 }
 
 @Suite("대기 집계(내 답 필요 N)")
