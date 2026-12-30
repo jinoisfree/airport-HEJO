@@ -189,7 +189,7 @@ struct TopicDeleteMenuTests {
             let menu = try #require(result)
             menu.performActionForItem(at: 0)
             let first = try #require(pending)
-            for phrase in ["HJ002", "보고서", "HEJO 대화", "첨부", "개발실", "복구", "Hermes·Paseo 원본"] {
+            for phrase in ["HJ002", "보고서", "HEJO 대화", "첨부", "개발팀장", "복구", "Hermes·Paseo 원본"] {
                 #expect(first.message.contains(phrase))
             }
             first.cancel()
