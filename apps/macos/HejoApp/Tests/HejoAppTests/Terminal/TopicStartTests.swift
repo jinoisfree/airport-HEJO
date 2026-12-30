@@ -369,7 +369,7 @@ final class TopicStartWindow {
         _ = await m.perform(.retryTopicStart)
         #expect(h.server.sent("POST", StartFixture.path).count == starts)
         #expect(m.topicStart?.text == "다른 일" && m.topicStart?.isLocked == true)
-        // 바깥을 눌러도 닫히지 않고(글이 있다) `닫기`(dismissOverlay)로 닫힌다.
+        // 바깥을 눌러도 닫히지 않고(재시도 기한 만료) `닫기`(dismissOverlay)로 닫힌다.
         await m.perform(.tapOverlayBackground)
         #expect(m.overlay == .newTopic)
         await m.perform(.dismissOverlay)
@@ -458,7 +458,7 @@ final class TopicStartWindow {
         #expect(source.contains("ChatBoardingPass(topic: topic"))
     }
 
-    // T-03-07: 보내기 가능 규칙(공백, 20,000자, 보내는 중, 잠김), 바깥 눌러 닫기(비었을 때만), Esc·취소.
+    // T-03-07: 보내기 가능 규칙(공백, 20,000자, 보내는 중, 잠김), 바깥 눌러 닫기, Esc·취소.
     @Test func t03_07_sendRulesOutsideTapAndCancel() async throws {
         let h = await TerminalHarness.make {
             $0.plugin("POST", StartFixture.path, .failure(.timedOut))
@@ -478,16 +478,22 @@ final class TopicStartWindow {
         _ = await m.perform(.sendTopicStart)
         #expect(h.server.sent("POST", StartFixture.path).isEmpty)
 
-        // 바깥 누르기: 글이 있으면 그대로, 비었을 때만 닫힌다. 첨부만 있어도 닫히지 않는다.
+        // 편집 중에는 바깥을 눌러 닫아도 글과 첨부를 각각 복원한다.
         await m.perform(.tapOverlayBackground)
-        #expect(m.overlay == .newTopic)
+        #expect(m.overlay == nil && m.hasNewTopicDraft)
+        await openCard(m)
+        #expect(m.topicStart?.text == String(repeating: "가", count: 20_001))
         await m.perform(.setTopicStartText(""))
         await m.perform(.attachToTopicStart([PendingFile(name: "a.txt", mime: "text/plain", data: Data("a".utf8))]))
         await m.perform(.tapOverlayBackground)
-        #expect(m.overlay == .newTopic)
+        #expect(m.overlay == nil && m.hasNewTopicDraft)
+        await openCard(m)
+        #expect(m.topicStart?.text == "" && m.topicStart?.attachments.map(\.name) == ["a.txt"])
         await m.perform(.removeTopicStartAttachment(id: m.topicStart?.attachments.first?.id ?? ""))
         await m.perform(.tapOverlayBackground)
         #expect(m.overlay == nil && m.topicStart == nil)
+
+        #expect(!m.hasNewTopicDraft)
 
         // 보내는 중·잠김이면 보낼 수 없다.
         let gate = h.server.gate("POST", StartFixture.path)
@@ -533,8 +539,9 @@ final class TopicStartWindow {
 
         let gate = h.server.gate("POST", StartFixture.path)
         await openCard(m)
-        #expect(await waitUntil { screen.input?.isEditable == true && screen.input?.string == "" && screen.window.firstResponder === screen.input })
+        #expect(await waitUntil { screen.input?.isEditable == true && screen.input?.string == "메일 확인" && screen.window.firstResponder === screen.input })
         let second = try #require(screen.input)
+        second.selectAll(nil)
         second.insertText("보낼 글", replacementRange: second.selectedRange())
         #expect(await waitUntil { m.topicStart?.text == "보낼 글" })
         screen.key("\r", code: KeyCode.returnKey)
@@ -638,6 +645,11 @@ final class TopicStartWindow {
         // 합계 16 MiB: 9 MiB 두 개 중 둘째는 받지 않는다.
         await m.perform(.dismissOverlay)
         await openCard(m, text: "메일 확인해 줘")
+        #expect(m.topicStart?.attachments.count == 20)
+        for file in m.topicStart?.attachments ?? [] {
+            await m.perform(.removeTopicStartAttachment(id: file.id))
+        }
+        #expect(m.topicStart?.attachments.isEmpty == true)
         let nine = Data(count: 9 * 1024 * 1024)
         await m.perform(.attachToTopicStart([PendingFile(name: "a.bin", mime: "application/octet-stream", data: nine)]))
         await m.perform(.attachToTopicStart([PendingFile(name: "b.bin", mime: "application/octet-stream", data: nine)]))
@@ -824,6 +836,10 @@ final class TopicStartWindow {
         let m = h.model
         await openCard(m, text: "메일 확인해 줘")
         m.setTopicStartSecret(true)
+        await m.perform(.dismissOverlay)
+        #expect(m.overlay == nil && m.hasNewTopicDraft)
+        await openCard(m)
+        try #require(m.topicStart?.text == "메일 확인해 줘" && m.topicStart?.secret == true)
         _ = await m.perform(.sendTopicStart)
         #expect(m.topicStart?.phase == .unknownResult)
         m.setTopicStartSecret(false)

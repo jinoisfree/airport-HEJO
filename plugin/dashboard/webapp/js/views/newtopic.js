@@ -302,8 +302,8 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
 export const sheets = {
   newtopic: {
     title: '무엇을 할까요?', kind: 'sheet', head: false, mount: mountTopicStart,
-    canClose: ({ store }, { projectId }) => !hasContent(store.get(), projectId),
-    /** 쓴 글이 있으면 바깥을 눌러도 아무 일이 없다(맥과 같다). 보내는 중에만 이유를 알린다. */
+    canClose: ({ store }, { projectId }) => isEditable(store.get(), projectId),
+    /** 전송 중이거나 결과가 불확실하면 바깥을 눌러도 닫지 않는다. 보내는 중에만 이유를 알린다. */
     onBlocked({ store, ui }, { projectId }) {
       if (store.get().starts[projectId]?.state === 'sending') ui.toast('아직 처리 중이에요. 끝나면 닫을 수 있어요.');
     },

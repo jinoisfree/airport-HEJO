@@ -8,7 +8,7 @@ from fake_hermes import Approval, Complete, Delta, Gate, Wait
 from harness import async_test, send
 from test_webapp_drawer import (  # noqa: F401
     API, HEAD, INPUT, PROJECT, ROW, SEND, TEXT, TITLE, browser, drag, frames, is_closed, is_open, long_chat, move, never_opens, opened, press,
-    quiet_customers, resize, seeded, settled, spot, touch,
+    quiet_customers, resize, seeded, settled, spot, tap_at, touch,
 )
 from test_webapp_light import SHEET, close_drawer, open_drawer, open_newtopic
 from webapp_cdp import css
@@ -179,7 +179,7 @@ async def test_late_start_result_does_not_move_or_clear_chat(browser, hermes_hom
 
 
 @async_test
-async def test_marked_text_and_legacy_new_topic_window(browser, hermes_home):
+async def test_marked_text_and_legacy_new_topic_window(browser, hermes_home, tmp_path):
     async with opened(browser, hermes_home) as room:
         page = room.page
         await page.type(INPUT, "기존 ")
@@ -192,13 +192,24 @@ async def test_marked_text_and_legacy_new_topic_window(browser, hermes_home):
         await page.type(FIELD, f"@{HEAD} 새 초안")
         await open_newtopic(page)
         assert await page.value(f"{SHEET} {css('newtopic-input')}") == f"@{HEAD} 새 초안"
+        file = tmp_path / "draft.txt"
+        file.write_text("draft")
+        await page.attach(f"{SHEET} {css('newtopic-attach')}", [file])
+        await page.shows(f"{SHEET} {css('attach-item', state='ready')}")
+        await tap_at(page, 20, 20)
+        await page.gone(SHEET)
+        await close_drawer(page)
+        await open_newtopic(page)
+        assert await page.value(f"{SHEET} {css('newtopic-input')}") == f"@{HEAD} 새 초안"
+        await page.shows(f"{SHEET} {css('attach-item', state='ready')}", "draft.txt")
         await page.tap(css("newtopic-cancel"))
         await page.gone(SHEET)
         await close_drawer(page)
         await settled(page)
         assert await page.value(INPUT) == "기존 글"
         await go(page, "New topic")
-        assert await page.value(FIELD) == ""
+        assert await page.value(FIELD) == f"@{HEAD} 새 초안"
+        await page.shows(css("attach-item", state="ready"), "draft.txt")
         assert not any(r.path.endswith(("/topics/start", "/messages")) and r.method == "POST"
                        for r in room.server.requests)
 

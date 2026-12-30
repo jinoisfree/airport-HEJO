@@ -122,7 +122,7 @@ import Testing
         #expect(m.topicStart?.text == "새 A" && m.topicStart?.secret == true)
         m.overlay = nil
         m.switchComposer(toNew: true)
-        #expect(m.topicStart?.text == "" && m.topicStart?.secret == false)
+        #expect(m.topicStart?.text == "새 A" && m.topicStart?.secret == true)
         #expect(m.hasParkedStart)
     }
 
@@ -233,7 +233,7 @@ import Testing
         await stage.settle()
         #expect(m.overlay == .newTopic && m.topicStart?.text == "새 주제 글")
         m.overlay = nil
-        #expect(!m.writingNewTopic && !m.hasNewTopicDraft)
+        #expect(!m.writingNewTopic && m.hasNewTopicDraft)
     }
 
     /// 다른 주제를 열었거나 새 주제 창을 썼으면 지금처럼 Chat에 남는다.
@@ -256,7 +256,7 @@ import Testing
         m.overlay = .newTopic
         #expect(m.topicStart?.text == "새 주제 글")
         m.overlay = nil
-        #expect(!m.writingNewTopic && m.topicStart == nil && !m.hasNewTopicDraft)
+        #expect(!m.writingNewTopic && m.topicStart == nil && m.hasNewTopicDraft)
     }
 
     /// 보낸 뒤 카드를 열었으면 늦은 성공이 그 카드를 닫거나 주제를 옮기지 않는다.

@@ -108,7 +108,7 @@ struct TopicStartCard: Equatable, Sendable {
     var isLocked: Bool { phase == .unknownResult || phase == .expired }
     /// 입력칸·첨부를 고칠 수 있다.
     var isEditable: Bool { phase == .editing }
-    /// 글이나 첨부가 있다(있으면 바깥을 눌러도 닫히지 않는다).
+    /// 글이나 첨부가 있다.
     var hasContent: Bool { !text.isEmpty || !attachments.isEmpty }
     /// 보낼 글(앞뒤 공백을 뗀 값).
     var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }

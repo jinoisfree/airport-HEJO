@@ -383,9 +383,11 @@ final class TerminalModel {
         didSet {
             guard oldValue != overlay else { return }
             cancelRecallChat()
-            // 기존 질문창의 명시적 취소는 폐기다. 다른 창을 열 때는 입력면의 초안만 접는다.
-            if oldValue == .newTopic { topicStart = nil }
-            else if topicStart != nil {
+            if oldValue == .newTopic {
+                // 작성 중인 카드는 Chat으로 전환할 때와 같은 자리에 접는다.
+                if let card = topicStart, card.isEditable, card.hasContent, card.projectID != nil { parkTopicStart() }
+                else { topicStart = nil }
+            } else if topicStart != nil {
                 if let selectedTopicID { startTopicIDs.insert(selectedTopicID) }
                 parkTopicStart()
             }
@@ -2700,9 +2702,9 @@ final class TerminalModel {
         }
     }
 
-    /// 카드 바깥(어두운 바탕)을 눌렀다. 질문창은 글이나 첨부가 있으면 닫지 않는다(비었을 때만 닫는다). 다른 카드는 그대로 닫는다.
+    /// 전송 중이거나 결과가 불확실한 요청은 바깥을 눌러 취소하지 않는다.
     func tapOverlayBackground() {
-        if overlay == .newTopic, topicStart?.hasContent == true { return }
+        if overlay == .newTopic, topicStart?.isEditable == false { return }
         overlay = nil
     }
 
