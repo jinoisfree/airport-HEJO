@@ -53,7 +53,7 @@ extension ScheduleModel {
         raw.dirty = false
         state.editor = ScheduleEditorState(
             session: UUID(), mode: mode, tab: tab, initial: draft, topics: topicChoices(including: draft.destination),
-            projects: host.projects())
+            projects: host.projects(), choiceSupported: raw.choiceSupported)
         loadChoices(draft.profile)
     }
 
@@ -170,7 +170,7 @@ extension ScheduleModel {
             return .success(try await build(
                 making, profile: draft.profile, fields: fields,
                 // 스크립트만 실행하는 예약에는 대화로 넣을 기록이 없다.
-                destination: draft.scriptOnly ? .none : draft.destination, paused: paused))
+                destination: draft.scriptOnly ? .none : draft.destination, choiceOnly: draft.choiceOnly, paused: paused))
         } catch {
             return .failure(error)
         }
@@ -185,6 +185,7 @@ extension ScheduleModel {
     private func refusal(_ draft: ScheduleDraft, _ making: ScheduleMaking, was rule: ScheduleRuleDraft?) -> String? {
         func blank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
         guard raw.staff.contains(where: { $0.profile == draft.profile }) else { return "맡길 직원을 골라 주세요." }
+        if let problem = choiceRefusal(draft, making) { return problem }
         if draft.scriptOnly, blank(draft.script) { return "스크립트만 실행하려면 스크립트 파일 이름을 적어 주세요." }
         if blank(draft.ask), blank(draft.script), draft.skills.isEmpty { return "할 일을 적어 주세요." }
         if case .url(let url) = draft.monitor, blank(url) { return "바뀌었는지 볼 주소를 적어 주세요." }
@@ -201,6 +202,13 @@ extension ScheduleModel {
         guard making.existing, let current = making.job.flatMap({ entry(ScheduleID($0)) }) else { return nil }
         if current.isFinished, draft.rule != rule { return "그사이 끝난 예약이라 일정을 바꿀 수 없어요. 창을 닫고 ‘다시 예약’을 눌러 주세요." }
         return current.isRunning && isNew ? "실행 중에는 직원을 바꿀 수 없어요. 실행이 끝난 뒤에 해 주세요." : nil
+    }
+
+    func choiceRefusal(_ draft: ScheduleDraft, _ making: ScheduleMaking) -> String? {
+        guard draft.choiceOnly || making.choiceOnly != false else { return nil }
+        guard raw.choiceSupported else { return "이 서버에서는 고르기 카드를 설정할 수 없어요." }
+        let canDisconnect = making.existing && making.choiceOnly == true && making.profile == draft.profile
+        return draft.choiceProblem(topics: topicChoices(including: draft.destination), projects: host.projects(), canDisconnect: canDisconnect)
     }
 
     // MARK: 견본

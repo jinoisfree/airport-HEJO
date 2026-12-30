@@ -21,7 +21,7 @@ async def test_startup_does_not_touch_a_daily_job_that_has_not_moved(tmp_path, c
             [old] = store.all("SELECT topic_id, prompt, due FROM daily_jobs")
             assert tuple(old) == (topic, "정리", "2026-01-03T00:00:00Z")
             assert store.scalar("SELECT COUNT(*) FROM schedule_jobs") == 0 and env.cron.calls == []
-            assert await env.ok(await env.get("/schedules")) == {"schedules": [], "moving": 1}
+            assert await env.ok(await env.get("/schedules")) == {"schedules": [], "moving": 1, "choice_supported": True}
     assert "정리" not in caplog.text and "mira" not in caplog.text
 
 

@@ -280,12 +280,13 @@ extension ScheduleModel {
     private func copy(_ id: ScheduleID, at date: Date, adding extra: String? = nil, done: String) {
         guard let entry = entry(id), entry.isEditable, let job = entry.job else { return }
         let making = raw.copies[id] ?? ScheduleMaking()
-        let topic = entry.link?.destination == .topic ? entry.link?.topicID : nil
+        let draft = ScheduleFields.draft(of: job, link: entry.link)
         change(id) { [self] in
+            if let problem = choiceRefusal(draft, making) { throw ScheduleNotice(problem) }
             raw.copies[id] = making
             _ = try await build(
                 making, profile: job.profile, fields: ScheduleFields.copy(of: job, at: date, adding: extra, zone: calendar.timeZone),
-                destination: topic.map { .topic($0) } ?? .none, paused: false)
+                destination: draft.destination, choiceOnly: draft.choiceOnly, paused: false)
             raw.copies[id] = nil
             finishPane(id, done)
         }

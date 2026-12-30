@@ -905,6 +905,19 @@ class MemoryStore:
             return None
         return rows[0]["topic_id"], rows[0]["user_text"]
 
+    def mac_preview_enabled(self) -> bool:
+        return self._meta("mac_preview_enabled") in (None, "1")
+
+    def set_mac_preview(self, enabled: bool) -> None:
+        self._set_meta("mac_preview_enabled", "1" if enabled else "0")
+
+    def mac_preview_origin(self, profile: str, session: str, topic: str, delivery: str) -> bool:
+        origin = self.secure_input_origin(profile, session, delivery)
+        return bool(origin and origin[0] == topic and origin[1] is not None and self.store.scalar(
+            "SELECT 1 FROM topics t JOIN projects p ON p.id = t.project_id "
+            "WHERE t.id=? AND t.secret=0 AND t.archived=0 AND t.origin IS NULL "
+            "AND p.customer_channel IS NULL AND p.kind != 'finance'", (topic,)))
+
     def preview_running(self, topic_id: str, delivery_id: str, profile: str) -> bool:
         return bool(self.store.scalar(
             "SELECT 1 FROM deliveries d JOIN messages m ON m.id = d.reply_message_id "

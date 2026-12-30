@@ -314,11 +314,14 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
     public var unreadSince: String?
     public var signal: Signal?
     public var artifactID: String?
+    /// 고르기 카드만 대화에 싣는다. 키가 없는 옛 연결은 꺼짐이다.
+    public var choiceOnly: Bool
 
     public init(
         profile: String, jobID: String, name: String, destination: Destination = .none, topicID: String? = nil,
         pauseNote: String? = nil, pausedAt: String? = nil, seenExecutionID: String? = nil, unreadSince: String? = nil,
-        signal: Signal? = nil, artifactID: String? = nil
+        signal: Signal? = nil, artifactID: String? = nil,
+        choiceOnly: Bool = false
     ) {
         self.profile = profile
         self.jobID = jobID
@@ -331,6 +334,7 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
         self.unreadSince = unreadSince
         self.signal = signal
         self.artifactID = artifactID
+        self.choiceOnly = choiceOnly
     }
 
     enum CodingKeys: String, CodingKey {
@@ -343,6 +347,23 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
         case unreadSince = "unread_since"
         case signal
         case artifactID = "artifact_id"
+        case choiceOnly = "choice_only"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        profile = try c.decode(String.self, forKey: .profile)
+        jobID = try c.decode(String.self, forKey: .jobID)
+        name = try c.decode(String.self, forKey: .name)
+        destination = try c.decode(Destination.self, forKey: .destination)
+        topicID = try c.decodeIfPresent(String.self, forKey: .topicID)
+        pauseNote = try c.decodeIfPresent(String.self, forKey: .pauseNote)
+        pausedAt = try c.decodeIfPresent(String.self, forKey: .pausedAt)
+        seenExecutionID = try c.decodeIfPresent(String.self, forKey: .seenExecutionID)
+        unreadSince = try c.decodeIfPresent(String.self, forKey: .unreadSince)
+        signal = try c.decodeIfPresent(Signal.self, forKey: .signal)
+        artifactID = try c.decodeIfPresent(String.self, forKey: .artifactID)
+        choiceOnly = try c.decodeIfPresent(Bool.self, forKey: .choiceOnly) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -358,6 +379,7 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
         try c.encodeIfPresent(unreadSince, forKey: .unreadSince)
         try c.encodeIfPresent(signal, forKey: .signal)
         try c.encodeIfPresent(artifactID, forKey: .artifactID)
+        if choiceOnly { try c.encode(true, forKey: .choiceOnly) }
     }
 }
 
@@ -365,10 +387,31 @@ public struct ScheduleLinks: Sendable, Equatable, Codable {
     public var schedules: [ScheduleLink]
     /// 아직 Hermes로 옮기지 못한 매일 예약의 수. 신호로 넘어갈 금융·아티팩트 예약은 세지 않는다.
     public var moving: Int
+    public var choiceSupported: Bool
 
-    public init(schedules: [ScheduleLink] = [], moving: Int = 0) {
+    public init(schedules: [ScheduleLink] = [], moving: Int = 0, choiceSupported: Bool = false) {
         self.schedules = schedules
         self.moving = moving
+        self.choiceSupported = choiceSupported
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schedules, moving
+        case choiceSupported = "choice_supported"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schedules = try c.decode([Lenient<ScheduleLink>].self, forKey: .schedules).compactMap(\.value)
+        moving = try c.decode(Int.self, forKey: .moving)
+        choiceSupported = try c.decodeIfPresent(Bool.self, forKey: .choiceSupported) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(schedules, forKey: .schedules)
+        try c.encode(moving, forKey: .moving)
+        if choiceSupported { try c.encode(true, forKey: .choiceSupported) }
     }
 }
 
@@ -379,16 +422,18 @@ public struct ScheduleLinkChanges: Sendable, Equatable {
     public var pauseNote: String??
     public var pausedAt: String??
     public var seenExecutionID: String??
+    public var choiceOnly: Bool?
 
     public init(
         name: String? = nil, topicID: String?? = nil, pauseNote: String?? = nil, pausedAt: String?? = nil,
-        seenExecutionID: String?? = nil
+        seenExecutionID: String?? = nil, choiceOnly: Bool? = nil
     ) {
         self.name = name
         self.topicID = topicID
         self.pauseNote = pauseNote
         self.pausedAt = pausedAt
         self.seenExecutionID = seenExecutionID
+        self.choiceOnly = choiceOnly
     }
 }
 

@@ -100,17 +100,36 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     private struct SeqRule {
         let seq: WritableKeyPath<Item, Int>
         let state: KeyPath<Item, MessageState>
+        let cards: WritableKeyPath<Item, [ChoiceCard]?>
+        let reply: WritableKeyPath<Item, Bool>
 
         init?() {
             guard let seq = \Message.seq as Any as? WritableKeyPath<Item, Int>,
-                  let state = \Message.state as Any as? KeyPath<Item, MessageState> else { return nil }
+                  let state = \Message.state as Any as? KeyPath<Item, MessageState>,
+                  let cards = \Message.choiceCards as Any as? WritableKeyPath<Item, [ChoiceCard]?>,
+                  let reply = \Message.choiceReply as Any as? WritableKeyPath<Item, Bool> else { return nil }
             self.seq = seq
             self.state = state
+            self.cards = cards
+            self.reply = reply
+        }
+
+        /// 늦은 페이지나 이벤트가 이미 끝난 선택을 다시 열거나 선택 답의 재시도 금지를 지우지 않게 한다.
+        func retainChoices(in target: inout Item, from source: Item) {
+            if source[keyPath: reply] { target[keyPath: reply] = true }
+            guard let previous = source[keyPath: cards], let current = target[keyPath: cards] else { return }
+            target[keyPath: cards] = current.map { card in
+                guard card.state == .waiting,
+                      let closed = previous.first(where: { $0.id == card.id && $0.state != .waiting }) else { return card }
+                return closed
+            }
         }
 
         /// 같은 글 둘을 합친다: 번호는 큰 쪽, 내용은 `kept`(그쪽만 아직 진행 중이면 끝난 쪽).
         func joined(_ kept: Item, _ other: Item) -> Item {
-            var result = kept[keyPath: state] == .streaming && other[keyPath: state] != .streaming ? other : kept
+            let finished = kept[keyPath: state] == .streaming && other[keyPath: state] != .streaming
+            var result = finished ? other : kept
+            retainChoices(in: &result, from: finished ? kept : other)
             result[keyPath: seq] = max(kept[keyPath: seq], other[keyPath: seq])
             return result
         }
@@ -299,7 +318,14 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
             requestInFlight = false
             // 보이던 글의 번호도 늦은 응답으로 작아지지 않는다.
             if let rule {
-                for item in segments.flatMap(\.items) { note(item.id, seq: item[keyPath: rule.seq]) }
+                var choices: [Item.ID: Item] = [:]
+                for item in segments.flatMap(\.items) {
+                    note(item.id, seq: item[keyPath: rule.seq])
+                    if item[keyPath: rule.cards] != nil || item[keyPath: rule.reply] { choices[item.id] = item }
+                }
+                for i in page.items.indices {
+                    if let known = choices[page.items[i].id] { rule.retainChoices(in: &page.items[i], from: known) }
+                }
             }
             segments = [Segment(items: Self.unique(page.items), before: page.page.before, after: page.page.after)]
             reapplyRequestChanges()
@@ -592,6 +618,7 @@ extension PageLoader where Item == Message {
         }
         if removedDuringRequest[message.id] == nil {
             var next = message
+            if let known = held(id: message.id) { rule?.retainChoices(in: &next, from: known) }
             if let at = locate(message.id) {
                 // 내용은 그 자리에서 바꾸고, 자리는 번호가 커졌을 때만 옮긴다.
                 let held = segments[at.segment].items[at.index]

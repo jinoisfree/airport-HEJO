@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/mac-preview",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "action": "set",
+      "enabled": false
+    }
+  },
+  "status": 200,
+  "response_headers": {
+    "Cache-Control": "no-store"
+  },
+  "response": {
+    "enabled": false
+  }
+}

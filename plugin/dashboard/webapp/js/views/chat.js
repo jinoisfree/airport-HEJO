@@ -27,7 +27,7 @@ const CONNECT = {
 };
 
 export function mountChat(root, deps) {
-  const { store, session, ui, now } = deps;
+  const { store, session, ui, now, macPreview } = deps;
   const failureText = h('p', {});
   const failureRetry = h('button', { class: 'chat-retry press tap', type: 'button', testid: 'chat-reload', on: { click: retry } }, '재시도');
   const failure = h('div', { class: 'chat-failure', role: 'alert', hidden: true }, icon('warning'), failureText, failureRetry);
@@ -73,6 +73,7 @@ export function mountChat(root, deps) {
   let retrying = false;
   let reply = null;          // 끝난 마지막 답의 줄. 보이면 본 것으로 표시한다
   let isReplyVisible = false;
+  let preview = null;         // 미니 모니터를 붙인 답
   let pressedChip = null;
   let opener = null;         // 결과물을 연 칩. 보기를 닫으면 초점을 돌려준다
   let screenKey = '';
@@ -87,8 +88,9 @@ export function mountChat(root, deps) {
     const state = store.get();
     const isNewTopic = state.topicId !== topicId;
     const topic = openTopicOf(state, session);
-    if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.deliveries, state.sends, state.sentSeq, topic,
-      state.focusPending, state.head, state.stream, state.topics, state.artifact, state.unread, state.sheet, state.drawer, state.confirm, state.expired, retrying)
+    if (!stateChanged(state.topicId, state.chat, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.choiceAnswers, state.deliveries, state.sends, state.sentSeq, topic,
+      state.focusPending, state.head, state.stream, state.topics, state.artifact, state.unread, state.sheet, state.drawer, state.confirm, state.expired,
+      state.phase, state.user, state.epoch, state.secureScreen, retrying)
       && !fillFrame && !hasMoreAbove) return;
     cancelAnimationFrame(fillFrame);
     fillFrame = 0;
@@ -106,8 +108,9 @@ export function mountChat(root, deps) {
     const isCustomer = topic?.origin?.kind === 'customer';
     const isInstagram = isCustomer && topic.origin.source === 'instagram';
     const isSecret = Boolean(topic?.secret);
-    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.deliveries, buttons, isCustomer, isInstagram, isSecret)
+    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.choiceAnswers, state.deliveries, buttons, isCustomer, isInstagram, isSecret)
       || hasMoreAbove || high !== Infinity) renderRows(items, state, chat, { isCustomer, isInstagram, isSecret });
+    watchPreview(state, topic);
     renderOlder(chat);
     renderFailure(chat ? chat.error : null);
     renderScreen(screenOf(state, chat));
@@ -231,7 +234,8 @@ export function mountChat(root, deps) {
     if ((isNew || (before && isLast)) && !stick) unseen = true;
     if (isNew || (before && !hadText && row.pieces.length > 0)) enter(row.node, isMine, isHeld);
     if (!isMine && message.state === 'completed' && (message.text || row.pieces.length) && (isNew || before?.state === 'streaming')) {
-      const said = row.pieces.map(({ text, chip }) => (chip ? `${chip.title}, ${artifactDetail(chip)}` : text)).join('\n') || (message.sms_cards ? '문자 확인 카드' : '');
+      const said = row.pieces.map(({ text, chip }) => (chip ? `${chip.title}, ${artifactDetail(chip)}` : text)).join('\n')
+        || (message.choice_cards ? '고르기 카드' : message.sms_cards ? '문자 확인 카드' : '');
       live.textContent = `${nameOf(message.author_profile, state)}: ${said.slice(0, ANNOUNCE_CHARS)}`;
     }
   }
@@ -363,6 +367,7 @@ export function mountChat(root, deps) {
     sight?.disconnect();
     sight = new IntersectionObserver(onSight, { root: scroller, rootMargin: `-${head}px 0px -${dock}px 0px` });
     if (reply) sight.observe(reply);
+    if (preview) sight.observe(macPreview.slot);
   }
 
   /** 새 줄만큼 내려간 거리를 되돌려 그린 뒤 제자리로 밀어 올린다. */
@@ -494,6 +499,32 @@ export function mountChat(root, deps) {
     if (reply) sight?.observe(reply);
   }
 
+  function watchPreview(state, topic) {
+    const { phase, user, expired, stream, sheet, drawer, confirm, artifact, secureScreen, head } = state;
+    const project = state.projects.find((item) => item.id === state.projectId);
+    const allowed = phase === 'ready' && user && !expired && stream === 'live'
+      && !sheet && !drawer && !confirm && !artifact && !secureScreen
+      && head.state === 'ready' && head.profile && project && project.kind !== 'finance' && !project.customer_channel
+      && !state.chat.error && topic?.id === topicId && topic.project_id === project.id
+      && !topic.secret && !topic.archived && topic.origin === null;
+    const entry = allowed ? shown.findLast(({ message: m }) => m.topic_id === topicId && m.author_kind === 'agent'
+      && m.author_profile === head.profile && m.state === 'streaming' && m.delivery_id) : null;
+    const id = entry?.message.delivery_id ?? null;
+    if (preview?.row === entry?.row && (!entry || (preview.id === id && preview.epoch === state.epoch))) {
+      if (entry) macPreview.activities(entry.message.activities);
+      return;
+    }
+    preview = entry ? { id, row: entry.row, epoch: state.epoch } : null;
+    sight?.unobserve(macPreview.slot);
+    macPreview.setTarget(entry?.message);
+    macPreview.slot.remove();
+    if (entry) {
+      const row = entry.row.node;
+      row.insertBefore(macPreview.slot, row.querySelector('.chatrow-foot'));
+      sight?.observe(macPreview.slot);
+    }
+  }
+
   /** 맥처럼 끝난 답이 실제로 보일 때만이다. 다른 창에 덮였거나 앱이 뒤에 있으면 아니다. */
   function markSeen() {
     const { unread, sheet, drawer, confirm, artifact, expired } = store.get();
@@ -502,7 +533,10 @@ export function mountChat(root, deps) {
   }
 
   function onSight(changes) {
-    for (const { target, isIntersecting } of changes) if (target === reply) isReplyVisible = isIntersecting;
+    for (const { target, isIntersecting } of changes) {
+      if (target === reply) isReplyVisible = isIntersecting;
+      if (preview && target === macPreview.slot) macPreview.seen(isIntersecting);
+    }
     markSeen();
   }
 
@@ -533,6 +567,7 @@ export function mountChat(root, deps) {
     resize.disconnect();
     coverResize.disconnect();
     sight?.disconnect();
+    macPreview.destroy();
     document.removeEventListener('visibilitychange', markSeen);
     cancelAnimationFrame(fillFrame);
     clearTimeout(settling);
@@ -604,7 +639,7 @@ function soloOf({ projects, projectId }) {
 }
 
 /** 줄이 쓰는 값. 바뀐 줄만 다시 그리도록 상태의 참조나 참·거짓만 넘긴다. */
-function contextOf(message, { projects, projectId, photos, ratings, settingAnswers, smsAnswers, deliveries }, more) {
+function contextOf(message, { projects, projectId, photos, ratings, settingAnswers, smsAnswers, choiceAnswers, deliveries }, more) {
   const { id, delivery_id: deliveryId } = message;
   return {
     ...more, projects, projectId,
@@ -612,6 +647,7 @@ function contextOf(message, { projects, projectId, photos, ratings, settingAnswe
     rating: ratings[id] ?? null,
     settingAnswers: message.setting_changes ? settingAnswers : null,
     smsAnswers: message.sms_cards ? smsAnswers : null,
+    choiceAnswers: message.choice_cards ? choiceAnswers : null,
     deliveries: deliveries[id] ?? NONE,
     retryable: message.author_kind === 'agent' && message.state === 'failed' && Boolean(deliveryId) && !message.follow_up,
   };

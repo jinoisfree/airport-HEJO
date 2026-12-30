@@ -45,6 +45,27 @@ import Testing
         #expect(after.map(\.trailing) == ["", "2초"])
     }
 
+    @Test func foldedStepsKeepRunningRowsAndOriginalNumbers() {
+        let (defaults, _, cleanup) = TestDefaults.make("flight-fold")
+        defer { cleanup() }
+        let prefs = ChatPreferences(defaults: defaults)
+        let reply = message([
+            activity("a", "read_file", state: .done),
+            activity("b", "terminal"),
+            activity("c", "thinking", kind: .thinking, state: .done),
+            activity("d", "write_file", state: .failed),
+            activity("e", "patch", state: .failed),
+            activity("f", "web_search"),
+            activity("g", "skill_view", kind: .skill, state: .done),
+            activity("h", "terminal", state: .done)
+        ])
+        let (rows, earlier) = FlightStep.visibleRows(message: reply, preferences: prefs)
+        #expect(earlier == 2)
+        #expect(rows.map(\.id) == ["b", "e", "f", "g", "h"])
+        #expect(rows.map(\.number) == [2, 4, 5, 6, 7])
+        #expect(rows.map(\.trailing) == ["", "실패 · 2초", "", "2초", "2초"])
+    }
+
     @Test func displayModeControlsSummariesWithoutLimitingFinishedRows() {
         let (defaults, _, cleanup) = TestDefaults.make("flight-modes")
         defer { cleanup() }

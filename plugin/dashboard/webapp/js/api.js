@@ -86,7 +86,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
    * signal은 read가 끝난 뒤에도 이어져, 넘겨준 스트림을 끊을 수 있다.
    */
   async function request(path, {
-    method = 'GET', body, accept = 'application/json', redirect = 'follow', signal, send = fetch, waitMs = timeoutMs, control = null,
+    method = 'GET', body, accept = 'application/json', redirect = 'follow', mode, signal, send = fetch, waitMs = timeoutMs, control = null,
   } = {}, read) {
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -100,7 +100,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     if (control) headers['X-Hejo-Control'] = control;
     try {
       const response = await send(base + path, {
-        method, headers, redirect,
+        method, headers, redirect, mode,
         body: body === undefined ? undefined : JSON.stringify(body),
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       });
@@ -178,6 +178,16 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     },
     project: (id) => plugin(`/projects/${seg(id)}`),
     head: () => plugin('/head'),
+    macPreview: (body, signal) => request(PLUGIN_API + '/head/mac-preview', {
+      method: 'POST', body, signal, redirect: 'error', mode: 'same-origin',
+      waitMs: body.action === 'read' ? 2000 : timeoutMs,
+    }, async (response) => {
+      // 민감한 응답은 오류 본문도 앱으로 올리지 않는다.
+      const { status, headers } = response;
+      if (!response.ok) throw new ApiError({ kind: kindOf(status, null, {}), status });
+      if (status !== 200 || !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(headers.get('Cache-Control') || '')) throw badResponse(status);
+      return readJson(response);
+    }),
 
     topics: (projectId, { before, after, limit = LIMITS.topics } = {}) =>
       plugin(withQuery(`/projects/${seg(projectId)}/topics`, { limit, before, after })),
@@ -248,6 +258,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     undoSetting: (id) => plugin(`/head/setting-changes/${seg(id)}`, { method: 'POST', body: { action: 'undo' }, waitMs: TIMING.settingMs }),
     /** `action`은 'send'나 'deny'다. 실제 문자가 나가므로 결과를 몰라도 다시 보내지 않는다. */
     answerSmsCard: (id, action) => plugin(`/head/sms-cards/${seg(id)}`, { method: 'POST', body: { action }, waitMs: TIMING.smsMs }),
+    answerChoiceCard: (topicId, id, optionId) => plugin(`/topics/${seg(topicId)}/choice-cards/${seg(id)}/respond`, { method: 'POST', body: { option_id: optionId } }),
 
     /** 서명에 쓸 한 번짜리 번호와 등록된 기기. 번호는 60초 뒤 무효다. */
     studioConsent: () => plugin('/studio/consent', { method: 'POST', body: {} }),

@@ -231,6 +231,54 @@ struct SettingChangeCardTests {
         #expect(await waitForReload(h, after: reads, pending: pending))
     }
 
+    /// 설정 줄이 적용됨으로 바뀐 바로 다음 차례에 한 번 부른다.
+    private func whenApplied(_ model: TerminalModel, _ action: @escaping @MainActor () -> Void) {
+        withObservationTracking { _ = model.messages } onChange: {
+            Task { @MainActor in
+                if shown(model).first?.state == .applied { action() } else { whenApplied(model, action) }
+            }
+        }
+    }
+
+    @Test("다시 읽는 사이 새 읽기가 시작돼도 바뀐 서버 설정의 목록 다시 읽기를 빠뜨리지 않는다")
+    func reloadsListsWhenTheReadIsReplaced() async throws {
+        let choice = """
+        {"id":"chc_1","question":"어떻게 할까요?","options":[{"id":"left","label":"왼쪽"},{"id":"right","label":"오른쪽"}],
+         "state":"waiting","selected_id":null,"created_at":"2099-01-01T03:00:00Z","expires_at":"2099-01-02T03:00:00Z","resolved_at":null}
+        """
+        let respond = "/topics/topic_a/choice-cards/chc_1/respond"
+        let state = SettingServer([change("a")])
+        let page = { @Sendable in
+            state.page().replacingOccurrences(of: #""setting_changes":"#, with: #""choice_cards":[\#(choice)],"setting_changes":"#)
+        }
+        let h = await TerminalHarness.make { server in
+            server.plugin("GET", Self.listPath) { _ in .ok(page()) }
+            server.plugin("GET", "/projects/proj_a", .ok(Fixture.project("proj_a", "랜딩 페이지")))
+        }
+        defer { h.cleanup() }
+        let model = h.model
+        let message = try #require(model.messages.items.first { $0.id == "msg_s" })
+        let offered = try #require(message.choiceCards?.first)
+        h.server.plugin("POST", respond, .failure(.timedOut))
+        h.server.plugin("GET", Self.listPath, .failure(.notConnectedToInternet))
+        await model.answerChoiceCard(offered, in: message, optionID: "left")
+        #expect(model.unconfirmedChoices == ["chc_1"])
+
+        // 바뀐 줄이 화면에 적힌 직후, 그 읽기가 끝나기 전에 새 읽기를 시작한다.
+        var replaced = false
+        whenApplied(model) {
+            replaced = true
+            Task { await model.checkChoiceCard(offered, in: message) }
+        }
+        let reads = listReads(h), pending = h.server.sent("GET", "/pending").count
+        state.changes = [change("a", state: .applied)]
+        h.server.plugin("GET", Self.listPath) { _ in .ok(page()) }
+        emitUpdate(h, id: "e1", waiting: true)
+        #expect(await waitForReload(h, after: reads, pending: pending))
+        #expect(await waitUntil { model.unconfirmedChoices.isEmpty })
+        #expect(replaced)
+    }
+
     @Test("다른 곳에서 답해 맥 전용 줄만 남으면 그 줄만 카드로 남아 다시 누를 수 있다")
     func macOnlyLineStaysInCard() async throws {
         let state = SettingServer([change("a", state: .applied), change("m", label: "서버 전환", macOnly: true)])
@@ -440,5 +488,23 @@ struct SettingChangeCardTests {
             }
         }
         #expect(heights[0] > heights[1] && heights[2] > heights[3], "좁으면 잘리지 않고 접혀 더 길다")
+    }
+}
+
+extension SettingChangeCardTests {
+    @Test("늦은 설정 응답은 먼저 받은 고정을 지우지 않는다")
+    func lateCardAnswerPreservesPin() async throws {
+        let state = SettingServer([change("a")])
+        let h = await harness(state)
+        defer { h.cleanup() }
+        let (card, message) = try answer(h.model)
+        h.server.plugin("POST", Self.cardPath) { _ in
+            state.changes = [change("a", state: .denied)]
+            return .ok(state.result())
+        }
+        try await h.checkLateCardAnswer(path: Self.cardPath) {
+            await h.model.answerSettingCard(card, in: message, action: .deny)
+        }
+        #expect(shown(h.model).first?.state == .denied)
     }
 }

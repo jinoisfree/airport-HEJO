@@ -25,6 +25,14 @@ struct PluginSettingsAPI: SettingsServerAPI {
         try await call { try await $0.setRatingFeedback(enabled: enabled) }
     }
 
+    func macPreviewEnabled() async throws -> Bool {
+        try await call { try await $0.macPreviewEnabled() }
+    }
+
+    func setMacPreviewEnabled(_ enabled: Bool) async throws -> Bool {
+        try await call { try await $0.setMacPreviewEnabled(enabled) }
+    }
+
     func agents() async throws -> [SettingsAgentSummary] {
         try await call { try await $0.agents().map { SettingsAgentSummary(profile: $0.profile, displayName: $0.displayName) } }
     }

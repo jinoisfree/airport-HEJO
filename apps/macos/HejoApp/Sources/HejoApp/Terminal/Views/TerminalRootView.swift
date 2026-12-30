@@ -128,6 +128,14 @@ struct TerminalRootView: View {
                         }
                     }
                 }
+                if !hidden, !blocked, model.macMonitor.enlarged, let client = model.pluginClient,
+                   let target = model.macMonitor.target, target.connection == client.connectionID {
+                    MacPreviewPanel(terminal: model, client: client, target: target, large: true)
+                        .padding(32)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.black.opacity(0.72).onTapGesture { model.macMonitor.enlarged = false })
+                        .onExitCommand { model.macMonitor.enlarged = false }
+                }
                 OverlayHost(model: model)
             }
             // 켜기 안내나 준비할 일은 채팅의 통화 줄에 보인다. 다른 화면이 채팅을 덮고 있으면 채팅으로 돌아간다(금융 창에는 채팅이 있다).

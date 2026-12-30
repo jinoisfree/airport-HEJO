@@ -554,6 +554,11 @@ class SecureInputs:
                 return request.result()
 
     # -- 인증 화면과 저장 사진의 분리(설계 4.6) -------------------------------------------------------------------------
+    def desktop_ticket(self) -> int | None:
+        """전체 화면은 어느 주제에서든 카드가 발급되면 그 전에 시작한 촬영도 버린다."""
+        with self._lock:
+            return None if self._items or self._closing else self._generation
+
     def preview_allowed(self, document: Any) -> bool:
         if not isinstance(document, tuple) or len(document) not in (2, 3):
             return False

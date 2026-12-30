@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import io
 import json
 import os
 import re
@@ -25,11 +26,14 @@ from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 import pytest
+from PIL import Image
 
 from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait, example
 from harness import PasskeyDevice, async_test, new_topic, send, sha, wait_for
 from hejo_app import runtime as rt_mod
+from hejo_app.head import browser_cdp, mac_capture
+from hejo_app.head.mac_motion import Motion
 from hejo_app.head.types import ShipTurn
 from hejo_app.runner import AppliedItem, ModelOption, ModelRef
 from studio.test_development_lead import Native, built, git, landed, origin, push_plugin
@@ -60,6 +64,23 @@ SETTLE = 0.5   # 두 번 보내는 버튼은 이 안에 두 번째 요청이 온
 def browser(tmp_path_factory):
     with launch(_executable(), tmp_path_factory.mktemp("browser")) as endpoint:
         yield endpoint
+
+
+@pytest.fixture(autouse=True)
+def mac_screen(monkeypatch):
+    """서버 맥의 화면 대역. 이 컴퓨터에 도우미가 있어도 부르지 않고 합성 그림만 준다."""
+    picture = io.BytesIO()
+    Image.new("RGB", (640, 400), "#254478").save(picture, "JPEG")
+    screen = SimpleNamespace(installed=True, sensitive=False, frame=base64.b64encode(picture.getvalue()).decode())
+
+    async def capture(_location):
+        return dict(frame=screen.frame, pointer={"x": 0.5, "y": 0.5}, sensitive=screen.sensitive, blocked=False)
+
+    monkeypatch.setattr(mac_capture, "capture", capture)
+    monkeypatch.setattr(mac_capture, "installed", lambda: screen.installed)
+    monkeypatch.setattr(mac_capture, "sensitive", lambda: screen.sensitive)
+    monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: None)
+    return screen
 
 
 @dataclass
@@ -313,6 +334,18 @@ async def sms_card(s: Stage) -> None:
     s.server.fail("GET", f"{API}/topics/{s.topic}/messages", 200, messages, times=1000)
     done = example("plugin/head-sms-card-send-ok.json")["response"]["card"]
     s.server.fail("POST", f"{API}/head/sms-cards/{waiting['id']}", 200, {"card": {**waiting, "state": done["state"], "resolved_at": done["resolved_at"]}, "topic": topic})
+
+
+async def choice_card(s: Stage) -> None:
+    """직원의 고르기 카드와 접수 결과만 대역으로 넣는다."""
+    await answer(s, "선택할 항목이 있어요.", "정리할 항목을 알려 줘")
+    messages = await s.env.ok(await s.env.get(f"/topics/{s.topic}/messages"))
+    waiting = example("plugin/messages-list-choice.json")["response"]["items"][0]["choice_cards"][0]
+    messages["items"][-1]["choice_cards"] = [waiting]
+    topic = await s.env.ok(await s.env.get(f"/topics/{s.topic}"))
+    s.server.fail("GET", f"{API}/topics/{s.topic}/messages", 200, messages, times=1000)
+    done = example("plugin/choice-respond-ok.json")["response"]["card"]
+    s.server.fail("POST", f"{API}/topics/{s.topic}/choice-cards/{waiting['id']}/respond", 200, {"card": done, "topic": topic})
 
 
 def png(width: int = 60, height: int = 40) -> bytes:
@@ -674,7 +707,7 @@ async def nothing(_: Stage) -> None:
 
 
 @scene("room", "header-open", "voice-call", "chathead-menu", "rate-good", "rate-neutral", "rate-bad", "message-copy", "composer-plus",
-       "setting-model", "setting-context", "composer-switch", voice=True, before=models)
+       "setting-model", "setting-context", voice=True, before=models)
 async def _room(s: Stage) -> None:
     await s.page.shows(TEXT, ANSWER)
 
@@ -729,6 +762,24 @@ async def _answering(s: Stage) -> None:
     s.fake.script(HEAD, ToolStart("tool_1", "terminal", "ls"), Wait(Gate()), Complete())
     await write(s.page, "천천히 답해 줘")
     await s.page.shows(STOP)
+
+
+async def mac_working(s: Stage) -> Any:
+    """헤드가 답하며 서버 맥에서 단추를 누르는 중. 실제 추적기 자리에 살아 있는 동작 하나를 붙인다."""
+    await answering(s)
+    row, = s.rows("SELECT d.id, t.hermes_session_id AS session FROM deliveries d JOIN topic_sessions t ON t.id = d.topic_session"
+                  " WHERE d.state = 'running'")
+    motion = Motion(1, time.monotonic() + 600, "click", dict(pid=1, window_id=1, width=640, height=400, x=320, y=200))
+    turn = SimpleNamespace(mac_live=lambda: True, mac_activity=lambda: motion, mac_step=lambda: 1)
+    s.env.runtime.service.mac_preview.attach(row["id"], HEAD, row["session"], turn)
+    await s.page.shows(css("mac-preview"), "화면 전체를 보여 주는 중")
+    return SimpleNamespace(session=row["session"], answer=s.env.runtime.service.mac_preview._answers[row["id"]])
+
+
+@scene("mac-preview", "mac-preview-stop", "mac-preview-shield", "mac-preview-zoom", "@서버 맥 화면 크게 보기, 보기 전용",
+       within=css("mac-preview"))
+async def _mac_preview(s: Stage) -> None:
+    await mac_working(s)
 
 
 @scene("steer", "composer-send", "composer-stop", "composer-steer", within="#composer")
@@ -841,6 +892,7 @@ async def _drawer_project(s: Stage) -> None:
 
 @scene("drawer-right", "drawer-new", "topic-item", within=DRAWER)
 async def _drawer_right(s: Stage) -> None:
+    await s.page.shows(TEXT, ANSWER)  # 첫 주제가 열리기 전에 만들면 앱이 새 주제를 연다
     await s.env.ok(await s.env.post(f"/projects/{s.project}/topics", {"title": "내일 할 일"}), 201)
     await s.page.swipe(".chat-scroll", -200, 0)
     await s.page.shows(css("topic-item"), "내일 할 일")
@@ -883,7 +935,7 @@ async def _drawer_offline(s: Stage) -> None:
     s.server.go_offline()
 
 
-@scene("account", "logout", "drawer-passkey", within=".drawer-person")
+@scene("account", "logout", "mac-preview-setting", "drawer-passkey", within=".drawer-person")
 async def _account(s: Stage) -> None:
     await open_drawer(s.page)
     await s.page.tap(css("drawer-account"))
@@ -1049,6 +1101,11 @@ async def _setting_card(s: Stage) -> None:
 @scene("sms-card", "sms-send", "sms-deny", within=".sms", before=sms_card)
 async def _sms_card(s: Stage) -> None:
     await s.page.shows(css("sms-card", state="waiting"), "내일 오후 3시에")
+
+
+@scene("choice-card", "choice-option", within=".choice-cards", before=choice_card)
+async def _choice_card(s: Stage) -> None:
+    await s.page.shows(css("choice-card", state="waiting"), "이번 메일 종결")
 
 
 @scene("approval-origin", "approval-origin", within="#approvals", before=approval_from_origin)
@@ -1301,11 +1358,14 @@ NOT_BUTTONS = {
     "newtopic-notice", "newtopic-guide", "newtopic-place", "agent-reasoning", "office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
     "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
     "message-avatar", "message-read", "message-voice", "message-deep", "message-activity", "message-cleared", "rate-error",
+    "composer-switch",  # 화면 읽기에만 있다. test_webapp_composer_switch.py가 누른다
     "composer-input", "composer-notice", "outbox-item", "attach-input", "attach-item", "attach-error", "photo-view", "photo-error",
     "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
     "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
     "screen-origin", "screen-text", "screen-error", "card-reply-text", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
     "notify-result", "passkey-state", "passkey-result", "banner", "toast", "change-line", "change-state", "change-card", "sms-card", "sms-state",
+    "choice-card", "choice-state",
+    "mac-preview",
 }
 
 
@@ -1316,6 +1376,55 @@ def test_ac2_every_named_button_has_a_scene():
     pressed = {"approval-*" if re.fullmatch("approval-(allow_once|allow_always_topic|deny)", button) else button for button in pressed}
     assert pressed & NOT_BUTTONS == set()
     assert pressed | NOT_BUTTONS == named
+
+
+@async_test
+async def test_mac_preview_shield_outlives_turning_the_monitor_off(browser, hermes_home):
+    """확대 → AI 눈 가리기 → 바로 끄기 → 이어서 하기. 끄기는 보호를 풀지 않고, 풀 단추는 남는다."""
+    async with stage(browser, hermes_home) as s:
+        work = await mac_working(s)
+        focused = "document.activeElement?.dataset.testid ?? document.activeElement?.className"
+        await s.page.tap(".mac-preview-view")
+        await s.page.shows(css("mac-preview-zoom"), "작게 보기")
+        assert await s.page.evaluate("document.querySelector('.mac-preview-dialog').open") is True
+        assert await s.page.evaluate(focused) == "mac-preview-zoom"
+        await s.page.shot("mac-preview-zoom")
+        await s.page.tap(css("mac-preview-zoom"))
+        await s.page.shows(css("mac-preview-zoom"), "크게 보기")
+        assert await s.page.evaluate(focused) == "mac-preview-view"
+
+        await s.page.tap(css("mac-preview-shield"), "AI 눈 가리기")
+        await s.page.shows(css("mac-preview-shield"), "이어서 하기")
+        await wait_for(lambda: work.answer.manual)
+        await s.page.tap(css("mac-preview-stop"))
+        await s.page.shows(TOAST, "모든 기기에서 미니 모니터를 껐어요.")
+        await s.page.gone(".mac-preview-view")
+        await s.page.gone(css("mac-preview-stop"))
+        await s.page.shows(css("mac-preview-shield"), "이어서 하기")
+        assert work.answer.manual, "끈다고 저절로 풀리지 않는다"
+        await s.page.shot("mac-preview-off-shielded")
+        await s.page.tap(css("mac-preview-shield"))
+        await s.page.gone(css("mac-preview"))
+        assert not work.answer.manual
+
+
+@async_test
+async def test_mac_preview_release_after_automatic_block(browser, hermes_home, mac_screen):
+    """자동 감지로 막힌 답도 사용자가 자기 기기에서 풀 수 있고, 도우미가 없으면 아무것도 띄우지 않는다."""
+    async with stage(browser, hermes_home) as s:
+        mac_screen.sensitive = None
+        work = await mac_working(s)
+        await s.page.shows(css("mac-preview-shield"), "이어서 하기")
+        await s.page.shows(css("mac-preview"), "AI 차단 미확인")
+        await s.page.shot("mac-preview-auto")
+        await s.page.tap(css("mac-preview-shield"))
+        await s.page.shows(css("mac-preview-shield"), "AI 눈 가리기")
+        assert work.answer.resumed and not work.answer.auto
+        mac_screen.installed = False
+        await s.page.gone(css("mac-preview"))
+        reads = len(s.sent("POST", "/head/mac-preview"))
+        await asyncio.sleep(2.5)
+        assert len(s.sent("POST", "/head/mac-preview")) == reads
 
 
 @async_test
@@ -1353,6 +1462,17 @@ async def test_sms_card_shows_the_whole_text_and_is_sent_once(browser, hermes_ho
         await s.page.gone(css("sms-send"))
         await s.only("POST", "/head/sms-cards/[^/]+", {"action": "send"})
         await s.page.shot("sms-card-done")
+
+
+@async_test
+async def test_choice_card_accepts_one_option(browser, hermes_home):
+    """선택 번호 하나만 보내고 접수한 단추 대신 결과를 남긴다."""
+    async with on_scene(browser, hermes_home, "choice-card") as s:
+        await s.page.tap(css("choice-option", **{"option-id": "new_memo"}))
+        await s.page.shows(css("choice-card", state="answered"), "메모에 새로 만들기")
+        await s.page.gone(css("choice-option"))
+        await s.only("POST", "/topics/[^/]+/choice-cards/[^/]+/respond", {"option_id": "new_memo"})
+        await s.page.shot("choice-card-done")
 
 
 # -- AC 1: 치수와 화면 ----------------------------------------------------------------------------------------------
@@ -1512,8 +1632,7 @@ async def test_ac1_the_last_message_stays_above_a_growing_composer(browser, herm
     """대화는 입력창 뒤까지 이어지지만 마지막 글은 언제나 그 위에서 끝난다."""
     async with stage(browser, hermes_home, before=long_chat) as s:
         last = "[...document.querySelectorAll('[data-testid=\"message\"]')].at(-1).getBoundingClientRect().bottom"
-        # 직원이 한 명이면 카드 밖에 전환 단추의 줄이 있다. 마지막 글은 그 단추에도 가리지 않는다.
-        top = "document.querySelector('.composer-float').getBoundingClientRect().top"
+        top = "document.querySelector('.composer-card').getBoundingClientRect().top"
         await s.page.shows(TEXT, "80번 글.")
 
         async def above() -> bool:
@@ -1587,7 +1706,7 @@ const find = (within) => {
   return [...new Set(all)].filter((el) => {
     const box = el.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && el.checkVisibility({visibilityProperty: true, opacityProperty: true})
-      && !el.matches(':disabled, [aria-disabled="true"]') && !el.closest('[inert]');
+      && !el.matches(':disabled, [aria-disabled="true"]') && !el.closest('[inert]') && !el.matches('.sr-only');  // 화면 읽기에만 있는 단추는 손가락으로 누르지 않는다
   });
 };
 """
@@ -3530,7 +3649,7 @@ async def test_ac10_the_model_name_gives_way_before_the_level(browser, hermes_ho
                 await s.page.type(INPUT, "이것도")
                 await s.page.shows(SEND)
                 await s.page.shows(STOP)
-            await s.page.shows(".composer-chat-people .composer-mobile" if many else ".composer-float .composer-mobile")
+            await s.page.shows(".composer-compact:not(.composer-solo)" if many else ".composer-compact.composer-solo")
             await s.page.shows(css("setting-model"), LONG["id"])
             await s.page.shows(css("setting-model"), "Extra High")
             found = await s.page.evaluate(f"""(() => {{

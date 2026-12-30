@@ -47,6 +47,7 @@ const BLANKS = /[\t-\r \x85\xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000
 /** 서버와 같은 자리에서 자르려고 UTF-16이 아니라 코드포인트로 센다. */
 const brief = (text) => [...text.replace(BLANKS, ' ').replace(/^ | $/g, '')].slice(0, CARD_MAX_CHARS).join('');
 const childrenOf = (parent, key) => (Array.isArray(parent?.[key]) ? parent[key] : []);
+const isCardId = (id) => typeof id === 'string' && (id.startsWith('card:') || id.startsWith('choice:'));
 
 /** 첫 표지와 앞부분. 없으면 빈 글이다. 카드는 고객 채널이 쓴 그대로 오므로 모르는 모양은 건너뛴다. */
 function readCard(card) {
@@ -87,15 +88,24 @@ export function noticeOf({ type, data }, topicTitle = null) {
     const kind = type.slice(0, type.indexOf('.'));
     return { id: `${kind}:${pending.id}`, kind, title: `${pending.profile} · ${TITLE[kind]}`, body: pending.flight_code, topicId: answerTopic(pending).topicId, at: pending.created_at };
   }
+  if (type !== 'message.created' && type !== 'message.completed') return null;
+  const { message, delivery, topic_id: topicId } = data;
+  const choices = childrenOf(message, 'choice_cards');
+  if (choices.length) {
+    // 예약·답 완료와 겹치지 않게 글당 한 번만 알린다. 주제와 카드 내용은 배너에 싣지 않는다.
+    if (type !== (message.schedule ? 'message.created' : 'message.completed')
+        || message.author_kind !== 'agent' || message.state !== 'completed'
+        || !choices.some((card) => card?.state === 'waiting')) return null;
+    const profile = message.author_profile ?? message.schedule?.profile ?? delivery?.recipient_profile;
+    return { id: `choice:${message.id}`, kind: 'question', title: `${profile} · ${TITLE.question}`,
+      body: '대화를 열어 확인하세요', topicId, at: message.completed_at };
+  }
   if (type === 'message.created') {
     // 예약 결과와 고객 카드는 전달 없이 들어오므로 message.completed가 오지 않는다.
-    const { message } = data;
     if (!message.schedule) return cardNoticeOf(data, topicTitle);
     const kind = message.schedule.ok ? 'completed' : 'failed';
     return { id: `schedule:${message.id}`, kind, title: `${message.schedule.profile} · ${SCHEDULE_TITLE[kind]}`, body: '대화를 열어 확인하세요', topicId: data.topic_id, at: message.completed_at };
   }
-  if (type !== 'message.completed') return null;
-  const { message, delivery, topic_id: topicId } = data;
   const kind = message.state;
   if ((kind !== 'completed' && kind !== 'failed') || isSilent(message)) return null;
   const profile = message.author_profile ?? delivery?.recipient_profile;
@@ -130,7 +140,7 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
   let entered = null;
   let openTopic = null;
   let badge = null;
-  let missedUntil = 0;      // 고객 카드 외의 알림은 발생 시각과 복귀 시각을 비교한다.
+  let missedUntil = 0;      // 카드 외의 알림은 발생 시각과 복귀 시각을 비교한다.
   let toldHidden = false;
   let ticker = null;
   let bannerTimer = null;
@@ -503,6 +513,10 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
 
   /** 배너가 알린 일에 답했는가. 승인·의견을 고르는 고객 카드에는 답했다는 이벤트가 없어, 서버처럼 뒤에 글이 오거나 주제를 보관하면 답한 것으로 본다. */
   function isAnswered({ id, topicId, isAsking }, { type, data }) {
+    if (id.startsWith('choice:')) {
+      // 고르기는 같은 주제에서 여러 글이 함께 기다릴 수 있다.
+      return type === 'topic.updated' && data.topic.id === topicId && (data.topic.archived || !data.topic.setting_waiting);
+    }
     if (type === 'approval.resolved' || type === 'question.resolved') return id.slice(id.indexOf(':') + 1) === data.pending_id;
     if (!isAsking) return false;
     if (type === 'message.created') return data.topic_id === topicId && id !== `card:${data.message.id}`;
@@ -515,7 +529,7 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
   }
 
   function cardShown(id) {
-    if (typeof id !== 'string' || !id.startsWith('card:')) return;
+    if (!isCardId(id)) return;
     remember(id);
     returningCards.delete(id);
   }
@@ -534,9 +548,9 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     const seenIn = pending && isAnswerableIn(pending, state.topicId) ? state.topicId : notice.topicId;
     if (!isVisible() || kindOff(state.push, notice.kind) || isOnScreen(state, seenIn)) return;
     if (notice.kind === 'completed' && !event.data.message.follow_up && isInCall(state, notice.topicId)) return;
-    // 고객 카드의 시각은 원문 작성 시각이다. 시스템 알림의 태그와 워커가 전한 번호로만 가른다.
-    const isCard = notice.id.startsWith('card:');
-    // 사용자가 누른 알림은 열거나 닫을 때까지 유지하고, 고객 카드만 기다렸다가 보인다.
+    // 카드 시각은 원문 작성 시각일 수 있다. 시스템 알림의 태그와 워커가 전한 번호로만 가른다.
+    const isCard = isCardId(notice.id);
+    // 사용자가 누른 알림은 열거나 닫을 때까지 유지하고, 카드만 기다렸다가 보인다.
     if (banner?.kind === 'open' || (isCard && cardLookup)) {
       if (isCard) returningCards.set(notice.id, notice);
       return;

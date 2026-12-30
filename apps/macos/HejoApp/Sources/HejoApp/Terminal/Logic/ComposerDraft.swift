@@ -142,7 +142,8 @@ struct TopicDraft: Equatable, Sendable {
     /// 이 주제에서 사용자가 보낸 지난 메시지(오래된 것부터, 연속 중복 제외, 최대 `historyMax`).
     static func history(from messages: [Message]) -> [String] {
         var result: [String] = []
-        for message in messages where message.authorKind == .user {
+        // 고르기 요약은 서버가 자동으로 남긴 글이라 입력창에서 다시 보낼 수 없다.
+        for message in messages where message.authorKind == .user && !message.choiceReply {
             let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty, result.last != text { result.append(text) }
         }

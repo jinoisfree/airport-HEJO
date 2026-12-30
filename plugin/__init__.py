@@ -4,7 +4,7 @@
 에이전트 쪽(Hermes 플러그인 로더가 이 파일의 `register(ctx)`를 부를 때)에는 공용 서식 스킬을 등록한다(10단계 추가 7):
 `ctx.register_skill("format", …)` → 직원은 `skill_view('hejo_app:format')`으로 읽는다. 개발실 도구(hejo_studio·hejo_devroom)와
 금융 총괄 도구(hejo_finance), 헤드 도구(hejo_head), 헤드 보안 입력·격리 탐색 도구(hejo_secure_input·hejo_browser), 기기 도구(hejo_device),
-금고 잠금 요청 도구(hejo_vault_request)는
+직원 고르기 도구(hejo_choice), 금고 잠금 요청 도구(hejo_vault_request)는
 공개 문맥이 지원될 때만 등록한다.
 스킬은 플러그인 폴더 안에 그대로 두고 `~/.hermes/skills`로 복사하지 않는다.
 """
@@ -29,6 +29,7 @@ RELAYED_TOOLS = (
     ("finance_tool", "금융 총괄"),
     ("head.tool", "헤드"),
     ("device_tool", "기기"),
+    ("choice_tool", "고르기"),
 )
 FORMAT_SKILL_DESCRIPTION = (
     "HEJO 채팅 답의 서식 규칙(제목·강조·코드·목록·인용·체크·표·색·안내 상자·멘션)과 쓰는 때. "
@@ -121,7 +122,9 @@ def _ask_body(tool, profile, session, args, *, hook=False) -> str:
     from .hejo_app.tool_relay import RelayError, request
 
     if hook:
-        return request(process_hermes_home(), tool, profile, session, args, timeout=HOOK_SECONDS)
+        # 거절하기 전 본인에게 보이는 시간까지 기다린다. 이 물음은 헤드로 확인된 세션에서만 온다(`ResultGuard.before`).
+        hold = tool == "guard" and isinstance(args, dict) and (args.get("phase"), args.get("name")) == ("before", "computer_use")
+        return request(process_hermes_home(), tool, profile, session, args, timeout=6 if hold else HOOK_SECONDS)
     try:
         return request(process_hermes_home(), tool, profile, session, args)
     except RelayError as exc:
@@ -172,16 +175,17 @@ def _register_tool_guard(ctx) -> bool:
     if not callable(register_hook):
         return False
     try:
-        import json
         import sys
         import types
 
         from .hejo_app.constants import HEAD_GUARD_STATE_MODULE
+        from .hejo_app.head.mac_guard import ResultGuard
 
         profile = ctx.profile_name
         if not (isinstance(profile, str) and profile):
             return False
         activity = _ToolActivity(profile)
+        results = ResultGuard(profile, _ask_body)
 
         def guard(tool_name=None, args=None, task_id=None, **kwargs):
             # 웹앱과 게이트웨이가 별도 프로세스여도 사용자 조작 중인 탭에 도구를 보내지 않는다.
@@ -202,17 +206,23 @@ def _register_tool_guard(ctx) -> bool:
             try:
                 # 깨우기 턴인지는 HEJO 본체만 안다. 본체가 없으면 깨우기 턴도 없다(보통 턴을 막지 않는다).
                 if session:
-                    verdict = json.loads(_ask_body("guard", profile, session, tool_name, hook=True))
+                    verdict = results.before(tool_name, session, kwargs.get("tool_call_id"), args)
             except Exception as exc:  # noqa: BLE001
                 if getattr(exc, "sent", True):  # 본체가 있는데 답하지 못했다
                     _log.warning("도구 관문의 답을 받지 못했습니다 (%s).", type(exc).__name__)
+                # 본체에서 헤드 전달임을 확인할 수 없으면 다른 프로필·예약 작업에도 영향을 주지 않는다.
             # 관문이 막지 않기로 한 뒤에만 AI 도구 구간을 연다(차단된 호출은 열지 않는다).
             if not (isinstance(verdict, dict) and verdict.get("action") == "block"):
                 activity.enter(tool_name, kwargs)
             return verdict
 
         register_hook("pre_tool_call", guard)
-        activity.register(register_hook)
+        try:
+            register_hook("transform_tool_result", results.transform)
+            results.ready = True
+        except Exception:
+            _log.warning("도구 결과 보호 훅을 등록하지 못했습니다.")
+        activity.register(register_hook, results)
         # 준비 상태는 프로세스 공용 자리에 적는다(런타임이 아직 불러와지지 않았어도 된다. `runtime._guard_profiles`와 같은 자리).
         state = sys.modules.get(HEAD_GUARD_STATE_MODULE)
         if state is None or not isinstance(getattr(state, "profiles", None), set):
@@ -263,7 +273,11 @@ class _ToolActivity:
         call = kwargs.get("tool_call_id")
         return call if isinstance(call, str) else ""
 
-    def register(self, register_hook) -> None:
+    def register(self, register_hook, results) -> None:
+        def finish(**kwargs):
+            results.end(self._session(kwargs))
+            self.end_session(**kwargs)
+
         closers = 0
         # `pre_api_request`는 모델을 부를 때마다 온다(`pre_llm_call`은 턴마다 한 번뿐이다). 도구가 `post_tool_call`
         # 없이 끝나도 다음 모델 호출 전에 구간이 닫힌다.
@@ -273,7 +287,7 @@ class _ToolActivity:
                 closers += 1
             except Exception:  # noqa: BLE001 - 예외 문구는 남기지 않는다
                 _log.warning("AI 도구 구간 훅을 등록하지 못했습니다 (%s).", hook)
-        for hook, callback in (("pre_llm_call", self.end_session), ("on_session_end", self.end_session),
+        for hook, callback in (("pre_llm_call", self.end_session), ("on_session_end", finish),
                                ("agent_loop_stopped", self.stop_all)):
             try:
                 register_hook(hook, callback)

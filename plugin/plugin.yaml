@@ -11,8 +11,10 @@ provides_tools:
   - hejo_device
   - hejo_vault_request
   - hejo_vault_wait
+  - hejo_choice
 provides_hooks:
   - pre_tool_call
+  - transform_tool_result
   - post_tool_call
   - pre_api_request
   - pre_llm_call

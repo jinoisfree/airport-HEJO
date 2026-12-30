@@ -50,6 +50,7 @@ def test_plugin_yaml_is_valid_and_named_hejo_app():
     assert data["name"] == "hejo_app" and data["version"]
     # 계약에 정의된 도구와 훅만 적는다. 실제로 등록하는 것과 같은지는 아래 설치 복사본 시험이 본다.
     from hejo_app.device_tool import TOOL_SCHEMA as DEVICE_SCHEMA
+    from hejo_app.choice_tool import TOOL_SCHEMA as CHOICE_SCHEMA
     from hejo_app.finance_tool import TOOL_SCHEMA as FINANCE_SCHEMA
     from hejo_app.head.secure_input_tool import TOOL_SCHEMA as SECURE_SCHEMA
     from hejo_app.head.secure_browser_tool import TOOL_SCHEMA as BROWSER_SCHEMA
@@ -62,11 +63,12 @@ def test_plugin_yaml_is_valid_and_named_hejo_app():
     assert data["provides_tools"] == [
         TOOL_SCHEMA["name"], DEVROOM_SCHEMA["name"], FINANCE_SCHEMA["name"],
         HEAD_SCHEMA["name"], SECURE_SCHEMA["name"], BROWSER_SCHEMA["name"], DEVICE_SCHEMA["name"], VAULT_SCHEMA["name"], WAIT_SCHEMA["name"],
+        CHOICE_SCHEMA["name"],
     ] == ["hejo_studio", "hejo_devroom", "hejo_finance", "hejo_head", "hejo_secure_input", "hejo_browser", "hejo_device",
-          "hejo_vault_request", "hejo_vault_wait"]
+          "hejo_vault_request", "hejo_vault_wait", "hejo_choice"]
     assert plugin_toolsets() == set(data["provides_tools"]) - {"hejo_vault_wait", "hejo_browser"}
     assert data["provides_hooks"] == [
-        "pre_tool_call", "post_tool_call", "pre_api_request", "pre_llm_call", "on_session_end", "agent_loop_stopped",
+        "pre_tool_call", "transform_tool_result", "post_tool_call", "pre_api_request", "pre_llm_call", "on_session_end", "agent_loop_stopped",
         "post_compaction", "on_skill_lifecycle"]
 
 

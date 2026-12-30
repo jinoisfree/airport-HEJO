@@ -15,6 +15,7 @@ enum ScheduleFields {
         draft.profile = job.profile
         draft.name = job.name
         if let topic = link?.topicID, link?.destination == .topic { draft.destination = .topic(topic) }
+        draft.choiceOnly = link?.choiceOnly == true
         draft.deliver = targets(job.deliver)
         draft.failure = switch job.failureDeliver ?? "" {
         case "": .same
