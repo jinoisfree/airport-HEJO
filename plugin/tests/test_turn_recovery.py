@@ -1258,6 +1258,8 @@ async def test_question_goes_on_when_its_interrupt_is_refused(fake_gateway, gate
     fake_gateway.troubles["session.resume"] = [(Refusal(4001, "storage_unavailable"), False)] * 1000
     turn = asyncio.create_task(collect(s.runner, s.ref, "dlv_1"))
     async with asyncio.timeout(10):
+        # 첫 제출이 거절되기 전에 troubles를 비우면 실제로 접수된 글을 취소하게 된다.
+        await until(lambda: fake_gateway.calls_of("prompt.submit"))
         while not fake_gateway.calls_of("session.interrupt"):  # 놓친 이벤트를 잇는 순간이면 닿지 않는 것으로 답한다
             stopping = asyncio.create_task(asyncio.to_thread(s.runner.interrupt, s.ref))
             await until(lambda: stopping.done() or fake_gateway.calls_of("session.interrupt"))
@@ -1299,15 +1301,28 @@ async def test_interrupt_before_a_receipt_that_is_then_lost_still_cancels(fake_g
     assert events[-1]["status"] == "interrupted" and len(fake_gateway.calls_of("prompt.cancel")) == 1
 
 
-@pytest.mark.parametrize("behind", [False, True])
+@pytest.mark.parametrize("behind, late_finish", [(False, False), (True, False), (True, True)], ids=["False", "True", "late-finish"])
 @async_test
-async def test_interrupt_before_the_receipt_cancels_the_question(fake_gateway, gateway_pool, monkeypatch, behind):
+async def test_interrupt_before_the_receipt_cancels_the_question(fake_gateway, gateway_pool, monkeypatch, behind, late_finish):
     """제출의 응답을 기다리는 중에 중단했다. 줄에 보이면 바로, 아니면 접수번호를 받자마자 한 번 취소하고, 앞에서 도는 차례도 멈춘다."""
     s = await Scene.open(fake_gateway, gateway_pool)
     release, original = asyncio.Event(), fake_gateway._call  # noqa: SLF001
+    cancelled = threading.Event()
+    if late_finish:
+        finish = fake_gateway._finish  # noqa: SLF001
+
+        async def delayed_finish(*args, **kwargs):
+            # 중단 응답은 먼저 오고 앞 차례의 완료는 내 글의 취소가 끝난 뒤에 온다.
+            await until(cancelled.is_set)
+            await finish(*args, **kwargs)
+
+        monkeypatch.setattr(fake_gateway, "_finish", delayed_finish)
     if behind:
         await s.auto(Delta("앞 차례"), Hold(s.gate()))
         await until(lambda: s.listener.events)
+    else:
+        # 앞 차례가 없어도 취소할 글이 실행으로 넘어가지 않도록 줄에 둔다.
+        await asyncio.to_thread(fake_gateway.hold_queue, s.session.id)
     fake_gateway.script("mira", Delta("시작"), Hold(s.gate()), Complete("끝까지 감"))
 
     async def call(ws, profile, method, params):
@@ -1323,6 +1338,9 @@ async def test_interrupt_before_the_receipt_cancels_the_question(fake_gateway, g
         await asyncio.to_thread(s.runner.interrupt, s.ref)
         release.set()
         events = await turn
+        cancelled.set()
+        if behind:
+            await s.listener.finished(1)
     assert events[-1]["status"] == "interrupted" and len(fake_gateway.calls_of("prompt.cancel")) == 1
     assert [status for _, status, _ in s.handed] == (["interrupted"] if behind else [])
 
