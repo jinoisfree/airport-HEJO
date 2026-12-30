@@ -20,8 +20,8 @@ DO = {
     "remote_unreported": ["서버", "Paseo", "업데이트"],
     "not_a_repository": ["서버", "폴더"],
     "wrong_branch": ["서버", "main 브랜치"],
-    "no_device": ["설정", "AI 개발실", "등록"],
-    "too_many_devices": ["설정", "AI 개발실", "해제"],
+    "no_device": ["설정", "개발팀장", "등록"],
+    "too_many_devices": ["설정", "개발팀장", "해제"],
 }
 CONTRACT = ["head_moved", "wrong_branch", "uncommitted_changes", "outside_paths", "no_changes", "shared_checkout",
             "base_moved", "remote_moved", "remote_unknown", "remote_mismatch", "remote_changed", "remote_unreported",

@@ -14,7 +14,7 @@ const UNKNOWN = '푸시 결과를 아직 몰라요. 다시 보내지 않았으�
 const REFUSED = Object.freeze({
   forbidden: '서버가 이 아이폰의 확인을 받아들이지 않아 푸시하지 않았어요. 헤드에게 다시 말해 주세요.',
   conflict: '그 사이 내용이 바뀌었거나 이미 처리돼 푸시하지 않았어요. 헤드 대화를 확인해 주세요.',
-  studio_unavailable: 'AI 개발실에 연결하지 못해 푸시하지 않았어요. 잠시 뒤 헤드에게 다시 말해 주세요.',
+  studio_unavailable: '개발팀장과 연결되지 않아 푸시하지 않았어요. 잠시 뒤 헤드에게 다시 말해 주세요.',
 });
 const MAKING = Object.freeze({
   InvalidStateError: '이 아이폰은 이미 허용돼 있어요.',

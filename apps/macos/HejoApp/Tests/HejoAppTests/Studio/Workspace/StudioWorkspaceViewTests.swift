@@ -19,7 +19,7 @@ import Testing
         #expect(labels.filter { $0.contains("New Project") }.count == 1, "\(labels)")
         #expect(labels.filter { $0 == "Push" }.count == 1, "\(labels)")
         #expect(labels.filter { $0 == "완료 처리" || $0 == "다시 열기" }.count == 1, "\(labels)")
-        #expect(labels.contains("AI 개발실"))
+        #expect(labels.contains("개발팀장"))
         for word in Self.forbidden {
             #expect(!labels.contains { $0.contains(word) }, "\(word) 표시됨")
         }
@@ -45,7 +45,7 @@ import Testing
 
     @Test func sourceKeepsApprovedLayout() throws {
         let view = try StudioSources.read("Studio/Workspace/StudioWorkspace.swift")
-        #expect(view.contains("TopicSplit(title: \"AI 개발실\""))
+        #expect(view.contains("TopicSplit(title: \"개발팀장\""))
         #expect(view.contains("SharedComposer") == false)     // 입력창은 어댑터(StudioAccessComposer) 한 곳
         #expect(view.contains("StudioAccessComposer(workspace:"))
         // 파일 범위는 채팅 칸 안(입력창 위)의 카드이고 새 칸을 만들지 않는다.

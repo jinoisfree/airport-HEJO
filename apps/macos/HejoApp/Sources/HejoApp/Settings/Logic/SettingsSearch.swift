@@ -52,7 +52,7 @@ enum SettingsSearch {
         case .tools: ["툴셋", "도구", "공유 라이브러리"]
         case .skills: ["스킬", "기술"]
         case .studioAccounts: ["서비스 연결", "계정 권한"]
-        case .studioDevelopment: ["개발실", "새 대화"]
+        case .studioDevelopment: ["AI 개발실", "새 대화"]
         case .agentFormat: ["직원 서식"]
         case .petName: ["펫 이름", "별명"]
         case .petSize: ["펫 크기", "확대"]
@@ -100,8 +100,8 @@ enum SettingsSearch {
         case .ratingFeedback: ["답 평가 전달", "피드백"]
         case .macPreview: ["컴퓨터 조작", "맥 화면", "화면 전체", "화면 미리보기"]
         case .headVoice: ["음성 통화", "목소리", "말투", "가벼운 모델", "먼저 인사하기", "통화 이어가기", "자동 끊기", "보이스", "GPT-Live"]
-        case .studioDevices: ["AI 개발실 등록", "승인 기기", "기기 등록", "기기 해제", "푸시 승인", "아이폰 등록"]
-        case .studioDefaults: ["AI 개발실 기본값", "진행 방식", "단독개발", "병렬개발", "교차개발", "계획 모델", "구현 모델", "검증 모델"]
+        case .studioDevices: ["개발팀장 등록", "AI 개발실 등록", "승인 기기", "기기 등록", "기기 해제", "푸시 승인", "아이폰 등록"]
+        case .studioDefaults: ["개발팀장 기본값", "AI 개발실 기본값", "진행 방식", "단독개발", "병렬개발", "교차개발", "계획 모델", "구현 모델", "검증 모델"]
         }
     }
 }

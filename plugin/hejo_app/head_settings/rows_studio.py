@@ -18,7 +18,7 @@ from .row import At, Ctx, Row
 
 def _defaults(ctx: Ctx) -> DevDefaults:
     if ctx.service.dev_defaults is None:
-        raise Refused("AI 개발실이 아직 준비되지 않아 개발 기본값을 다룰 수 없습니다.")
+        raise Refused("개발팀장이 아직 준비되지 않아 개발 기본값을 다룰 수 없습니다.")
     return ctx.service.dev_defaults
 
 

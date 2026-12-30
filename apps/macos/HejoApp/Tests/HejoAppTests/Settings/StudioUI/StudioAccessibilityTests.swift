@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 @testable import HejoApp
 
-/// AI 개발실 작업 화면(StudioWorkspace)의 조작에 이름표·식별자가 있고, 허용되지 않은 조작은 꺼져 있다.
+/// 개발팀장 작업 화면(StudioWorkspace)의 조작에 이름표·식별자가 있고, 허용되지 않은 조작은 꺼져 있다.
 @MainActor
 @Suite(.serialized, .oneWindow) struct StudioAccessibilityTests {
     @Test(arguments: [1520, 1024])
@@ -16,7 +16,7 @@ import Testing
         for id in ["studio.push", "studio.developer", "studio.topic.completion", "composer.attach"] {
             #expect(ids.contains(id), "\(id) 없음")
         }
-        for label in ["AI 개발실", "주제 검색", "주제 경계", "채팅 경계", "Model A", "High", "사용자 승인"] {
+        for label in ["개발팀장", "주제 검색", "주제 경계", "채팅 경계", "Model A", "High", "사용자 승인"] {
             #expect(labels.contains(label), "\(label) 없음: \(labels)")
         }
         // 고른 작업 a는 서버가 진행 중으로 알린 작업이라 정지 버튼이 보이고, 푸시 준비는 꺼져 있다.

@@ -52,6 +52,7 @@ import Testing
             ("툴셋", .agents, .tools),
             ("계정 연결", .agents, .studioAccounts),
             ("AI 개발실", .agents, .studioDevelopment),
+            ("개발팀장", .agents, .studioDevelopment),
             ("헤드 지정", .controlRoom, .head),
             ("정리 담당", .controlRoom, .headMemoryProfile),
             ("관제 기록부", .headMemory, .headMemory),
@@ -94,13 +95,14 @@ import Testing
         #expect(SettingsSearch.results(for: "관제실").contains(.headProactive), "관제실 탭 항목으로는 함께 보인다")
     }
 
-    /// 서버가 안내하는 "설정의 AI 개발실"과 등록에 관한 말로 등록 화면을 찾는다. 기존 검색어의 첫 결과는 그대로다.
+    /// 서버가 안내하는 "설정의 개발팀장"과 등록에 관한 말로 등록 화면을 찾는다. 기존 검색어의 첫 결과는 그대로다.
     @Test func deviceEnrollmentIsFound() {
         #expect(SettingsAnchor.studioDevices.tab == .agents)
         for term in ["이 Mac 승인 등록", "기기 등록", "승인 기기", "푸시 승인", "아이폰 등록"] {
             #expect(SettingsSearch.results(for: term).first == .studioDevices, "\(term)")
         }
         #expect(SettingsSearch.results(for: "AI 개발실").prefix(3) == [.studioDevelopment, .studioDevices, .studioDefaults])
+        #expect(SettingsSearch.results(for: "개발팀장").prefix(3) == [.studioDevelopment, .studioDevices, .studioDefaults])
         #expect(SettingsSearch.results(for: "승인").first == .approval)
         #expect(SettingsSearch.results(for: "기기").first == .approval)
     }

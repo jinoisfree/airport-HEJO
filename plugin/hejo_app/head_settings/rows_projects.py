@@ -294,5 +294,5 @@ ROWS: tuple[Row, ...] = (
     Row(key="topic.delete", label="주제 영구 삭제", area="topic", needs=("topic",), read=_read_topic_deleted,
         parse=_parse_topic_delete, write=_write_topic_delete, choices=_format("true만 됩니다."),
         show=lambda v: "삭제" if v else "있음", card=_always, undo=_never, last=True,
-        note=lambda before, after: "이 주제의 대화와 첨부 파일, 연결된 AI 개발실 작업 기록이 함께 지워지고 되돌릴 수 없어요."),
+        note=lambda before, after: "이 주제의 대화와 첨부 파일, 연결된 개발팀장 작업 기록이 함께 지워지고 되돌릴 수 없어요."),
 )

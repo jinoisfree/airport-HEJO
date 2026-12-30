@@ -687,7 +687,7 @@ def test_length_limits(d):
 # -- 거절 사유 ------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("command", [START, TELL, SHIP, LIST], ids=lambda c: c["action"])
 def test_without_the_dev_service(d, command):
-    assert DEV_UNAVAILABLE == "AI 개발실이 준비되지 않았습니다."
+    assert DEV_UNAVAILABLE == "개발팀장이 준비되지 않았습니다."
     d.dev = None                                                  # 부를 때 None
     assert refused(d.call(command)) == DEV_UNAVAILABLE
     d.ops = HeadOps(d.mem, d.scope, d.search, d.connector, clean)  # 주입 없음
@@ -749,6 +749,15 @@ def test_reason_by_error_status(d, status, details, start, tell):
     assert d.dev.rows == {}
 
 
+def test_server_errors_distinguish_rejection_from_unknown_delivery(d):
+    d.dev.error = api_error(422)
+    assert refused(d.call(START)) == "서버가 이 지시를 받지 않았습니다. dev_list로 상태를 확인하세요."
+    d.dev.error = api_error(503)
+    assert refused(d.call(START)) == (
+        "서버의 응답을 확인하지 못했습니다. 지시가 이미 전달됐을 수 있으니 dev_list로 확인하고, 다시 보낼 때는 같은 내용으로 보내세요."
+    )
+
+
 def test_refusals_the_service_marks_get_their_own_sentence(d):
     """S4·S6: 팀장 대화 주제 자신에서 맡기거나 지시 자체가 거절되면 '글 하나로는 한 번만'이 아니라 그 사유를 알린다."""
     d.dev.add("t_free", "빈 개발")                       # 후보가 있어도(예전에는 '두 번째 지시'로 읽혔다) 표시가 먼저다
@@ -774,6 +783,7 @@ def test_refusal_when_the_pair_cannot_be_read(d):
 def test_list_failure_and_unexpected_errors_hide_details(d, caplog):
     d.dev.jobs_error = api_error(503)
     assert refused(d.call({"action": "dev_list"})) == DEV_LIST_FAILED
+    assert DEV_LIST_FAILED == "서버에서 개발 작업 목록을 불러오지 못했습니다. 잠시 뒤 다시 확인하세요."
     d.dev.jobs_error = d.dev.error = RuntimeError(f"{SECRET_PATH} {JOB_ID}")
     for command in (START, TELL, SHIP, LIST):
         assert refused(d.call(command)) == UNAVAILABLE

@@ -157,7 +157,7 @@ private func completed(_ id: String, state: MessageState = .completed) -> HejoEv
         let rig = Rig()
         await rig.dispatcher.handle(completed("m1"))
         await rig.dispatcher.handle(completed("m2", state: .failed))
-        await rig.dispatcher.deliver(NotificationNotice(id: "studio-1", kind: .approval, title: "AI 개발실", body: "", topicID: nil))
+        await rig.dispatcher.deliver(NotificationNotice(id: "studio-1", kind: .approval, title: "개발팀장", body: "", topicID: nil))
         #expect(rig.waits.started == 0)
         #expect(rig.center.shown == ["completed:m1", "failed:m2", "studio-1"])
     }
