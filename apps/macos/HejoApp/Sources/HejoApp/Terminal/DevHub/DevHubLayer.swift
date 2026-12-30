@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// 화면 밖에서는 레이어의 반복 애니메이션 자체를 제거한다.
+/// 스크롤과 재정렬 중에는 visibleRect가 이전 자리를 가리킬 수 있다.
+/// 창이 가려지거나 뷰가 숨겨질 때만 레이어의 반복 애니메이션을 제거한다.
 struct DevHubLayer: NSViewRepresentable {
     var motion: OfficeMotion?
     var reduced: Bool
@@ -26,11 +27,17 @@ final class HubSurface: NSView {
         center.removeObserver(self)
         if let window {
             center.addObserver(self, selector: #selector(refresh), name: NSWindow.didChangeOcclusionStateNotification, object: window)
-            if let clip = enclosingScrollView?.contentView {
-                clip.postsBoundsChangedNotifications = true
-                center.addObserver(self, selector: #selector(refresh), name: NSView.boundsDidChangeNotification, object: clip)
-            }
         }
+        refresh()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        refresh()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
         refresh()
     }
 
@@ -50,7 +57,7 @@ final class HubSurface: NSView {
 
     @objc private func refresh() {
         guard let layer else { return }
-        let active = window?.occlusionState.contains(.visible) == true && !visibleRect.isEmpty && !isHiddenOrHasHiddenAncestor
+        let active = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
         guard drawn != bounds.size || playing != active else { return }
         drawn = bounds.size
         playing = active
