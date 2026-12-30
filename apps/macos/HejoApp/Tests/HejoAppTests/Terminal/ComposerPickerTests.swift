@@ -88,6 +88,19 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
 }
 
 @Suite @MainActor struct ComposerPickerTests {
+    @Test func repeatedChipReadsReuseCatalog() async throws {
+        let h = await scene()
+        defer { h.model.shutdown(); h.cleanup() }
+        let first = try #require(h.model.composerModelCatalog)
+        #expect(!first.sections.isEmpty)
+        // 두 계산 결과를 동시에 살려 둬서 할당 주소 재사용과 배열 공유를 구분한다.
+        first.sections.withUnsafeBufferPointer { original in
+            let next = h.model.composerModelCatalog
+            let shared = next?.sections.withUnsafeBufferPointer { $0.baseAddress == original.baseAddress }
+            #expect(shared == true)
+        }
+    }
+
     // 별칭에는 버전을 추정해 붙이지 않고, 두 선택 모두 원본 ID를 보낸다.
     @Test func aliasAndVersionSendOriginalIDs() async {
         let provider = "anthropic"

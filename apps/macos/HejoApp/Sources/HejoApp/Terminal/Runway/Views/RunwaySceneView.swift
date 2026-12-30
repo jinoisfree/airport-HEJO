@@ -1,4 +1,4 @@
-// 활주로 장면 화면: 시계(`TimelineView`)로 장면 계산을 한 걸음씩 돌리고 `Canvas` 하나에 그린다.
+// 활주로 장면 화면: 화면 주기에 맞춰 장면만 다시 그린다.
 // 창이 보일 때만 돈다. 창이 보이는지는 장면 쪽(`RunwayStage`)에도 알린다(오래 보이지 않으면 쉬는 상태). 다크 모드는 저녁, 동작 줄이기는 장면 계산에 넘긴다. 너비는 칸 너비를 그대로 쓴다.
 import AppKit
 import SwiftUI
@@ -13,14 +13,13 @@ struct RunwaySceneView: View {
     static let reducedInterval: Double = 0.5
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? Self.reducedInterval : nil, paused: !visible)) { timeline in
-            GeometryReader { proxy in
-                let scene = Self.frame(
-                    stage: stage, date: timeline.date, width: proxy.size.width, visible: visible, reduceMotion: reduceMotion)
-                let night = colorScheme == .dark
-                Canvas { context, size in
-                    Self.paint(scene: scene, in: &context, size: size, night: night)
-                }
+        let night = colorScheme == .dark
+        let reduced = reduceMotion
+        // 가려져도 같은 뷰에 시계와 창 관찰을 유지하고, 보일 때만 링크를 연결한다.
+        return SceneCanvas(running: visible, interval: reduced ? Self.reducedInterval : nil) { date, size in
+            let scene = Self.frame(stage: stage, date: date, width: size.width, visible: true, reduceMotion: reduced)
+            return Canvas { context, size in
+                Self.paint(scene: scene, in: &context, size: size, night: night)
             }
         }
         .background(WindowVisibilityReader { shown in
@@ -62,6 +61,9 @@ struct WindowVisibilityReader: NSViewRepresentable {
         var onChange: (@MainActor (Bool) -> Void)?
         private var observers: [any NSObjectProtocol] = []
         private var reported: Bool?
+
+        // 창의 가림 상태만 관찰한다. 배경에 놓여도 앞쪽 단추의 누름과 끌기를 가로채지 않는다.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         /// 창에서 빠질 때(`window == nil`)도 불리므로 여기서 관찰을 정리한다.
         override func viewDidMoveToWindow() {

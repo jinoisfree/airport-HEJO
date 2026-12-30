@@ -171,7 +171,15 @@ struct ControlRoomRenderTests {
             .environment(\.officeSceneClock, clock)
             .environment(\.hejoReduceMotion, false)
             .environment(\.palette, TerminalPalette.make(isDark: true))
-        let window = RowInteraction.show(view, size: CGSize(width: TerminalColumnLayout.gatesWidth, height: ControlRoomBox.height))
+        // 시험 프로세스의 이벤트 루프를 시작·중지하면 뒤따르는 다른 창의 시계도 멈춘다.
+        NSApplication.shared.finishLaunching()
+        let window = CoverableWindow(
+            contentRect: CGRect(x: 80, y: 80, width: TerminalColumnLayout.gatesWidth, height: ControlRoomBox.height),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
         defer { RowInteraction.close(window) }
         try await Task.sleep(for: .seconds(seconds))
         return Counts(tick: probe.count(.tick), chrome: probe.count(.chrome), picture: probe.count(.picture),
@@ -211,6 +219,52 @@ struct ControlRoomRenderTests {
             let inside = try Self.hash(Self.render(Self.scenery(at: date.addingTimeInterval(step * 0.8),
                                                                 reduced: scene.reduced, hunt: scene.hunt)))
             #expect(base == inside, "\(scene.name): 격자 칸(\(step)초) 안에서 그림이 바뀌었다")
+        }
+    }
+
+    // 같은 입력, 같은 시각의 연속 장면을 두 빌드에서 PNG로 비교한다. 실제 창이나 화면을 캡처하지 않는다.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HEJO_FRAMES"] != nil))
+    func motionFrames() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["HEJO_FRAMES"])
+        func save(_ image: CGImage?, _ name: String) throws {
+            let bitmap = NSBitmapImageRep(cgImage: try #require(image))
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: URL(fileURLWithPath: path).appendingPathComponent(name + ".png"))
+        }
+        func renderCanvas(size: CGSize, paint: @escaping (inout GraphicsContext, CGSize) -> Void) -> CGImage? {
+            SceneCanvas.image(Canvas { context, size in paint(&context, size) }, size: size, scale: 1)
+        }
+        let stage = RunwayStage(engine: RunwayEngine(seed: 3, width: 860))
+        let belt = BeltRuntime()
+        let atlas = try #require(OfficeAtlas.shared)
+        let start = Self.kst(12)
+        let tracker = ControlRoomTracker()
+        let layer = CALayer()
+        layer.bounds = CGRect(x: 0, y: 0, width: 432, height: 309)
+        for index in 0...12 {
+            let time = Double(index) / 20
+            let date = start.addingTimeInterval(time)
+            let scene = RunwaySceneView.frame(stage: stage, date: date, width: 860, visible: true, reduceMotion: false)
+            try save(renderCanvas(size: CGSize(width: 860, height: 120)) { context, size in
+                RunwaySceneView.paint(scene: scene, in: &context, size: size, night: false)
+            }, "runway-\(index)")
+            let people = belt.frame(at: date, key: .init(seed: 3, count: 8), columnWidth: 28, height: 540, zoomed: false, mode: .running)
+            try save(renderCanvas(size: CGSize(width: 28, height: 540)) { context, size in
+                BeltPainter.draw(scene: people.scene, in: &context, size: size, scale: people.scale, palette: BeltDrawProbe.darkPalette)
+            }, "belt-\(index)")
+            let frame = OfficeFrame(motion: .work, index: OfficeMotion.work.frame(at: time))
+            for offset in [0, 20, 40] where !Self.hasFlight(date.addingTimeInterval(Double(offset))) {
+                let office = OfficeScenery(image: atlas.image(frame), pose: frame.picture, date: date.addingTimeInterval(Double(offset)),
+                                            reduced: false, visibleHeight: 276, foreground: atlas.foreground(frame))
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                tracker.paint(office, on: layer, size: layer.bounds.size, scale: 1, probe: nil)
+                CATransaction.commit()
+                let context = try #require(CGContext(data: nil, width: 432, height: 309, bitsPerComponent: 8, bytesPerRow: 432 * 4,
+                                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                layer.render(in: context)
+                try save(context.makeImage(), "office-\(offset)-\(index)")
+            }
         }
     }
 }

@@ -134,27 +134,28 @@ struct OfficeScenery: View {
     /// 펫 그림과 낮밤 효과를 따로 나눠, 각자 입력이 같으면 다시 만들지 않는다(`Equatable` 뷰).
     /// 펫 그림의 입력은 바탕 그림(컷), 낮밤 효과의 입력은 격자에 맞춘 시각(`OfficeDaylight.gridDate`)·자세·보이는 높이·앞 층 그림이다.
     var body: some View {
+        picture.equatable().overlay { overlay(effects) }
+    }
+
+    var picture: OfficeSceneryPicture { OfficeSceneryPicture(image: image) }
+
+    var effects: OfficeSceneryEffects? {
         let sprites = self.sprites ?? Self.art
         let window = pose == .work || pose == .glasses ? "window-" + pose.rawValue : "window-idle"
-        OfficeSceneryPicture(image: image)
-            .equatable()
-            .overlay {
-                if Self.names.allSatisfy({ sprites[$0] != nil }),
-                   let mask = sprites[window], let sky = sprites["sky"] {
-                    OfficeSceneryEffects(date: OfficeDaylight.gridDate(ServerDisplayClock.adjusted(date), reduced: reduced),
-                                         reduced: reduced, window: window, visibleHeight: visibleHeight,
-                                         sprites: sprites, foreground: foreground, mask: mask, sky: sky)
-                        .equatable()
-                        .allowsHitTesting(false)
-                } else if let foreground {
-                    // 효과 스프라이트가 없으면 효과 없이 바탕 그림만 보인다. 앞 층은 바탕 그림에도 들어 있는 픽셀이라
-                    // 그 위에 그대로 얹어도 결과가 같다(남색도 바탕에 입히지 않았으니 앞 층에도 입히지 않는다).
-                    Image(nsImage: foreground)
-                        .resizable()
-                        .interpolation(.high)
-                        .allowsHitTesting(false)
-                }
-            }
+        guard Self.names.allSatisfy({ sprites[$0] != nil }),
+              let mask = sprites[window], let sky = sprites["sky"] else { return nil }
+        return OfficeSceneryEffects(date: OfficeDaylight.gridDate(ServerDisplayClock.adjusted(date), reduced: reduced),
+                                    reduced: reduced, window: window, visibleHeight: visibleHeight,
+                                    sprites: sprites, foreground: foreground, mask: mask, sky: sky)
+    }
+
+    @ViewBuilder func overlay(_ effects: OfficeSceneryEffects?) -> some View {
+        if let effects {
+            effects.equatable().allowsHitTesting(false)
+        } else if let foreground {
+            // 효과가 없어도 앞 층은 원래 위치에 그린다.
+            Image(nsImage: foreground).resizable().interpolation(.high).allowsHitTesting(false)
+        }
     }
 
     /// 방 전체 남색의 양. 방(바탕 그림 전체)과 앞 층에 같은 양으로 입힌다.
@@ -164,7 +165,7 @@ struct OfficeScenery: View {
 }
 
 /// 장면의 펫 그림(바탕 그림). 컷이 바뀌어 그림이 바뀔 때만 다시 만든다(`OfficeAtlas`는 컷마다 같은 그림 객체를 돌려준다).
-private struct OfficeSceneryPicture: View, Equatable {
+struct OfficeSceneryPicture: View, Equatable {
     let image: NSImage
     @Environment(\.officeRenderProbe) private var probe
 
@@ -180,7 +181,7 @@ private struct OfficeSceneryPicture: View, Equatable {
 
 /// 장면의 낮밤 효과(하늘·창밖 색·해달별·구름·비행체·패널·컵·라면과 김·앞 층). 입력이 같으면 다시 그리지 않는다.
 /// `date`는 이미 격자에 맞춘 시각이라 시계가 초당 20번 뛰어도 격자 칸이 바뀔 때만 다시 그린다.
-private struct OfficeSceneryEffects: View, Equatable {
+struct OfficeSceneryEffects: View, Equatable {
     let date: Date
     let reduced: Bool
     /// 창 가림 그림 이름(자세에서 정한다).

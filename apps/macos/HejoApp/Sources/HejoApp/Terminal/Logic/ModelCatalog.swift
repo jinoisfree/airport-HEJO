@@ -173,7 +173,11 @@ struct ModelCatalog: Equatable, Sendable {
 
     func entry(for ref: ModelRef?) -> Entry? {
         guard let ref else { return nil }
-        return entries.first { $0.ref == ref }
+        for section in sections {
+            if let entry = section.latest.first(where: { $0.ref == ref })
+                ?? section.previous.first(where: { $0.ref == ref }) { return entry }
+        }
+        return nil
     }
 
     /// 현재 모델의 줄(보이는 목록에 있을 때만).
