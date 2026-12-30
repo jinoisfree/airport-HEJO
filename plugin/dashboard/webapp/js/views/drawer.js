@@ -53,7 +53,7 @@ function rowStatus(topic, asked) {
 /** 프로젝트 안에서는 글자와 블록에 같은 상태를 쓴다. 최근 대화와 전체 검색은 확인·진행 배지만 보인다. */
 export function badgeOf(topic, asked, board = false, unread = false) {
   const status = rowStatus(topic, asked);
-  const tone = STATUS_TONE[status];
+  const tone = !board && status === 'DELAYED' && topic.status === 'BOARDING' ? 'running' : STATUS_TONE[status];
   if (tone === 'waiting') return { kind: 'paging', tone, text: '확인 필요' };
   if (tone === 'running') return { kind: 'boarding', tone, text: '진행 중' };
   if (!board) return null;
