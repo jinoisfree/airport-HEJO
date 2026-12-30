@@ -272,7 +272,7 @@ test('열린 동안 순서는 그대로이고 값만 바뀐다. 다시 열면 �
   assert.match(node.textContent, /방금진행 중/);
   await lab.close();
   await lab.open();
-  assert.deepEqual(lab.all('topic-item').map((row) => row.dataset.topicId), ['new', 'c', 'a', 'b']);
+  assert.deepEqual(lab.all('topic-item').map((row) => row.dataset.topicId), ['c', 'new', 'a', 'b'], '다시 열면 같은 시각의 새 주제보다 일하는 줄이 앞이다');
 });
 
 test('보관하거나 지운 줄은 열린 동안에도 바로 빠진다', async (t) => {
@@ -686,6 +686,187 @@ test('밀기가 시작되면 길게 누르기를 버린다', async (t) => {
 const listed = (items) => ({ items, after: null, loading: false, error: null, complete: true });
 const CUSTOMERS = [topic('x', 50, { project_id: 'web' }), topic('y', 5, { project_id: 'web' }), topic('z', 30, { project_id: 'web' })];
 const right = (t, own) => setup(t, { projectId: 'web', topicId: 'y', topics: listed(CUSTOMERS), ...own });
+
+test('진행 중과 새 답은 함께 최근순으로 맨 위에, 나머지도 최근순으로 놓는다', async (t) => {
+  const items = [
+    topic('a', 1), topic('b', 2, { dev_link: { status: 'departed' } }),
+    topic('c', 3, { waiting_on: [{ state: 'working' }] }), topic('d', 4),
+    topic('e', 5, { status: 'BOARDING' }), topic('f', 6, { dev_link: { status: 'boarding' } }),
+    topic('g', 7, { status: 'DELAYED' }), topic('h', 8, { status: 'PAGING' }),
+    topic('i', 9, { status: 'HOLDING' }), topic('j', 10, { last_message_at: null, created_at: ago(0) }),
+  ];
+  const lab = setup(t, { items, topics: listed(items), unread: { d: { projectId: 'head' } } });
+  await lab.open();
+  assert.equal(lab.titles(), 'cdef');
+  await lab.close();
+  await lab.open('right');
+  assert.equal(lab.titles(), 'cdefghijab');
+  await lab.found({ items });
+  assert.equal(lab.titles(), 'cdefghijab');
+  await lab.change({ unread: {} });
+  assert.equal(lab.titles(), 'cdefghijab');
+  await lab.close();
+  await lab.open();
+  lab.all('project-item')[0].click();
+  await lab.found({ items });
+  assert.equal(lab.titles(), 'cefghijabd');
+});
+
+test('임시 목록의 줄을 누르는 사이 응답이 와도 그 줄이 움직이지 않는다', async (t) => {
+  const lab = right(t);
+  await lab.open('right');
+  const node = lab.row('z');
+  fire(node, 'pointerdown');
+  await lab.found({ items: [topic('n', 1, { project_id: 'web', status: 'BOARDING' }), ...CUSTOMERS] });
+  assert.equal(lab.all('topic-item')[1], node);
+  fire(node, 'pointerup');
+  node.click();
+  assert.deepEqual(lab.named('selectTopic'), [['z']]);
+});
+
+test('누르는 동안 도착한 새 줄은 손을 떼면 다시 열지 않아도 보인다', async (t) => {
+  const lab = right(t);
+  await lab.open('right');
+  const node = lab.row('z');
+  fire(node, 'pointerdown');
+  await lab.found({ items: [topic('n', 1, { project_id: 'web', status: 'BOARDING' }), ...CUSTOMERS] });
+  assert.equal(lab.all('topic-item')[1], node);
+  fire(node, 'pointerup');
+  lab.pass(1);
+  await lab.settle();
+  assert.equal(lab.titles(), 'nyzx');
+  assert.equal(lab.row('z'), node);
+});
+
+test('이미 읽은 목록을 누르는 동안 다시 읽어도 새로 도착한 우선 주제를 놓치지 않는다', async (t) => {
+  const lab = right(t);
+  await lab.open('right');
+  await lab.found({ items: CUSTOMERS });
+  const node = lab.row('z');
+  fire(node, 'pointerdown');
+  await lab.found({ items: [topic('n', 120, { project_id: 'web', status: 'BOARDING' }), ...CUSTOMERS] });
+  assert.equal(lab.all('topic-item')[1], node);
+  fire(node, 'pointercancel');
+  lab.pass(1);
+  await lab.settle();
+  assert.equal(lab.titles(), 'nyzx');
+});
+
+test('누르는 동안 값만 바뀌면 손을 떼도 순서는 그대로다', async (t) => {
+  const items = [topic('a', 1), topic('b', 2), topic('c', 3), topic('d', 4)];
+  const lab = setup(t, { items });
+  await lab.open();
+  const node = lab.row('b');
+  fire(node, 'pointerdown');
+  await lab.change({ recents: read([items[0], items[1], { ...items[2], status: 'BOARDING', last_message_at: ago(0) }, items[3]]) });
+  assert.match(lab.row('c').textContent, /진행 중/);
+  fire(node, 'pointerup');
+  lab.pass(1);
+  await lab.settle();
+  assert.equal(lab.titles(), 'abcd');
+  await lab.close();
+  await lab.open();
+  assert.equal(lab.titles(), 'cabd', '다시 열면 새 순서다');
+});
+
+test('최근 대화를 아직 읽지 못했어도 프로젝트 안에서 누르는 동안 값만 바뀌면 순서는 그대로다', async (t) => {
+  const lab = right(t, { recents: { items: [], truncated: false, loaded: false, loading: true, error: null } });
+  await lab.open('right');
+  await lab.found({ items: CUSTOMERS });
+  const node = lab.row('z');
+  fire(node, 'pointerdown');
+  await lab.found({ items: CUSTOMERS.map((item) => (item.id === 'x' ? { ...item, status: 'BOARDING' } : item)) });
+  fire(node, 'pointerup');
+  lab.pass(1);
+  await lab.settle();
+  assert.equal(lab.titles(), 'yzx');
+});
+
+test('응답 한도에서 잘린 임시 줄을 누르고 있으면 손을 뗄 때까지 남긴다', async (t) => {
+  const lab = right(t);
+  await lab.open('right');
+  const node = lab.row('z');
+  fire(node, 'pointerdown');
+  await lab.found({ items: [topic('n', 1, { project_id: 'web' }), CUSTOMERS[1]], truncated: true });
+  assert.equal(lab.all('topic-item')[1], node);
+  fire(node, 'pointercancel');
+  lab.pass(1);
+  await lab.settle();
+  assert.equal(lab.titles(), 'ny');
+});
+
+test('최근 목록에서 잘린 진행 중·새 답 주제도 이 프로젝트에서 이미 읽은 줄이면 남긴다', async (t) => {
+  const active = topic('o', 60, { project_id: 'web', status: 'BOARDING' });
+  const lab = right(t, { topics: listed([...CUSTOMERS, active]), unread: { x: { projectId: 'web' } } });
+  await lab.open('right');
+  await lab.found({ items: CUSTOMERS.slice(1), truncated: true });
+  assert.equal(lab.titles(), 'xoyz');
+  assert.match(lab.panel.textContent, /주제 4개를 보여요\. 오래된 주제는 왼쪽 서랍에서 검색해 주세요\./);
+  const node = lab.row('z');
+  await lab.change({ topics: listed([...CUSTOMERS, { ...active, status: 'DEPARTED' }]), unread: {} });
+  assert.equal(lab.titles(), 'xoyz', '추가한 줄은 일이 끝나거나 다른 기기에서 읽어도 자리를 지킨다');
+  assert.equal(lab.all('topic-item')[3], node);
+  assert.doesNotMatch(lab.row('o').textContent, /진행 중/);
+  await lab.change({ topics: listed(CUSTOMERS) });
+  assert.equal(lab.titles(), 'xyz', '목록에서 사라지면 뺀다');
+});
+
+test('고정한 주제는 고정 순으로 맨 위에 두고 다른 기기에서 풀면 갱신한다', async (t) => {
+  const items = [topic('a', 0), topic('b', 2, { status: 'DELAYED' }), topic('c', 30, { pin_order: 8 }), topic('d', 50, { pin_order: 4 })];
+  const lab = setup(t, { items, topics: listed(items) });
+  await lab.open();
+  assert.equal(lab.titles(), 'dcba');
+  const pinned = () => lab.all('topic-item').filter((row) => [...within(row)].some((node) => node.dataset.icon === 'pin' && isShown(node)))
+    .map((row) => row.dataset.topicId);
+  assert.deepEqual(pinned(), ['d', 'c'], '고정한 줄에만 핀이 보인다');
+  assert.match(lab.row('d').getAttribute('aria-label'), /고정됨/);
+  assert.doesNotMatch(lab.row('b').getAttribute('aria-label'), /고정/);
+  assert.doesNotMatch(lab.row('d').textContent, /고정/);
+  await lab.change({ recents: read([...items.slice(0, 3), topic('d', 50)]) });
+  assert.equal(lab.titles(), 'cbad');
+  assert.deepEqual(pinned(), ['c']);
+  assert.doesNotMatch(lab.row('d').getAttribute('aria-label'), /고정/);
+  await lab.close();
+  await lab.open('right');
+  await lab.found({ items });
+  assert.equal(lab.titles(), 'dcba');
+});
+
+test('주제 관리 메뉴에서 고정과 해제를 요청하고 한도 초과를 알린다', async (t) => {
+  const lab = setup(t);
+  const body = new FakeElement('div');
+  const calls = [];
+  lab.session.pinTopic = async (...args) => {
+    calls.push(args);
+    return { ok: false, error: { kind: 'conflict', code: 'topic_pin_limit' } };
+  };
+  const close = topicmenu.mount(body, { topicId: 'a' }, { ...lab, window });
+  t.after(close);
+  const [pin] = byTestid(body, 'topicmenu-pin');
+  assert.equal(pin.textContent, '고정');
+  pin.click();
+  await lab.settle();
+  assert.match(lab.store.get().toast.text, /프로젝트.*3개/);
+  await lab.change({ recents: read([topic('a', 0, { pin_order: 9 })]) });
+  assert.equal(pin.textContent, '고정 해제');
+  pin.click();
+  assert.deepEqual(calls, [['a', true], ['a', false]]);
+  await lab.change({ recents: read([topic('a', 0, { archived: true })]) });
+  assert.equal(pin.disabled, true);
+});
+
+test('다른 기기에서 막 고정한 주제에 고정을 눌러도 반대로 풀리지 않는다', (t) => {
+  const lab = setup(t);
+  const body = new FakeElement('div');
+  const calls = [];
+  lab.session.pinTopic = async (...args) => { calls.push(args); return { ok: true }; };
+  t.after(topicmenu.mount(body, { topicId: 'a' }, { ...lab, window }));
+  const [pin] = byTestid(body, 'topicmenu-pin');
+  lab.patch({ recents: read([topic('a', 0, { pin_order: 4 })]) });
+  assert.equal(pin.textContent, '고정', '목록 알림이 오기 전이다');
+  pin.click();
+  assert.deepEqual(calls, [['a', true]]);
+});
 
 test('오른쪽 서랍에는 지금 프로젝트의 이름, 새 주제, 주제만 있다. 읽는 동안에도 가진 주제를 최근순으로 보인다', async (t) => {
   const lab = right(t);

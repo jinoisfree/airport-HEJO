@@ -886,6 +886,51 @@ test('제목 바꾸기는 제목만 고치고, 그 사이 이벤트로 온 상�
   assert.deepEqual(await env.session.renameTopic('t2', ''), { ok: false, error: { kind: 'invalid', code: 'invalid_request' } });
 });
 
+test('고정·해제는 같은 주제의 세 목록에 반영하며 편명 순서와 열린 대화는 유지한다', async () => {
+  const wait = deferred();
+  const env = await setup({
+    recentTopics: () => rows(talked('t1', 'p1', 10)),
+    pinTopic: () => wait.promise,
+  }).ready();
+  await env.session.findTopics({ projectId: 'p1' });
+  assert.deepEqual(env.calls.at(-1), ['recentTopics', { projectId: 'p1', q: '', limit: 100, priority: true }]);
+  const orders = () => [env.state.topics, env.state.recents, env.state.found].map((list) => list.items.find((item) => item.id === 't1').pin_order);
+  const done = env.session.pinTopic('t1', true);
+  env.emit(...updated(talked('t1', 'p1', 11, { status: 'DELAYED' })));
+  wait.resolve(talked('t1', 'p1', 10, { pin_order: 7 }));
+  assert.deepEqual(await done, { ok: true, error: null });
+  assert.deepEqual(orders(), [7, 7, 7]);
+  assert.deepEqual([env.state.topicId, rowIds(env.state.topics), env.session.topicOf('t1').status], ['t2', ['t2', 't1'], 'DELAYED']);
+  env.on.pinTopic = () => talked('t1', 'p1', 11);
+  await env.session.pinTopic('t1', false);
+  assert.deepEqual(orders(), [undefined, undefined, undefined]);
+  assert.deepEqual(env.calls.filter(([name]) => name === 'pinTopic'), [['pinTopic', 't1', true], ['pinTopic', 't1', false]]);
+  env.on.pinTopic = () => { throw fail('conflict', 'topic_pin_limit'); };
+  assert.deepEqual(await env.session.pinTopic('t1', true), { ok: false, error: { kind: 'conflict', code: 'topic_pin_limit' } });
+  assert.deepEqual(orders(), [undefined, undefined, undefined]);
+});
+
+test('고정한 뒤 다른 기기에서 푼 것을 늦은 고정 응답이 되돌리지 않는다', async () => {
+  const wait = deferred();
+  const env = await setup({ pinTopic: () => wait.promise }).ready();
+  const done = env.session.pinTopic('t1', true);
+  const pinned = talked('t1', 'p1', 10, { pin_order: 7 });
+  env.emit(...updated(pinned));
+  env.emit(...updated(talked('t1', 'p1', 10)));
+  wait.resolve(pinned);
+  await done;
+  assert.equal(env.session.topicOf('t1').pin_order, undefined);
+});
+
+test('고정한 주제를 보관하면 이벤트를 기다리지 않고 고정도 풀린다', async () => {
+  const env = await setup({ topics: () => page([{ ...topic('t2', 'p1', 2), pin_order: 7 }, topic('t1', 'p1', 1)]) }).ready();
+  env.on.archiveTopic = (id) => ({ ...topic(id, 'p1', 2), archived: true });
+  assert.equal(env.session.topicOf('t2').pin_order, 7);
+  await env.session.archiveTopic('t2');
+  const { archived, pin_order: order } = env.session.topicOf('t2');
+  assert.deepEqual([archived, order], [true, undefined]);
+});
+
 test('보관하면 목록에서 빠지고 첫 주제가 열린다. 진행 중이면 그대로다 (AC9)', async () => {
   const env = await setup().ready();
   env.on.archiveTopic = () => { throw fail('conflict', 'topic_busy'); };
@@ -1748,7 +1793,7 @@ test('최근 대화는 연결할 때마다 스스로 읽고, 다시 읽는 동�
   await env.session.boot();
   assert.deepEqual([env.count('recentTopics'), env.state.recents.loaded], [0, false]);
   await env.live();
-  assert.deepEqual(env.calls.filter(([name]) => name === 'recentTopics'), [['recentTopics', { limit: 30 }]]);
+  assert.deepEqual(env.calls.filter(([name]) => name === 'recentTopics'), [['recentTopics', { limit: 30, priority: true }]]);
   assert.deepEqual([rowIds(env.state.recents), env.state.recents.loaded, env.state.recents.loading], [['t9', 't1'], true, false]);
   const wait = deferred();
   env.on.recentTopics = () => wait.promise;
@@ -1864,7 +1909,7 @@ test('검색은 마지막 요청만 반영하고, 비운 뒤에 온 응답은 �
   waits.가.resolve(rows(talked('t1', 'p1', 10)));
   await settle();
   assert.deepEqual([env.state.found.q, rowIds(env.state.found), env.state.found.truncated, env.state.found.loading], ['가나', ['t9'], true, false]);
-  assert.deepEqual(env.calls.at(-1), ['recentTopics', { projectId: null, q: '가나', limit: 100 }]);
+  assert.deepEqual(env.calls.at(-1), ['recentTopics', { projectId: null, q: '가나', limit: 100, priority: true }]);
 
   env.session.findTopics({ q: '다' });
   env.session.clearFound();

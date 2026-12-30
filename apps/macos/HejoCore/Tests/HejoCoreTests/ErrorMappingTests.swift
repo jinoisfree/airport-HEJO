@@ -69,6 +69,7 @@ struct ErrorMappingTests {
         (409, "topic_deleted", "conflict.topicDeleted"),
         (409, "member_busy", "conflict.memberBusy"), (409, "project_busy", "conflict.projectBusy"),
         (409, "topic_busy", "conflict.topicBusy"), (409, "profile_exists", "conflict.profileExists"),
+        (409, "topic_pin_limit", "conflict.topicPinLimit"),
         (409, "confirmation_required", "conflict.confirmationRequired"),
         (422, "no_recipient", "noRecipient"), (422, "not_a_member", "notAMember"),
         (410, "cursor_expired", "cursorExpired"),

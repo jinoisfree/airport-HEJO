@@ -36,6 +36,7 @@ struct TopicCard: View {
         let titleColor: UInt32 = selected ? 0xffcf76 : (dimmed ? 0x8a97aa : 0xe1e7f0)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 9) {
+                if row.pinned { TopicPinMark() }
                 Text(row.title).font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Color(hex: titleColor))
                     .frame(maxWidth: .infinity, alignment: .leading)

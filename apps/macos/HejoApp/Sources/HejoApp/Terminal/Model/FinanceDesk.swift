@@ -158,7 +158,7 @@ final class FinanceDesk {
         guard let terminal, terminal.isFinanceSelected else { return [] }
         return terminal.displayedTopics.map {
             TopicRowData(id: $0.id, title: $0.title, preview: "\($0.flightCode) · \($0.status.rawValue)",
-                         completed: $0.status == .departed, busy: $0.status == .boarding)
+                         completed: $0.status == .departed, busy: $0.status == .boarding, pinned: $0.pinOrder != nil)
         }
     }
 
@@ -169,8 +169,10 @@ final class FinanceDesk {
         if terminal?.financeWindow?.id == windowID {
             terminal?.financeWindow?.firstVisibleTopic = { [weak self] in
                 let chosen = filter.wrappedValue
-                return TopicResults(self?.topicRows ?? [], search: search.wrappedValue)
-                    .rows(TopicListFilter.standard.contains(chosen) ? chosen : .all).first?.id
+                let visible = TopicResults(self?.topicRows ?? [], search: search.wrappedValue)
+                    .rows(TopicListFilter.standard.contains(chosen) ? chosen : .all)
+                let ids = Set(visible.map(\.id))
+                return self?.terminal?.topics.items.first { ids.contains($0.id) }?.id
             }
         }
         return TopicSelection(
@@ -186,7 +188,7 @@ final class FinanceDesk {
                 guard let self, self.chatReady, let terminal = self.terminal,
                       let topic = terminal.displayedTopics.first(where: { $0.id == id }) else { return nil }
                 return terminal.deletionTarget(for: topic)
-            })
+            }, pinModel: chatReady ? terminal : nil)
     }
 
     func selectTopic(_ id: String) {

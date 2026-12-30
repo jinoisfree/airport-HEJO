@@ -786,6 +786,14 @@ private let baseCases: [String: ExampleCase] = [
         .model(try await $0.createTopic(projectID: "proj_missing", title: "첫 주제"))
     },
     "topics-get-ok.json": .plugin { .model(try await $0.topic(id: "topic_example_1")) },
+    "topics-pin-ok.json": .plugin {
+        let topic = try await $0.setTopicPinned(id: "topic_example_1", pinned: true)
+        #expect(topic.pinOrder == 1)
+        return .model(topic)
+    },
+    "topics-pin-limit.json": .plugin(.conflict(.topicPinLimit)) {
+        .model(try await $0.setTopicPinned(id: "topic_example_1", pinned: true))
+    },
     "topics-get-dev.json": .plugin { .model(try await $0.topic(id: "topic_example_30")) },
     "topics-get-waiting.json": .plugin { .model(try await $0.topic(id: "topic_example_32")) },
     "topics-get-setting.json": .plugin {
@@ -2385,7 +2393,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 456개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 458개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2395,7 +2403,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 456)
+        #expect(checked == 458)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2414,15 +2422,15 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 485 + 이벤트 20 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 487 + 이벤트 20 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
             .union(devHubPluginExamples)
-        #expect(onDisk.count == 506)
+        #expect(onDisk.count == 508)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 20)
-        #expect(pluginCases.count == 456)
+        #expect(pluginCases.count == 458)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count
             + devHubPluginExamples.count == onDisk.count)
@@ -2456,7 +2464,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 134, "경로 표 행 수")
+        #expect(rows.count == 135, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {

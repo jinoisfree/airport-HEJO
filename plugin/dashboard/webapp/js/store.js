@@ -114,9 +114,10 @@ export function applyEvent(state, event) {
   switch (type) {
     case 'message.created':
       return applyRowEvent(applyMessageEvent(settleSend(state, data), event), event);
+    case 'message.completed':
+      return applyRowEvent(applyMessageEvent(state, event), event);
     case 'message.delta':
     case 'message.activity':
-    case 'message.completed':
     case 'setting.changed': // 이 둘은 서버의 이벤트가 아니다. 설정·문자 카드의 응답을 session이 이 모양으로 넣는다
     case 'sms.changed':
       return applyMessageEvent(state, event);
@@ -126,7 +127,7 @@ export function applyEvent(state, event) {
     case 'question.resolved':
       return applyPendingEvent(state, event);
     case 'topic.updated':
-      return applyRowEvent(applyPendingEvent(applyTopicEvent(state, data.topic), event), event);
+      return applyRowEvent(applyPendingEvent(state, event), event);
     case 'agent.status':
       return applyAgentStatus(state, data);
     default:
@@ -369,12 +370,11 @@ function applyPendingEvent(state, { type, data }) {
 
 const byFlight = (a, b) => b.flight_no - a.flight_no;
 
-function applyTopicEvent(state, topic) {
-  if (state.projectId === null || topic.project_id !== state.projectId) return state;
-  const rest = state.topics.items.filter((item) => item.id !== topic.id);
-  if (topic.archived && rest.length === state.topics.items.length) return state;
-  const items = topic.archived ? rest : [...rest, topic].sort(byFlight);
-  return { ...state, topics: { ...state.topics, items } };
+function applyTopicEvent(state, event) {
+  const { projectId, topics } = state;
+  if (projectId === null) return state;
+  const items = changeRows(topics.items, event, (topic) => topic.project_id === projectId, { compare: byFlight });
+  return items === topics.items ? state : { ...state, topics: { ...topics, items } };
 }
 
 // 최근 대화(recents)와 찾은 목록(found)의 줄. 넣고 빼는 규칙과 순서는 서버와 같다(계약 6절 GET /recent-topics).
@@ -384,36 +384,48 @@ const descending = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 /** 마지막 글의 최근순 */
 export const byRecent = (a, b) => descending(a.last_message_at ?? a.created_at, b.last_message_at ?? b.created_at) || descending(a.created_at, b.created_at);
 
-/** 줄 하나를 넣거나 새 값으로 바꾸고 다시 정렬한다. 마지막 글의 때는 뒤로 가지 않는다. */
-function putRow(items, topic) {
-  const at = items.findIndex((item) => item.id === topic.id);
-  if (at < 0) return [topic, ...items].sort(byRecent);
-  const { last_message_at: last } = items[at];
-  return items.with(at, (last ?? '') > (topic.last_message_at ?? '') ? { ...topic, last_message_at: last } : topic).sort(byRecent);
+/** 계약 6절 priority=true에서 위로 올리는 주제: 고정·진행 중·새 글 */
+export function isPriority(topic, unread) {
+  return topic.pin_order != null || topic.status !== 'DEPARTED' || Boolean(topic.waiting_on?.length)
+    || (topic.dev_link != null && topic.dev_link.status !== 'departed') || Boolean(unread[topic.id]);
 }
 
+/** 계약 6절 priority=true의 순서: 고정한 순서, 진행 중·새 글, 나머지. 뒤의 둘은 각각 최근순이다. */
+export const byPriority = (unread) => (a, b) => (a.pin_order ?? Number.MAX_SAFE_INTEGER) - (b.pin_order ?? Number.MAX_SAFE_INTEGER)
+  || Number(isPriority(b, unread)) - Number(isPriority(a, unread)) || byRecent(a, b);
+
 /** 이벤트 하나를 줄에 반영한다. 목록에 없던 주제는 `canAdd(topic)`일 때만 넣는다. 바뀐 것이 없으면 받은 배열을 그대로 돌려준다. */
-function changeRows(items, { type, data }, canAdd, isHidden = () => false) {
+function changeRows(items, { type, data }, canAdd, { isHidden = () => false, compare = byRecent } = {}) {
+  if (type !== 'topic.updated' && type !== 'message.created' && type !== 'message.completed') return items;
   const id = type === 'topic.updated' ? data.topic.id : data.topic_id;
-  const known = items.find((item) => item.id === id);
-  if (type === 'message.created') {
-    const { created_at: at } = data.message;
-    return known && at > (known.last_message_at ?? '') ? putRow(items, { ...known, last_message_at: at }) : items;
+  const index = items.findIndex((item) => item.id === id);
+  const known = items[index];
+  if (type !== 'topic.updated') {
+    const at = type === 'message.completed' ? data.message.completed_at ?? data.message.created_at : data.message.created_at;
+    if (!known || !at || at <= (known.last_message_at ?? '')) return items;
+    const updated = items.with(index, { ...known, last_message_at: at });
+    return compare === byFlight ? updated : updated.sort(compare);
   }
-  if (type !== 'topic.updated') return items;
   if (data.topic.archived || isHidden(data.topic)) return known ? items.filter((item) => item !== known) : items;
-  return known || canAdd(data.topic) ? putRow(items, data.topic) : items;
+  if (!known) return canAdd(data.topic) ? [data.topic, ...items].sort(compare) : items;
+  // 늦은 주제 이벤트가 마지막 글의 때를 되돌리지 않는다.
+  const { last_message_at: last } = known;
+  const next = (last ?? '') > (data.topic.last_message_at ?? '') ? { ...data.topic, last_message_at: last } : data.topic;
+  return items.with(index, next).sort(compare);
 }
 
 function applyRecentEvent(state, event) {
   const { recents, projects } = state;
-  const isQuietCustomer = (topic) => topic.origin?.kind === 'customer' && !CUSTOMER_WAITS.includes(topic.status);
+  const isQuietCustomer = (topic) => topic.pin_order == null && topic.origin?.kind === 'customer' && !CUSTOMER_WAITS.includes(topic.status);
   // 내장 금융 공간은 보고 있을 때 projects에 들어 있을 수 있지만 최근 대화에는 나오지 않는다.
   const canAdd = (topic) => projects.some((item) => item.id === topic.project_id && item.kind !== 'finance');
-  const items = changeRows(recents.items, event, canAdd, isQuietCustomer);
+  const items = changeRows(recents.items, event, canAdd, { isHidden: isQuietCustomer });
   if (items === recents.items) return state;
-  const isOver = items.length > LIMITS.recents;
-  return { ...state, recents: { ...recents, items: isOver ? items.slice(0, LIMITS.recents) : items, truncated: recents.truncated || isOver } };
+  // 서버와 같이 고정한 주제만 한도를 넘어도 남긴다.
+  const limit = Math.max(LIMITS.recents, items.filter((topic) => topic.pin_order != null).length);
+  if (items.length <= limit) return { ...state, recents: { ...recents, items } };
+  const kept = new Set(items.toSorted(byPriority(state.unread)).slice(0, limit));
+  return { ...state, recents: { ...recents, items: items.filter((topic) => kept.has(topic)), truncated: true } };
 }
 
 function applyFoundEvent(state, event) {
@@ -423,7 +435,7 @@ function applyFoundEvent(state, event) {
   return items === found.items ? state : { ...state, found: { ...found, items } };
 }
 
-const applyRowEvent = (state, event) => applyFoundEvent(applyRecentEvent(state, event), event);
+const applyRowEvent = (state, event) => applyFoundEvent(applyRecentEvent(applyTopicEvent(state, event), event), event);
 
 /** `GET /recent-topics` 응답으로 바꾸고 요청 중에 온 이벤트를 다시 적용한다. */
 export function mergeRecents(state, { items, truncated }, events) {
@@ -591,8 +603,7 @@ export function mergeTopicPage(state, projectId, page, mode, events, open = null
   for (const topic of page.items) items.set(topic.id, topic);
   const { after } = page.page;
   const topics = { items: [...items.values()].sort(byFlight), after, loading: false, error: null, complete: after === null };
-  return events.filter((event) => event.type === 'topic.updated')
-    .reduce((next, event) => applyTopicEvent(next, event.data.topic), { ...state, topics });
+  return events.reduce(applyTopicEvent, { ...state, topics });
 }
 
 /**

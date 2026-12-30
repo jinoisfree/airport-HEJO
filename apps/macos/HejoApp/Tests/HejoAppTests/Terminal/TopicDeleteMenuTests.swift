@@ -59,8 +59,8 @@ struct TopicDeleteMenuTests {
         let topic = try #require(model.displayedTopics.first)
         let selected = model.selectedTopicID
         try withMenu(DeparturesBoard(model: model).memoryPhotos(), width: 500, height: 320, x: 160) { menu in
-            // 줄 우클릭: 한 주제 삭제와 선택 모드 켜기(여러 주제 보관·삭제).
-            #expect(menu?.items.map(\.title) == ["주제 삭제…", TopicBulkText.startMenuTitle])
+            // 줄 우클릭: 고정, 한 주제 삭제와 선택 모드 켜기(여러 주제 보관·삭제).
+            #expect(menu?.items.map(\.title) == ["고정", "주제 삭제…", TopicBulkText.startMenuTitle])
         }
         let header = ChatBoardingPass(topic: topic, project: nil, model: model)
         try withMenu(header, width: 448, height: 76, x: 80) { menu in
@@ -138,7 +138,7 @@ struct TopicDeleteMenuTests {
             if id == ControlRoomScene.topicID { _ = await model.enterHead() }
             try #require(await waitUntil { model.displayedTopics.first?.id == id && model.selectedTopic?.id == id })
             try withMenu(DeparturesBoard(model: model).memoryPhotos(), width: 500, height: 320, x: 160) {
-                #expect($0?.items.first?.title == "주제 삭제…")
+                #expect($0?.items.map(\.title) == ["고정", "주제 삭제…", TopicBulkText.startMenuTitle])
             }
             try checkHeader()
         }
@@ -151,7 +151,7 @@ struct TopicDeleteMenuTests {
         let view = TopicWorkspace(title: "금융 채팅", selection: selection, topicWidth: .constant(174),
                                   chatWidth: .constant(380), content: { Color.clear }, chat: { Color.clear })
         try withMenu(view, width: TopicLayout.minimumWidth, height: 440, x: 370) {
-            #expect($0?.items.first?.title == "주제 삭제…")
+            #expect($0?.items.map(\.title) == ["고정", "주제 삭제…"])
         }
         try checkHeader()
         #expect(!h.server.writes.contains { $0.method == "DELETE" })

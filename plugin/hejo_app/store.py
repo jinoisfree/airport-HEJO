@@ -727,6 +727,18 @@ class Store:
         self._ensure_schedules()
         self._ensure_topic_reads()
         self._ensure_secret()
+        self._ensure_topic_pins()
+
+    def _ensure_topic_pins(self) -> None:
+        """계약 10절 주제 고정. 기존 주제는 고정하지 않은 상태(NULL)로 시작하고 스키마 번호는 유지한다.
+        이 열을 모르는 옛 판으로 되돌린 동안 보관한 주제에는 고정이 남으므로 시작할 때마다 푼다."""
+        try:
+            with self.txn():
+                if "pin_order" not in {r["name"] for r in self.all("PRAGMA table_info(topics)")}:
+                    self.run("ALTER TABLE topics ADD COLUMN pin_order INTEGER")
+                self.run("UPDATE topics SET pin_order = NULL WHERE archived = 1 AND pin_order IS NOT NULL")
+        except sqlite3.Error as exc:
+            raise StoreError(f"스키마 이행 실패(주제 고정): {type(exc).__name__}") from exc
 
     def _ensure_topic_reads(self) -> None:
         """계약 10절 **읽은 자리**: 번호를 올리지 않는 표 추가. 표를 처음 만들 때만 그때 있던 글을 모두 읽은 것으로 채운다."""

@@ -61,6 +61,7 @@ from .constants import (
     SEND_TEXT_MAX_CHARS,
     SUMMARY_OFFSET_MAX,
     SUMMARY_OFFSET_MIN,
+    TOPIC_PIN_LIMIT,
     TOPIC_TITLE_MAX_CHARS,
     TOPICS_LIMIT_DEFAULT,
     TOPICS_LIMIT_MAX,
@@ -800,6 +801,13 @@ class Service:
         return self.views.project_by_id(project_id)
 
     # -- 주제 -------------------------------------------------------------------------------------------------------
+    def _active_topics(self, rows: list[sqlite3.Row], state_of: Callable[[sqlite3.Row], str],
+                       waiting: dict[str, list[dict[str, Any]]]) -> set[str]:
+        """개발 작업과 짝이거나 위임을 기다리면 주제 상태가 DEPARTED여도 active다."""
+        developing = self._developing_topics()
+        return {r["id"] for r in rows
+                if state_of(r) in ACTIVE_TOPIC_STATUSES or r["id"] in developing or r["id"] in waiting}
+
     def list_topics(self, project_id: str, query: dict[str, str]) -> dict[str, Any]:
         project = self._project_row(project_id)
         limit = pages.parse_limit(query.get("limit"), TOPICS_LIMIT_DEFAULT, TOPICS_LIMIT_MAX)
@@ -812,11 +820,8 @@ class Service:
         include_archived = archived_raw == "true"
         states = status.topic_status_map(self.store, project_id)
         rows = self.store.all("SELECT * FROM topics WHERE project_id = ? ORDER BY flight_no DESC", (project_id,))
-        # 반영 전인 개발 작업과 짝이거나 맡긴 일을 기다리는 헤드 주제는 자신의 상태가 DEPARTED여도 active로 가른다(`status` 값은 그대로 둔다)
-        developing = self._developing_topics()
         waiting = self.views.waiting_on([r["id"] for r in rows])
-        active = {r["id"] for r in rows
-                  if states[r["id"]] in ACTIVE_TOPIC_STATUSES or r["id"] in developing or r["id"] in waiting}
+        active = self._active_topics(rows, lambda r: states[r["id"]], waiting)
         live = [r for r in rows if not r["archived"]]
         counts = {
             "all": len(live),
@@ -840,8 +845,12 @@ class Service:
         return result
 
     def recent_topics(self, query: dict[str, str]) -> dict[str, Any]:
-        """웹앱 서랍의 최근 대화(계약 6절 `GET /recent-topics`). 읽기만 한다."""
+        """최근 대화(계약 6절 `GET /recent-topics`). priority를 요청한 목록만 고정·진행 중·새 글을 먼저 준다."""
         limit = pages.parse_limit(query.get("limit"), TOPICS_LIMIT_DEFAULT, TOPICS_LIMIT_MAX)
+        priority_raw = query.get("priority", "false")
+        if priority_raw not in ("true", "false"):
+            raise errors.invalid_request("priority는 true 또는 false여야 합니다.", "priority")
+        priority = priority_raw == "true"
         q = unicodedata.normalize("NFC", query.get("q", "").strip())
         if len(q) > RECENT_QUERY_MAX_CHARS:
             raise errors.invalid_request(f"q는 {RECENT_QUERY_MAX_CHARS}자 이하여야 합니다.", "q")
@@ -849,7 +858,7 @@ class Service:
         project_id = query.get("project_id")
         if project_id is None:
             where, param = "project_id IN (SELECT id FROM projects WHERE kind <> ?)", FINANCE_PROJECT_KIND
-        elif self._project_row(project_id)["kind"] == FINANCE_PROJECT_KIND:
+        elif self._project_row(project_id)["kind"] == FINANCE_PROJECT_KIND and not priority:
             raise errors.invalid_request("내장 금융 공간의 주제는 이 목록에 없습니다.", "project_id")
         else:
             where, param = "project_id = ?", project_id
@@ -869,14 +878,21 @@ class Service:
         for row in rows:
             if needle and needle not in _search_form(row["title"]) and needle not in _search_form(topic_flight_code(row)):
                 continue
-            if waiting_customers_only and _from_customer(row) and state_of(row) not in ("HOLDING", "PAGING"):
+            if (waiting_customers_only and not (priority and row["pin_order"] is not None)
+                    and _from_customer(row) and state_of(row) not in ("HOLDING", "PAGING")):
                 continue
             picked.append(row)
-            if len(picked) > limit:  # 하나 더 있으면 넘친 것이다. 나머지는 보지 않는다
+            if not priority and len(picked) > limit:
                 break
+        waiting = self.views.waiting_on([r["id"] for r in (picked if priority else picked[:limit])])
+        if priority and picked:
+            active = self._active_topics(picked, state_of, waiting)
+            unread = {item["topic_id"] for item in self.unread_topics()["items"]}
+            # SQL에서 정한 최근순은 같은 그룹 안에서 그대로 유지한다. limit을 넘겨서도 주는 것은 고정한 주제뿐이다.
+            picked.sort(key=lambda r: (r["pin_order"] is None, r["pin_order"], r["id"] not in active and r["id"] not in unread))
+            limit = max(limit, sum(r["pin_order"] is not None for r in picked))
         shown = picked[:limit]
         projects = {pid: self._project_row(pid) for pid in {r["project_id"] for r in shown}}
-        waiting = self.views.waiting_on([r["id"] for r in shown])
         return {
             "items": [self.views.topic(r, projects[r["project_id"]], state_of(r), waiting.get(r["id"], [])) for r in shown],
             "truncated": len(picked) > limit,
@@ -1036,6 +1052,31 @@ class Service:
     def get_topic(self, topic_id: str) -> dict[str, Any]:
         return self.views.topic(self._topic_row(topic_id))
 
+    def pin_topic(self, topic_id: str, body: Any) -> dict[str, Any]:
+        body = _require_object(body)
+        _only_fields(body, {"pinned"})
+        pinned = body.get("pinned")
+        if not isinstance(pinned, bool):
+            raise errors.invalid_request("pinned는 true 또는 false여야 합니다.", "pinned")
+        # 동시에 요청해도 한도 검사와 순번 부여가 같은 쓰기 트랜잭션에서 일어난다.
+        with self.store.txn():
+            row = self._topic_row(topic_id)
+            if row["archived"]:
+                raise errors.ApiError(409, "topic_archived", "보관된 주제는 고정할 수 없습니다.")
+            changed = (row["pin_order"] is not None) != pinned
+            order = None
+            if changed and pinned:
+                count = self.store.scalar("SELECT COUNT(pin_order) FROM topics WHERE project_id = ?", (row["project_id"],))
+                if count >= TOPIC_PIN_LIMIT:
+                    raise errors.ApiError(409, "topic_pin_limit", f"프로젝트마다 주제를 {TOPIC_PIN_LIMIT}개까지 고정할 수 있습니다.")
+                order = self.store.scalar("SELECT MAX(pin_order) FROM topics", default=0) + 1
+            if changed:
+                self.store.run("UPDATE topics SET pin_order = ?, updated_at = ? WHERE id = ?", (order, self.store.now_ts(), topic_id))
+        topic = self.views.topic_by_id(topic_id)
+        if changed:
+            self.bus.emit("topic.updated", {"topic": topic, "previous_status": topic["status"], "reason": "status", "takeoff": False})
+        return topic
+
     def rename_topic(self, topic_id: str, body: Any) -> dict[str, Any]:
         row = self._topic_row(topic_id)
         body = _require_object(body)
@@ -1098,7 +1139,7 @@ class Service:
         if not row["archived"]:
             if self._topic_busy(topic_id):
                 raise errors.ApiError(409, "topic_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 보관할 수 없습니다.")
-            self.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic_id,))
+            self.store.run("UPDATE topics SET archived = 1, pin_order = NULL WHERE id = ?", (topic_id,))
             if self.head_settings is not None:
                 self.head_settings.topic_archived(topic_id)  # 기다리는 설정 카드를 닫는다(아래 알림이 바뀐 값을 싣는다)
             if self.head_sms is not None:

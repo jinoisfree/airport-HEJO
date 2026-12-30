@@ -1,4 +1,4 @@
-// 주제의 ⋯ 창(편명, 상태 글자판, 대화 복사, 금고, 이름 바꾸기·보관·삭제)과 거기서 여는 창. 문구는 맥 ChatBoardingPass와 같다.
+// 주제의 ⋯ 창(편명, 상태 글자판, 대화 복사, 금고, 고정·이름 바꾸기·보관·삭제)과 거기서 여는 창. 문구는 맥 ChatBoardingPass와 같다.
 import { LIMITS, STATUS_TONE, errorText } from '../contract.js';
 import { copyConversation, watchCopy } from '../copytext.js';
 import { h, icon, setText } from '../dom.js';
@@ -93,6 +93,12 @@ function mountMenu(body, arg, deps) {
     ui.close();
   }, { testid: 'chathead-copy' });
   const shield = item('shield-lock', '금고 및 잠금 요청', () => ui.open('shield', arg), { testid: 'chathead-shield' });
+  // 다른 기기의 변경이 그려지기 직전에 눌러도 화면에서 고른 동작을 보낸다.
+  let shouldPin;
+  const pinLabel = h('span');
+  const pin = item('pin', pinLabel, ask(async () => {
+    report(ui, await session.pinTopic(topicId, shouldPin));
+  }), { testid: 'topicmenu-pin' });
   const rename = item('pencil', '제목 바꾸기…', () => ui.open('rename', arg), { testid: 'topicmenu-rename' });
   const keep = item('archive', '주제 보관', ask(archive), { testid: 'topicmenu-archive' });
   const erase = item('trash', '주제 삭제…', ask(remove), { testid: 'topicmenu-delete', class: 'chathead-item chathead-erase press-row' });
@@ -106,6 +112,9 @@ function mountMenu(body, arg, deps) {
     shield.hidden = !isOpen || state.projectId !== state.head.projectId;
     // 보관된 주제는 삭제만 할 수 있다. 창이 열린 사이 사라진 주제는 아무것도 할 수 없다.
     rename.disabled = !topic || topic.archived;
+    pin.disabled = rename.disabled;
+    shouldPin = topic?.pin_order == null;
+    setText(pinLabel, shouldPin ? '고정' : '고정 해제');
     keep.disabled = rename.disabled;
     erase.disabled = !topic;
     info.hidden = !topic && !code.textContent;
@@ -115,7 +124,7 @@ function mountMenu(body, arg, deps) {
   }
 
   render();
-  body.append(info, copy, shield, rename, keep, erase);
+  body.append(info, copy, shield, pin, rename, keep, erase);
   const offs = [store.subscribe(render), watchCopy(render)];
   return () => { for (const off of offs) off(); };
 }

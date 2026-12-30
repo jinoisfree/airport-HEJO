@@ -105,6 +105,7 @@ private struct TopicPanel: View {
     let selection: TopicSelection
     let width: Double
     @Local private var searching = false
+    @Local private var rowOrder = TopicRowOrder()
     @Local private var pendingDeletion: TopicDeleteConfirmation? = nil
     @FocusState private var focused: Bool
 
@@ -137,9 +138,9 @@ private struct TopicPanel: View {
             VStack(spacing: 0) {
                 filters(results)
                 Divider()
+                let visible = rowOrder.arranged(results.rows(current))
                 ScrollView {
                     LazyVStack(spacing: 3) {
-                        let visible = results.rows(current)
                         if visible.isEmpty {
                             Text(selection.search.wrappedValue.isEmpty ? "해당하는 주제가 없어요." : "검색 결과가 없어요.")
                                 .foregroundStyle(Color(hex: 0x92a0b3)).padding(.vertical)
@@ -151,7 +152,12 @@ private struct TopicPanel: View {
                                 TopicCard(row: row, selected: selected, compact: compact, narrow: narrow)
                             }
                             .accessibilityAddTraits(selected ? .isSelected : [])
-                            .contextMenu { TopicDeleteMenuItem(target: target, pending: $pendingDeletion) }
+                            .contextMenu {
+                                if let model = selection.pinModel, let topic = model.displayedTopics.first(where: { $0.id == row.id }) {
+                                    TopicPinMenuItem(model: model, topic: topic)
+                                }
+                                TopicDeleteMenuItem(target: target, pending: $pendingDeletion)
+                            }
                             .anchorPreference(key: TopicAnchor.self, value: .bounds) {
                                 selected ? [.row: $0] : [:]
                             }
@@ -160,6 +166,8 @@ private struct TopicPanel: View {
                     .padding(compact ? 4 : 7)
                 }
                 .id(current)
+                .protectTopicOrder(rowOrder, rows: visible)
+                .onDisappear { rowOrder = TopicRowOrder() }
                 .transformAnchorPreference(key: TopicAnchor.self, value: .bounds) { anchors, viewport in
                     anchors[.viewport] = viewport
                 }

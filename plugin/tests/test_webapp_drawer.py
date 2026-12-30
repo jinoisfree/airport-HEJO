@@ -144,11 +144,14 @@ async def opened(browser: str, home: Path, *, before: Callable[[Room], Awaitable
                 raise
 
 
-async def seeded(s: Room) -> None:
+async def seeded(s: Room, *, read: bool = True) -> None:
     """세 프로젝트에 섞인 여섯 주제. 최근순: 오늘 할 일, 영수증 모으기, 주간 계획, 내일 할 일, 헤드라인 후보, 분기 계획."""
     s.aged(s.topic, 2)
     s.aged(s.world.topic_id, 10)
     s.aged(s.world.other_topic_id, 30)
+    # 새 글이 있는 주제는 위로 올라간다(계약 6절 priority). 최근순만 보는 시험은 모두 읽은 것으로 시작한다.
+    for item in (await s.env.ok(await s.env.get("/unread-topics")))["items"] if read else ():
+        await s.env.ok(await s.env.post(f"/topics/{item['topic_id']}/read", {"seq": item["seq"]}))
     accounts = await s.add_project("회계 정리", "nova")
     await s.add_topic(accounts, "영수증 모으기", 5)
     await s.add_topic(accounts, "분기 계획", 40)
@@ -1160,7 +1163,7 @@ async def test_ac3_3_messages_that_came_while_closed_are_marked_until_the_topic_
 @async_test
 async def test_ac3_6_a_topic_read_on_another_device_loses_its_mark_when_the_drawer_opens(browser, hermes_home):
     async def two_new(s: Room) -> None:
-        await seeded(s)
+        await seeded(s, read=False)
         await s.answer("모았어요.", topic=s.topic_id("영수증 모으기"), profile="nova")
 
     async with opened(browser, hermes_home, before=two_new) as s:

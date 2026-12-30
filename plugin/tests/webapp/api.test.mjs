@@ -60,6 +60,7 @@ test('각 호출의 방법과 주소', async () => {
     [(api) => api.topics('p 1', { after: 'c+/=' }), 'GET', `${P}/projects/p%201/topics?limit=30&after=c%2B%2F%3D`],
     [(api) => api.recentTopics(), 'GET', `${P}/recent-topics`],
     [(api) => api.recentTopics({ projectId: null, q: '', limit: 30 }), 'GET', `${P}/recent-topics?limit=30`],
+    [(api) => api.recentTopics({ projectId: 'p/1', priority: true, limit: 100 }), 'GET', `${P}/recent-topics?limit=100&project_id=p%2F1&priority=true`],
     [(api) => api.recentTopics({ projectId: 'p/1', q: '50% 할인&', limit: 100 }), 'GET', `${P}/recent-topics?limit=100&project_id=p%2F1&q=50%25+%ED%95%A0%EC%9D%B8%26`],
     [(api) => api.unreadTopics(), 'GET', `${P}/unread-topics`],
     [(api) => api.topic('t#1'), 'GET', `${P}/topics/t%231`],
@@ -271,6 +272,8 @@ test('새 화면이 쓰는 요청의 방법, 주소, 본문', async () => {
   const body = { any: 1 };
   const cases = [
     [(api) => api.renameTopic('t/1', '제목'), 'PATCH', '/topics/t%2F1', { title: '제목' }],
+    [(api) => api.pinTopic('t/1', true), 'PUT', '/topics/t%2F1/pin', { pinned: true }],
+    [(api) => api.pinTopic('t/1', false), 'PUT', '/topics/t%2F1/pin', { pinned: false }],
     [(api) => api.markRead('t/1', 7), 'POST', '/topics/t%2F1/read', { seq: 7 }],
     [(api) => api.archiveTopic('t'), 'POST', '/topics/t/archive', {}],
     [(api) => api.deleteTopic('t'), 'DELETE', '/topics/t', undefined],
