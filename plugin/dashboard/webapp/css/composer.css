@@ -122,28 +122,15 @@
 .composer-card button:disabled { pointer-events: none; }
 
 /* 폰에서는 가로 밀기를 swipe.js가 받는다. 글 쓰는 칸은 스스로 스크롤하는 상자라 따로 적는다. 쓰고 있는 글이 있으면 글자 동작에 맡긴다 */
-.composer-card[data-swipe="off"], .composer-mobile, .composer-card[data-swipe="off"] .composer-input:is(:not(:focus), :placeholder-shown) { touch-action: pan-y pinch-zoom; }
+.composer-card[data-swipe="off"], .composer-card[data-swipe="off"] .composer-input:is(:not(:focus), :placeholder-shown) { touch-action: pan-y pinch-zoom; }
 .composer-card[data-swipe="off"] .composer-input { -webkit-user-select: text; user-select: text; }
-.composer-mobile {
-  flex: none; display: grid; place-items: center; min-width: 46px; height: var(--tap);
-  padding: 0; margin-block: -4px; border: 0; background: transparent; color: var(--key-ink);
-  white-space: nowrap; font: 500 12px/1 var(--font);
-}
-.composer-mobile span { display: flex; align-items: center; justify-content: center; height: 22px;
-  min-width: 100%; border-radius: 7px; padding: 0 7px; background: var(--key); }
-/* 직원이 한 명이면 카드 밖 오른쪽 위에 띄운다. 자리를 차지하는 줄이라 대화의 마지막 글, 대기 글, 승인 카드는 이 위에서 끝난다.
-   줄의 빈 곳은 대화 화면이라 누름이 지나간다. 단추의 누르는 자리는 카드의 위 여백까지 12px 내려온다 */
-.composer > .composer-float { z-index: 1; display: flex; justify-content: flex-end; height: 28px; margin-bottom: -4px; pointer-events: none; }
-.composer-float > .composer-mobile { align-content: start; margin: 0; padding-top: 6px; pointer-events: auto; }
-.composer-float > .composer-mobile span { box-shadow: 0 0 0 1px var(--rim), 0 2px 8px rgb(0 0 0 / .28); }
-/* 카드 위로 뜨는 목록과 바로 보내기가 열려 있는 동안 비켜난다 */
-.composer:has(.composer-steer:not([hidden]), .composer-plus-list:not([hidden]), .composer-card .menu) .composer-float > * { visibility: hidden; }
+/* 화면 읽기에만 있는 전환 단추. 사파리는 손가락 가까이의 누를 것을 찾아 누르므로 손가락을 아예 받지 않게 한다 */
+.composer-spoken { padding: 0; border: 0; pointer-events: none; }
 .composer-compact:not(.composer-solo) :is(.composer-chat-people, .composer-recipients) {
   display: flex; align-items: center; gap: 6px; height: 26px; min-width: 0; margin-right: 3px;
 }
-.composer-compact .composer-pill { align-self: center; min-width: var(--tap); margin-right: auto; }
+.composer-compact .composer-pill { align-self: center; min-width: var(--tap); }
 .composer-compact .composer-pill::after { top: calc(50% - 4px); }
-.composer-compact:not(.composer-solo) .composer-mobile { position: relative; top: -4px; padding-top: 8px; min-width: 50px; }
 .composer-compact .composer-recipients .newtopic-secret { position: relative; top: -4px; }
 .composer-compact[data-side="new"] .composer-start .newtopic-secret {
   justify-content: center; height: var(--tap); min-width: var(--tap); min-height: var(--tap);

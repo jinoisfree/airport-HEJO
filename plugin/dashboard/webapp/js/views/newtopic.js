@@ -75,7 +75,7 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
     type: 'button', testid: 'newtopic-send', 'aria-label': inline ? '새 주제에 보내기' : '보내기' }, inline ? icon('send') : '보내기');
   const retryButton = h('button', { class: 'btn btn-primary', type: 'button', testid: 'newtopic-retry', hidden: true }, '다시 보내기');
   const slot = inline && h('div', { class: 'composer-side-slot' });
-  if (inline) inline.rows = { people: recipients, slot, secret: secretBox };
+  if (inline) Object.assign(inline, { render, rows: { people: recipients, slot, secret: secretBox } });
   const actions = h('div', { class: inline ? 'composer-row' : 'newtopic-actions' },
     attachButton, inline && h('span', { class: 'composer-default' }, icon('cpu'), '직원 기본 모델'),
     slot, spinner, cancelButton, sendButton, retryButton);
@@ -180,7 +180,7 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
   function render() {
     const state = store.get();
     const start = state.starts[projectId];
-    const now = [state.projects, state.head, state.drafts[key], state.uploads[key], start, refused];
+    const now = [state.projects, state.head, state.drafts[key], state.uploads[key], start, refused, inline?.isPhone()];
     if (now.every((item, index) => item === shown[index])) return;
     shown = now;
 
@@ -212,7 +212,8 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
     recipient.className = isBlocked ? 'newtopic-recipient error-text' : 'sr-only';
     recipient.dataset.profile = members.map((member) => member.profile).join(',');
     setText(recipient, isBlocked ? REASON[rule] : `받는 직원 ${namesOf(members)}, ${REASON[rule]}`);
-    const placeholder = members.length ? `${namesOf(members)}에게 맡길 일이나 질문 · @직원` : '받을 직원이 없어요 · @직원으로 지정하세요';
+    const ask = inline?.isPhone() ? 'New topic' : `${namesOf(members)}에게 맡길 일이나 질문 · @직원`;
+    const placeholder = members.length ? ask : '받을 직원이 없어요 · @직원으로 지정하세요';
     if (input.placeholder !== placeholder) input.placeholder = placeholder;
     const reason = noticeOf(start, text, projectId, hasFiles || refused);
     setText(notice, reason);
