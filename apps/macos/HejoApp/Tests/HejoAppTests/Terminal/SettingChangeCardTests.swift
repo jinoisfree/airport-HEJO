@@ -121,12 +121,15 @@ struct SettingChangeCardTests {
 
     @Test("일부를 빼고 바꾸면 고른 줄과 이 맥의 id를 보내고, 응답으로 줄을 바꾼다")
     func appliesPickedLines() async throws {
-        let state = SettingServer([change("x", card: nil, state: .applied, canUndo: true), change("a"), change("b")])
+        let other = change("x", card: nil, state: .applied, canUndo: true)
+        let state = SettingServer([other, change("a"), change("b")])
         let h = await harness(state)
         defer { h.cleanup() }
         h.server.plugin("POST", Self.cardPath) { _ in
-            state.changes = [change("a", state: .denied), change("b", state: .applied, canUndo: true)]
-            return .ok(state.result())
+            let answered = [change("a", state: .denied), change("b", state: .applied, canUndo: true)]
+            // 메시지 조회에는 다른 줄도 남고, 답하기 응답에는 이 카드의 줄만 온다.
+            state.changes = [other] + answered
+            return .ok(SettingServer(answered).result())
         }
         emitUpdate(h, id: "e1", waiting: true)
         #expect(await waitUntil { h.model.attentionCount == 1 }, "기다리는 카드는 '내 답 필요'에 센다")
