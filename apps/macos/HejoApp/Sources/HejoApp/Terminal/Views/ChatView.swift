@@ -6,6 +6,7 @@ import SwiftUI
 /// 파일·글 끌어다 놓기는 카드 전체(메시지 목록과 입력창 어디든)가 한 곳(`chatDrop`)에서 받는다.
 struct ChatView: View {
     let model: TerminalModel
+    var inHub = false
     /// 다른 창(금융 창)이 이 채팅 화면을 쓸 때 입력창 위에 얹는 자리. 일반 채팅은 비워 둔다.
     var composerSlot = ChatComposerSlot()
     @Environment(\.palette) private var palette
@@ -147,6 +148,7 @@ struct ChatView: View {
 
     /// 짝의 신원(단계·상태가 바뀌어도 같다).
     private var devPair: DevPair? {
+        guard !inHub else { return nil }
         guard let topic = model.selectedTopic, let link = devLink else { return nil }
         return DevPair(topicID: topic.id, jobID: link.jobID)
     }
@@ -172,11 +174,13 @@ struct ChatView: View {
         // 가려졌거나 카드·시트가 떠 있으면 풀린 뒤에 뒤집는다. 금고 결정은 보내는 동안 목록에서 먼저 빠지므로 끝날 때까지 돌아가지 않는다.
         let held = !enabled || model.overlay != nil || sheetOpen || (model.isHeadSelected && model.vaultApproval.busy)
         return DevFlipScope(
-            topicID: topic.id, paired: true, requests: frontRequests(topic), held: held, side: side, resting: resting)
+            topicID: topic.id, paired: true, requests: frontRequests(topic, light: light), held: held, side: side, resting: resting)
     }
 
     /// 앞면에서 사용자의 답을 기다리는 것들의 id. 조건은 앞면(`towerSide`, 대기 카드는 `MessageList`)이 그리는 조건과 같다.
-    private func frontRequests(_ topic: Topic) -> Set<String> {
+    func hubRequests(_ topic: Topic) -> Set<String> { frontRequests(topic, light: false) }
+
+    private func frontRequests(_ topic: Topic, light: Bool) -> Set<String> {
         var ids = Set(model.pendingForSelectedTopic.map { "pending-" + $0.id })
         if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
             let now = Int(Date().timeIntervalSince1970)
@@ -206,7 +210,7 @@ struct ChatView: View {
         guard let pair = devPair, let link = devLink else {
             closeDevRoom()
             // 주제는 있는데 짝이 없다: 짝이 사라진 것이 확인됐다. 라이트 화면은 짝을 보지 않을 뿐이라 버리지 않는다.
-            if !light, let topic = model.selectedTopic { model.devRooms.drop(topicID: topic.id) }
+            if !light, !inHub, let topic = model.selectedTopic { model.devRooms.drop(topicID: topic.id) }
             // 고른 주제의 내용만 잠시 없으면 `devRoom`을 둔다. 돌아왔을 때 앞면이 비치지 않고 보던 뒷면이 바로 나온다.
             if let devRoom, model.selectedTopic != nil || devRoom.pair.topicID != model.selectedTopicID { self.devRoom = nil }
             return

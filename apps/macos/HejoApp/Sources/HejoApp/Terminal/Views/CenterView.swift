@@ -5,12 +5,16 @@ import SwiftUI
 /// 가운데: 프로젝트 이름·설명, 직원 카드(＋ 고용), 출발 안내판(필터·글자판·스크롤), 새 주제.
 struct CenterView: View {
     let model: TerminalModel
+    var openHub: (() -> Void)?
     @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let project = model.selectedProject {
                 header(project)
+                if model.isHeadSelected, !model.isHeadSpaceReadOnly, let openHub {
+                    Button("개발실", systemImage: "rectangle.grid.3x2", action: openHub).padding(.vertical, 4)
+                }
                 crewRow(project)
                 DeparturesBoard(model: model)
                 // GATES의 `+ New Project`와 같은 단추(높이·모서리·글자)이고 아래 가장자리가 같은 높이에 온다.
