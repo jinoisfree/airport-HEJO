@@ -1,10 +1,42 @@
 import Foundation
 import HejoCore
+import SwiftUI
 import Testing
 
 @testable import HejoApp
 
 @MainActor @Suite struct ReplyBubbleTests {
+    @Test func singlePreludeCopiesItsTextAndEmptyReplyDoesNotWrite() async throws {
+        let h = await TerminalHarness.make { runningScene($0) }
+        defer { h.cleanup() }
+        let model = h.model
+        let clipboard = RecordingClipboard()
+        model.clipboard = clipboard
+        let activity = Fixture.activity("read", name: "read_file", state: "running", ended: nil)
+        let json = EventJSON.activity(message: "msg_run", activity)
+        let data = String(json.dropLast()) + #","prelude":{"index":0,"text":"확인할게요.","in_text":false}}"#
+        h.server.emit("message.activity", id: "a", data: data)
+        try #require(await waitUntil { model.messages.items.last?.preludes?.count == 1 })
+        let message = try #require(model.messages.items.last)
+        #expect(!AgentRowRules.showsCopyButton(for: message))
+        await model.perform(.copyMessage(messageID: message.id))
+        let feedback = MessageCopyFeedback()
+        await feedback.copy(message, in: model, hold: .milliseconds(1))
+        #expect(!feedback.copied)
+        #expect(clipboard.copied.isEmpty)
+
+        var selected: Int?
+        func capture(_ index: Int?) -> EmptyView {
+            selected = index
+            return EmptyView()
+        }
+        let bubbles = AnswerBubbles(texts: model.replyBubbles.texts(for: message), isStreaming: true,
+                                    artifacts: [], reveal: nil) { _, index, _ in capture(index) }
+        _ = bubbles.body
+        await model.perform(.copyMessage(messageID: message.id, bubbleIndex: selected))
+        #expect(clipboard.copied == ["확인할게요."])
+    }
+
     /// 조각과 활동을 한꺼번에 받아도 그린 횟수와 관계없이 짧은 말 두 개와 마지막 보고가 나뉜다.
     @Test func toolAndSkillSeparateBubblesInOneReply() async throws {
         let h = await TerminalHarness.make { runningScene($0) }

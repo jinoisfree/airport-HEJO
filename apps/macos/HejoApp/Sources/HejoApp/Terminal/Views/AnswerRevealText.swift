@@ -102,12 +102,12 @@ struct AnswerBubbles<Content: View>: View {
     let isStreaming: Bool
     let artifacts: [MessageArtifact]
     let reveal: AnswerRevealContext?
-    @ViewBuilder let content: (_ visible: [AnswerRevealParts.Visible]?, _ index: Int?, _ last: Bool) -> Content
+    @ViewBuilder let content: (_ visible: [AnswerRevealParts.Visible]?, _ index: Int, _ last: Bool) -> Content
     @Local private var cache = AnswerRevealCache()
 
     var body: some View {
         if texts.count == 1 {
-            content(nil, nil, true)
+            content(nil, 0, true)
         } else if let reveal, cache.isActive(for: reveal) {
             let parts = cache.parts(texts: texts, isStreaming: isStreaming, artifacts: artifacts)
             AnswerRevealText(reveal: reveal, parts: parts) { visible in
