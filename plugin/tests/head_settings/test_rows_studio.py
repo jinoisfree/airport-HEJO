@@ -96,7 +96,7 @@ async def test_without_the_studio_it_is_refused(hermes_home):
         r.ctx.service.dev_defaults = None
         with pytest.raises(Refused) as caught:
             await r.set({"method": "solo"})
-        assert "AI 개발실이 아직 준비되지 않아" in str(caught.value)
+        assert "개발팀장이 아직 준비되지 않아" in str(caught.value)
         assert (await r.line())["value_label"] == "알 수 없음"
 
 

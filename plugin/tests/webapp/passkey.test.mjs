@@ -433,7 +433,7 @@ test('거절된 까닭을 쉬운 말로 알리고, 결과를 몰라도 다시 �
   for (const [error, text] of [
     [contractError('studio-approvals-post-unsigned', 'forbidden'), /받아들이지 않아 푸시하지 않았어요/],
     [contractError('studio-approvals-post-stale', 'conflict'), /바뀌었거나 이미 처리돼 푸시하지 않았어요/],
-    [contractError('studio-approvals-post-error', 'server'), /연결하지 못해 푸시하지 않았어요/],
+    [contractError('studio-approvals-post-error', 'server'), /개발팀장과 연결되지 않아 푸시하지 않았어요/],
     [new ApiError({ kind: 'network', code: 'timeout' }), /결과를 아직 몰라요/],
   ]) {
     const env = await openApp({ approve: () => { throw error; } });
@@ -519,7 +519,7 @@ test('허용을 누르면 열쇠를 만들고 등록 값과 다음 할 일을 �
   assert.deepEqual([sheet.state, sheet.button], ['off', '이 아이폰에서 푸시 허용']);
   await sheet.click();
   assert.equal(sheet.state, 'made');
-  assert.match(sheet.body.textContent, /맥 앱의 설정 > 에이전트 관리 > AI 개발실에서 ‘아이폰 등록 값’에 붙여 넣으세요/);
+  assert.match(sheet.body.textContent, /맥 앱의 설정 > 에이전트 관리 > 개발팀장 화면에서 ‘아이폰 등록 값’에 붙여 넣으세요/);
   await sheet.click();
   const [value] = env.phone.copied;
   const [id] = [...env.phone.keys.keys()].slice(-1);

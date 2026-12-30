@@ -687,7 +687,7 @@ def test_length_limits(d):
 # -- 거절 사유 ------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("command", [START, TELL, SHIP, LIST], ids=lambda c: c["action"])
 def test_without_the_dev_service(d, command):
-    assert DEV_UNAVAILABLE == "AI 개발실이 준비되지 않았습니다."
+    assert DEV_UNAVAILABLE == "개발팀장이 준비되지 않았습니다."
     d.dev = None                                                  # 부를 때 None
     assert refused(d.call(command)) == DEV_UNAVAILABLE
     d.ops = HeadOps(d.mem, d.scope, d.search, d.connector, clean)  # 주입 없음

@@ -13,7 +13,7 @@ final class TopicDeleteConfirmation {
         message = """
         \(target.detail) · \(target.title)
 
-        이 주제의 HEJO 대화와 첨부 파일, 연결된 AI 개발실 작업 기록을 영구 삭제합니다. 삭제 후에는 복구할 수 없습니다.
+        이 주제의 HEJO 대화와 첨부 파일, 연결된 개발팀장 작업 기록을 영구 삭제합니다. 삭제 후에는 복구할 수 없습니다.
 
         \(originals)
         """ + (note.map { "\n\n" + $0 } ?? "")

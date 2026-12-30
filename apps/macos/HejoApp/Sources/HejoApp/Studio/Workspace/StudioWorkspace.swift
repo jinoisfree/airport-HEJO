@@ -1,7 +1,7 @@
 import HejoCore
 import SwiftUI
 
-/// AI 개발실: 왼쪽 에이전트 관리 본문(content) · 가운데 주제 · 오른쪽 개발 채팅. 금융의 FinanceWorkspace와 같은 틀을 쓴다.
+/// 개발팀장: 왼쪽 에이전트 관리 본문(content) · 가운데 주제 · 오른쪽 개발 채팅. 금융의 FinanceWorkspace와 같은 틀을 쓴다.
 struct StudioWorkspace<Content: View>: View {
     @ObservedObject var model: AgentSettingsModel
     let client: any StudioSessionClient
@@ -91,7 +91,7 @@ struct StudioWorkspace<Content: View>: View {
     }
 
     var body: some View {
-        TopicSplit(title: "AI 개발실", selection: selection, topicWidth: $topicWidth, chatWidth: $chatWidth) {
+        TopicSplit(title: "개발팀장", selection: selection, topicWidth: $topicWidth, chatWidth: $chatWidth) {
             content()
         } chat: {
             StudioWorkspaceChat(model: model, workspace: workspace, push: push, hire: hire, leadProfile: leadProfile)

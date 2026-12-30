@@ -36,7 +36,7 @@ async def _lead_command(ctx: Ctx, **body: Any) -> str | None:
 
     svc = ctx.service
     if svc.studio_jobs is None:
-        raise Refused("AI 개발실이 아직 준비되지 않아 개발팀장을 다룰 수 없어요.")
+        raise Refused("아직 개발팀장을 지정할 준비가 되지 않았어요.")
     if getattr(svc, "studio_chat", None) is not None:  # 직원 확인을 이 이벤트 루프에 맡긴다
         svc.studio_chat.loop = asyncio.get_running_loop()
     caller = Caller(server_id=LOCAL_SERVER, profiles=frozenset(await svc._profiles()))

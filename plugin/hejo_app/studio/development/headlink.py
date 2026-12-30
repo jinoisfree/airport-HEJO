@@ -13,7 +13,7 @@ from .basesync import REASONS
 # 멈춤 사유 코드 → 문장. 헤드의 dev_list, 팀장 도구 결과, 앱이 같은 문장을 쓴다(경로·저장소 주소 없음).
 HOLD_TEXT: dict[str, str] = {
     **REASONS,
-    "not_ready": "AI 개발실 연결이 준비되지 않았습니다.",
+    "not_ready": "개발팀장과의 연결이 준비되지 않았습니다.",
     "order_failed": "개발 세션을 열지 못했습니다.",
 }
 _STORED_STAGES = ("intake", "plan", "build", "review", "push")

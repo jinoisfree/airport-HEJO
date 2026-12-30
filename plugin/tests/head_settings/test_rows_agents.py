@@ -347,5 +347,5 @@ async def test_lead_without_a_dev_studio_is_refused_in_plain_words(hermes_home):
     async with settings_env(hermes_home) as (_env, ctx):
         assert ctx.service.studio_jobs is None
         for call in (ROW["studio.lead"].read(ctx, At()), ROW["studio.lead"].write(ctx, At(), "mira", False)):
-            with pytest.raises(Refused, match="개발실이 아직 준비되지 않아"):
+            with pytest.raises(Refused, match="아직 개발팀장을 지정할 준비가 되지 않았어요"):
                 await call

@@ -22,7 +22,7 @@ enum DevRoomWindow {
         "base_branch": "작업 사본이 다른 브랜치에 있어 원격 main에 맞출 수 없습니다.",
         "base_unreachable": "원격 main을 읽지 못했습니다.",
         "base_failed": "작업 사본을 원격 main에 맞추지 못했습니다.",
-        "not_ready": "AI 개발실 연결이 준비되지 않았습니다.",
+        "not_ready": "개발팀장과의 연결이 준비되지 않았습니다.",
         "order_failed": "개발 세션을 열지 못했습니다.",
     ]
 
@@ -124,7 +124,7 @@ struct DevRoomWindowView: View {
                         Circle().fill(statusColor.opacity(0.15)).frame(width: 12, height: 12)
                     }
                 }
-            Text(verbatim: "\(leadName)의 AI 개발실 · \(link.flight) \(link.title)")
+            Text(verbatim: "개발팀장 \(leadName) · \(link.flight) \(link.title)")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(palette.cardInk)
                 .truncationMode(.tail)
