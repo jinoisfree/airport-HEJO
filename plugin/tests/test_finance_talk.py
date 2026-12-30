@@ -44,6 +44,7 @@ def test_role_guide_has_the_contract_properties():
     lines = GUIDE.splitlines()
     assert len(lines) <= 8 and lines[0].startswith("[HEJO 금융 안내]")
     assert "hejo_finance" in GUIDE and "YYYY-MM" in GUIDE and "ok" in GUIDE and "금융 총괄" in GUIDE
+    assert "헤드가 맡긴 금융 예약" in GUIDE and "동작 하나만" in GUIDE and "거래 승인" in GUIDE
     assert GUIDE.count("[HEJO 금융 안내]") == 1
 
 

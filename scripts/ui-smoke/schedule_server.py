@@ -7,10 +7,11 @@
 - 예약, 실행 기록, 메모장, 문제 기록, 대화를 메모리에 들고 실제처럼 바꾼다. 다섯 초마다 때가 된 예약을 실행하고 `run_seconds` 뒤에 끝낸다.
   끝난 실행은 연결한 대화에 결과 글로 들어가고 `message.created` 이벤트로 나간다.
 - --empty 는 예약 없이 시작한다. --blueprints 는 Hermes 견본 응답(`{"blueprints": […]}`) 파일이다. 없으면 계약 예시 하나만 준다.
+- --signals active|paused|pending|deleted 는 금융과 아티팩트 신호(실행 중인 일정, 멈춤, 등록 대기, 주제 삭제)를 더한다.
 - `POST /__control` 에 JSON을 보내면 상태를 바꾼다:
     refuse(true면 모든 /api 요청의 연결을 끊음), cron(false면 예약 경로가 404), plugin(false면 `/schedules`가 404), run_seconds, outcome("ok"|"fail"),
     trigger("done" 끝난 뒤 답함 | "now" 바로 답함), heartbeat(실행기 마지막 신호, 초), create("ok"|"lost" 만들고 답을 잃음|"424"),
-    put("ok"|"fail"), link("ok"|"fail"), resume("ok"|"fail"), broken_staff(목록이 500인 직원)
+    put("ok"|"fail"), link("ok"|"fail"), resume("ok"|"fail"|"old"|"lost"), broken_staff(목록이 500인 직원)
 - `GET /__log` 는 받은 쓰기 요청이다.
 """
 import argparse
@@ -37,6 +38,7 @@ JOBS: dict = {}       # 예약 번호 → Hermes 예약
 RUNS: dict = {}       # 예약 번호 → 실행 행(새것부터)
 ANSWERS: dict = {}    # 실행의 세션 번호 → 마지막 답
 LINKS: dict = {}      # (직원, 예약 번호) → ScheduleLink
+ARTIFACTS: dict = {}  # 아티팩트 번호 → 상세
 NOTES: dict = {}
 INCIDENTS: dict = {}  # 직원 → 문제 기록
 TOPICS: dict = {}
@@ -148,7 +150,7 @@ def end(job, execution, outcome):
         if over:
             job.update(enabled=False, state="completed", next_run_at=None)
         link = LINKS.get((job["profile"], job["id"]))
-        if link and link["topic_id"] and outcome in ("ok", "fail"):
+        if link and not link.get("signal") and link["topic_id"] and outcome in ("ok", "fail"):
             say(link["topic_id"], text or "이번에는 답을 받지 못했어요.", job["profile"],
                 {"profile": job["profile"], "job_id": job["id"], "name": job["name"], "ok": good})
 
@@ -228,6 +230,23 @@ def seed():
     NOTES[made[0]["id"]]["보고 방식"] = {"key": "보고 방식", "value": "짧게\n중요한 것부터", "updated_at": stamp(now()), "editable": True}
     INCIDENTS["mira"] = [{"id": "inc_example_1", "state": "alerted", "job_id": failed["id"], "failure_type": "provider_timeout",
                           "first_seen_at": stamp(now() - timedelta(days=1)), "last_seen_at": stamp(now()), "error": "provider timeout"}]
+
+
+def seed_signals(state):
+    detail = base.example("plugin/artifacts-get-ok.json")["response"]
+    item = detail["artifact"]
+    topic_id = next(t["id"] for t in TOPICS.values() if t["project_id"] == item["project_id"])
+    item.update(daily=state != "deleted", topic_id=None if state == "deleted" else topic_id)
+    ARTIFACTS[item["id"]] = detail
+    for signal, profile, name in [("finance", "atlas", "금융 예약"), ("artifact", item["profile"], "아티팩트 새로 만들기")]:
+        if signal == "artifact" and state in {"pending", "deleted"}:
+            continue
+        job = add_job(profile, {"name": name, "schedule": "0 11 * * *", "no_agent": True, "script": "hejo-signal.py",
+                                "paused": signal == "artifact" and state == "paused"})
+        link = {**link_of(profile, job["id"]), "signal": signal}
+        if signal == "artifact":
+            link.update(artifact_id=item["id"], destination="topic", topic_id=item["topic_id"])
+        LINKS[profile, job["id"]] = link
 
 
 def clock():
@@ -373,7 +392,17 @@ class Handler(base.Handler):
         if path == "/pending":
             return self.reply(200, {"items": [], "count": 0, "truncated": False, "card_topics": []})
         if path == "/artifacts":
-            return self.reply(200, {**base.example("plugin/artifacts-list-ok.json")["response"], "items": [], "page": page})
+            items = [row["artifact"] for row in ARTIFACTS.values() if query.get("view") != "daily" or row["artifact"]["daily"]]
+            return self.reply(200, {**base.example("plugin/artifacts-list-ok.json")["response"], "items": items, "total": len(items), "page": page})
+        if path.startswith("/artifacts/") and (detail := ARTIFACTS.get(path.split("/")[-1])):
+            if method == "PATCH" and body.get("daily") is False:
+                with LOCK:
+                    detail["artifact"]["daily"] = False
+                    for key, link in list(LINKS.items()):
+                        if link.get("artifact_id") == detail["artifact"]["id"]:
+                            LINKS.pop(key)
+                            JOBS.pop(key[1], None)
+            return self.reply(200, detail)
         if path == "/events":
             return self.events()
         return super().plugin(method, path, query, body)
@@ -414,6 +443,8 @@ class Handler(base.Handler):
         if job is None or job["profile"] != profile:
             return self.reply(404, gone)
         if verb is None:
+            if LINKS.get((profile, job_id), {}).get("signal"):
+                return self.reply(409, base.example("plugin/schedules-put-signal-conflict.json")["response"])
             if CTL["link"] == "fail":
                 return self.reply(503, base.example("plugin/schedules-list-db-unavailable.json")["response"])
             link = LINKS.setdefault((profile, job_id), link_of(profile, job_id))
@@ -432,6 +463,23 @@ class Handler(base.Handler):
             if execution:
                 threading.Timer(1.5, end, (job, execution, "cancelled")).start()
             return self.reply(200, {"cancelled": bool(execution)})
+        if verb == "resume":
+            if CTL["resume"] == "old":
+                return self.reply(404, {"detail": "Not Found"})
+            if LINKS.get((profile, job_id), {}).get("signal") == "finance" or job["name"].startswith("hejo-recall"):
+                return self.reply(409, {"error": {"code": "conflict", "message": "여기서 켤 수 없는 예약입니다."}})
+            if job["enabled"]:
+                due = datetime.fromisoformat(job["next_run_at"]) if job["next_run_at"] else None
+            else:
+                due = following(job["schedule"], job["timezone"], now())
+            if not due or CTL["resume"] == "fail" or job["state"] == "completed":
+                return self.reply(409, base.example("plugin/schedules-resume-conflict.json")["response"])
+            job.update(enabled=True, state="scheduled", paused_at=None, paused_reason=None, next_run_at=due.isoformat())
+            if CTL["resume"] == "lost":
+                CTL["resume"] = "ok"
+                self.close_connection = True
+                return self.connection.close()
+            return self.reply(200, {"next_run_at": stamp(due)})
         if job["state"] != "completed":
             return self.reply(409, base.example("plugin/schedules-rearm-conflict.json")["response"])
         schedule = parse(body["at"].replace("Z", "+00:00"))
@@ -444,12 +492,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--empty", action="store_true")
+    parser.add_argument("--signals", choices=("active", "paused", "pending", "deleted"))
     parser.add_argument("--blueprints", type=pathlib.Path)
     args = parser.parse_args()
     BLUEPRINTS.extend((json.loads(args.blueprints.read_text(encoding="utf-8")) if args.blueprints
                        else base.example("hermes/cron-blueprints-ok.json")["response"])["blueprints"])
     if not args.empty:
         seed()
+        if args.signals:
+            seed_signals(args.signals)
     threading.Thread(target=clock, daemon=True).start()
     print("준비됨", flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()

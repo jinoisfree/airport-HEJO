@@ -2138,6 +2138,9 @@ let schedulePluginExamples: Set<String> = [
     "schedules-notepad-put-invalid.json",
     "schedules-notepad-put-ok.json",
     "schedules-put-ok.json",
+    "schedules-put-signal-conflict.json",
+    "schedules-resume-conflict.json",
+    "schedules-resume-ok.json",
     "schedules-put-topic-archived.json",
     "schedules-rearm-conflict.json",
     "schedules-rearm-ok.json",
@@ -2411,13 +2414,13 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 482 + 이벤트 20 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 485 + 이벤트 20 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
             .union(devHubPluginExamples)
-        #expect(onDisk.count == 503)
+        #expect(onDisk.count == 506)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 20)
         #expect(pluginCases.count == 456)
         #expect(vaultCases.count == 8)
@@ -2453,7 +2456,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 133, "경로 표 행 수")
+        #expect(rows.count == 134, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {

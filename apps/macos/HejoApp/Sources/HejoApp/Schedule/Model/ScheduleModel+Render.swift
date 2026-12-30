@@ -48,46 +48,56 @@ extension ScheduleModel {
 
     private func entries() -> [ScheduleEntry] {
         let waiting = host.waitingAnswers()
-        let jobs = raw.staff.flatMap { staff in
-            (raw.jobs[staff.profile] ?? []).map { entry($0, staff: staff, waiting: waiting) }
+        let artifacts = Dictionary(raw.artifacts.map { ($0.id, $0) }) { _, latest in latest }
+        var matched: [String: ScheduleEntry] = [:], jobs: [ScheduleEntry] = []
+        for staff in raw.staff {
+            for job in raw.jobs[staff.profile] ?? [] {
+                let item = entry(job, staff: staff, waiting: waiting)
+                if item.link?.signal == .artifact, let id = item.link?.artifactID, artifacts[id]?.profile == staff.profile {
+                    matched[id] = item
+                } else {
+                    jobs.append(item)
+                }
+            }
         }
-        return (jobs + raw.artifacts.map(entry)).filter { $0.id != raw.removal?.id && !raw.erasing.contains($0.id) }
+        jobs += artifacts.values.map { entry($0, signal: matched[$0.id]) }
+        return jobs.filter { $0.id != raw.removal?.id && !raw.erasing.contains($0.id) }
     }
 
     func entry(_ id: ScheduleID) -> ScheduleEntry? {
-        guard id != raw.removal?.id, !raw.erasing.contains(id) else { return nil }
-        switch id {
-        case .artifact(let artifact):
-            return raw.artifacts.first { $0.id == artifact }.map(entry)
-        case .job(let profile, let jobID):
-            guard let staff = raw.staff.first(where: { $0.profile == profile }),
-                  let job = raw.jobs[profile]?.first(where: { $0.id == jobID }) else { return nil }
-            return entry(job, staff: staff, waiting: host.waitingAnswers())
-        }
+        entries().first { $0.id == id }
+    }
+
+    /// 연결 목록을 받지 못하거나 만들기 중인 때에도 공용 스크립트를 일반 편집기로 열지 않는다.
+    func isSignal(_ job: ScheduleJob) -> Bool {
+        raw.links[ScheduleID(job)]?.signal != nil || job.script?.split(separator: "/").last == "hejo-signal.py"
     }
 
     private func entry(_ job: ScheduleJob, staff: ScheduleStaff, waiting: Set<ScheduleHost.Answer>) -> ScheduleEntry {
         let id = ScheduleID(job), link = raw.links[id]
+        let signal = isSignal(job)
         let topic = link?.destination == .topic ? link?.topicID : nil
-        let needsAnswer = job.latest != nil && topic.map { waiting.contains(.init(topicID: $0, profile: job.profile)) } == true
+        let needsAnswer = !signal && job.latest != nil && topic.map { waiting.contains(.init(topicID: $0, profile: job.profile)) } == true
         let status = ScheduleStatus.of(job, link: link, needsAnswer: needsAnswer, now: now())
         let stopped: [ScheduleCondition] = [.finished, .paused, .broken]
         return ScheduleEntry(
-            id: id, name: job.name, staff: staff,
-            source: job.name.hasPrefix("hejo-recall") ? .hejoInternal : job.hasOrigin ? .agent : .user,
+            id: id, name: signal ? (link?.name ?? "예약 신호") : job.name, staff: staff,
+            source: signal ? .signal : job.name.hasPrefix("hejo-recall") ? .hejoInternal : job.hasOrigin ? .agent : .user,
             job: job, link: link, rule: ScheduleRule.draft(of: job), status: status,
             next: job.enabled && !stopped.contains(status.condition) ? job.nextRunAt : nil)
     }
 
-    /// HEJO 실행기가 매일 아침 8시(서울)에 새 판을 만든다. 실행 결과는 아티팩트에만 남는다.
-    private func entry(_ artifact: Artifact) -> ScheduleEntry {
-        let rule = ScheduleRuleDraft(kind: .daily, time: 8 * 60, timeZone: "Asia/Seoul")
+    /// 신호로 넘어간 것은 실제 일정과 다음 시각이 같은 직원의 연결된 신호에 있다. 넘어가지 않은 것은 HEJO 실행기가 매일 아침 8시(서울)에
+    /// 돌린다. 연결 정보나 그 직원의 예약을 읽지 못해 어느 쪽인지 모르면 비워 둔다.
+    private func entry(_ artifact: Artifact, signal: ScheduleEntry?) -> ScheduleEntry {
+        let known = raw.linksRead && !raw.links.values.contains { $0.artifactID == artifact.id }
+        let daily = known ? ScheduleRuleDraft(kind: .daily, time: 8 * 60, timeZone: "Asia/Seoul") : ScheduleRuleDraft()
         return ScheduleEntry(
             id: .artifact(artifact.id), name: artifact.title,
             staff: raw.staff.first { $0.profile == artifact.profile } ?? ScheduleStaff(profile: artifact.profile, name: artifact.profile),
-            source: .artifact, job: nil, link: nil, rule: rule,
-            status: ScheduleStatus(condition: .scheduled, section: .upcoming),
-            next: ScheduleOccurrences.next(rule, after: now(), count: 1)?.first)
+            source: .artifact, job: nil, link: signal?.link, rule: signal?.rule ?? daily,
+            status: signal?.status ?? ScheduleStatus(condition: .scheduled, section: .upcoming),
+            next: signal.map(\.next) ?? (known ? ScheduleOccurrences.next(daily, after: now(), count: 1)?.first : nil))
     }
 
     // MARK: 목록
@@ -141,7 +151,7 @@ extension ScheduleModel {
             last: status.last, lastAt: status.lastAt, next: entry.next, rhythm: ScheduleRule.rhythm(entry.rule),
             place: place(entry), problem: status.problem, quick: quick(entry),
             isOn: raw.turning[entry.id] ?? (entry.job?.enabled ?? true) && !entry.isFinished,
-            canToggle: entry.source != .hejoInternal && !entry.isFinished,
+            canToggle: (entry.isEditable || entry.source == .artifact) && !entry.isFinished,
             busy: isBusy(entry.id) || raw.launches[entry.id] != nil)
     }
 

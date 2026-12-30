@@ -20,7 +20,7 @@ from .. import attachments as attachments_mod, errors, head_space, hire_template
 from ..constants import (HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_SMS_WAKE_PREFIX, HEAD_TOOLSET, HEAD_WAKE_TOPIC_INTRO,
                          HEAD_WAKE_TOPIC_TITLE)
 from ..ids import PREFIXES, new_id
-from . import natural as head_natural, screen, secure_input_tool
+from . import finance_schedule, natural as head_natural, screen, secure_input_tool
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
 from .claude_memory import ClaudeMemoryReader
 from .browser_preview import BrowserPreview
@@ -58,6 +58,7 @@ PHOTO_GUIDANCE = (
 
 class Head:
     browser_preview: BrowserPreview  # 서비스의 인증 화면 상태를 조회할 수 있는 HeadDesk에서 연결한다.
+    finance_topic: Callable[[str], str]
 
     def __init__(self, store, runner, clock, *, send: Callable[[ConnectRequest], ConnectResult], finance_lead: Callable[[], str],
                  post: Callable[[RelayRequest], "str | None"] = lambda request: None,
@@ -88,7 +89,8 @@ class Head:
         self.claude_api = ClaudeMemoryApi(self.mem, self.claude)
         self.recall = Recall(self.mem, self.scope, self.search, self.claude, external=self.external)
         self.connector = Connector(self.mem, self.scope, send, finance_lead=finance_lead, mask=screen.mask,
-                                   files=self.files, claude=self.claude, external=self.external)
+                                   files=self.files, claude=self.claude, external=self.external, dev=dev)
+        self.connector.finance.create_topic = lambda project_id: self.finance_topic(project_id)
         self.relay = Relay(self.mem, self.scope, post, screen.mask)
         self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item,
                            files=self.files, claude=self.claude, external=self.external, dev=dev,
@@ -98,6 +100,15 @@ class Head:
         self.reminders = Reminders(self.mem, self.scope, clock, wake, lambda profile: self.guard_ready(profile), screen.mask)
         self.worker.tick = self.reminders.tick  # 작업 루프가 HEAD_WAKE_TICK_SECONDS마다 부른다
         self._refresh_guides()
+
+    def finance_schedule(self, profile: str, session: str, action: str) -> dict | None:
+        desk = self.ops.schedules() if self.ops.schedules else None
+        if desk is None:
+            return None
+        try:
+            return self.connector.finance.apply(desk, profile, session, action)
+        except Refused:
+            return None
 
     def _refresh_guides(self) -> None:
         """헤드 안내문의 판 번호가 저장된 값과 다르면(플러그인을 올려 안내문이 바뀜) 모든 세션의 주입 표시를 지운다. 이미 대화 중인
@@ -287,6 +298,7 @@ class HeadDesk:
 
     def __init__(self, service, head: Head):
         self.service, self.head = service, head
+        head.finance_topic = self._finance_topic
 
         def blocks_preview(profile: str, topic: str) -> bool:
             # 인계와 복귀 모두 받는 쪽을 먼저 등록한다. 화면 조회 중 복귀한 탭도 확인한다.
@@ -493,7 +505,21 @@ class HeadDesk:
         return self.get_hire_template()
 
     # -- 연결 전송(`connect.Connector`가 검증을 마치고 부른다) -----------------------------------------------------------------
+    def _finance_topic(self, project_id: str) -> str:
+        def pick():
+            # 선택과 생성을 한 루프 안에서 이어 한다. 동시에 도착한 재시도도 같은 주제를 찾는다.
+            choices = self.head.mem.topics(project_id, include_archived=False)
+            if len(choices) > 1:
+                raise Refused(finance_schedule.NO_TOPIC)
+            if choices:
+                return choices[0].id
+            return self.service.create_topic(project_id, {"title": "금융 예약"})["id"]
+        return self._on_loop(pick)
+
     def send(self, request: ConnectRequest) -> ConnectResult:
+        return self._on_loop(lambda: self._send(request))
+
+    def _on_loop(self, callback):
         """도구 처리기는 Hermes 스레드에서 동기로 불린다. 전송은 대시보드 이벤트 루프에서 해야 하므로 그 루프로 넘긴다
         (선례: `studio/service.py`의 `run_coroutine_threadsafe`). 이미 그 루프 안이면 바로 한다."""
         try:
@@ -501,7 +527,7 @@ class HeadDesk:
         except RuntimeError:
             pass
         else:
-            return self._send(request)  # try 밖이다. 전송이 낸 RuntimeError를 루프가 없는 것으로 읽지 않는다
+            return callback()  # try 밖이다. 전송이 낸 RuntimeError를 루프가 없는 것으로 읽지 않는다
         loop = self.loop
         if loop is None or loop.is_closed():
             raise RuntimeError("연결을 전송할 이벤트 루프가 없습니다.")
@@ -509,7 +535,7 @@ class HeadDesk:
 
         def run() -> None:
             try:
-                future.set_result(self._send(request))
+                future.set_result(callback())
             except BaseException as exc:  # noqa: BLE001 - 부른 스레드에서 다시 올린다
                 future.set_exception(exc)
 
@@ -542,6 +568,13 @@ class HeadDesk:
             raise Refused("넘길 파일을 준비하지 못했습니다. 잠시 뒤 다시 시도하세요.") from None
         try:
             with store.txn():
+                if request.digest.startswith(finance_schedule.PREFIX):
+                    self.head.connector.finance.check_send(request)
+                    same = self.head.mem.delegation_same(request.origin_delivery_id, request.digest)
+                    if same:
+                        return ConnectResult(topic_id=same.target_topic_id, message_id=same.target_message_id,
+                                             delivery_id=same.target_delivery_id, created_topic=same.created_topic,
+                                             delegation_id=same.id)
                 topic_id = request.topic_id
                 if created:
                     topic_id = new_id("topic")

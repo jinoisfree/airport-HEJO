@@ -10,19 +10,22 @@
 from __future__ import annotations
 
 import errno
+import inspect
 import logging
 import os
 import re
 import signal
+import stat
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, NoReturn
 
 from .clock import format_ts
-from .hermes_gateway import profile_home, unavailable
+from .hermes_gateway import load_surface, profile_home, unavailable
 from .machines import _kill_group
 from .runner import HermesError, HermesUnavailable, HermesUnsupported
 
@@ -38,6 +41,8 @@ _JOB_ID = re.compile(r"[0-9a-f]{12}")  # 명령은 번호가 없으면 이름으
 _UPDATED = re.compile(rb"\n    updated: ([^\n]*)(?=\n)")
 _INCIDENT_HEAD = re.compile(r"  (\S+)  (\S+)")
 _INCIDENT_ROW = re.compile(r"    (Job|Type|First seen|Last seen|Error): *(.*)")
+_SIGNAL_SCRIPT = "hejo-signal.py"
+_SIGNAL_NAMES = {"finance": "금융 예약", "artifact": "아티팩트 새로 만들기"}
 
 
 @dataclass(frozen=True)
@@ -54,11 +59,22 @@ class CronJob:
     last_status: str | None = None
     paused_at: str | None = None
     paused_reason: str | None = None
+    prompt_preview: str | None = None
+    timezone: str | None = None
+    script: str | None = None
+    no_agent: bool | None = None  # 목록에서 생략한 판과 명시적으로 모델 실행을 켠 예약을 구별한다.
+    repeat: int | None = None
+    completed: int = 0
+
+    @property
+    def conflicts_with_signal(self) -> bool:
+        """등록된 신호가 다른 스크립트나 모델을 실행하게 바뀐 것이 확인되는가."""
+        return self.script not in (None, _SIGNAL_SCRIPT) or self.no_agent is False
 
 
 @dataclass(frozen=True)
 class CronDraft:
-    """만들 내용. 채팅·헤드·옮기기가 쓰는 칸만 있다. 받을 곳은 언제나 `local`이다(결과는 HEJO가 읽어 넣는다)."""
+    """명령에 쓰는 내용. 직원 이전 때 보존하지 못하는 설정은 값 대신 항목 이름만 남긴다."""
 
     name: str
     prompt: str
@@ -66,6 +82,17 @@ class CronDraft:
     timezone: str | None = None
     workdir: str | None = None
     grace_minutes: int | None = None   # cron식에만 쓴다
+    signal: str | None = None
+    catch_up: bool | None = None
+    repeat: int | None = None          # 총횟수. None이면 무제한
+    completed: int = 0
+    skills: tuple[str, ...] = ()
+    model: str | None = None
+    provider: str | None = None
+    reasoning_effort: str | None = None
+    deliver: str = "local"
+    continuity: bool | None = None
+    unsupported: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -108,6 +135,14 @@ class CronConflict(Exception):
     """지금 상태에서 할 수 없다(반복 예약을 되살리기 등). HTTP 409 `conflict`."""
 
 
+class CronPast(HermesError):
+    """한 번짜리의 시각이 지나 Hermes가 켜거나 만들지 않았다."""
+
+
+class SignalScriptMissing(HermesUnsupported):
+    """직원 폴더에 신호 스크립트가 없거나 그대로 믿을 수 없다. 설치하면 된다."""
+
+
 class HermesCron:
     """실패는 `HermesError`(거절), `HermesUnsupported`(이 Hermes에 없음), `HermesUnavailable`(닿지 못함·응답 없음),
     `CronNotFound`, `CronConflict` 가운데 하나다."""
@@ -138,33 +173,96 @@ class HermesCron:
             raise CronNotFound(job_id)
         return found
 
+    def detail(self, profile: str, job_id: str) -> CronDraft:
+        """잘린 전문이나 원래 설정이 필요한 일반 예약만, 검증한 판에서만 조회한다."""
+        jobs = self.jobs(profile)
+        job = next((item for item in jobs if item.id == job_id), None)
+        if not job or not _JOB_ID.fullmatch(job_id):
+            raise CronNotFound(job_id)
+        if not job.name.strip() or job.script == _SIGNAL_SCRIPT:
+            raise HermesUnsupported("신호 또는 이름 없는 예약의 전문을 읽을 수 없습니다.")
+        if sum(item.name == job.name for item in jobs) != 1:
+            raise HermesUnsupported("같은 이름의 예약이 여러 개입니다. 이름을 구별해 주세요.")
+        try:
+            if _detail_allowed(profile, job.enabled):
+                row = _named_job(profile, job.name)
+                if (isinstance(row, dict) and row.get("id") == job_id and row.get("name") == job.name
+                        and row.get("profile", profile) == profile and row.get("script") != _SIGNAL_SCRIPT):
+                    return _draft(row, job)
+        except Exception:  # 선택 표면의 오류에는 이름·전문 등이 포함될 수 있다
+            pass
+        raise HermesUnsupported("이 Hermes에서 예약의 전문과 설정을 안전하게 확인할 수 없습니다.")
+
     # -- 쓰기 ----------------------------------------------------------------------------------------------------
+    def check_signal(self, profile: str) -> None:
+        """신호 예약을 만들 수 있는 직원인지 만들기 전에 본다. 아니면 `SignalScriptMissing`."""
+        self._connected()
+        _check_signal_script(profile)
+
     def create(self, profile: str, draft: CronDraft, reason: str) -> str:
         """언제나 멈춘 채 만든다(`reason`이 멈춘 이유로 남는다). 예약 번호를 돌려준다."""
-        args = ["create", f"--name={draft.name}", "--deliver=local", "--paused", f"--paused-reason={reason}"]
+        if draft.unsupported:
+            raise HermesUnsupported("이 Hermes에서 그대로 만들 수 없는 예약 설정이 있습니다.")
+        args = ["create", f"--name={draft.name}", f"--deliver={draft.deliver}", "--paused", f"--paused-reason={reason}"]
         if draft.timezone:
             args.append(f"--timezone={draft.timezone}")
-        if draft.workdir:
-            args.append(f"--workdir={draft.workdir}")
-        if draft.grace_minutes is not None and _is_cron(draft.schedule):
-            args.append(f"--grace-minutes={draft.grace_minutes}")
+        if draft.signal is not None:
+            if (draft.name != _SIGNAL_NAMES.get(draft.signal) or draft.prompt != "" or draft.workdir
+                    or draft.deliver != "local" or draft.skills or draft.model or draft.provider
+                    or draft.reasoning_effort or draft.continuity):
+                raise HermesUnsupported("신호에 허용되지 않은 내용이 있습니다.")
+            _check_signal_script(profile)
+            args.extend(("--no-agent", f"--script={_SIGNAL_SCRIPT}", "--catch-up=on"))
+        else:
+            for field in ("workdir", "model", "provider", "reasoning_effort"):
+                if value := getattr(draft, field):
+                    args.append(f"--{field.replace('_', '-')}={value}")
+            args.extend(f"--skill={skill}" for skill in draft.skills)
+            if draft.continuity:
+                args.append("--continuity")  # 값을 받지 않는다. 끔은 기본값이라 보낼 것이 없다
+            if draft.catch_up is not None:
+                args.append(f"--catch-up={_switch(draft.catch_up)}")
+            if draft.grace_minutes is not None and _is_cron(draft.schedule):
+                args.append(f"--grace-minutes={draft.grace_minutes}")
+        if draft.repeat is not None:
+            args.append(_repeat_option(draft.repeat))
         code, out = self._command(profile, [*args, "--", draft.schedule, draft.prompt])
         made = re.search(r"^Created job: (\S+)$", out, re.M)
         if code != 0 or made is None:
             _refuse(out)
         return made[1]
 
-    def edit(self, profile: str, job_id: str, changes: dict[str, str]) -> None:
-        """`name`·`prompt`·`schedule`·`timezone` 가운데 바꿀 것만."""
+    def _guard_signal(self, profile: str, job_id: str, registered: bool) -> bool:
+        """등록 여부는 HEJO에서 받는다. 목록에 스크립트만 보여도 일반 글을 덮어쓰지 않는다."""
+        job = self._job(profile, job_id)
+        if registered and job.conflicts_with_signal:
+            raise CronConflict(job_id)
+        return registered or job.script == _SIGNAL_SCRIPT
+
+    def edit(self, profile: str, job_id: str, changes: dict[str, Any], *, signal: bool = False) -> None:
+        """바꿀 값만 보낸다. 임시 일정에서 돌아올 때 원래 횟수와 놓침 설정도 복원한다."""
+        is_signal = self._guard_signal(profile, job_id, signal)
+        if is_signal and ({"name", "prompt", "grace_minutes"}.intersection(changes)
+                          or changes.get("catch_up", True) not in (True, "on")):
+            raise HermesUnsupported("신호의 내용이나 놓친 차례 설정은 바꿀 수 없습니다.")
         args = [f"--{field}={changes[field]}" for field in ("name", "prompt", "schedule", "timezone") if field in changes]
-        if "schedule" in changes and not _is_cron(changes["schedule"]):
+        if not is_signal and "schedule" in changes and not _is_cron(changes["schedule"]):
             args.append("--grace-minutes=")  # cron식에만 있는 값이라 함께 비운다
+        elif "grace_minutes" in changes:
+            grace = changes["grace_minutes"]
+            args.append(f"--grace-minutes={grace if grace is not None else ''}")
+        if changes.get("repeat") is not None:
+            args.append(_repeat_option(changes["repeat"]))
+        if changes.get("catch_up") is not None:
+            args.append(f"--catch-up={_switch(changes['catch_up'])}")
         self._job_command(profile, job_id, ["edit", *args], rf"^Updated job: {job_id}$")
 
     def pause(self, profile: str, job_id: str) -> None:
         self._job_command(profile, job_id, ["pause"], rf"^Paused job: .*\({job_id}\)$")
 
-    def resume(self, profile: str, job_id: str) -> None:
+    def resume(self, profile: str, job_id: str, *, signal: bool = False) -> None:
+        if self._guard_signal(profile, job_id, signal):
+            _check_signal_script(profile)
         self._job_command(profile, job_id, ["resume"], rf"^Resumed job: .*\({job_id}\)$")
 
     def remove(self, profile: str, job_id: str) -> None:
@@ -378,10 +476,122 @@ def _refuse(out: str, job_id: str = "") -> NoReturn:
     if any(text in out for text in ("it has finished and has no scheduled", "Cannot activate terminal cron job", "Cannot re-arm ")):
         raise CronConflict(job_id)
     if "in the past" in out:
-        raise HermesError("이미 지난 시각입니다.")
+        raise CronPast("이미 지난 시각입니다.")
     if any(text in out for text in ("Invalid schedule", "Invalid timestamp", "Invalid duration", "Invalid cron expression")):
         raise HermesError("Hermes가 일정을 읽지 못했습니다.")
     raise HermesError("Hermes가 예약 명령을 끝내지 못했습니다.")
+
+
+def _switch(value: Any) -> str:
+    if value is True or value == "on":
+        return "on"
+    if value is False or value == "off":
+        return "off"
+    raise HermesError("예약 설정의 켜짐 여부를 읽을 수 없습니다.")
+
+
+def _repeat_option(value: Any) -> str:
+    if not re.fullmatch("[1-9][0-9]*", str(value)):
+        raise HermesError("예약의 반복 횟수를 읽을 수 없습니다.")
+    return f"--repeat={value}"
+
+
+def _check_signal_script(profile: str) -> None:
+    """설치 때 넣은 파일만 쓴다. 각 폴더부터 링크를 따라가지 않고 연다."""
+    home = profile_home(profile)
+    source = Path(__file__).parent / "schedules" / _SIGNAL_SCRIPT
+    parts = [home] if profile == "default" else [home.parent.parent, "profiles", home.name]
+    error = "직원 폴더에서 안전한 예약 신호 파일을 확인할 수 없습니다. 설치 상태를 확인해 주세요."
+    fd = None
+    try:
+        expected = source.read_bytes()
+        for part in [*parts, "scripts", _SIGNAL_SCRIPT]:
+            is_file = part == _SIGNAL_SCRIPT
+            flags = os.O_RDONLY | os.O_NOFOLLOW | (os.O_NONBLOCK if is_file else os.O_DIRECTORY)
+            opened = os.open(part, flags, dir_fd=fd)
+            if fd is not None:
+                os.close(fd)
+            fd = opened
+            info = os.fstat(fd)
+            if (info.st_uid != os.getuid() or info.st_mode & 0o022
+                    or (is_file and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))):
+                raise SignalScriptMissing(error)
+        if os.read(fd, len(expected) + 1) == expected:
+            return
+    except OSError:
+        pass
+    finally:
+        if fd is not None:
+            os.close(fd)
+    raise SignalScriptMissing(error)
+
+
+def _detail_allowed(profile: str, enabled: bool) -> bool:
+    """AC-C13을 통과한 판만 허용한다. 켜진 예약이면 기본 실행기 확인도 필요하다."""
+    from hermes_cli.version_info import hermes_user_agent  # type: ignore[import-not-found]
+
+    version = str(hermes_user_agent()).partition("/")[2].strip().removeprefix("v")
+    if not version or version not in load_surface()["cron_detail_verified"]:
+        return False
+    if not enabled:
+        return True
+    from hermes_cli.config import read_user_config_raw  # type: ignore[import-not-found]
+
+    config = read_user_config_raw(profile_home(profile) / "config.yaml")
+    cron = config.get("cron") if isinstance(config, dict) else None
+    provider = cron.get("provider") if isinstance(cron, dict) else None
+    # Hermes `cron/scheduler_provider.py`의 `resolve_cron_scheduler`가 내장 실행기로 읽는 값
+    return str(provider or "").strip() in ("", "builtin", "in-process", "inprocess")
+
+
+def _named_job(profile: str, name: str) -> Any:
+    """그 직원의 홈을 지정한다. 빈 일정은 조회 사이의 삭제가 생성으로 이어지지 않게 한다."""
+    from cron.plugin_api import ensure_named_job  # type: ignore[import-not-found]
+
+    params = inspect.signature(ensure_named_job).parameters
+    key = next((k for k in ("hermes_home", "profile_home", "home") if k in params), "home")
+    return ensure_named_job(**{key: profile_home(profile)}, name=name, schedule="", prompt="")
+
+
+def _draft(row: dict[str, Any], job: CronJob) -> CronDraft:
+    """표시에 잘린 초·오프셋은 원본에서만 읽는다. 복사할 수 없는 값은 이름만 보낸다."""
+    prompt = row["prompt"]
+    if not isinstance(prompt, str) or (job.prompt_preview is not None and
+            job.prompt_preview != prompt[:100] + ("..." if len(prompt) > 100 else "")):
+        raise ValueError
+    source, repeat = row["schedule"], row["repeat"]
+    if source["kind"] == "interval":
+        schedule = f"every {int(source['minutes'])}m"
+    elif source["kind"] == "once":
+        schedule = source["run_at"]
+    elif source["kind"] == "cron":
+        schedule = source["expr"]
+    else:
+        raise ValueError
+    total, completed = repeat["times"], repeat["completed"]
+    if ((total is not None and (type(total) is not int or total <= 0))
+            or type(completed) is not int or completed < 0 or not isinstance(schedule, str) or not schedule):
+        raise ValueError
+    unsupported = [field for field in ("script", "no_agent", "monitor_script", "monitor_url", "interpreter",
+                                        "failure_deliver", "base_url", "origin", "attach_to_session")
+                   if row.get(field)]
+    if row.get("enabled_toolsets") is not None:
+        unsupported.append("enabled_toolsets")
+    context = row.get("context_from")
+    if context and context != ["self"]:
+        unsupported.append("context_from")
+    skills = row.get("skills") or ([row["skill"]] if row.get("skill") else [])
+    deliver = row.get("deliver", "local")
+    if isinstance(deliver, list):
+        deliver = ",".join(deliver)
+    if (not isinstance(skills, list) or not all(isinstance(skill, str) for skill in skills)
+            or not isinstance(deliver, str) or not deliver):
+        raise ValueError
+    return CronDraft(job.name, prompt, schedule, timezone=row.get("timezone"), workdir=row.get("workdir"),
+                     grace_minutes=row.get("grace_minutes"), catch_up=row.get("catch_up"), repeat=total, completed=completed,
+                     skills=tuple(skills), model=row.get("model"), provider=row.get("provider"),
+                     reasoning_effort=row.get("reasoning_effort"), deliver=deliver,
+                     continuity=True if context == ["self"] else None, unsupported=tuple(unsupported))
 
 
 def _is_cron(schedule: str) -> bool:
@@ -411,10 +621,25 @@ def _api_time(value: Any) -> str | None:
 def _job(row: Any) -> CronJob:
     if not isinstance(row, dict) or not isinstance(row.get("job_id"), str):
         raise HermesError("Hermes 예약 목록을 확인하지 못했습니다.")
+    completed, total = _repeat(str(row.get("repeat")))
     return CronJob(
         id=row["job_id"], name=str(row.get("name") or ""), schedule=str(row.get("schedule") or ""), enabled=row.get("enabled") is not False,
         state=row.get("state"), next_run_at=_api_time(row.get("next_run_at")), last_run_at=_api_time(row.get("last_run_at")),
-        last_status=row.get("last_status"), paused_at=_api_time(row.get("paused_at")), paused_reason=row.get("paused_reason"))
+        last_status=row.get("last_status"), paused_at=_api_time(row.get("paused_at")), paused_reason=row.get("paused_reason"),
+        prompt_preview=row.get("prompt_preview"), timezone=row.get("timezone"), script=row.get("script"),
+        no_agent=None if "no_agent" not in row else row["no_agent"] is True,
+        repeat=total, completed=completed)
+
+
+def _repeat(shown: str) -> tuple[int, int | None]:
+    """목록의 반복 표시 → (실행한 횟수, 총횟수). Hermes `cron/job_args.py`의 `_repeat_display`와 같은 모양이다."""
+    if shown == "once":
+        return 0, 1
+    if counts := re.fullmatch(r"(\d+)\s*/\s*(\d+)", shown):
+        return int(counts[1]), int(counts[2])
+    if times := re.fullmatch(r"(\d+) times", shown):
+        return 0, int(times[1])
+    return 0, None  # forever
 
 
 def _note_keys(listed: bytes, start: int) -> list[str]:

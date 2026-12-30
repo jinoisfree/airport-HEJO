@@ -239,7 +239,7 @@ private struct ArtifactInfoPane: View {
     private var daily: some View {
         let lock = ArtifactViewerText.dailyLock(detail, reviseLock: model.reviseLock)
         let text = lock ?? (artifact.daily
-            ? "매일 오전 8:00에 \(ArtifactViewerText.subject(model.personName(artifact.profile))) 새 내용으로 다음 판을 만들어요."
+            ? "\(ArtifactViewerText.subject(model.personName(artifact.profile))) 정한 일정에 맞춰 새 판을 만들어요. 예약 화면에서 일정을 확인하세요."
             : "지출이나 날씨처럼 계속 바뀌는 내용에 켜 두세요.")
         return switchBox("매일 새로 만들기", identifier: "artifact.info.daily", isOn: artifact.daily, text: text, enabled: lock == nil) { on in
             await model.setDaily(artifact.id, on: on)

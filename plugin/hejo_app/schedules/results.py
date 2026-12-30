@@ -21,7 +21,9 @@ from ..ids import new_id
 from ..store import Store
 from ..views import Views
 from .book import Book, Row
-from .maker import Notice, _when, linked_runs
+from .maker import Notice, linked_runs
+from .signals import signal_target
+from .timing import _when
 
 log = logging.getLogger("hejo_app")
 
@@ -78,12 +80,19 @@ class Results:
         self._through = through
 
     def say(self, notice: Notice) -> None:
-        """예약 결과가 아닌 안내 글(그 직원의 글)을 대화에 한 번만 넣는다. 보관했거나 없는 대화에는 넣지 않고 지나간다."""
+        """예약 안내를 한 번만 넣는다. 신호는 원래 대상에 쓸 수 있을 때까지 안내를 보존한다."""
         topic_id, profile = notice.topic_id, notice.profile
         with self.store.txn():
+            row = self.book.by_key(notice.key)
+            if row and row.signal:
+                draft = row.draft or {}
+                stopped = draft.get("lead_stopped")  # 이미 총괄에서 빠진 직원의 예약을 멈췄다는 안내다
+                if ((row.state != "ready" and not stopped) or row.topic_id != topic_id or row.profile != profile
+                        or draft.get("tell") != notice.text or (not stopped and signal_target(self.store, row) is None)):
+                    return
             if not self.book.told(notice.key):
                 return
-            project_id = self._open_project(topic_id, profile)
+            project_id = self._open_project(topic_id, profile, left=bool(row and (row.draft or {}).get("lead_stopped")))
             if project_id is None:
                 return
             message_id = new_id("message")
@@ -139,7 +148,7 @@ class Results:
         message_id = None
         with self.store.txn():
             row = self.book.get(profile, job_id)  # 읽는 사이에 연결이 바뀌었을 수 있다
-            if row is None or row.topic_id is None or run.started_at < row.since:
+            if row is None or row.signal or row.topic_id is None or run.started_at < row.since:
                 return
             project_id = self._open_project(row.topic_id, profile)
             if text is not None and project_id is None:
@@ -159,12 +168,14 @@ class Results:
     def _tell_unread(self, profile: str, job_id: str | None) -> None:
         """같은 대화에 같은 시각부터 읽지 못한 예약이 여럿이어도 예약마다 한 번씩 알린다."""
         since = self.unread_since(profile, job_id)
-        row = self.book.get(profile, job_id) if since else None  # 읽는 사이에 연결이 바뀌었을 수 있다
         unread = self._unread.get((profile, job_id))
-        if row is None or row.topic_id is None or unread is None or row.topic_id in unread.told:
+        if not since or unread is None:
             return
         text = f"{_when(since)}부터 이 예약의 결과를 대화로 가져오지 못하고 있어요."
         with self.store.txn():
+            row = self.book.get(profile, job_id)  # 읽는 사이에 연결이 바뀌었을 수 있다
+            if row is None or row.signal or row.topic_id is None or row.topic_id in unread.told:
+                return
             project_id = self._open_project(row.topic_id, profile)
             if project_id is None:
                 return
@@ -173,13 +184,13 @@ class Results:
         unread.told.add(row.topic_id)
         self._announce(message_id, row.topic_id, project_id, profile)
 
-    def _open_project(self, topic_id: str, profile: str) -> str | None:
+    def _open_project(self, topic_id: str, profile: str, *, left: bool = False) -> str | None:
         """그 직원의 글을 받을 수 있는 대화면 프로젝트 id. 보관한 대화, 고객 주제, 그 직원이 빠진 프로젝트에는 넣지 않는다.
-        관제실은 구성원이 아닌 직원의 결과도 받는다."""
+        관제실은 구성원이 아닌 직원의 결과도 받는다. `left`는 빠진 직원의 예약을 멈췄다는 안내다."""
         return self.store.scalar(
             "SELECT p.id FROM topics t JOIN projects p ON p.id = t.project_id WHERE t.id = ? AND t.archived = 0 AND t.origin IS NULL "
-            "AND (p.kind = ? OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.profile = ?))",
-            (topic_id, HEAD_PROJECT_KIND, profile))
+            "AND (? OR p.kind = ? OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.profile = ?))",
+            (topic_id, left, HEAD_PROJECT_KIND, profile))
 
     def _write(self, message_id: str, topic_id: str, profile: str, text: str, at: str) -> None:
         seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))

@@ -89,9 +89,7 @@ extension ScheduleModel {
             }
             try await connect(making, job, name: fields[.name], to: destination)
             if making.isOn == paused {
-                job = try await confirmed(profile, job.id, { $0.enabled != paused }) {
-                    paused ? try await $0.pause(profile: profile, jobID: job.id) : try await $0.resume(profile: profile, jobID: job.id)
-                }
+                job = try await changeActivation(profile, job.id, on: !paused)
                 making.isOn = !paused
                 keep(job, making)
             }

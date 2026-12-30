@@ -50,7 +50,7 @@ def capability_guide(toolsets: Iterable[Toolset] | None, *, head: bool = False) 
         "[HEJO 직원 도구]",
         *lines,
         "현재 세션에 실제로 제공된 도구와 권한을 확인하세요. 웹 검색을 요청받으면 검색 도구를 사용하고 출처를 제시하세요. "
-        + schedule + "금융 공간의 예약은 아직 만들 수 없습니다. "
+        + schedule + "금융 예약은 헤드가 금융 총괄에게 맡깁니다. "
         "도구의 성공 결과를 확인한 뒤에만 검색 결과나 예약 완료를 알리세요. " + ask +
         "연결이 필요한 도구는 Hermes에서 연결하도록 안내하세요. 권한을 임의로 바꾸지 마세요.",
     ])

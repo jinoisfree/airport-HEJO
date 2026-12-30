@@ -24,6 +24,7 @@ GUIDE_TEXT = "\n".join([
     '- 인자는 {"command": {"action": ..., 그 밖의 문자열 필드}} 하나입니다. 현황은 {"action": "snapshot", "month": "YYYY-MM"}으로 읽습니다.',
     "- 월은 YYYY-MM, 금액은 통화별 최소 단위 정수 문자열입니다(원화는 원).",
     "- 결과의 ok가 true일 때만 완료했다고 알리고 false면 error의 사유를 전합니다.",
+    "- 헤드가 맡긴 금융 예약은 지정된 동작 하나만 hejo_finance의 command.action으로 실행해 보고합니다. 거래 승인과는 별개입니다.",
     '- 장부를 바꾼 일은 변경 기록에 남습니다. {"action": "changes"}로 보고 {"action": "change_undo", "id": ...}로 되돌립니다.',
     "- 기기 키 관리와 파일 가져오기는 이 도구로 할 수 없으니 금융 창 화면에서 하도록 안내합니다.",
 ])

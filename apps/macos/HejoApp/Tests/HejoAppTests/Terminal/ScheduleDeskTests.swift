@@ -49,6 +49,47 @@ struct ScheduleDeskTests {
         #expect(!harness.model.navigation.showingSchedule)
     }
 
+    @Test("매일 새로 만들기가 40개를 넘으면 다음 쪽도 읽는다")
+    func allDailyArtifacts() async throws {
+        let items = LibraryBench.many(41).map { item in
+            var item = item
+            item.daily = true
+            return item
+        }
+        func page(_ rows: [Artifact], after: String?) throws -> String {
+            let result = ArtifactPage(items: rows, page: .init(limit: 40, after: after), total: items.count)
+            return String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
+        }
+        let first = try page(Array(items.prefix(40)), after: "more")
+        let last = try page(Array(items.suffix(1)), after: nil)
+        let harness = await TerminalHarness.make { server in
+            ScheduleRoutes.install(server)
+            server.plugin("GET", "/artifacts") { req in .ok(req.query["after"] == "more" ? last : first) }
+        }
+        defer { harness.cleanup() }
+        let schedules = harness.model.schedules
+        #expect(await waitUntil { schedules.state.phase == .ready })
+        #expect(schedules.state.list.total == 42)
+        schedules.send(.select(.artifact("a41")))
+        #expect(schedules.state.detail?.name == items.last?.title)
+    }
+
+    @Test("쪽 표시가 되풀이되면 끝없이 읽지 않고 멈춘다", .timeLimit(.minutes(1)))
+    func repeatedArtifactPage() async throws {
+        var item = LibraryBench.many(1)[0]
+        item.daily = true
+        let page = ArtifactPage(items: [item], page: .init(limit: 40, after: "same"), total: 1)
+        let body = String(decoding: try JSONEncoder().encode(page), as: UTF8.self)
+        let harness = await TerminalHarness.make { server in
+            ScheduleRoutes.install(server)
+            server.plugin("GET", "/artifacts") { _ in .ok(body) }
+        }
+        defer { harness.cleanup() }
+        let schedules = harness.model.schedules
+        #expect(await waitUntil { schedules.state.phase == .ready })
+        #expect(schedules.state.list.total == 1)  // 읽지 못한 아티팩트만 빠지고 예약 목록은 보인다
+    }
+
     @Test("헤드에게 말하기는 실제 관제실 대화를 열고, 닫거나 나가면 보던 대화로 돌아간다")
     func talkToHeadAndBack() async {
         let harness = await opened()

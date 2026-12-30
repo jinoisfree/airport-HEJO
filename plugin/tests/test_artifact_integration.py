@@ -9,6 +9,7 @@ from harness import async_test, make_env, messages, new_topic, send, settle, wai
 from hejo_app.artifacts import files, intake
 from hejo_app.constants import ARTIFACT_GUIDE_MARKER, FORMAT_GUIDE_MARKER, HEAD_RELAY_MARKER
 from hejo_app.head.recall import GUIDE_TEXT
+from hejo_app.runner import HermesUnavailable
 from head.test_acceptance_delegation import ask_head, delegate, stage, tool
 from test_stage10_resume import _customer_topic
 from test_voice_turn import room
@@ -320,27 +321,73 @@ async def test_reply_stopped_while_reading_files_saves_nothing(hermes_home, monk
 
 
 @async_test
-async def test_daily_refresh_revises_the_latest_version(hermes_home):
+async def test_turning_off_stops_delivery_even_if_hermes_is_offline(hermes_home):
     async with make_env(hermes_home) as env:
         _, topic = await new_topic(env)
         artifact = await make(env, topic)
+        path = f"/artifacts/{artifact['id']}"
+        tick = env.runtime.service.schedules.tick
+        await env.ok(await env.request("PATCH", path, body={"daily": True}))
+        await tick()
+        job, = env.cron.jobs("mira")
+        before = await messages(env, topic)
+        env.cron.fail("remove", HermesUnavailable("끊김"))
+        detail = await env.ok(await env.request("PATCH", path, body={"daily": False}))
+        assert detail["artifact"]["daily"] is False and "remove" not in env.cron.names()
+        env.clock.advance(86400)
+        assert env.cron.fire_due() == [("mira", job.id)]
+        await tick()
+        await env.idle()
+        assert "remove" in env.cron.names() and ("mira", job.id) in env.cron.stored
+        assert await messages(env, topic) == before
+        await tick()
+        await env.idle()
+        assert not env.cron.stored and env.runtime.store.scalar("SELECT COUNT(*) FROM schedule_jobs") == 0
+        assert await messages(env, topic) == before
+
+
+@async_test
+async def test_daily_refresh_revises_the_latest_version(hermes_home):
+    async with make_env(hermes_home) as env:
+        project, topic = await new_topic(env)
+        artifact = await make(env, topic)
         detail = await env.ok(await env.request("PATCH", f"/artifacts/{artifact['id']}", body={"daily": True}))
         assert detail["artifact"]["daily"] is True
-        env.clock.advance(86400)
+        tick = env.runtime.service.schedules.tick
+        await tick()
+        job, = env.cron.jobs("mira")
+        assert job.name == "아티팩트 새로 만들기" and job.enabled
+        await env.ok(await env.request("PATCH", f"/artifacts/{artifact['id']}", body={"title": "새 일정"}))
+
+        async def next_day():
+            env.clock.advance(86400)
+            assert env.cron.fire_due() == [("mira", job.id)]
+            await tick()
+            await env.idle()
+
         env.fake.script("mira", Complete(doc("# 둘째 날")))
-        await env.runtime.engine.tick_daily()
-        await env.idle()
+        await next_day()
+        assert env.fake.calls_of("run_turn")[-1]["text"] == f"[HEJO 매일 실행 {job.id}] 아티팩트 새로 만들기 {artifact['id']}: 새 일정"
         assert "[HEJO 아티팩트 고치기]" in blocks(env)[-1] and "# 첫날" in blocks(env)[-1]
         assert (await env.ok(await env.get(f"/artifacts/{artifact['id']}")))["artifact"]["version"] == 2
-        await env.runtime.engine.tick_daily()  # 같은 날 두 번 실행하지 않는다
+        await tick()  # 같은 날 두 번 실행하지 않는다
         await env.idle()
         assert len(blocks(env)) == 2
 
         await env.ok(await env.post("/artifacts/batch", {"action": "trash", "ids": [artifact["id"]]}))
-        env.clock.advance(86400)
-        await env.runtime.engine.tick_daily()
-        await env.idle()
-        assert len(blocks(env)) == 2 and env.runtime.store.scalar("SELECT COUNT(*) FROM daily_jobs") == 1
+        await next_day()
+        assert len(blocks(env)) == 2 and env.runtime.store.scalar("SELECT COUNT(*) FROM schedule_jobs WHERE signal='artifact'") == 1
+        await env.ok(await env.post("/artifacts/batch", {"action": "restore", "ids": [artifact["id"]]}))
+        env.fake.script("mira", Complete(doc("# 넷째 날")))
+        await next_day()
+        assert len(blocks(env)) == 3 and "# 둘째 날" in blocks(env)[-1]
+        await env.ok(await env.post(f"/topics/{topic}/archive"))
+        await next_day()
+        assert len(blocks(env)) == 3
+        await env.ok(await env.post(f"/topics/{topic}/unarchive"))
+        env.runtime.store.run("DELETE FROM project_members WHERE project_id=? AND profile='mira'", (project,))
+        await next_day()
+        assert len(blocks(env)) == 3
 
 
 @async_test
@@ -351,8 +398,10 @@ async def test_daily_refresh_does_not_read_the_title_as_a_search_request(hermes_
         artifact = await make(env, topic, answer=DOC.replace('title="일정"', 'title="뉴스 기사 검색 정리"'))
         assert artifact["title"] == "뉴스 기사 검색 정리"
         await env.ok(await env.request("PATCH", f"/artifacts/{artifact['id']}", body={"daily": True}))
+        await env.runtime.service.schedules.tick()
         env.clock.advance(86400)
         env.fake.script("mira", Complete(doc("# 둘째 날")))
-        await env.runtime.engine.tick_daily()
+        assert len(env.cron.fire_due()) == 1
+        await env.runtime.service.schedules.tick()
         await env.idle()
         assert (await env.ok(await env.get(f"/artifacts/{artifact['id']}")))["artifact"]["version"] == 2
