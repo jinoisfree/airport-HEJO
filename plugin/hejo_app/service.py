@@ -24,6 +24,7 @@ import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
 from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, hire_template, reads, secret as secret_mod, toolset_guide, voice_guide
+from . import choice_cards
 from .finance_store import state_for
 from .artifacts import guide as artifact_guide
 from .artifacts.repo import ArtifactContext, ArtifactRepo
@@ -729,6 +730,7 @@ class Service:
                 )
             with self.store.txn():
                 self.store.run("DELETE FROM project_members WHERE project_id = ? AND profile = ?", (project_id, profile))
+                closed = choice_cards.expire_member(self.store, project_id, profile)
                 if row["lead_profile"] == profile:
                     self.store.run("UPDATE projects SET lead_profile = NULL WHERE id = ?", (project_id,))  # 대체하지 않는다
                 channel = json.loads(row["customer_channel"]) if row["customer_channel"] else None
@@ -736,6 +738,8 @@ class Service:
                     self.store.run(
                         "UPDATE projects SET customer_channel = NULL, customer_connected_at = NULL WHERE id = ?", (project_id,))
                 self.store.run("UPDATE projects SET updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
+            for changed in closed:
+                dev_announce.emit_dev(self.bus, self.views, changed)
         return self.views.project_by_id(project_id)
 
     def set_lead(self, project_id: str, body: Any) -> dict[str, Any]:
@@ -1139,7 +1143,9 @@ class Service:
         if not row["archived"]:
             if self._topic_busy(topic_id):
                 raise errors.ApiError(409, "topic_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 보관할 수 없습니다.")
-            self.store.run("UPDATE topics SET archived = 1, pin_order = NULL WHERE id = ?", (topic_id,))
+            with self.store.txn():
+                self.store.run("UPDATE topics SET archived = 1, pin_order = NULL WHERE id = ?", (topic_id,))
+                choice_cards.expire_topic(self.store, topic_id)
             if self.head_settings is not None:
                 self.head_settings.topic_archived(topic_id)  # 기다리는 설정 카드를 닫는다(아래 알림이 바뀐 값을 싣는다)
             if self.head_sms is not None:
@@ -1351,7 +1357,7 @@ class Service:
         if old["head_wake"]:
             # 깨우기 전달(V7.8)은 사용자가 다시 시도하지 않는다(주제·구성원과 무관하게 409). 플러그인이 실패 뒤 간격이 지나면 스스로 다시 깨운다
             raise errors.delivery_not_retryable(delivery_id, old["state"])
-        if old["follow_up_of"]:  # 후속 전달: 원래 사용자 글을 다시 보내지 않는다(계약 6절 **전달 다시 시도**)
+        if old["follow_up_of"] or old["choice_card_id"]:  # 후속·선택 전달은 원래 사용자 글을 다시 보내지 않는다
             raise errors.delivery_not_retryable(delivery_id, old["state"])
         topic = self._topic_row(old["topic_id"])
         if topic["archived"]:
@@ -1447,10 +1453,10 @@ class Service:
         return {"items": items, "count": len(items), "truncated": truncated, "card_topics": card_topics[:PENDING_MAX_ITEMS]}
 
     def _card_topics(self, project_id: str | None, topic_id: str | None) -> list[dict[str, str]]:
-        """고객 카드 대기 주제에 개발 결정 대기와 설정·문자 확인 카드가 있는 헤드 주제를 합친다(보관 제외, 주제당 한 번, created_at·topic_id
+        """고객·고르기 카드 대기 주제에 개발 결정 대기와 설정·문자 확인 카드가 있는 헤드 주제를 합친다(보관 제외, 주제당 한 번, created_at·topic_id
         오름차순, 자르기 전)."""
         found = status.pending_card_topics(self.store, project_id, topic_id)
-        waiting: set[str] = set()
+        waiting = choice_cards.waiting_topics(self.store)
         for read in (self.views.dev_waits, self.views.setting_waits, self.views.sms_waits):
             if read is None:
                 continue
@@ -1464,6 +1470,19 @@ class Service:
                 continue
             found.append({"project_id": row["project_id"], "topic_id": row["id"], "created_at": row["created_at"]})
         return sorted(found, key=lambda c: (c["created_at"], c["topic_id"]))
+
+    def respond_choice(self, topic_id: str, card_id: str, body: Any) -> dict[str, Any]:
+        with self.store.txn():
+            card, target = choice_cards.claim(self.store, topic_id, card_id, body)
+            if target:
+                project_id, profile, number = target
+                message, deliveries = self._insert_user_message(
+                    topic_id, project_id, f"고르기 카드 · {number}번 선택", [profile], [], "queue",
+                    card["resolved_at"], written_by="system")
+                self.store.run("UPDATE deliveries SET choice_card_id=? WHERE id=?", (card_id, deliveries[0]))
+        if target:
+            self.engine.schedule_after_send(message, deliveries)
+        return {"card": card, "topic": self.views.topic_by_id(topic_id)}
 
     async def respond_pending(self, pending_id: str, body: Any) -> dict[str, Any]:
         body = _require_object(body)

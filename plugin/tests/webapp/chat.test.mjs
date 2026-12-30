@@ -1198,6 +1198,18 @@ test('문자 카드는 답 아래에 보이고, 글이 그대로여도 누른 �
   assert.deepEqual(look(), [true, '보내는 중']);
 });
 
+test('같은 글의 고르기 카드 둘은 뒤에 새 답이 와도 남고 누른 카드의 단추만 잠근다', (t) => {
+  const { items } = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-choice.json', import.meta.url), 'utf8')).response;
+  const lab = setup(t, { height: 60 });
+  lab.change({ choiceAnswers: {} });
+  lab.open('t1', [...items, agent('next', 2)]);
+  const options = () => lab.seen('choice-option').map((node) => node.disabled);
+  assert.equal(lab.seen('choice-card').length, 2);
+  assert.deepEqual(options(), Array(8).fill(false));
+  lab.change({ choiceAnswers: { chc_example_1: 'sending' } });
+  assert.deepEqual(options(), [true, true, true, true, true, false, false, false]);
+});
+
 // ── 고객 카드 ──
 
 const { card: CARD } = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-card.json', import.meta.url), 'utf8')).response.items[1];

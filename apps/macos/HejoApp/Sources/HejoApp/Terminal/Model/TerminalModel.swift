@@ -510,7 +510,10 @@ final class TerminalModel {
     private(set) var undoingSettings: Set<String> = []
     /// 눌러서 결과를 기다리는 문자 카드의 id와 누른 단추. 같은 카드를 두 번 보내지 않고 화면의 단추도 끈다.
     private(set) var answeringSmsCards: [String: SmsCardAction] = [:]
-    /// 상태와 상관없이 다시 읽을 메시지의 id(설정 카드 답이 404·409로 거절됐거나 문자 카드 답이 실패했을 때).
+    /// 다른 카드에는 계속 답할 수 있다. 응답을 잃고 조회도 못한 카드는 확인하기 전까지 잠가 둔다.
+    private(set) var answeringChoiceCards: Set<String> = []
+    private(set) var unconfirmedChoices: Set<String> = []
+    /// 상태와 상관없이 다시 읽을 메시지의 id.
     @ObservationIgnored private var staleCardMessages: Set<String> = []
     @ObservationIgnored private var cardRead: Task<Void, Never>?
     /// 헤드가 서버 설정을 바꾼 뒤의 목록 다시 읽기. 읽는 사이 또 바뀌면 한 번 더 읽는다.
@@ -846,6 +849,10 @@ final class TerminalModel {
 
     var selectedTopic: Topic? {
         guard let id = selectedTopicID else { return nil }
+        return knownTopic(id)
+    }
+
+    private func knownTopic(_ id: String) -> Topic? {
         return topics.items.first { $0.id == id } ?? arrivalTopics[id] ?? priorityRows[id] ?? (fallbackTopic?.id == id ? fallbackTopic : nil)
     }
 
@@ -1146,6 +1153,8 @@ final class TerminalModel {
         skippedSettings = []
         undoingSettings = []
         answeringSmsCards = [:]
+        answeringChoiceCards = []
+        unconfirmedChoices = []
         staleCardMessages = []
         cardRead?.cancel()
         cardRead = nil
@@ -2110,7 +2119,7 @@ final class TerminalModel {
             switch error {
             case .conflict, .notFound, .http(status: 404, _):
                 staleCardMessages.insert(message.id)
-                refreshHeadCards()
+                refreshCards()
             default: break
             }
         }
@@ -2138,48 +2147,107 @@ final class TerminalModel {
             let isMissing = hejoError(error).serverMessage?.code == "sms_card_not_found"
             notice = "\(failure): \(isMissing ? "이 문자 카드를 찾지 못했어요." : describe(error))"
             staleCardMessages.insert(message.id)
-            refreshHeadCards()
+            refreshCards()
             // 그 사이 이벤트로 새 읽기가 시작되면 그것까지 기다린다.
             while generation == avatars.generation, let read = cardRead { await read.value }
         }
     }
 
-    /// 설정·문자 카드의 응답을 그 답과 주제에 반영한다.
+    func canAnswerChoice(in message: Message) -> Bool {
+        selectedTopicID == message.topicID && selectedTopic?.archived == false && !isHeadSpaceReadOnly
+    }
+
+    /// 말풍선의 예전 값으로 새 답을 보낼 수 없게, 현재 대화와 남아 있는 선택지를 대조한다.
+    func answerChoiceCard(_ card: ChoiceCard, in message: Message, optionID: String) async {
+        guard let plugin = pluginClient, canAnswerChoice(in: message),
+              let current = messages.items.first(where: { $0.id == message.id }),
+              current.authorKind == .agent, current.state == .completed, current.choiceCards?.contains(card) == true,
+              card.isActionable, let expiry = Timestamp.date(from: card.expiresAt), expiry > now(),
+              card.options.contains(where: { $0.id == optionID }), !unconfirmedChoices.contains(card.id),
+              answeringChoiceCards.insert(card.id).inserted else { return }
+        let generation = avatars.generation
+        defer { if generation == avatars.generation { answeringChoiceCards.remove(card.id) } }
+        notice = nil
+        do {
+            let result = try await plugin.answerChoiceCard(topicID: message.topicID, id: card.id, optionID: optionID)
+            guard generation == avatars.generation, !deletedTopics.contains(message.topicID) else { return }
+            let answered = result.card
+            await applyCardAnswer(to: message, topic: result.topic, connectionID: plugin.connectionID) {
+                $0.choiceCards = $0.choiceCards?.map { $0.id == answered.id ? answered : $0 }
+            }
+        } catch {
+            guard generation == avatars.generation, !deletedTopics.contains(message.topicID) else { return }
+            // 충돌·연결 끊김 모두 이미 접수됐을 수 있다. 조회가 실패해도 선택은 다시 보내지 않는다.
+            unconfirmedChoices.insert(card.id)
+            await checkChoiceCard(card, in: message)
+            // 닫힌 카드는 확정된 선택을 스스로 보인다. 단추가 되살아나거나 확인하지 못했을 때만 까닭을 알린다.
+            guard generation == avatars.generation,
+                  messages.items.first(where: { $0.id == message.id })?.choiceCards?.first(where: { $0.id == card.id })?.state == .waiting
+            else { return }
+            let failure = unconfirmedChoices.contains(card.id) ? "선택 결과를 확인하지 못했어요" : "선택이 아직 접수되지 않았어요"
+            notice = "\(failure): \(describe(error))"
+        }
+    }
+
+    func checkChoiceCard(_ card: ChoiceCard, in message: Message) async {
+        guard selectedTopicID == message.topicID, unconfirmedChoices.contains(card.id) else { return }
+        let generation = avatars.generation
+        staleCardMessages.insert(message.id)
+        refreshCards()
+        while generation == avatars.generation, let read = cardRead { await read.value }
+    }
+
+    /// 목록의 발행은 한 박자 늦다. 응답이나 재조회 후 잠금을 풀기 전에 화면의 값도 바로 바꾼다.
+    private func modifyCardMessage(id: String, _ update: @Sendable (inout Message) -> Void) async {
+        if let index = messages.items.firstIndex(where: { $0.id == id }) { update(&messages.items[index]) }
+        await messagesLoader?.modify(id: id, update)
+    }
+
+    /// 카드 응답을 그 답과 주제에 반영한다.
     private func applyCardAnswer(
         to message: Message, topic: Topic?, connectionID: UUID, _ update: @Sendable (inout Message) -> Void
     ) async {
-        // 목록의 발행은 한 박자 늦다. 그 사이 옛 카드를 또 누르지 못하게 화면의 값도 바로 바꾼다.
-        if let index = messages.items.firstIndex(where: { $0.id == message.id }) { update(&messages.items[index]) }
-        await messagesLoader?.modify(id: message.id, update)
+        await modifyCardMessage(id: message.id, update)
+        guard pluginClient?.connectionID == connectionID, !deletedTopics.contains(message.topicID) else { return }
         // 답하기 전에 시작한 읽기는 옛 상태일 수 있다.
-        if cardRead != nil { refreshHeadCards() }
+        if cardRead != nil { refreshCards() }
         guard let topic else {
             // 이 주제가 지워졌다(설정 카드가 지우기도 한다). 삭제에는 이벤트가 없다.
             recordDeletion(message.topicID, projectID: nil, connectionID: connectionID)
             return
         }
-        applyToPending(.topicUpdated(TopicUpdatedData(topic: topic, previousStatus: topic.status, reason: .status, takeoff: false)))
-        reconcileArrival(topic)
-        if fallbackTopic?.id == topic.id { fallbackTopic = topic }
-        await topicsLoader?.replace(topic)
+        // 답을 기다리는 사이 다른 기기가 바꾼 고정·제목·순서를 지키고 카드 대기만 갱신한다.
+        let id = topic.id, waiting = topic.settingWaiting
+        var current = knownTopic(id) ?? topic
+        current.settingWaiting = waiting
+        applyToPending(.topicUpdated(TopicUpdatedData(topic: current, previousStatus: current.status, reason: .status, takeoff: false)))
+        arrivalTopics[id]?.settingWaiting = waiting
+        if priorityRows[id] != nil {
+            changedDuringPriorityRead?.insert(id)
+            priorityRows[id]?.settingWaiting = waiting
+        }
+        if fallbackTopic?.id == id { fallbackTopic?.settingWaiting = waiting }
+        if topicDuringReload?.id == id { topicDuringReload?.settingWaiting = waiting }
+        await topicsLoader?.modify(id: id) { $0.settingWaiting = waiting }
     }
 
-    /// 결과를 기다리는 설정 줄과 문자 카드의 상태를 다시 읽는다. 답이 끝난 뒤의 변화는 `topic.updated`로만 알 수 있다.
-    /// 목록을 통째로 다시 받으면 위로 올려 읽던 글이 빠지고 쓰는 중인 글도 바뀌므로, 같은 조회에서 설정 줄과 문자 카드만 옮겨 적는다.
+    /// 대기 카드의 상태는 답이 끝난 뒤에도 다른 기기, 만료, 후속 글 등으로 바뀐다.
+    /// 위로 올려 읽던 글과 쓰는 중인 글을 보존하기 위해 조회한 메시지에서 카드만 옮겨 적는다.
     /// 이벤트와 사용자 조작만 이 읽기를 시작한다. 앞의 읽기가 남아 있으면 버리고 새로 읽는다.
-    private func refreshHeadCards() {
+    private func refreshCards() {
         cardRead?.cancel()
         cardRead = Task { [weak self] in
-            await self?.readHeadCards()
+            await self?.readCards()
             if !Task.isCancelled { self?.cardRead = nil }
         }
     }
 
-    private func readHeadCards() async {
+    private func readCards() async {
         guard let plugin = pluginClient, let loader = messagesLoader, let topicID = selectedTopicID else { return }
         let isOpen = { (message: Message) in
             message.settingChanges?.contains { [.waiting, .sent].contains($0.state) || self.undoingSettings.contains($0.id) } == true
                 || message.smsCards?.contains { [.waiting, .sending].contains($0.state) } == true
+                || message.choiceCards?.contains { $0.state == .waiting } == true
         }
         var wanted: [String: Message] = [:]
         for message in await loader.state.items where staleCardMessages.contains(message.id) || isOpen(message) {
@@ -2190,16 +2258,23 @@ final class TerminalModel {
             guard let page = try? await plugin.messages(topicID: topicID, before: cursor), !Task.isCancelled, messagesLoader === loader
             else { return }
             for message in page.items {
-                guard let old = wanted.removeValue(forKey: message.id) else { continue }
-                let changes = message.settingChanges, smsCards = message.smsCards
-                await loader.modify(id: message.id) {
+                guard message.topicID == topicID, let old = wanted.removeValue(forKey: message.id) else { continue }
+                let changes = message.settingChanges, smsCards = message.smsCards, choices = message.choiceCards
+                await modifyCardMessage(id: message.id) {
                     $0.settingChanges = changes
                     $0.smsCards = smsCards
+                    // 같은 글의 다른 카드를 조회하다 늦게 도착한 대기 상태로 확정된 선택을 되돌리지 않는다.
+                    $0.choiceCards = $0.choiceCards?.map { card in
+                        guard card.state == .waiting else { return card }
+                        return choices?.first { $0.id == card.id } ?? card
+                    }
                 }
-                staleCardMessages.remove(message.id)
                 undoingSettings.subtract((changes ?? []).filter { $0.state != .applied || $0.canUndo }.map(\.id))
-                // 웹앱에서 누른 카드도 여기서 처음 안다.
+                // 웹앱에서 누른 카드도 여기서 처음 안다. 바뀐 줄은 이미 적었으므로, 이 읽기가 새 읽기로 바뀌었어도 여기서 걸어야 한다.
                 reloadAfterSettings((changes ?? []).filter { old.settingChanges?.contains($0) != true })
+                guard !Task.isCancelled, messagesLoader === loader else { return }
+                if let choices { unconfirmedChoices.subtract(choices.map(\.id)) }
+                staleCardMessages.remove(message.id)
             }
             guard let next = page.page.before, let first = page.items.first, first.seq > oldest else { return }
             cursor = next
@@ -3688,7 +3763,8 @@ final class TerminalModel {
 
     /// 실패한 직원 답을 다시 시도한다: 같은 사용자 메시지로 그 직원에게 새 전달을 만든다. 이전 실패 답은 그대로 남는다.
     func retryDelivery(deliveryID: String) async -> Bool {
-        guard let plugin = clients?.plugin, let topicID = selectedTopicID, !retriedDeliveries.contains(deliveryID) else { return false }
+        guard let plugin = clients?.plugin, let topicID = selectedTopicID, !retriedDeliveries.contains(deliveryID),
+              !messages.items.contains(where: { $0.deliveryID == deliveryID && $0.choiceReply }) else { return false }
         notice = nil
         do {
             let result = try await plugin.retryDelivery(id: deliveryID)
@@ -3709,7 +3785,7 @@ final class TerminalModel {
 
     /// 중지된 답을 되돌려 달라고 그 직원에게 요청한다(고정 문구를 `to:[직원]`으로 보낸다).
     func requestUndo(messageID: String) async -> Bool {
-        guard let message = messages.items.first(where: { $0.id == messageID }), message.state == .cancelled,
+        guard let message = messages.items.first(where: { $0.id == messageID }), message.state == .cancelled, !message.choiceReply,
               let profile = message.authorProfile, !undoRequested.contains(messageID) else { return false }
         // 답을 받지 못해 다시 눌러도 같은 요청이 두 번 남지 않게 같은 번호를 쓴다.
         let sent = await send(
@@ -3980,7 +4056,7 @@ final class TerminalModel {
                     default: if state.items.contains(where: { $0.id == data.topic.id && $0 != data.topic }) { await loader.replace(data.topic) }
                     }
                 }
-                refreshHeadCards()
+                refreshCards()
             }
             refreshProject(data.topic.projectID)
             // 보관할 때 뺀 `origin`은 서버만 안다.

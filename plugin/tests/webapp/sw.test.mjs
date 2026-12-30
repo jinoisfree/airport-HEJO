@@ -88,6 +88,14 @@ test('시스템에 표시한 고객 카드 번호만 이 웹앱의 열린 창에
   assert.equal(app.focusCalls, 0);
 });
 
+test('고르기 질문을 표시하면 글의 알림 번호만 창에 전한다', async () => {
+  const app = page();
+  const env = load({ windows: [app] });
+  await env.push(JSON.stringify({ ...payload, id: 'choice:m1', kind: 'question', body: '대화를 열어 확인하세요' }));
+  assert.equal(env.shown[0].tag, 'choice:m1');
+  assert.deepEqual(plain(app.received), [{ type: 'cardShown', id: 'choice:m1' }]);
+});
+
 test('본문을 읽지 못해도 언제나 알림 하나를 표시한다', async () => {
   for (const value of [undefined, '깨진 글', 'null', '3', '[]', '{}', '{"title":""}', '{"title":7,"badge":"많음"}']) {
     const env = load();

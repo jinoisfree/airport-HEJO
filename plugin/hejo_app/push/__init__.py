@@ -16,7 +16,7 @@ from collections import deque
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
-from .. import errors
+from .. import choice_cards, errors
 from ..clock import Clock
 from ..events import Event, EventBus
 from ..store import Store
@@ -229,7 +229,7 @@ class Push:
 
     def _on_event(self, event: Event) -> None:
         title = None
-        if event.type == "message.created":
+        if event.type == "message.created" and event.data["message"].get("card"):
             title = self.store.scalar("SELECT title FROM topics WHERE id = ?", (event.data["topic_id"],))
         notice = rules.notice(event.type, event.data, title)
         if notice is None or notice.id in self._handled:
@@ -279,7 +279,7 @@ class Push:
         return not (news.done() and news.result())
 
     def _still_wanted(self, id: str, notice: Notice) -> Device | None:
-        """보내기 직전 확인. 그 사이 끈 등록·종류와 이미 답한 대기·고객 카드의 알림은 버린다."""
+        """보내기 직전 확인. 그 사이 끈 등록·종류와 이미 답한 대기·카드의 알림은 버린다."""
         device = self.book.get(id)
         if device is None or notice.kind not in device.kinds:
             return None
@@ -288,6 +288,8 @@ class Push:
         if notice.card_id and not self.store.scalar(
                 "SELECT 1 FROM messages m JOIN topics t ON t.id = m.topic_id WHERE m.id = ? AND t.archived = 0 "
                 "AND m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = m.topic_id)", (notice.card_id,)):
+            return None
+        if notice.choice_message_id and not choice_cards.waiting_for_message(self.store, notice.choice_message_id):
             return None
         return device
 

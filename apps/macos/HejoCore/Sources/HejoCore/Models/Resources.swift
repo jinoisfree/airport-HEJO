@@ -439,6 +439,10 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var settingChanges: [SettingChange]?
     /// 헤드가 이 답에서 만든 문자 확인 카드(만든 순서). 없거나 읽지 못하면 `nil`.
     public var smsCards: [SmsCard]?
+    /// 완료된 직원 글에 붙은 고르기 카드. 이전 서버 응답에서는 두 필드를 모두 생략한다.
+    public var choiceCards: [ChoiceCard]?
+    /// 선택으로 생긴 사용자 글과 그 직원 답. 실패해도 다시 시도할 수 없다.
+    public var choiceReply: Bool
     public var rating: AnswerRating? {
         didSet { ratingProvided = true }
     }
@@ -454,7 +458,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         card: CustomerCard? = nil, attachments: [Attachment]? = nil,
         route: MessageRoute? = nil, delegations: [DelegationLink]? = nil, followUp: Bool = false,
         rating: AnswerRating? = nil, voice: MessageVoice? = nil, artifacts: [MessageArtifact]? = nil,
-        schedule: MessageSchedule? = nil, settingChanges: [SettingChange]? = nil, smsCards: [SmsCard]? = nil
+        schedule: MessageSchedule? = nil, settingChanges: [SettingChange]? = nil, smsCards: [SmsCard]? = nil,
+        choiceCards: [ChoiceCard]? = nil, choiceReply: Bool = false
     ) {
         self.id = id
         self.topicID = topicID
@@ -481,6 +486,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.schedule = schedule
         self.settingChanges = settingChanges
         self.smsCards = smsCards
+        self.choiceCards = choiceCards
+        self.choiceReply = choiceReply
         self.rating = rating
         self.ratingProvided = rating != nil
     }
@@ -498,6 +505,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         case followUp = "follow_up"
         case settingChanges = "setting_changes"
         case smsCards = "sms_cards"
+        case choiceCards = "choice_cards"
+        case choiceReply = "choice_reply"
     }
 
     /// `activities`·`activities_truncated` 키가 없는 응답(이전 서버)도 `[]`/`false`로 읽는다.
@@ -531,6 +540,14 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         // 설정 줄과 문자 카드는 덧붙임이라 읽지 못해도 메시지는 보인다.
         settingChanges = (try? c.decodeIfPresent([SettingChange].self, forKey: .settingChanges)).flatMap { $0 }
         smsCards = (try? c.decodeIfPresent([SmsCard].self, forKey: .smsCards)).flatMap { $0 }
+        // 한 카드가 깨져도 같은 글과 나머지 카드는 읽는다. 번호가 겹치면 선택 대상을 알 수 없다.
+        if authorKind == .agent, state == .completed,
+           let cards = (try? c.decodeIfPresent([Lenient<ChoiceCard>].self, forKey: .choiceCards))?.compactMap(\.value),
+           !cards.isEmpty, Set(cards.map(\.id)).count == cards.count {
+            choiceCards = cards
+        }
+        // 손상된 선택 표시를 일반 답으로 잘못 읽고 재시도를 허용하지 않는다.
+        choiceReply = c.contains(.choiceReply) && ((try? c.decode(Bool.self, forKey: .choiceReply)) ?? true)
         rating = try c.decodeIfPresent(AnswerRating.self, forKey: .rating)
         ratingProvided = c.contains(.rating)
     }
@@ -572,6 +589,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         try c.encodeIfPresent(schedule, forKey: .schedule)
         if let settingChanges, !settingChanges.isEmpty { try c.encode(settingChanges, forKey: .settingChanges) }
         if let smsCards, !smsCards.isEmpty { try c.encode(smsCards, forKey: .smsCards) }
+        if let choiceCards, !choiceCards.isEmpty { try c.encode(choiceCards, forKey: .choiceCards) }
+        if choiceReply { try c.encode(true, forKey: .choiceReply) }
     }
 }
 

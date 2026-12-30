@@ -1,3 +1,4 @@
+import { choiceCards, optionsFor } from './choicecards.js';
 import { createHubDetails } from './hubdetail.js';
 import { draftKey, countChars } from './newtopic.js';
 import { h, shortTime } from './dom.js';
@@ -112,6 +113,11 @@ function openHub(room, { store, api, newId }, close) {
   }
   function follow(s) {
     const asked = new Set(s.pending.filter(p => isAnswerableIn(p,s.topicId)).map(p => p.id));
+    if (s.chat.topicId === s.topicId) {
+      for (const message of s.chat.items) {
+        for (const card of choiceCards(message)) if (optionsFor(card).length) asked.add('choice-' + card.id);
+      }
+    }
     for (const p of s.secure.items) if (p.topic_id === s.topicId) asked.add(p.id);
     flip.textContent = dev ? (asked.size ? '헤드 · 내 답 ' + asked.size : '헤드') : '개발로';
     if (s.sheet || s.confirm || s.artifact || (dev ? input.value || details.editing(current()) : s.drafts[s.topicId]?.text || s.drafts[draftKey(s.projectId)]?.text)) return;

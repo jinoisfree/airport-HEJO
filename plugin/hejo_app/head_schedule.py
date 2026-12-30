@@ -236,10 +236,12 @@ class HeadSchedule:
         return row
 
     # -- 만들기 ------------------------------------------------------------------------------------------------
-    def _check_topic(self, profile: str, topic_id: str, finance: bool) -> None:
+    def _check_topic(self, profile: str, topic_id: str, finance: bool, choice_only: bool = False) -> None:
         try:
-            check_topic(self.service, topic_id, profile, finance=finance)
+            check_topic(self.service, topic_id, profile, finance=finance, choice_only=choice_only)
         except ApiError as exc:
+            if choice_only and exc.code == "conflict":
+                raise Refused("고르기 카드 전용 예약은 그 직원이 참여하는 일반 주제에서만 받을 수 있습니다.") from None
             if finance and exc.code == "conflict":
                 raise Refused("금융 예약 결과는 금융 공간의 일반 주제에서만 받을 수 있습니다.") from None
             raise Refused(TOPIC_REASONS.get(exc.code, REJECTED)) from None
@@ -381,7 +383,7 @@ class HeadSchedule:
         destination = topic_id if topic_id is not None else link.topic_id if link else None
         _check_notice(link, target, destination)
         if (topic_id is not None or moving or finance) and destination is not None:
-            self._check_topic(target, destination, finance)
+            self._check_topic(target, destination, finance, bool(link and link.choice_only))
 
         schedules = self.service.schedules
         if finance and not moving and schedule is None and start is SCHEDULE_UNSET and topic_id is None:
@@ -430,9 +432,10 @@ class HeadSchedule:
                     self._book.rename(profile, job_id, name)
                 if topic_id is not None and not moving:
                     with self.service.store.txn():
-                        _check_notice(self._book.get(profile, job_id), profile, topic_id)
-                        self._check_topic(profile, topic_id, False)
-                        self._book.put(profile, job_id, {"topic_id": topic_id, "name": name or job.name})
+                        link = self._book.get(profile, job_id)
+                        _check_notice(link, profile, topic_id)
+                        self._check_topic(profile, topic_id, False, bool(link and link.choice_only))
+                        schedules.maker.link(profile, job_id, {"topic_id": topic_id, "name": name or job.name})
             if moving:
                 new = schedules.transfer.change(profile, job_id, target, topic_id=destination)
                 return self._row(target, new, self._book.get(target, new.id))

@@ -1,0 +1,24 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_41/choice-cards/chc_example_1/respond",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "option_id": "other"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "이 카드의 선택지를 하나 골라 주세요.",
+      "details": {
+        "field": "option_id"
+      }
+    }
+  }
+}

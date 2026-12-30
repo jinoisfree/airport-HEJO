@@ -19,8 +19,9 @@ from hejo_app.store import StoreError
 from schedule_examples import complete_once, prepare_schedule_example
 from seed import Seeder
 
+_EXAMPLES = REPO_ROOT / "docs" / "api-examples" / "plugin"
 EXAMPLES = {path.name: json.loads(path.read_text(encoding="utf-8"))
-            for path in sorted((REPO_ROOT / "docs" / "api-examples" / "plugin").glob("schedules-*.json"))}
+            for path in [*sorted(_EXAMPLES.glob("schedules-*.json")), _EXAMPLES / "choice-schedule-put.json"]}
 JOB, OTHER, GONE = "a1b2c3d4e5f6", "b1b2c3d4e5f6", "000000000000"
 PATH = f"/schedules/mira/{JOB}"
 
@@ -68,7 +69,7 @@ def _example_world(env: Env, name: str) -> None:
 
 @async_test
 async def test_every_contract_example_replays_with_the_same_values(tmp_path, monkeypatch):
-    assert len(EXAMPLES) == 19
+    assert len(EXAMPLES) == 20
     for name, example in EXAMPLES.items():
         async with make_env(tmp_path / name) as env:
             _example_world(env, name)
@@ -103,7 +104,7 @@ async def test_list_shows_only_known_jobs_and_counts_daily_jobs_still_to_move(tm
     async with make_env(tmp_path / "h") as env:
         _, topic = await new_topic(env)
         add_job(env)
-        assert await env.ok(await env.get("/schedules")) == {"schedules": [], "moving": 0}  # Hermes에만 있는 예약은 나오지 않는다
+        assert await env.ok(await env.get("/schedules")) == {"schedules": [], "moving": 0, "choice_supported": True}
         store, book = env.runtime.store, env.runtime.service.schedules.book
         store.run("INSERT INTO daily_jobs(id, topic_id, profile, prompt, due) VALUES ('d1', ?, 'mira', '정리', ?)", (topic, store.now_ts()))
         book.begin("msg:1", profile="mira", owner="chat", name="만드는 중", draft={}, topic_id=topic)  # 번호가 아직 없다

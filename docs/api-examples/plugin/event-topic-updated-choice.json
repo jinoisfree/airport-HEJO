@@ -1,0 +1,32 @@
+{
+  "event": "topic.updated",
+  "id": "a1b2-212",
+  "data": {
+    "topic": {
+      "id": "topic_example_41",
+      "project_id": "proj_example_1",
+      "title": "선택 알림",
+      "flight_no": 41,
+      "flight_code": "HJ041",
+      "status": "BOARDING",
+      "archived": false,
+      "agents": [
+        "atlas"
+      ],
+      "default_recipient": {
+        "profile": "atlas",
+        "reason": "last_responder"
+      },
+      "pending_count": 0,
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:10:00Z",
+      "last_message_at": "2026-01-01T00:10:00Z",
+      "origin": null,
+      "dev_link": null,
+      "setting_waiting": true
+    },
+    "previous_status": "DEPARTED",
+    "reason": "status",
+    "takeoff": false
+  }
+}

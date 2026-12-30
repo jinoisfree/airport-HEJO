@@ -180,6 +180,17 @@ test('안내 글은 받는 직원을 부르고, 보관된 주제와 받을 직�
   assert.equal(placeholderFor(TOPIC, receive('', { topic: { ...TOPIC, default_recipient: null } }), NO_HEAD), '받을 직원이 없어요 · @직원으로 지정하세요');
 });
 
+test('폰의 안내 글은 이어 쓰는 쪽임을 알리고, 보낼 수 없는 까닭이 있으면 그것이 먼저다', () => {
+  const phone = (topic, recipients, head = NO_HEAD) => placeholderFor(topic, recipients, head, true);
+  assert.equal(phone(TOPIC, receive('')), '이어서 대화하기');
+  assert.equal(phone({ ...TOPIC, origin: { kind: 'customer' } }, receive('')), '이어서 대화하기', '새 주제로 바꿀 수 없는 주제');
+  assert.equal(phone(null, recipientsOf({ projects: [] }, null, { text: '', to: [] })), '이어서 대화하기');
+  assert.equal(phone({ ...TOPIC, archived: true }, receive('')), '보관된 주제예요');
+  assert.equal(phone(TOPIC, receive('', { topic: { ...TOPIC, default_recipient: null } })), '받을 직원이 없어요 · @직원으로 지정하세요');
+  assert.equal(phone(TOPIC, receive('', { members: [] }), { state: 'missing', projectId: 'p1', profile: null }),
+    '헤드가 지정되지 않아 보낼 수 없어요 · 지난 대화는 볼 수 있어요');
+});
+
 test('헤드를 해제해 남은 관제실은 읽기 전용이다', () => {
   const head = { state: 'missing', projectId: 'p1', profile: null };
   assert.equal(placeholderFor(TOPIC, receive('', { members: [] }), head), '헤드가 지정되지 않아 보낼 수 없어요 · 지난 대화는 볼 수 있어요');

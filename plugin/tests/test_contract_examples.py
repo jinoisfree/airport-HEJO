@@ -54,7 +54,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
 # 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개, 말로 한 푸시 3개를 더했다.
 # 시크릿 대화 2개(시작·첨부 거절)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 494  # 서버 맥 미니 모니터 5개, 개발실 4개, 기존 탭 연결 대기와 표시 전용, 주제 고정 2개 포함
+EXPECTED_HTTP_EXAMPLES = 502  # 서버 맥 미니 모니터 5개, 고르기 카드 연결·목록·응답·재시도 거절 8개, 예약 다시 켜기·신호 거절 3개, 개발실 4개, 주제 고정 2개 포함
 # 개발 작업과 짝인 헤드 주제 예시와, 그 작업이 채우는 키(뒤의 셋은 있을 때만 있다).
 DEV_TOPIC_EXAMPLES = ("topics-get-dev.json", "topics-get-push-offer.json")
 DEV_TOPIC_KEYS = ("dev_link", "offers", "offer_messages", "sign_request")
@@ -79,8 +79,8 @@ SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-su
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
                         "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
                         "secure-inputs-list-auth.json": "list-auth"}
-# 10종 표의 대표 10개 + 변형 10개(도구 앞말, 예약 결과 글, 검색 사진 완료, 개발 작업과 짝인 주제·개발이 끝난 주제·맡기고 기다리는 주제 갱신, 끼워 넣은 글 포함)
-EXPECTED_EVENT_EXAMPLES = 20
+# 10종 표의 대표 10개 + 변형 13개(도구 앞말, 고르기 카드가 있는 예약 글과 선택 전달의 완료·주제 갱신 포함)
+EXPECTED_EVENT_EXAMPLES = 23
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -143,7 +143,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 136  # 서버 맥 미니 모니터 1행, 주제 고정 1행, 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 9행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
+    assert len(table) == 137  # 서버 맥 미니 모니터 1행, 고르기 응답 1행, 주제 고정 1행, 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 9행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
         r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|head/memo-world|messages/\{id\}/rating|ratings/summary|ratings/feedback"
@@ -455,6 +455,8 @@ async def _prepare(env: Env, name: str) -> None:
         _prepare_settings(env, name)
     elif name.startswith(SMS_EXAMPLES):
         _prepare_sms(env)
+    elif name.startswith(("choice-respond-", "choice-retry-", "messages-list-choice")):
+        await _prepare_choice(env, name)
     elif name.startswith("head-") or name.startswith(("hire-template-get-", "hire-template-put-")) or name in (
             "hire-template-missing.json", "messages-list-route.json", "messages-list-search.json",
             "messages-list-delegation.json", "pending-list-origin.json"):
@@ -466,7 +468,7 @@ async def _prepare(env: Env, name: str) -> None:
         env.replay_first = sent.json()  # type: ignore[attr-defined]
     elif name.startswith("skills-"):
         _prepare_skills(env, name)
-    elif name.startswith("schedules-"):
+    elif name.startswith("schedules-") or name == "choice-schedule-put.json":
         await _prepare_schedules(env, name)
     env.runtime.announcer.baseline_topic("topic_example_1")
 
@@ -633,6 +635,44 @@ def _fake_skill_fetch(identifier: str, name: str, base: str | None = None):
     _skill_calls["fetch"] += 1
     assert (identifier, name) == (SKILL_EXAMPLE_ID, "meeting-notes"), "예시에 없는 식별자로 공개 원문을 받으려 했다"
     return SKILL_EXAMPLE_TEXT.encode(), None
+
+
+async def _prepare_choice(env: Env, name: str) -> None:
+    """가짜 예약 실행 한 번에 두 건을 받고 실제 공개·응답 경로를 거친다. 생성 번호만 예시에 맞춘다."""
+    from unittest.mock import patch
+
+    topic, job = "topic_example_41", "a1b2c3d4e5f6"
+    seed = Seeder(env.runtime)
+    seed.topic(topic, "proj_example_1", 41, "선택 알림")
+    seed.session("tsess_example_70", topic, "atlas")
+    await _prepare_schedules(env, name)
+    schedules = env.runtime.service.schedules
+    schedules.book.put("atlas", job, {"name": "선택 알림", "topic_id": topic, "choice_only": True})
+    run = env.cron.start("atlas", job)
+    for index, targets in enumerate((["both", "memo"], []), 1):
+        card_id = f"chc_example_{index}"
+        with patch("hejo_app.choice_cards.new_id", return_value=card_id):
+            result = rt_mod.RELAYED_TOOLS["hejo_choice"]("atlas", f"cron_{run}", {
+                "action": "offer_mail", "ref": f"example_{index}", "revision": 1, "number": 16 + index,
+                "alias": f"연결 {2 + index}", "targets": targets, "ambiguous": False,
+            })
+        assert json.loads(result) == {"card_id": card_id, "state": "prepared"}
+    env.cron.finish("atlas", job, "이 글은 공개하지 않는다", key=run)
+    with patch("hejo_app.schedules.results.new_id", return_value="msg_example_70"):
+        await schedules.results.tick()
+    seed.baseline()
+    env.clock.advance(86400 if name == "choice-respond-expired.json" else 600)
+    if name in {"choice-respond-conflict.json", "choice-retry-refused.json"}:
+        from fake_hermes import Raise
+        from hejo_app.ids import new_id
+        from hejo_app.runner import HermesError
+
+        if name == "choice-retry-refused.json":
+            env.fake.script("atlas", Raise(HermesError("가짜 실패")))
+        first = http_examples()["choice-respond-ok.json"]
+        with patch("hejo_app.service.new_id", side_effect=lambda kind: "dlv_example_70" if kind == "delivery" else new_id(kind)):
+            await env.ok(await env.post(first["path"], first["request"]["body"]))
+        await env.idle()
 
 
 async def _prepare_schedules(env: Env, name: str) -> None:
@@ -1217,6 +1257,8 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 problems.append(f"기다리는 주제의 값이 예시와 다르다: {got}")
         if name.startswith((*SETTING_EXAMPLES, *SMS_EXAMPLES)) and response.json() != _same_times(ex["response"], response.json()):
             problems.append(f"설정 응답의 값이 예시와 다르다: {response.json()}")
+        if name.startswith(("choice-", "messages-list-choice")) and response.json() != ex["response"]:
+            problems.append(f"고르기 응답의 값이 예시와 다르다: {response.json()}")
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
             if response.json() != ex["response"]:
                 problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
@@ -1482,6 +1524,40 @@ def test_search_message_matches_completed_event():
     assert completed["message"] == listed
     assert completed["delivery"]["reply_message_id"] == listed["id"]
     assert len(listed["attachments"]) == 1
+
+
+@async_test
+async def test_choice_events_and_idempotent_response_match_examples(tmp_path):
+    created = _example_event("event-message-created-choice.json")["data"]
+    completed = _example_event("event-message-completed-choice.json")["data"]
+    updated = _example_event("event-topic-updated-choice.json")["data"]
+    examples = http_examples()
+    answer = examples["choice-respond-ok.json"]
+    assert created["message"] == examples["messages-list-choice.json"]["response"]["items"][0]
+    # updated_at은 접수 응답 직후 주제의 상태 변경을 알리며 갱신된다.
+    assert updated["topic"] == {**answer["response"]["topic"], "updated_at": answer["response"]["card"]["resolved_at"]}
+    async with make_env(tmp_path / "h") as env:
+        contract_world(Seeder(env.runtime))
+        async with env.stream() as stream:
+            await _prepare_choice(env, "messages-list-choice.json")
+            env.fake.script("atlas", Delta("선택을 확인했어요."), Complete(used=12840))
+            first = await env.ok(await env.post(answer["path"], answer["request"]["body"]))
+            await env.idle()
+            await stream.read_until(lambda t: "event: message.completed" in t)
+            events = parse_sse(stream.text)[0]
+        counts = _sent_rows(env)
+        again = await env.ok(await env.post(answer["path"], answer["request"]["body"]))
+        await env.idle()
+        assert _sent_rows(env) == counts
+        assert first == answer["response"]
+        assert first["card"] == again["card"]
+    assert next(e.data for e in events if e.event == "message.created") == created
+    reply = next(e.data for e in events if e.event == "message.completed")
+    assert shape_diff(completed, reply) == []
+    assert reply["message"]["text"] == completed["message"]["text"]
+    assert reply["message"]["choice_reply"] is True
+    assert reply["delivery"]["reply_message_id"] == reply["message"]["id"]
+    assert any(e.event == "topic.updated" and e.data == updated for e in events)
 
 
 @async_test

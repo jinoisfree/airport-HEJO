@@ -336,6 +336,18 @@ async def sms_card(s: Stage) -> None:
     s.server.fail("POST", f"{API}/head/sms-cards/{waiting['id']}", 200, {"card": {**waiting, "state": done["state"], "resolved_at": done["resolved_at"]}, "topic": topic})
 
 
+async def choice_card(s: Stage) -> None:
+    """직원의 고르기 카드와 접수 결과만 대역으로 넣는다."""
+    await answer(s, "선택할 항목이 있어요.", "정리할 항목을 알려 줘")
+    messages = await s.env.ok(await s.env.get(f"/topics/{s.topic}/messages"))
+    waiting = example("plugin/messages-list-choice.json")["response"]["items"][0]["choice_cards"][0]
+    messages["items"][-1]["choice_cards"] = [waiting]
+    topic = await s.env.ok(await s.env.get(f"/topics/{s.topic}"))
+    s.server.fail("GET", f"{API}/topics/{s.topic}/messages", 200, messages, times=1000)
+    done = example("plugin/choice-respond-ok.json")["response"]["card"]
+    s.server.fail("POST", f"{API}/topics/{s.topic}/choice-cards/{waiting['id']}/respond", 200, {"card": done, "topic": topic})
+
+
 def png(width: int = 60, height: int = 40) -> bytes:
     def chunk(name: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
@@ -695,7 +707,7 @@ async def nothing(_: Stage) -> None:
 
 
 @scene("room", "header-open", "voice-call", "chathead-menu", "rate-good", "rate-neutral", "rate-bad", "message-copy", "composer-plus",
-       "setting-model", "setting-context", "composer-switch", voice=True, before=models)
+       "setting-model", "setting-context", voice=True, before=models)
 async def _room(s: Stage) -> None:
     await s.page.shows(TEXT, ANSWER)
 
@@ -1091,6 +1103,11 @@ async def _sms_card(s: Stage) -> None:
     await s.page.shows(css("sms-card", state="waiting"), "내일 오후 3시에")
 
 
+@scene("choice-card", "choice-option", within=".choice-cards", before=choice_card)
+async def _choice_card(s: Stage) -> None:
+    await s.page.shows(css("choice-card", state="waiting"), "이번 메일 종결")
+
+
 @scene("approval-origin", "approval-origin", within="#approvals", before=approval_from_origin)
 async def _approval_origin(s: Stage) -> None:
     await s.page.shows(css("approval-card"))
@@ -1341,11 +1358,13 @@ NOT_BUTTONS = {
     "newtopic-notice", "newtopic-guide", "newtopic-place", "agent-reasoning", "office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
     "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
     "message-avatar", "message-read", "message-voice", "message-deep", "message-activity", "message-cleared", "rate-error",
+    "composer-switch",  # 화면 읽기에만 있다. test_webapp_composer_switch.py가 누른다
     "composer-input", "composer-notice", "outbox-item", "attach-input", "attach-item", "attach-error", "photo-view", "photo-error",
     "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
     "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
     "screen-origin", "screen-text", "screen-error", "card-reply-text", "voice-bar", "voice-caption", "voice-ended", "voice-error", "notify-state",
     "notify-result", "passkey-state", "passkey-result", "banner", "toast", "change-line", "change-state", "change-card", "sms-card", "sms-state",
+    "choice-card", "choice-state",
     "mac-preview",
 }
 
@@ -1443,6 +1462,17 @@ async def test_sms_card_shows_the_whole_text_and_is_sent_once(browser, hermes_ho
         await s.page.gone(css("sms-send"))
         await s.only("POST", "/head/sms-cards/[^/]+", {"action": "send"})
         await s.page.shot("sms-card-done")
+
+
+@async_test
+async def test_choice_card_accepts_one_option(browser, hermes_home):
+    """선택 번호 하나만 보내고 접수한 단추 대신 결과를 남긴다."""
+    async with on_scene(browser, hermes_home, "choice-card") as s:
+        await s.page.tap(css("choice-option", **{"option-id": "new_memo"}))
+        await s.page.shows(css("choice-card", state="answered"), "메모에 새로 만들기")
+        await s.page.gone(css("choice-option"))
+        await s.only("POST", "/topics/[^/]+/choice-cards/[^/]+/respond", {"option_id": "new_memo"})
+        await s.page.shot("choice-card-done")
 
 
 # -- AC 1: 치수와 화면 ----------------------------------------------------------------------------------------------
@@ -1602,8 +1632,7 @@ async def test_ac1_the_last_message_stays_above_a_growing_composer(browser, herm
     """대화는 입력창 뒤까지 이어지지만 마지막 글은 언제나 그 위에서 끝난다."""
     async with stage(browser, hermes_home, before=long_chat) as s:
         last = "[...document.querySelectorAll('[data-testid=\"message\"]')].at(-1).getBoundingClientRect().bottom"
-        # 직원이 한 명이면 카드 밖에 전환 단추의 줄이 있다. 마지막 글은 그 단추에도 가리지 않는다.
-        top = "document.querySelector('.composer-float').getBoundingClientRect().top"
+        top = "document.querySelector('.composer-card').getBoundingClientRect().top"
         await s.page.shows(TEXT, "80번 글.")
 
         async def above() -> bool:
@@ -1677,7 +1706,7 @@ const find = (within) => {
   return [...new Set(all)].filter((el) => {
     const box = el.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && el.checkVisibility({visibilityProperty: true, opacityProperty: true})
-      && !el.matches(':disabled, [aria-disabled="true"]') && !el.closest('[inert]');
+      && !el.matches(':disabled, [aria-disabled="true"]') && !el.closest('[inert]') && !el.matches('.sr-only');  // 화면 읽기에만 있는 단추는 손가락으로 누르지 않는다
   });
 };
 """
@@ -3620,7 +3649,7 @@ async def test_ac10_the_model_name_gives_way_before_the_level(browser, hermes_ho
                 await s.page.type(INPUT, "이것도")
                 await s.page.shows(SEND)
                 await s.page.shows(STOP)
-            await s.page.shows(".composer-chat-people .composer-mobile" if many else ".composer-float .composer-mobile")
+            await s.page.shows(".composer-compact:not(.composer-solo)" if many else ".composer-compact.composer-solo")
             await s.page.shows(css("setting-model"), LONG["id"])
             await s.page.shows(css("setting-model"), "Extra High")
             found = await s.page.evaluate(f"""(() => {{
