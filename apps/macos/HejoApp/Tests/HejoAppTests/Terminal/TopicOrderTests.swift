@@ -94,13 +94,45 @@ import Testing
         defer { h.cleanup() }
         let model = h.model
         #expect(model.topics.items.map(\.id) == ["topic_a", "topic_b", "topic_c"])
-        #expect(model.displayedTopics.map(\.id) == ["topic_c", "topic_b", "topic_a"])
+        #expect(model.displayedTopics.map(\.id) == ["topic_a", "topic_c", "topic_b"], "진행 중인 주제가 고정보다 위다")
         let changed = pinned(b, 2).replacingOccurrences(of: #""title":"topic_b""#, with: #""title":"변경""#)
         h.server.emit("topic.updated", id: "pin", data:
             #"{"topic":\#(changed),"previous_status":"DEPARTED","reason":"status","takeoff":false}"#)
         try #require(await waitUntil { model.topics.items[1].title == "변경" })
-        #expect(model.displayedTopics.map(\.id) == ["topic_b", "topic_c", "topic_a"])
+        #expect(model.displayedTopics.map(\.id) == ["topic_a", "topic_b", "topic_c"])
         #expect(model.selectedTopicID == "topic_a")
+    }
+
+    // 일하거나 새 답이 온 고정 주제는 '지금 볼 것'으로 한 번만 올라가고, 핀을 지키다가 읽으면 고정 자리로 돌아간다.
+    @Test func pinnedTopicRisesWithANewAnswerAndReturnsToItsPlace() async throws {
+        let items = [topic("topic_a", 4, "50"), pinned(topic("topic_b", 3, "20"), 1), pinned(topic("topic_c", 2, "10"), 2), topic("topic_d", 1, "40")]
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page(items)))
+            $0.plugin("GET", "/unread-topics", .ok(#"{"items":[{"topic_id":"topic_c","project_id":"proj_a","seq":2}]}"#))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let m = h.model
+        #expect(await waitUntil(timeout: .seconds(3)) { m.displayedTopics.map(\.id) == ["topic_c", "topic_b", "topic_a", "topic_d"] })
+        #expect(m.displayedTopics.first?.pinOrder == 2)
+        m.selectTopic("topic_c")
+        m.replyDisplayed(Message(id: "reply", topicID: "topic_c", seq: 2, authorKind: .agent, deliveryID: "d", text: "답", state: .completed, createdAt: Fixture.ts))
+        #expect(await waitUntil { m.displayedTopics.map(\.id) == ["topic_b", "topic_c", "topic_a", "topic_d"] })
+    }
+
+    // 가리키는 동안 일이 끝나도 그 줄은 칸을 옮기지 않는다.
+    @Test func hoverHoldsTheSectionOfARow() {
+        func row(_ id: String) -> Topic {
+            Topic(id: id, projectID: "p", title: id, flightNo: 1, flightCode: "HJ001", status: .departed, createdAt: Fixture.ts, updatedAt: Fixture.ts)
+        }
+        let order = TopicRowOrder()
+        order.pressing = { false }
+        #expect(order.rank(of: "a", now: 1) == 1)
+        order.hover(true, rows: [row("a"), row("b")]) { $0.id == "a" ? 0 : 1 }
+        #expect(order.rank(of: "a", now: 2) == 0)
+        #expect(order.rank(of: "b", now: 0) == 1)
+        #expect(order.rank(of: "new", now: 0) == 2)
+        order.hover(false, rows: [Topic]())
+        #expect(order.rank(of: "a", now: 2) == 2)
     }
 
     @Test func priorityBeyondRetentionLimitDoesNotScanFlightPages() async throws {
@@ -112,7 +144,7 @@ import Testing
         }
         defer { h.cleanup() }
         let m = h.model
-        try #require(await waitUntil(timeout: .seconds(3)) { m.displayedTopics.map(\.id) == ["old", "running", "topic_a"] })
+        try #require(await waitUntil(timeout: .seconds(3)) { m.displayedTopics.map(\.id) == ["running", "old", "topic_a"] })
         #expect(m.selectedTopicID == "topic_a")
         #expect(h.server.sent("GET", "/projects/proj_a/topics").count == 1)
         let request = try #require(h.server.sent("GET", "/recent-topics").first)
@@ -225,9 +257,11 @@ import Testing
     @Test func pinMenuWorksWithoutWaitingForAnEventAndLimitKeepsTheOrder() async throws {
         let a = topic("topic_a", 2, "50", status: "HOLDING")
         let b = topic("topic_b", 1, "10")
+        let c = topic("topic_c", 3, "40")
         let pin = pinned(b, 4)
         let h = await TerminalHarness.make {
-            $0.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page([a, b])))
+            $0.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page([c, a, b])))
+            $0.plugin("GET", "/topics/topic_c/messages", .ok(Fixture.page([])))
             $0.plugin("PUT", "/topics/topic_b/pin") { request in
                 .ok(request.json["pinned"] == .bool(true) ? pin : b)
             }
@@ -237,15 +271,16 @@ import Testing
         let m = h.model
         let initial = try #require(m.displayedTopics.last)
         #expect(initial.pinOrder == nil)
+        #expect(m.displayedTopics.map(\.id) == ["topic_a", "topic_c", "topic_b"])
         await m.setTopicPinned(initial, pinned: true)
-        try #require(await waitUntil { m.displayedTopics.first?.pinOrder == 4 })
-        #expect(m.displayedTopics.map(\.id) == ["topic_b", "topic_a"])
-        #expect(m.selectedTopicID == "topic_a")
-        await m.setTopicPinned(m.displayedTopics[1], pinned: true)
+        try #require(await waitUntil { m.displayedTopics[1].pinOrder == 4 })
+        #expect(m.displayedTopics.map(\.id) == ["topic_a", "topic_b", "topic_c"])
+        #expect(m.selectedTopicID == "topic_c")
+        await m.setTopicPinned(m.displayedTopics[0], pinned: true)
         #expect(m.notice == "프로젝트마다 주제를 3개까지 고정할 수 있어요.")
-        #expect(m.displayedTopics.map(\.id) == ["topic_b", "topic_a"])
-        await m.setTopicPinned(m.displayedTopics[0], pinned: false)
-        #expect(await waitUntil { m.displayedTopics.map(\.id) == ["topic_a", "topic_b"] })
+        #expect(m.displayedTopics.map(\.id) == ["topic_a", "topic_b", "topic_c"])
+        await m.setTopicPinned(m.displayedTopics[1], pinned: false)
+        #expect(await waitUntil { m.displayedTopics.map(\.id) == ["topic_a", "topic_c", "topic_b"] })
         #expect(h.server.sent("PUT", "/topics/topic_b/pin").map { $0.json["pinned"] } == [.bool(true), .bool(false)])
     }
 

@@ -114,6 +114,28 @@ async def test_priority_finds_old_active_and_unread_topics_before_cutting_the_li
 
 
 @async_test
+async def test_a_pinned_topic_with_a_new_reply_goes_up_once_and_returns_to_its_pin_place_after_reading(hermes_home):
+    async with make_env(hermes_home) as env:
+        pid = await add_project(env)
+        first, second = await add_topic(env, pid, "고정 1", "01:00"), await add_topic(env, pid, "고정 2", "02:00")
+        await add_topic(env, pid, "일반", "04:00")
+        fresh = await add_topic(env, pid, "새 답", "03:00")
+        for tid in (first, second):
+            await pin(env, tid)
+        assert await titles(env, priority="true") == ["고정 1", "고정 2", "일반", "새 답"]
+        put(env, fresh)
+        put(env, second)
+        assert await titles(env, priority="true") == ["새 답", "고정 2", "고정 1", "일반"]
+        assert (await recent(env, priority="true"))["items"][1]["pin_order"] == 2
+        # limit이 좁으면 고정한 주제를 모두 싣고 남는 자리를 새 답부터 채운다
+        assert await titles(env, priority="true", limit=3) == ["새 답", "고정 2", "고정 1"]
+        assert await titles(env, priority="true", limit=1) == ["고정 2", "고정 1"]
+        for tid in (fresh, second):
+            await mark(env, tid, 1)
+        assert await titles(env, priority="true") == ["고정 1", "고정 2", "일반", "새 답"]
+
+
+@async_test
 async def test_fifteen_hundred_unread_topics_stay_within_the_limit_and_only_pins_may_exceed_it(hermes_home):
     async with make_env(hermes_home) as env:
         pid = await add_project(env)
@@ -133,7 +155,7 @@ async def test_fifteen_hundred_unread_topics_stay_within_the_limit_and_only_pins
         for query in ({}, {"project_id": pid}):
             for limit, count in ((None, 30), (30, 30), (100, 100), (5000, 100), (4, 4), (3, 3), (1, 3)):
                 result = await recent(env, priority="true", **({} if limit is None else {"limit": limit}), **query)
-                assert [t["title"] for t in result["items"]] == pinned + [f"새 글 {n}" for n in range(1503, 1506 - count, -1)]
+                assert [t["title"] for t in result["items"]] == [f"새 글 {n}" for n in range(1503, 1506 - count, -1)] + pinned
                 assert result["truncated"]
 
 
@@ -149,9 +171,9 @@ async def test_priority_includes_pinned_customer_and_only_explicit_finance(herme
         assert await titles(env, project_id=finance, priority="true") == ["금융"]
         assert await recent(env, priority="true", limit=1) == {
             "items": [await env.ok(await env.get(f"/topics/{ids['DEPARTED']}"))], "truncated": True}
-        assert await titles(env, priority="true") == ["DEPARTED", "PAGING", "HOLDING"]
+        assert await titles(env, priority="true") == ["PAGING", "HOLDING", "DEPARTED"]
         result = await recent(env, priority="true", project_id=project, limit=5)
-        assert [t["title"] for t in result["items"]] == ["DEPARTED", "DELAYED", "BOARDING", "PAGING", "HOLDING"]
+        assert [t["title"] for t in result["items"]] == ["DELAYED", "BOARDING", "PAGING", "HOLDING", "DEPARTED"]
         assert not result["truncated"]
 
 

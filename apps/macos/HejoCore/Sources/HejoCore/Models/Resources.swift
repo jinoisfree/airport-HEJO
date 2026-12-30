@@ -224,6 +224,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     public var archived: Bool
     /// 고정한 순서. 고정하지 않았거나 이전 서버이면 키가 없다.
     public var pinOrder: Int?
+    /// 주제 묶음의 소속. 묶지 않는 주제(시크릿·고객·금융)이거나 이전 서버이면 키가 없어 `nil`이다.
+    public var membership: TopicMembership?
     /// 이 주제에 (주제, 직원) 세션이 있는 프로필(처음 받은 순서).
     public var agents: [String]
     /// 다음 멘션 없는 메시지를 받을 직원('받는 직원 표시').
@@ -295,6 +297,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, title, status, archived, agents, secret
         case pinOrder = "pin_order"
+        case groupID = "group_id"
         case projectID = "project_id"
         case flightNo = "flight_no"
         case flightCode = "flight_code"
@@ -324,6 +327,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         status = try c.decode(TopicStatus.self, forKey: .status)
         archived = try c.decode(Bool.self, forKey: .archived)
         pinOrder = try c.decodeIfPresent(Int.self, forKey: .pinOrder)
+        membership = c.contains(.groupID) ? TopicMembership(groupID: try c.decodeIfPresent(String.self, forKey: .groupID)) : nil
         agents = try c.decode([String].self, forKey: .agents)
         defaultRecipient = try c.decodeIfPresent(DefaultRecipient.self, forKey: .defaultRecipient)
         pendingCount = try c.decode(Int.self, forKey: .pendingCount)
@@ -352,6 +356,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         try c.encode(status, forKey: .status)
         try c.encode(archived, forKey: .archived)
         try c.encodeIfPresent(pinOrder, forKey: .pinOrder)
+        if let membership { try c.encode(membership.groupID, forKey: .groupID) }
         try c.encode(agents, forKey: .agents)
         try c.encode(defaultRecipient, forKey: .defaultRecipient)
         try c.encode(pendingCount, forKey: .pendingCount)

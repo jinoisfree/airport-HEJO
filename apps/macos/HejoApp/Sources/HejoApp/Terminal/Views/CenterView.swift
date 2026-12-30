@@ -188,6 +188,8 @@ struct CrewCard: View {
 
 /// 머리와 주제 행이 열 너비와 정렬을 공유한다. 칸은 FLIGHT·주제·STATUS 셋이다(ALERT 칸은 STATUS와 겹쳐 없앴다).
 private struct BoardColumns<Flight: View, Subject: View, Status: View>: View {
+    /// 줄 앞에 다른 것이 차지한 너비. 가장 좁은 안내판에서도 줄이 넘치지 않게 주제가 그만큼 준다.
+    var taken: CGFloat = 0
     @ViewBuilder let flight: Flight
     @ViewBuilder let subject: Subject
     @ViewBuilder let status: Status
@@ -195,7 +197,7 @@ private struct BoardColumns<Flight: View, Subject: View, Status: View>: View {
     var body: some View {
         HStack(spacing: CenterMetrics.columnSpacing) {
             flight.frame(width: CenterMetrics.flightColumn, alignment: .leading)
-            subject.frame(minWidth: CenterMetrics.topicColumnMinimum, maxWidth: .infinity, alignment: .leading)
+            subject.frame(minWidth: CenterMetrics.topicColumnMinimum - taken, maxWidth: .infinity, alignment: .leading)
             status.frame(width: CenterMetrics.statusColumn, alignment: .trailing)
         }
         .padding(.horizontal, CenterMetrics.boardRowPadding)
@@ -209,6 +211,14 @@ struct DeparturesBoard: View {
     @Environment(\.isEnabled) private var isEnabled
     @Local private var pendingDeletion: TopicDeleteConfirmation? = nil
     @Local private var windowVisible = false
+    /// 옮길 묶음을 고르는 창의 대상.
+    @Local private var moving: Moving?
+    @Local private var listSize = CGSize.zero
+
+    private struct Moving: Equatable {
+        let ids: [String]
+        var isBulk = false
+    }
 
     private var flights: WaitingFlightStore { model.waitingFlights }
 
@@ -218,6 +228,7 @@ struct DeparturesBoard: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            TopicGroupShelf(model: model)
             // 목록의 스크롤 영역이 위로 조금 겹치므로, 머리줄이 앞에 있어야 '모두 고르기' 단추가 온전히 눌린다.
             columns.zIndex(1)
             list
@@ -229,10 +240,16 @@ struct DeparturesBoard: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.06), lineWidth: 1))
         .foregroundStyle(TerminalPalette.boardText)
         .background(WindowVisibilityReader { windowVisible = $0 })
-        .onChange(of: FlightFeed(entries: model.displayedTopics.map(model.waitingEntry), screenVisible: screenVisible), initial: true) { _, feed in
+        .onChange(of: FlightFeed(entries: model.boardTopics.map(model.waitingEntry), screenVisible: screenVisible), initial: true) { _, feed in
             flights.follow(feed.entries, screenVisible: feed.screenVisible)
         }
         .topicDeleteAlert($pendingDeletion)
+        .task(id: GroupSource(project: model.selectedProjectID, connection: model.pluginClient?.connectionID)) { model.openTopicGroups() }
+    }
+
+    private struct GroupSource: Equatable {
+        let project: String?
+        let connection: UUID?
     }
 
     /// 비행 기억에 한 번에 넣을 값. 화면이 다시 보이면서 목록도 바뀌었을 때 둘이 따로 들어가지 않게 묶는다.
@@ -242,7 +259,7 @@ struct DeparturesBoard: View {
     }
 
     var header: some View {
-        let counts = model.topics.counts
+        let counts = model.boardCounts
         return HStack(spacing: 8) {
             Text("DEPARTURES").font(.mono(12, .bold)).tracking(2.9).foregroundStyle(TerminalPalette.boardAmber)
                 .lineLimit(1).fixedSize()
@@ -282,34 +299,58 @@ struct DeparturesBoard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.hejo)
-        .disabled(model.displayedTopics.isEmpty && model.topicBulk == nil)
+        .disabled(model.boardTopics.isEmpty && model.topicBulk == nil)
         .help(model.topicBulk == nil ? TopicBulkText.startMenuTitle : TopicBulkText.cancelTitle)
         .accessibilityLabel(model.topicBulk == nil ? TopicBulkText.startMenuTitle : TopicBulkText.cancelTitle)
     }
 
-    /// 선택 모드의 아래 막대(C7): 고른 개수 · 전체 선택 · 보관 · 삭제 · 취소. 삭제는 확인 카드를 거친다.
+    /// 선택 모드의 아래 막대(C7): 고른 개수 · 전체 선택 · 취소, 그 아래 고정 · 옮기기 · 보관 · 삭제. 삭제는 확인 카드를 거친다.
     private func bulkBar(_ bulk: TopicBulk) -> some View {
-        let visible = model.displayedTopics.map(\.id)
+        let rows = model.boardTopics
+        let visible = rows.map(\.id)
         let allChecked = !visible.isEmpty && Set(visible).isSubset(of: bulk.checked)
-        return HStack(spacing: 8) {
-            Text(TopicBulkText.count(bulk.checked.count))
-                .font(.system(size: 12, weight: .semibold)).foregroundStyle(TerminalPalette.boardAmber)
-                .lineLimit(1).fixedSize()
-            Spacer(minLength: 4)
-            bulkButton(TopicBulkText.allTitle(allChecked: allChecked), disabled: bulk.busy || visible.isEmpty) {
-                model.submit(.toggleAllTopicsChecked)
+        let chosen = rows.filter { bulk.isChecked($0.id) }
+        let idle = bulk.busy || bulk.checked.isEmpty
+        return VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text(TopicBulkText.count(bulk.checked.count))
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(TerminalPalette.boardAmber)
+                    .lineLimit(1).fixedSize()
+                Spacer(minLength: 4)
+                if bulk.busy { ProgressView().controlSize(.small) }
+                bulkButton(TopicBulkText.allTitle(allChecked: allChecked), disabled: bulk.busy || visible.isEmpty) {
+                    model.submit(.toggleAllTopicsChecked)
+                }
+                bulkButton(TopicBulkText.cancelTitle, disabled: bulk.busy) { model.submit(.endTopicBulk) }
             }
-            bulkButton(TopicBulkText.archiveTitle, disabled: bulk.busy || bulk.checked.isEmpty, filled: true) {
-                model.submit(.archiveCheckedTopics)
+            HStack(spacing: 8) {
+                bulkButton(chosen.isEmpty || chosen.contains { $0.pinOrder == nil } ? TopicBulkText.pinTitle : TopicBulkText.unpinTitle, disabled: idle) {
+                    Task { await model.pinCheckedTopics() }
+                }
+                if model.topicGroups.isSupported == true {
+                    // 묶지 않는 주제(시크릿·고객)가 섞이면 서버가 모두 거절하므로 미리 막는다.
+                    bulkButton(TopicBulkText.moveTitle, disabled: idle || chosen.contains { $0.membership == nil }) {
+                        moving = Moving(ids: bulk.checked, isBulk: true)
+                    }
+                    .popover(isPresented: isMoving { $0.isBulk }, arrowEdge: .top) { movePopover }
+                }
+                Spacer(minLength: 4)
+                bulkButton(TopicBulkText.archiveTitle, disabled: idle, filled: true) { model.submit(.archiveCheckedTopics) }
+                bulkButton(TopicBulkText.deleteTitle, disabled: idle, danger: true) {
+                    model.submit(.showOverlay(.confirmDeleteTopics(bulk.checked.count)))
+                }
             }
-            bulkButton(TopicBulkText.deleteTitle, disabled: bulk.busy || bulk.checked.isEmpty, danger: true) {
-                model.submit(.showOverlay(.confirmDeleteTopics(bulk.checked.count)))
-            }
-            bulkButton(TopicBulkText.cancelTitle, disabled: bulk.busy) { model.submit(.endTopicBulk) }
-            if bulk.busy { ProgressView().controlSize(.small) }
         }
         .padding(.horizontal, 4).padding(.vertical, 8)
         .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1) }
+    }
+
+    private func isMoving(_ match: @escaping (Moving) -> Bool) -> Binding<Bool> {
+        Binding(get: { moving.map(match) ?? false }, set: { if !$0 { moving = nil } })
+    }
+
+    @ViewBuilder private var movePopover: some View {
+        if let moving { TopicMovePopover(model: model, topicIDs: moving.ids) { self.moving = nil } }
     }
 
     private func bulkButton(
@@ -348,56 +389,51 @@ struct DeparturesBoard: View {
         .frame(height: 26)
     }
 
+    private func rank(_ topic: Topic) -> Int { TopicOrder.rank(topic, unread: model.isTopicUnread(topic.id)) }
+
+    /// 지금 볼 것, 고정, 나머지의 세 칸. 찾거나 고른 묶음 안에서도 같은 순서다. 고정한 줄은 내려도 위에 남는다.
     private var list: some View {
         let state = model.topics
-        let topics = rowOrder.arranged(model.displayedTopics)
+        let topics = rowOrder.arranged(model.boardTopics)
+        let rows = Array(topics.enumerated())
+        let ranks = topics.map { rowOrder.rank(of: $0.id, now: rank($0)) }
+        let parts = (0...2).map { part in rows.filter { ranks[$0.offset] == part } }
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(topics.enumerated()), id: \.element.id) { index, topic in
-                        let target = model.deletionTarget(for: topic)
-                        // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 DepartureRow가 단다.
-                        let bulk = model.topicBulk
-                        // 선택 모드에서는 줄을 눌러도 대화를 열지 않고 고르기만 한다.
-                        Button {
-                            model.submit(bulk == nil ? .selectTopic(topic.id) : .toggleTopicChecked(topic.id))
-                        } label: {
-                            HStack(spacing: 6) {
-                                if let bulk {
-                                    Image(systemName: bulk.isChecked(topic.id) ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(bulk.isChecked(topic.id) ? TerminalPalette.boardAmber : TerminalPalette.boardDim)
-                                        .frame(width: 18)
-                                        .accessibilityHidden(true)
-                                }
-                                FlyingDepartureRow(
-                                    model: model, topic: topic, entry: model.waitingEntry(topic),
-                                    isSelected: bulk == nil ? topic.id == model.selectedTopicID : bulk!.isChecked(topic.id),
-                                    flights: flights, screenVisible: screenVisible)
-                            }
-                        }
-                        .buttonStyle(.hejo(.row))
-                        .contextMenu {
-                            if bulk == nil { TopicPinMenuItem(model: model, topic: topic) }
-                            TopicDeleteMenuItem(target: target, pending: $pendingDeletion)
-                            if bulk == nil {
-                                Button(TopicBulkText.startMenuTitle) { model.submit(.startTopicBulk(checking: topic.id)) }
-                            }
-                        }
-                        .onAppear {
-                            if let anchor = TopicOrder.anchor(at: index, count: topics.count, page: state.items) {
-                                model.submit(.topicRowAppeared(anchor))
-                            }
+                LazyVStack(spacing: 0, pinnedViews: keepsPins(parts[1].count) ? .sectionHeaders : []) {
+                    if !parts[0].isEmpty {
+                        nowTitle
+                        ForEach(parts[0], id: \.element.id) { index, topic in
+                            row(topic, at: index, rank: 0, count: topics.count)
+                                .background(Self.nowFill, in: UnevenRoundedRectangle(
+                                    bottomLeadingRadius: topic.id == parts[0].last?.element.id ? 8 : 0,
+                                    bottomTrailingRadius: topic.id == parts[0].last?.element.id ? 8 : 0))
                         }
                     }
-                    footer(state)
+                    Section {
+                        ForEach(parts[2], id: \.element.id) { index, topic in row(topic, at: index, rank: 2, count: topics.count) }
+                        footer(state)
+                    } header: {
+                        if !parts[1].isEmpty {
+                            VStack(spacing: 0) {
+                                ForEach(parts[1], id: \.element.id) { index, topic in row(topic, at: index, rank: 1, count: topics.count) }
+                            }
+                            .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.19)).frame(height: 1) }
+                            .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.19)).frame(height: 1) }
+                            // 위로 붙었을 때 스크롤 영역의 여백으로 지나가는 줄이 비치지 않게 바탕을 그만큼 넓힌다.
+                            .background { TerminalPalette.boardBackground.padding([.top, .horizontal], -FlightPaths.overhang) }
+                        }
+                    }
                 }
                 .padding(.bottom, 16)
             }
-            .protectTopicOrder(rowOrder, rows: topics)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { listSize = $0 }
+            .protectTopicOrder(rowOrder, rows: topics, rank: rank)
             .onDisappear { rowOrder = TopicRowOrder() }
             .onChange(of: model.selectedProjectID) { _, _ in rowOrder = TopicRowOrder() }
             .onChange(of: model.topicFilter) { _, _ in rowOrder = TopicRowOrder() }
+            .onChange(of: model.topicGroups.tab) { _, _ in rowOrder = TopicRowOrder() }
+            .onChange(of: model.topicGroups.search) { _, _ in rowOrder = TopicRowOrder() }
             .onChange(of: model.instagramArrivalRevision) { _, _ in
                 if !rowOrder.held, let first = topics.first { proxy.scrollTo(first.id, anchor: .top) }
             }
@@ -408,8 +444,71 @@ struct DeparturesBoard: View {
         .padding([.top, .horizontal], -FlightPaths.overhang)
     }
 
+    private static let nowFill = Color(hex: 0x9BB8DA, opacity: 0.055)
+
+    /// 고정한 줄이 목록을 다 가릴 만큼 낮으면 함께 지나가게 둔다.
+    private func keepsPins(_ count: Int) -> Bool {
+        listSize.height == 0 || listSize.height >= CGFloat(count) * 40 + TopicGroupMetrics.listRemainder
+    }
+
+    private var nowTitle: some View {
+        Text(TopicGroupText.nowTitle).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(hex: 0xB2BFD0))
+            .padding(.horizontal, CenterMetrics.boardRowPadding)
+            .frame(maxWidth: .infinity, minHeight: TopicGroupMetrics.nowTitleHeight, maxHeight: TopicGroupMetrics.nowTitleHeight, alignment: .leading)
+            .background(Self.nowFill, in: UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func row(_ topic: Topic, at index: Int, rank: Int, count: Int) -> some View {
+        let target = model.deletionTarget(for: topic)
+        let bulk = model.topicBulk
+        let label = model.topicGroups.label(of: topic)
+        // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 DepartureRow가 단다.
+        // 선택 모드에서는 줄을 눌러도 대화를 열지 않고 고르기만 한다.
+        return Button {
+            model.submit(bulk == nil ? .selectTopic(topic.id) : .toggleTopicChecked(topic.id))
+        } label: {
+            HStack(spacing: 6) {
+                if let bulk {
+                    Image(systemName: bulk.isChecked(topic.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(bulk.isChecked(topic.id) ? TerminalPalette.boardAmber : TerminalPalette.boardDim)
+                        .frame(width: 18)
+                        .accessibilityHidden(true)
+                }
+                FlyingDepartureRow(
+                    model: model, topic: topic, entry: model.waitingEntry(topic),
+                    isSelected: bulk == nil ? topic.id == model.selectedTopicID : bulk!.isChecked(topic.id),
+                    flights: flights, screenVisible: screenVisible, group: label,
+                    isBright: rank < 2, taken: bulk == nil ? 0 : TopicGroupMetrics.checkWidth)
+            }
+        }
+        .buttonStyle(.hejo(.row))
+        .modifier(TopicRowTools(
+            isEnabled: bulk == nil, topic: topic, canMove: label != nil,
+            pin: { Task { await model.setTopicPinned(topic, pinned: topic.pinOrder == nil) } },
+            move: { moving = Moving(ids: [topic.id]) }))
+        .popover(isPresented: isMoving { !$0.isBulk && $0.ids == [topic.id] }, arrowEdge: .trailing) { movePopover }
+        .contextMenu {
+            if bulk == nil {
+                TopicPinMenuItem(model: model, topic: topic)
+                TopicMoveMenu(model: model, topic: topic)
+            }
+            TopicDeleteMenuItem(target: target, pending: $pendingDeletion)
+            if bulk == nil {
+                Button(TopicBulkText.startMenuTitle) { model.submit(.startTopicBulk(checking: topic.id)) }
+            }
+        }
+        .onAppear {
+            // 골라 보이는 줄의 번호는 편명 페이지의 번호가 아니다. 그때는 묶음이 따로 끝까지 읽는다.
+            if !model.topicGroups.isNarrowed, let anchor = TopicOrder.anchor(at: index, count: count, page: model.topics.items) {
+                model.submit(.topicRowAppeared(anchor))
+            }
+        }
+    }
+
     @ViewBuilder private func footer(_ state: ListState<Topic>) -> some View {
-        if let failure = state.failure {
+        if model.topicGroups.isNarrowed { narrowedFooter } else if let failure = state.failure {
             RetryRow(message: "주제를 불러오지 못했어요 · \(failure.error.description)") { model.submit(.retryTopics) }.padding(.top, 8)
         } else if state.phase == .loadingInitial || state.phase == .loadingBelow {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(10)
@@ -417,6 +516,37 @@ struct DeparturesBoard: View {
             Text(model.topicFilter == .all ? "아직 주제가 없어요 · OPEN" : "이 필터에 맞는 주제가 없어요")
                 .font(.system(size: 12)).foregroundStyle(TerminalPalette.boardDim).frame(maxWidth: .infinity).padding(16)
         }
+    }
+}
+
+extension DeparturesBoard {
+    @ViewBuilder fileprivate var narrowedFooter: some View {
+        let desk = model.topicGroups
+        if let failure = desk.readFailure {
+            RetryRow(message: "주제를 모두 읽지 못했어요 · \(failure)") { desk.retry() }.padding(.top, 8)
+        } else if desk.isReading, !desk.isComplete {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("더 찾는 중").font(.system(size: 12)).foregroundStyle(TerminalPalette.boardDim)
+            }
+            .frame(maxWidth: .infinity).padding(10)
+        } else if model.boardTopics.isEmpty {
+            if desk.hasSearch, model.boardCounts?.all == 0 {
+                emptyNote("일치하는 주제가 없어요", "검색 지우기") { desk.find("") }
+            } else if model.topicFilter != .all {
+                emptyNote("이 필터에 맞는 주제가 없어요", "필터 해제") { model.submit(.setFilter(.all)) }
+            } else {
+                emptyNote("이 묶음에 주제가 없어요", nil) {}
+            }
+        }
+    }
+
+    private func emptyNote(_ text: String, _ title: String?, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 8) {
+            Text(text).font(.system(size: 12)).foregroundStyle(TerminalPalette.boardDim)
+            if let title { Button(title, action: action).buttonStyle(.hejo).font(.system(size: 12)).foregroundStyle(TerminalPalette.boardAmber) }
+        }
+        .frame(maxWidth: .infinity).padding(16)
     }
 }
 
@@ -428,6 +558,9 @@ private struct FlyingDepartureRow: View {
     let isSelected: Bool
     let flights: WaitingFlightStore
     let screenVisible: Bool
+    var group: TopicGroupLabel?
+    var isBright = false
+    var taken: CGFloat = 0
     @Local private var inViewport = false
 
     var body: some View {
@@ -438,7 +571,8 @@ private struct FlyingDepartureRow: View {
             isInstagramUnread: model.isInstagramUnread(topic.id),
             status: flight?.status ?? entry.status,
             crew: (flight?.profiles ?? entry.profiles).map { .init(profile: $0, name: model.artifactPersonName($0)) },
-            playing: flight?.playing, visible: screenVisible && inViewport
+            playing: flight?.playing, visible: screenVisible && inViewport,
+            group: group, isBright: isBright, taken: taken
         )
         .onGeometryChange(for: Bool.self) { proxy in
             guard let viewport = proxy.bounds(of: .scrollView) else { return false }
@@ -464,6 +598,12 @@ struct DepartureRow: View {
     var crew: [WaitingCrew.Person] = []
     var playing: WaitingFlightPlaying?
     var visible = true
+    /// 화면 읽기와 도움말에 쓸 묶음. 묶지 않는 주제이거나 옛 서버이면 없다.
+    var group: TopicGroupLabel?
+    /// 지금 볼 것과 고정은 끝난 일이어도 제목을 흐리지 않는다.
+    var isBright = false
+    /// 줄 앞의 고르기 표시가 차지한 너비.
+    var taken: CGFloat = 0
     @EffectiveReduceMotion private var reduceMotion
 
     private var shownStatus: TopicStatus { status ?? topic.boardStatus }
@@ -473,6 +613,8 @@ struct DepartureRow: View {
     }
 
     /// 접근성 라벨. 화면에서 ALERT 칸은 없앴지만 상태 설명(`display.alert`)은 읽어 준다.
+    var blockKind: BoardDisplayKind? { topic.devLink == nil ? nil : presentation.kind }
+
     var rowLabel: String {
         let display = presentation
         let label = CustomerOriginText.accessibilityLabel("\(topic.flightCode) \(topic.title) \(display.kind.rawValue)", topic: topic)
@@ -481,12 +623,14 @@ struct DepartureRow: View {
             ? ", " + crew.map(\.name).joined(separator: ", ") + "에게 맡기고 기다리는 중" : ""
         return label + ", " + display.alert + waiting + (hasUnreadReply || isInstagramUnread ? ", 읽지 않음" : "")
             + (topic.pinOrder == nil ? "" : ", " + TopicPinMark.label)
+            + (topic.devLink == nil ? "" : ", 개발 토픽")
+            + (group.map { ", 묶음 " + $0.name } ?? "")
     }
 
     var body: some View {
         let display = presentation
         let past = display.kind == .departed
-        BoardColumns {
+        BoardColumns(taken: taken) {
             // FLIGHT는 글자판이 아닌 일반 글자다.
             Text(BoardText.flightText(flightNo: topic.flightNo))
                 .font(.mono(12, .medium))
@@ -496,8 +640,16 @@ struct DepartureRow: View {
                 .overlay(alignment: .trailing) { if topic.pinOrder != nil { TopicPinMark() } }
         } subject: {
             HStack(spacing: 6) {
+                Color.clear.frame(width: 18, height: 18)
+                    .overlay {
+                        if let kind = blockKind {
+                            DevelopmentBlocks(id: topic.id, kind: kind, visible: visible, reduce: reduceMotion)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 Text(topic.title).font(.system(size: 13)).lineLimit(1)
-                    .foregroundStyle(past ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
+                    .foregroundStyle(past && !isBright ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
                 if !crew.isEmpty {
                     let badge = WaitingCrew.Badge(status: shownStatus, scene: playing?.scene)
                     WaitingCrew(people: crew, badge: badge)
@@ -530,6 +682,7 @@ struct DepartureRow: View {
             }
         }
         .contentShape(Rectangle())
+        .help(group.map { "\(topic.title) · \($0.name)" } ?? topic.title)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(rowLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

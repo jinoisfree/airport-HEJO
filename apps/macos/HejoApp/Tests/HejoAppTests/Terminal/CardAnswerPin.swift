@@ -11,7 +11,7 @@ extension TerminalHarness {
         defer { gate.open() }
         let press = Task { await answer() }
         try #require(await waitUntil { server.sent("POST", path).count == 1 })
-        let row = Fixture.topic("topic_a", title: "새 제목", no: 1).dropLast() + #","pin_order":1,"setting_waiting":true}"#
+        let row = Fixture.topic("topic_a", title: "새 제목", no: 1).dropLast() + #","pin_order":1,"group_id":"g2","setting_waiting":true}"#
         server.emit("topic.updated", id: "pin", data:
             #"{"topic":\#(row),"previous_status":"DEPARTED","reason":"status","takeoff":false}"#)
         try #require(await waitUntil {
@@ -21,6 +21,7 @@ extension TerminalHarness {
         await press.value
         try #require(await waitUntil { model.selectedTopic?.settingWaiting == false })
         #expect(model.selectedTopic?.pinOrder == 1)
+        #expect(model.selectedTopic?.membership == .group("g2"))
         #expect(model.selectedTopic?.title == "새 제목")
         #expect(model.fallbackTopic?.pinOrder == 1)
         #expect(model.attentionCount == 0)

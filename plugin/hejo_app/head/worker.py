@@ -12,7 +12,7 @@ import logging
 import secrets
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Any, Callable, Collection
+from typing import TYPE_CHECKING, Any, Callable, Collection
 
 from ..clock import Clock, format_ts, parse_ts
 from ..constants import (
@@ -57,6 +57,9 @@ from .types import (
     ScopeP,
 )
 
+if TYPE_CHECKING:
+    from ..topic_groups import TopicGroups
+
 log = logging.getLogger("hejo_app")
 
 _NOT_REMOVED = tuple(s for s in STATUSES if s != STATUS_REMOVED)
@@ -100,6 +103,7 @@ class Worker:
         self._backfilled: set[str] = set()  # 이번 지난 대화 읽기에서 이미 등록한 주제(다시 시작하면 비고, 정리 위치로 이어 간다)
         # 먼저 말 걸기의 깨우기 틱(`remind.Reminders.tick`, 조립 때 넣는다). 정리 작업의 일시 정지·시간당 상한과 무관하다
         self.tick: Callable[[], Any] | None = None
+        self.groups: TopicGroups | None = None  # 지난 주제 분류(조립 때 넣는다). 다른 정리 작업이 없을 때만 한 묶음씩 한다
 
     # -- 작업 등록 -----------------------------------------------------------------------------------------------------
     def notify(self, topic_id: str) -> None:
@@ -156,6 +160,8 @@ class Worker:
     # -- 처리 ----------------------------------------------------------------------------------------------------------
     async def run_once(self) -> bool:
         if not self.scope.head():
+            if self.groups is not None:
+                self.groups.stop()
             return False
         now = self.clock.now()
         state = self.mem.state()
@@ -177,7 +183,7 @@ class Worker:
             return False
         job = self.mem.claim()
         if job is None:
-            return False
+            return await self._group_titles()
         await self._handle(job)
         return True
 
@@ -186,6 +192,23 @@ class Worker:
         while done < limit and await self.run_once():
             done += 1
         return done
+
+    async def _group_titles(self) -> bool:
+        """지난 주제 제목 한 묶음을 묻는다(계약 6절 **주제 묶음**). 실패한 묶음은 다시 묻지 않는다."""
+        epoch = self.scope.approval_epoch
+        batch = self.groups.take() if self.groups is not None else None
+        if batch is None:
+            return False
+        try:
+            reply = await self.call_model(batch.prompt, topic_ids=batch.ids, epoch=epoch, ready=lambda: self.groups.unchanged(batch))
+            self.groups.save(batch, reply)
+        except Exception as exc:
+            self.groups.give_up(batch)
+            if isinstance(exc, ModelError):
+                self._pause(exc.code)
+            else:
+                log.warning("지난 주제 분류 실패: %s", type(exc).__name__)
+        return True
 
     async def _handle(self, job: Job) -> None:
         try:
@@ -214,21 +237,23 @@ class Worker:
         mem = self.mem
         if code == "interrupted":  # 관리 범위가 바뀌었거나 시간당 상한에 닿았다. Hermes의 문제가 아니므로 쉬지 않는다
             mem.release(job.id)
-        elif code in _PAUSE_MINUTES:
-            until = format_ts(self.clock.now() + timedelta(minutes=_PAUSE_MINUTES[code]))
+        elif code in _PAUSE_MINUTES or code == PAUSE_MEMORY_PROFILE_MISSING:
             with mem.txn():
                 mem.release(job.id)
-                mem.save_state(replace(mem.state(), paused_until=until, pause_reason=code))
-        elif code == PAUSE_MEMORY_PROFILE_MISSING:
-            with mem.txn():
-                mem.release(job.id)
-                mem.save_state(replace(mem.state(), paused_until=None, pause_reason=PAUSE_MEMORY_PROFILE_MISSING,
-                                       maint_session_id=""))
+                self._pause(code)
         elif job.attempts >= HEAD_JOB_MAX_ATTEMPTS:
             mem.fail(job.id, code)
         else:
             wait = HEAD_RETRY_BACKOFF_SECONDS[min(max(job.attempts, 1), len(HEAD_RETRY_BACKOFF_SECONDS)) - 1]
             mem.retry(job.id, code, format_ts(self.clock.now() + timedelta(seconds=wait)))
+
+    def _pause(self, code: str) -> None:
+        """Hermes나 정리 담당의 문제면 정리를 쉰다. 그 밖의 실패에는 아무것도 하지 않는다."""
+        if code in _PAUSE_MINUTES:
+            until = format_ts(self.clock.now() + timedelta(minutes=_PAUSE_MINUTES[code]))
+            self._update_state(paused_until=until, pause_reason=code)
+        elif code == PAUSE_MEMORY_PROFILE_MISSING:
+            self._update_state(paused_until=None, pause_reason=code, maint_session_id="")
 
     # -- 정리(summarize) -----------------------------------------------------------------------------------------------
     async def _summarize(self, job: Job) -> None:
@@ -367,8 +392,8 @@ class Worker:
 
     # -- 모델 호출 -----------------------------------------------------------------------------------------------------
     async def call_model(self, prompt: str, *, previous_prompt: str | None = None, topic_ids: Collection[str] = (),
-                         epoch: int | None = None) -> str:
-        """정리 담당에게 물음 한 건을 보내고 답 글자를 돌려준다. 실패는 `ModelError`.
+                         epoch: int | None = None, ready: Callable[[], bool] = lambda: True) -> str:
+        """정리 담당에게 물음 한 건을 보내고 답 글자를 돌려준다. 실패는 `ModelError`. `ready`는 보내기 직전에도 물을 것이 그대로인지 답한다.
         자동으로 고른 전용 프로필만 답하지 못하면 같은 물음을 헤드 프로필에 한 번 더 한다."""
         if not self.scope.head():
             raise ModelError("memory_profile_missing")
@@ -382,14 +407,14 @@ class Worker:
 
         profile = await self._maintainer(check_scope, self._skip_dedicated)
         try:
-            return await self._call_once(profile, prompt, previous_prompt, check_scope, topic_ids)
+            return await self._call_once(profile, prompt, previous_prompt, check_scope, topic_ids, ready)
         except ModelError as exc:
             chosen = self.mem.state().memory_profile  # 사용자가 직접 고른 담당은 다른 프로필로 바꾸지 않는다
             if profile != MEMORY_PROFILE or chosen or exc.code not in ("hermes_error", PAUSE_HERMES_UNAVAILABLE):
                 raise
         profile = await self._maintainer(check_scope, True)
         self._skip_dedicated = True  # 직원 목록은 다시 읽혔다: Hermes 전체가 아니라 전용 프로필의 문제다
-        return await self._call_once(profile, prompt, previous_prompt, check_scope, topic_ids)
+        return await self._call_once(profile, prompt, previous_prompt, check_scope, topic_ids, ready)
 
     async def _maintainer(self, check_scope: Callable[[], None], skip_dedicated: bool) -> str:
         """물을 정리 담당을 정한다. 담당이 바뀌었거나 같은 이름으로 다시 만든 프로필이면 이전 정리 세션을 버린다."""
@@ -412,7 +437,7 @@ class Worker:
         return profile
 
     async def _call_once(self, profile: str, prompt: str, previous_prompt: str | None, check_scope: Callable[[], None],
-                         topic_ids: Collection[str]) -> str:
+                         topic_ids: Collection[str], ready: Callable[[], bool]) -> str:
         """`profile`의 정리 전용 세션에 물음 한 건을 보낸다."""
         session_id = self.mem.state().maint_session_id
         if not session_id:
@@ -432,7 +457,7 @@ class Worker:
 
         def before_submit() -> None:
             # 연결 준비나 재연결 중 주제가 지워져도 관리 범위 판 번호는 바뀌지 않는다.
-            if topic_ids and not self.mem.topics_open(topic_ids):
+            if topic_ids and not self.mem.topics_open(topic_ids) or not ready():
                 raise ModelError("interrupted")
             check_scope()
 
@@ -534,6 +559,8 @@ class Worker:
         try:
             self.mem.requeue_running()
             self.mem.requeue_failed()
+            if self.groups is not None:
+                self.groups.stop()  # 다시 시작했다고 제목을 저절로 다시 보내지 않는다
         except Exception:
             log.exception("헤드 작업 되돌리기 실패")
         loop = asyncio.get_running_loop()

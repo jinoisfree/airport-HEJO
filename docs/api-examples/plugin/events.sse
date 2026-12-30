@@ -74,9 +74,13 @@ data: {"project_id": "proj_example_1", "profile": "atlas", "status": "STANDBY", 
 
 id: a1b2-109
 event: topic.updated
-data: {"topic": {"id": "topic_example_1", "project_id": "proj_example_1", "title": "프리뷰 페이지 띄우기", "flight_no": 108, "flight_code": "HJ108", "status": "DEPARTED", "archived": false, "agents": ["mira", "atlas"], "default_recipient": {"profile": "atlas", "reason": "last_responder"}, "pending_count": 0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:15:00Z", "last_message_at": "2026-01-01T00:10:00Z", "origin": null, "dev_link": null}, "previous_status": "BOARDING", "reason": "status", "takeoff": true}
+data: {"topic": {"id": "topic_example_1", "project_id": "proj_example_1", "title": "프리뷰 페이지 띄우기", "flight_no": 108, "flight_code": "HJ108", "status": "DEPARTED", "archived": false, "agents": ["mira", "atlas"], "default_recipient": {"profile": "atlas", "reason": "last_responder"}, "pending_count": 0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:15:00Z", "last_message_at": "2026-01-01T00:10:00Z", "origin": null, "dev_link": null, "group_id": null}, "previous_status": "BOARDING", "reason": "status", "takeoff": true}
 
 id: a1b2-110
 event: message.activity
 data: {"topic_id": "topic_example_1", "message_id": "msg_example_6", "delivery_id": "dlv_example_4", "author_profile": "atlas", "activity": {"id": "act_example_1", "kind": "tool", "name": "web_search", "label": "web_search", "context": "프리뷰 페이지 비교용 레퍼런스 검색", "state": "running", "started_at": "2026-01-01T00:11:00Z", "ended_at": null}, "prelude": {"index": 0, "text": "프리뷰를 확인할게요.", "in_text": true}}
+
+id: a1b2-111
+event: topic_groups.updated
+data: {"project_id": "proj_example_1", "revision": 3}
 

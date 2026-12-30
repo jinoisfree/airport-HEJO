@@ -371,13 +371,15 @@ async def test_waiting_card_keeps_pin_read_position_and_order(hermes_home):
         await send(env, later, "확인", ["mira"])
         await env.idle()
         await read(later)
-        assert await order() == [pinned, plain, later]  # 고정, 새 글, 읽은 글
+        assert await order() == [plain, pinned, later]  # 새 글 둘은 고정 여부와 관계없이 최근순
         last = {topic: (await look(topic))[1] for topic in cards}
         for topic in cards:
             order_no = 1 if topic == pinned else None
             assert await look(topic) == (order_no, last[topic], (await messages(env, topic))[-1]["seq"], True)
             await read(topic)
             assert await look(topic) == (order_no, last[topic], None, True)
+            if topic == pinned:
+                assert await order() == [plain, pinned, later]  # 남은 새 글 다음이 고정이다
         assert await order() == [pinned, later, plain]  # 읽은 카드는 기다리는 동안에도 최근순을 따른다
 
         env.clock.advance(86400)

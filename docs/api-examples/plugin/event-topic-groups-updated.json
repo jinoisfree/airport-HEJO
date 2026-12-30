@@ -1,0 +1,8 @@
+{
+  "event": "topic_groups.updated",
+  "id": "a1b2-111",
+  "data": {
+    "project_id": "proj_example_1",
+    "revision": 3
+  }
+}

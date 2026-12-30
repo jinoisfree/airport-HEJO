@@ -778,9 +778,10 @@ export function createSession({ api, store, ui, window, createEventStream }) {
 
   /** 아는 주제의 최신 값. 다른 프로젝트의 것도 찾고, 모르면 null이다. */
   function topicOf(id) {
-    const { topics, recents, found } = store.get();
+    const { topics, recents, found, grouping } = store.get();
     const row = (list) => list?.items.find((item) => item.id === id);
-    return row(topics) ?? row(recents) ?? row(found) ?? (openTopic?.id === id ? openTopic : recent.get(id)?.topic) ?? null;
+    return row(topics) ?? row(recents) ?? row(found) ?? (openTopic?.id === id ? openTopic : recent.get(id)?.topic)
+      ?? grouping?.rows.find((item) => item.id === id) ?? null;
   }
 
   // ---- 선택 ----
@@ -836,14 +837,14 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     const kept = recent.get(id);
     recent.delete(id);
     keepChat();
-    openTopic = known;
+    openTopic = known?.isPartial ? null : known;
     patch({ topicId: id, chat: kept?.chat || emptyChat(id), focusPending, notices: {}, artifact: null });
     const jobs = [readMessages({ restart: true })];
     // 대기가 생긴 직원 주제를 바로 열 수도 있으므로 답할 주제와 함께 찾는다.
     const waiting = pending.find((item) => item.topic_id === id);
     const target = known?.project_id || waiting?.project_id || pending.map(answerTopic).find((item) => item.topicId === id)?.projectId;
     if (target && target !== projectId) jobs.push(showProject(target));
-    if (!known) jobs.push(findTopic(id));
+    if (!known || known.isPartial) jobs.push(findTopic(id));
     await Promise.all(jobs);
   }
 
@@ -1322,7 +1323,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     noteDeliveries: (deliveries) => putDeliveries(deliveries),
     /** 열린 주제의 최신 값. 보관한 주제는 topics.items에 없다. 주제가 없거나 아직 읽지 못했으면 null. */
     currentTopic: () => (openTopic?.id === store.get().topicId ? openTopic : null),
-    readRecents: () => readRecents(), findTopics, clearFound, topicOf,
+    readRecents: () => readRecents(), findTopics, clearFound, topicOf, changeTopic, isDeleted: (id) => deleted.has(id),
     openArtifact, closeArtifact, readArtifactFile, respond,
     dismissNotice: (pendingId) => store.update((state) => ({ ...state, notices: without(state.notices, pendingId) })),
     /** 화면이 다시 보이거나 네트워크가 돌아왔다. 헤드 변경은 이벤트로 오지 않는다. */

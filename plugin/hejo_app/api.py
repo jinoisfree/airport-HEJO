@@ -220,6 +220,21 @@ async def list_topics(request: Request) -> Response:
     return _ok(_svc().list_topics(_p(request, "project_id"), _query(request)))
 
 
+@router.get("/projects/{project_id}/topic-groups", include_in_schema=False)
+async def get_topic_groups(request: Request) -> Response:
+    return _ok(_svc().groups.overview(_p(request, "project_id")))
+
+
+@router.post("/projects/{project_id}/topic-groups", include_in_schema=False)
+async def change_topic_groups(request: Request) -> Response:
+    return _ok(_svc().groups.change(_p(request, "project_id"), await _body(request)))
+
+
+@router.post("/projects/{project_id}/topic-groups/classify", include_in_schema=False)
+async def classify_topics(request: Request) -> Response:
+    return _ok(_svc().groups.classify(_p(request, "project_id"), await _body(request)), 202)
+
+
 @router.get("/recent-topics", include_in_schema=False)
 async def recent_topics(request: Request) -> Response:
     return _ok(_svc().recent_topics(_query(request)))

@@ -626,6 +626,27 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3), (4, _SCHEMA_V4)]
 
 
+_TOPIC_GROUP_TABLES = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS topics_project_id ON topics(project_id, id)",  # 아래 복합 외래 키가 가리킨다
+    "CREATE TABLE IF NOT EXISTS topic_groups ("
+    "id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, code TEXT, name TEXT NOT NULL, "
+    "name_key TEXT NOT NULL, color_key TEXT NOT NULL, position INTEGER NOT NULL, "
+    "UNIQUE(project_id, name_key), UNIQUE(project_id, code), UNIQUE(project_id, id))",
+    "CREATE TABLE IF NOT EXISTS topic_group_members ("
+    "topic_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, group_id TEXT, source TEXT NOT NULL CHECK (source IN ('auto', 'manual')), "
+    "FOREIGN KEY (project_id, topic_id) REFERENCES topics(project_id, id) ON DELETE CASCADE, "
+    "FOREIGN KEY (project_id, group_id) REFERENCES topic_groups(project_id, id) ON DELETE CASCADE)",
+    "CREATE INDEX IF NOT EXISTS topic_group_members_group ON topic_group_members(project_id, group_id)",
+    "CREATE TABLE IF NOT EXISTS topic_group_state ("
+    "project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, revision INTEGER NOT NULL, request_id TEXT, state TEXT, "
+    "total INTEGER NOT NULL DEFAULT 0, processed INTEGER NOT NULL DEFAULT 0, assigned INTEGER NOT NULL DEFAULT 0, "
+    "failed INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS topic_group_queue ("
+    "topic_id TEXT PRIMARY KEY REFERENCES topics(id) ON DELETE CASCADE, "
+    "project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, request_id TEXT NOT NULL, title_digest TEXT NOT NULL)",
+)
+
+
 class StoreError(Exception):
     """DB를 열 수 없거나 이행할 수 없음. API에서는 503 `db_unavailable`."""
 
@@ -729,6 +750,17 @@ class Store:
         self._ensure_topic_reads()
         self._ensure_secret()
         self._ensure_topic_pins()
+        self._ensure_topic_groups()
+
+    def _ensure_topic_groups(self) -> None:
+        """계약 10절 **주제 묶음**: 번호를 올리지 않는 표와 색인 추가. 기존 행은 고치지 않는다(모두 미분류로 시작한다). 복합 외래 키가
+        주제와 묶음이 같은 프로젝트의 것임을 지킨다. 쓰는 모듈은 `topic_groups.py`뿐이다."""
+        try:
+            with self.txn():
+                for sql in _TOPIC_GROUP_TABLES:
+                    self.run(sql)
+        except sqlite3.Error as exc:
+            raise StoreError(f"스키마 이행 실패(주제 묶음): {type(exc).__name__}") from exc
 
     def _ensure_topic_pins(self) -> None:
         """계약 10절 주제 고정. 기존 주제는 고정하지 않은 상태(NULL)로 시작하고 스키마 번호는 유지한다.

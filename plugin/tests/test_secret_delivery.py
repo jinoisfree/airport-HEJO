@@ -230,7 +230,7 @@ async def test_context_is_the_secret_guide_then_earlier_messages_then_the_format
         started = await env.ok(await env.post(f"/projects/{project}/topics/start", {"text": "일반 글"}), 201)
         await env.idle()
         block = turns(env, started["topic"]["id"])[0]["context_block"]
-        order = [block.index(text) for text in (form, artifact_guide.GUIDE_TEXT, document_guide.GUIDE_TEXT, topic_title.GUIDE_TEXT)]
+        order = [block.index(text) for text in (form, artifact_guide.GUIDE_TEXT, document_guide.GUIDE_TEXT, topic_title.GUIDE_TEXT_CODED)]
         assert order == sorted(order) and order[0] == 0 and "시크릿" not in block
         await say(env, plain)
         assert turns(env, plain)[0]["context_block"].startswith(form)

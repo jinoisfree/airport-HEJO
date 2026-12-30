@@ -45,6 +45,7 @@
         "delivery_id": "dlv_example_wait_t1",
         "stopped": true
       }
-    ]
+    ],
+    "group_id": null
   }
 }
