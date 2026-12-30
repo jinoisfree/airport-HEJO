@@ -55,3 +55,38 @@ test('이전 서버는 상세만 중단하고 일반 지시는 유지한다', as
   assert.equal(instruction(item,'계속','id').command,'hub_message');
   details.destroy();
 });
+
+test('끊긴 상세는 간격을 두고 같은 목록에서도 복구한다', async () => {
+  const { createHubDetails } = await import('../../dashboard/webapp/js/hubdetail.js');
+  let calls = 0, now = 0;
+  const hub = createHubDetails({async devHub() {
+    if (!calls++) return {state:'disconnected'};
+    return {state:'connected',questions:[],timeline:[{text:'복구'}]};
+  }}, () => 'id', () => {}, () => now);
+  const item = {server_id:'s',agent_id:'a',state:'waiting'};
+  await hub.read(item);
+  await hub.read(item);
+  assert.equal(calls,1);
+  now += 8000;
+  await hub.read(item);
+  assert.equal(hub.preview(item),'복구');
+  hub.destroy();
+});
+
+test('허락 미리보기는 도구 이름보다 실제 요청을 먼저 보인다', async () => {
+  const { createHubDetails } = await import('../../dashboard/webapp/js/hubdetail.js');
+  for (const [detail,expected] of [
+    ['{"name":"Bash","input":{"command":"ls -l"}}','ls -l'],
+    ['{"input":{"file_path":"src/app.js"}}','src/app.js'],
+    ['{"detail":{"url":"https://example.com"}}','https://example.com'],
+    ['첫 줄\n둘째\u202e줄','첫 줄\n둘째[U+202E]줄'],
+  ]) {
+    const hub = createHubDetails({async devHub() {
+      return {state:'connected',questions:[{detail,title:'도구',questions:[]}]};
+    }}, () => 'id', () => {});
+    const item = {server_id:'s',agent_id:'a',state:'waiting'};
+    await hub.read(item);
+    assert.ok(hub.preview(item).startsWith(expected));
+    hub.destroy();
+  }
+});

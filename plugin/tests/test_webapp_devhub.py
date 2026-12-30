@@ -1,6 +1,8 @@
-"""합성 개발 14편과 실제 헤드 화면. 허락 API는 호출하지 않는다."""
+"""합성 개발과 실제 헤드 화면. 개발실 요청은 대역만 받는다."""
 import asyncio
 import json
+
+import pytest
 
 from webapp_server import _json
 
@@ -53,6 +55,7 @@ async def test_hub_on_phone(browser, hermes_home):
         await page.until(lambda: page.evaluate("document.querySelector('.hub-tower canvas').getContext('2d').getImageData(120,160,1,1).data[3] > 0"), "관제탑 그림")
         await page.shows(".hub-wall", "검색 결과를 정리하고 있어요.")
         await page.shot("devhub-390")
+        assert await page.evaluate("document.querySelector('.hub-nav button:nth-child(2)').ariaCurrent === 'page'")
         for index, name in [(1, "permission"), (2, "question")]:
             await page.tap(f".hub-wall button:nth-child({index})")
             await page.shows(".hub-request")
@@ -60,7 +63,24 @@ async def test_hub_on_phone(browser, hermes_home):
                 await page.shows(".hub-request pre", "samples/gallery.json")
             await page.evaluate("Promise.all(document.querySelector('.hub-back').getAnimations().map(a => a.finished)).then(() => true)")
             await page.shot(name + "-390")
+            if index == 2:
+                await page.type(".hub-request input", "가나다")
+                await page.evaluate("""(() => {
+                  window.edit = document.querySelector('.hub-request input');
+                  edit.focus();
+                  edit.setSelectionRange(1, 2);
+                  edit.dispatchEvent(new CompositionEvent('compositionstart'));
+                  document.querySelector('.hub-log').scrollTop = 0;
+                })()""")
+                items[10]["updated_at"] = "2026-12-30T11:31:00Z"
+                await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                await page.until(lambda: page.evaluate("""
+                    document.querySelector('.hub-wall button:nth-child(11) small').textContent.includes(':31')
+                """), "다른 개발 시각 갱신")
+                assert await page.evaluate("""document.activeElement === window.edit && edit.selectionStart === 1 &&
+                    edit.selectionEnd === 2 && edit.value === '가나다' && document.querySelector('.hub-log').scrollTop === 0""")
             await page.tap(".hub-nav button:nth-child(2)")
+            assert await page.evaluate("document.querySelector('.hub-nav button:nth-child(2)').ariaCurrent === 'page'")
         await page.tap(".hub-wall button:nth-child(4)")
         await page.shows(".hub-back strong", "도서 검색")
         await page.shows(".hub-log", "검색 결과를 정리하고 있어요.")
@@ -81,3 +101,160 @@ async def test_hub_on_phone(browser, hermes_home):
         reads = [body["agent_id"] for body in calls if body["command"] == "hub_detail"]
         assert len(set(reads)) == len(reads) == 4
         assert [b["agent_id"] for b in calls if b["command"] == "hub_message"] == [items[3]["agent_id"]]
+
+
+@pytest.mark.parametrize("width,gap", [(390, .12), (320, .3), (1280, .6), (1687, .9)])
+@async_test
+async def test_board_guard(browser, hermes_home, width, gap):
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}) as room:
+        page, route = room.page, room.server._route
+        answers = []
+        cards = [dict(id=f"req{i}", kind="tool", title="Bash", blocked="", masked=False,
+                      detail=json.dumps({"name": "Bash", "input": {"command": f"ls samples/{i}\ndate"}},
+                                        indent=2), fingerprint=f"{i:064x}", questions=[],
+                      actions=[dict(id="accept", label="허용", behavior="allow")]) for i in range(1, 4)]
+        items = [dict(server_id="demo", agent_id=f"11111111-1111-4111-8111-{i:012}",
+                      name=f"사진 정리 {i}", state="running" if i else "waiting",
+                      permissions=0 if i else 3, questions=0, updated_at="2026-12-30T11:30:00Z")
+                 for i in range(6)]
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            request = json.loads(body)
+            if request["command"] == "hub_list":
+                return await _json(send, 200, dict(state="connected", items=items))
+            if request["command"] == "hub_answer":
+                answers.append(request["question_id"])
+                if len(answers) > 1:
+                    return await _json(send, 422, {})
+                cards.pop(0)
+                return await _json(send, 200, dict(state="accepted"))
+            assert request["command"] == "hub_detail"
+            lines = [dict(kind="user_message", text="사진을 정리해 줘", masked=False, truncated=False),
+                     dict(kind="assistant_message", text="사진 목록 확인 중", masked=False, truncated=False)]
+            return await _json(send, 200, dict(state="connected", timeline=lines,
+                               questions=cards if request["agent_id"] == items[0]["agent_id"] else []))
+
+        room.server._route = fake
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.shows(".hub-wall", "사진 정리 0")
+        await asyncio.sleep(.4)
+        await page.shot(f"wall-{width}")
+        await page.tap(".hub-wall button:first-child")
+        await page.shows(".hub-request")
+        await asyncio.sleep(1.15)
+        assert await page.evaluate(r"""document.querySelector('.hub-request pre').textContent.includes('ls samples/1\ndate')""")
+        await page.shot(f"back-{width}")
+        await page.evaluate("document.querySelector('.hub-log').scrollTop = 0")
+        await page.shot(f"messages-{width}")
+        await page.evaluate("document.querySelector('.hub-log').scrollTop = document.querySelector('.hub-request').offsetTop")
+        box = await page.evaluate("""(() => {
+          const r = document.querySelector('.hub-request button').getBoundingClientRect();
+          return [r.x+r.width/2,r.y+r.height/2];
+        })()""")
+        async def touch():
+            await page._touch("touchStart", *box)
+            await page._touch("touchEnd")
+
+        async def repeat():
+            await asyncio.sleep(gap)
+            await touch()
+
+        async def check_receipt():
+            await page.shows(".hub-request:first-of-type", "답변을 전달했어요")
+            assert await page.evaluate("document.querySelectorAll('.hub-request').length === 3")
+
+        await touch()
+        await asyncio.gather(repeat(), check_receipt())
+        assert answers == ["req1"]
+        await page.until(lambda: page.evaluate("document.querySelectorAll('.hub-request').length === 2"), "결과 갱신")
+        await page.shows(".hub-request button:enabled")
+        await page.evaluate("document.querySelector('.hub-request button').focus()")
+        assert await page.evaluate("document.activeElement.matches('.hub-request button')")
+        key = dict(key="Enter", code="Enter", windowsVirtualKeyCode=13)
+        if width == 320:
+            target = await page.evaluate("""(() => {
+              const r = document.activeElement.getBoundingClientRect();
+              return [r.x+r.width/2,r.y+r.height/2];
+            })()""")
+            await page._touch("touchStart", *target)
+            await asyncio.sleep(1.15)
+            await page._touch("touchEnd")
+            await page.evaluate("document.querySelector('.hub-request button').focus()")
+        else:
+            await page.call("Input.dispatchKeyEvent", dict(type="keyDown", text="\r", **key))
+            await asyncio.sleep(1.15)
+            await page.call("Input.dispatchKeyEvent", dict(type="keyDown", text="\r", autoRepeat=True, **key))
+            await page.call("Input.dispatchKeyEvent", dict(type="keyUp", **key))
+        assert answers == ["req1"]
+        await page.call("Input.dispatchKeyEvent", dict(type="keyDown", text="\r", **key))
+        await page.call("Input.dispatchKeyEvent", dict(type="keyUp", **key))
+        await asyncio.sleep(gap)
+        await page.evaluate("document.querySelector('.hub-request:last-of-type button').focus()")
+        assert await page.evaluate("document.activeElement.matches('.hub-request:last-of-type button')")
+        await page.call("Input.dispatchKeyEvent", dict(type="keyDown", text="\r", **key))
+        await page.call("Input.dispatchKeyEvent", dict(type="keyUp", **key))
+        await page.shows(".hub-log", "거절")
+        await asyncio.sleep(.15)
+        assert not await page.evaluate("document.querySelector('.hub-log').textContent.includes('전달 결과 모름')")
+        assert answers == ["req1", "req2"]
+        assert await page.evaluate("document.querySelector('.hub-screen b').textContent.startsWith('ls samples/2')")
+        if width <= 760:
+            assert await page.evaluate("document.querySelector('.hub-nav button:nth-child(3)').ariaCurrent === 'page'")
+        assert await page.evaluate("!!document.querySelector('.hub-log .chatrow-mine .chatrow-bubble')")
+
+
+@async_test
+async def test_detail_recovery_and_hidden_poll(browser, hermes_home):
+    async with opened(browser, hermes_home, screen={"width": 390, "height": 852}) as room:
+        page, route = room.page, room.server._route
+        calls = []
+        item = dict(server_id="demo", agent_id="11111111-1111-4111-8111-111111111111", name="복구",
+                    state="waiting", permissions=1, questions=0, updated_at="2026-12-30T11:30:00Z")
+        card = dict(id="one", kind="tool", title="확인", blocked="", masked=False,
+                    detail="경로\u202e확인\n" + "가" * 700, fingerprint="a"*64, questions=[],
+                    actions=[dict(id="accept", label="허용", behavior="allow")])
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            command = json.loads(body)["command"]
+            calls.append(command)
+            if command == "hub_list":
+                return await _json(send, 200, dict(state="connected", items=[item]))
+            assert command == "hub_detail"
+            if calls.count(command) == 1:
+                return await _json(send, 200, dict(state="disconnected", questions=[], timeline=[]))
+            return await _json(send, 200, dict(state="connected", questions=[card], timeline=[]))
+
+        room.server._route = fake
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.tap(".hub-wall button")
+        await page.shows(".hub-log", "개발 대화 연결 끊김")
+        assert calls.count("hub_detail") == 1
+        await asyncio.sleep(1.6)
+        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        await page.shows(".hub-request")
+        assert calls.count("hub_detail") == 2
+        assert not await page.evaluate("document.querySelector('.hub-log').textContent.includes('연결 끊김')")
+        await page.tap(".hub-request summary")
+        await page.shows(".hub-request pre", "경로[U+202E]확인")
+        await page.evaluate("document.querySelector('.hub-log').scrollTop = 45")
+        item["updated_at"] = "2026-12-30T11:31:00Z"
+        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        await page.until(lambda: page.evaluate("document.querySelector('.hub-wall small').textContent.includes(':31')"),
+                         "선택한 개발 갱신")
+        await asyncio.sleep(.3)
+        assert calls.count("hub_detail") == 3
+        assert await page.evaluate("""document.querySelector('.hub-request details').open &&
+            document.querySelector('.hub-log').scrollTop === 45""")
+        before = len(calls)
+        await page.evaluate("""(() => {
+          Object.defineProperty(document, 'hidden', {value:true, configurable:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+        })()""")
+        await asyncio.sleep(8.2)
+        assert len(calls) == before
