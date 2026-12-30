@@ -78,7 +78,7 @@ enum TerminalAction {
     case messageRowAppeared(String)
     case retryMessages
     case toggleActivityList(messageID: String)
-    case copyMessage(messageID: String)
+    case copyMessage(messageID: String, bubbleIndex: Int? = nil)
     case copyConversation
     case retryDelivery(deliveryID: String)
     case requestUndo(messageID: String)
@@ -383,7 +383,7 @@ extension TerminalModel {
         case .renameTopic(let id, let title): return await failureText(renameTopic(id: id, title: title))
         case .showAgentInfo(let profile): await showAgentInfo(profile: profile)
         case .dismissAgentInfo: dismissAgentInfo()
-        case .copyMessage(let id): copyMessage(id: id)
+        case .copyMessage(let id, let index): copyMessage(id: id, bubbleIndex: index)
         case .copyConversation: return await failureText(copyConversation())
         case .retryDelivery(let id): return await failureText(retryDelivery(deliveryID: id))
         case .requestUndo(let id): return await failureText(requestUndo(messageID: id))
