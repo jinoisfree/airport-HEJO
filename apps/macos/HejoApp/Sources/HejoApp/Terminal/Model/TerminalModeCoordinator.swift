@@ -58,7 +58,7 @@ extension TerminalModel {
         switch state.mode {
         case .light:
             state.returnSelection = GeneralSelection(projectID: selectedProjectID, topicID: selectedTopicID, filter: topicFilter)
-            if isHeadSelected { state.lastHeadTopic = selectedTopicID }
+            if isHeadSelected { state.lastHeadTopic = selectedTopicID } else { coverComposer() }
             loadLightHead()
         case .full:
             if let previous = state.returnSelection {

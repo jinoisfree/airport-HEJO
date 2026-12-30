@@ -7,7 +7,7 @@ import Testing
 @testable import HejoApp
 
 /// 예약 경로를 흉내 내는 응답. atlas의 예약 하나가 `topic_b`로 결과를 보낸다.
-private enum ScheduleRoutes {
+enum ScheduleRoutes {
     static let id = "a1b2c3d4e5f6"
     static let job = ScheduleID.job(profile: "atlas", jobID: id)
 

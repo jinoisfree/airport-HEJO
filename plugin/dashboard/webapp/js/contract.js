@@ -122,6 +122,7 @@ export function errorText(error) {
  * @typedef {{id: string, topic_id: string, seq: number, author_kind: 'user'|'agent', author_profile: string|null, text: string,
  *   state: 'completed'|'streaming'|'failed'|'cancelled', recipients: string[]|null, cleared: boolean,
  *   error: {code: string, message: string}|null, created_at: string, completed_at: string|null,
+ *   preludes?: {index: number, text: string, in_text: boolean}[],
  *   activities: Activity[], attachments?: Attachment[], artifacts?: MessageArtifact[], route?: object, card: object|null,
  *   setting_changes?: SettingChange[], sms_cards?: SmsCard[]}} Message
  * @typedef {{id: string, name: string, handle: string, is_group: boolean, text: string, state: string, note?: string,

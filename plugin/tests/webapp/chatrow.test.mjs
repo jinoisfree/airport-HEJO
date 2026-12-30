@@ -95,6 +95,7 @@ globalThis.document = {
 };
 
 const { createRow } = await import('../../dashboard/webapp/js/views/chatrow.js');
+const { applyChatEvent, emptyChat, holdStreams, mergeMessagePage, replayMessages } = await import('../../dashboard/webapp/js/store.js');
 
 // ── 도우미 ──
 
@@ -220,6 +221,177 @@ test('글이 이어지는 동안 지난 조각과 머리의 노드를 그대로 
   assert.equal(one(row, 'message-copy'), copy);
   assert.equal(text(row, 'message-text'), '첫 문단둘째 문단이 이어진다');
   assert.deepEqual(row.pieces, [{ text: '첫 문단\n\n둘째 문단이 이어진다' }]);
+});
+
+// 도구 경계는 프레임보다 빨리 올 수 있다. 화면을 갱신하지 않고 실제 이벤트를 먼저 모은다.
+function replyStream(more = {}) {
+  let chat = emptyChat('t1');
+  let index = 0;
+  function receive(type, data) {
+    chat = applyChatEvent(chat, { type, data: { topic_id: 't1', message_id: 'm1', ...data } });
+  }
+  receive('message.created', { message: agent({ state: 'streaming', text: '', ...more }) });
+  return {
+    get message() { return chat.items[0]; },
+    say(text) { receive('message.delta', { index: index++, text }); },
+    use(item, prelude) { receive('message.activity', { activity: item, delivery_id: 'd1', prelude }); },
+    finish(text, preludes) { receive('message.completed', { message: agent({ text, preludes, ...more }) }); },
+    reconnect() { chat = holdStreams(chat); },
+    reload(message, events = []) {
+      const page = { items: [message], page: { before: null } };
+      chat = replayMessages(mergeMessagePage({ chat, sends: [] }, 't1', page, 'latest'), events).chat;
+    },
+  };
+}
+const bubbleTexts = (row) => byClass(row, 'chatrow-bubble').map((node) => node.textContent);
+
+test('직원의 도구 사이 말만 나뉘고 완료·다시 읽기 뒤에도 평가와 복사는 답 전체에 한 번이다', () => {
+  const lab = setup();
+  const turn = replyStream();
+  turn.use(activity('a0', 'read_file', 'running'));
+  turn.say('잠깐');
+  turn.use(activity('thought', 'thinking', 'running', { kind: 'thinking' }));
+  turn.say('만요.');
+  turn.use(activity('a1', 'web_search', 'running'));
+  turn.use(activity('parallel', 'read_file', 'running'));
+  turn.say('더');
+  turn.use(activity('a1', 'web_search', 'running'));
+  turn.use(activity('a1', 'web_search', 'done'));
+  turn.say(' 볼게요.');
+  turn.use(activity('a2', 'skill_view', 'running'));
+  turn.say('\n\n');
+  turn.use(activity('a3', 'web_extract', 'running'));
+  const row = lab.row(turn.message);
+  assert.deepEqual(bubbleTexts(row), ['잠깐만요.', '더 볼게요.']);
+  const first = byClass(row, 'chatrow-bubble')[0];
+  turn.say('**결과**입니다.\n\n두 문단입니다.');
+  const expected = ['잠깐만요.', '더 볼게요.', '결과입니다.두 문단입니다.'];
+  row.update(turn.message, CONTEXT);
+  assert.deepEqual(bubbleTexts(row), expected);
+  const full = '**결과**입니다.\n\n두 문단입니다.';
+  const preludes = ['잠깐만요.', '더 볼게요.'].map((text, index) => ({ index, text, in_text: false }));
+  turn.finish(full, preludes);
+  row.update(turn.message, CONTEXT);
+  assert.deepEqual(bubbleTexts(row), expected);
+  assert.equal(byClass(row, 'chatrow-bubble')[0], first);
+  const saved = agent({ text: full, preludes });
+  assert.deepEqual(bubbleTexts(setup().row(saved)), expected, '다른 기기에서 처음 읽어도 같다');
+  turn.reload(saved);
+  row.update(turn.message, CONTEXT);
+  assert.deepEqual(bubbleTexts(row), expected);
+  assert.deepEqual(row.pieces, [{ text: full }], '낭독할 원문도 그대로다');
+  assert.equal(all(row, 'message-copy').length, 1);
+  assert.equal(all(row, 'rate-good').length, 1);
+  one(row, 'message-copy').click();
+  one(row, 'rate-good').click();
+  assert.deepEqual(lab.named('write'), [[full]]);
+  assert.deepEqual(lab.named('rate'), [['m1', 'good']]);
+});
+
+test('활동 앞말은 재생 때 한 번만 붙고, 페이지에 포함된 글과 같은 문장으로 시작하는 보고도 남는다', () => {
+  const turn = replyStream();
+  const first = { index: 0, text: '기다려요.', in_text: false };
+  const second = { index: 1, text: '확인👩‍💻', in_text: true };
+  const step = activity('a1', 'web_search', 'running');
+  turn.use(step, first);
+  turn.use(step, first);
+  const row = setup().row(turn.message);
+  assert.deepEqual(bubbleTexts(row), [first.text]);
+  turn.say(second.text);
+  turn.use(activity('a2', 'read_file', 'running'), second);
+  turn.say('확인👩‍💻 맞아요.');
+  row.update(turn.message, CONTEXT);
+  const expected = [first.text, second.text, '확인👩‍💻 맞아요.'];
+  assert.deepEqual(bubbleTexts(row), expected);
+  const page = agent({ state: 'streaming', text: turn.message.text, preludes: [first, second] });
+  assert.deepEqual(bubbleTexts(setup().row(page)), expected);
+  row.update(page, { ...CONTEXT, isCustomer: true });
+  assert.deepEqual(bubbleTexts(row), [page.text]);
+  row.update({ ...page, text: '맞지 않는 본문' }, CONTEXT);
+  assert.deepEqual(bubbleTexts(row), ['맞지 않는 본문']);
+});
+
+test('읽을 수 없는 앞말이 있더라도 다음 도구와 원문을 잃지 않는다', () => {
+  const turn = replyStream({ preludes: {} });
+  turn.say('답');
+  turn.use(activity('a1', 'read_file', 'running'), { index: 0, text: '앞말', in_text: false });
+  assert.deepEqual(bubbleTexts(setup().row(turn.message)), ['답']);
+  assert.equal(turn.message.activities.length, 1);
+});
+
+test('고객 주제와 가져온 글, 바뀐 완료 본문과 재생된 도구에서는 말풍선을 추측하지 않는다', () => {
+  const { row: open } = setup();
+  const turn = replyStream();
+  turn.say('찾는 중');
+  turn.use(activity('a1', 'web_search', 'running'));
+  turn.say('초안');
+  const row = open(turn.message);
+  assert.deepEqual(bubbleTexts(row), ['찾는 중', '초안']);
+  row.update(turn.message, { ...CONTEXT, isCustomer: true });
+  assert.deepEqual(bubbleTexts(row), ['찾는 중초안']);
+  row.update(turn.message, { ...CONTEXT, isCustomer: false });
+  assert.deepEqual(bubbleTexts(row), ['찾는 중', '초안']);
+  turn.finish('교체한 보고입니다. 문장이 많아요.');
+  row.update(turn.message, CONTEXT);
+  assert.deepEqual(bubbleTexts(row), ['교체한 보고입니다. 문장이 많아요.']);
+  const imported = replyStream({ delivery_id: null });
+  imported.say('특별');
+  imported.use(activity('a1', 'web_search', 'running'));
+  imported.say(' 안내');
+  assert.deepEqual(bubbleTexts(open(imported.message)), ['특별 안내']);
+  const resumed = replyStream();
+  resumed.say('앞');
+  resumed.reconnect();
+  resumed.use(activity('a1', 'web_search', 'running'));
+  resumed.say('뒤');
+  resumed.reload(agent({ state: 'streaming', text: '앞뒤' }), [{
+    type: 'message.activity', data: { topic_id: 't1', message_id: 'm1', activity: activity('a2', 'read_file', 'running') },
+  }]);
+  resumed.say('끝');
+  assert.deepEqual(bubbleTexts(open(resumed.message)), ['앞뒤끝']);
+});
+
+test('중단 안내는 마지막 말풍선에 한 번만 붙는다', () => {
+  const { row: open } = setup();
+  const turn = replyStream();
+  turn.say('살펴볼게요.');
+  turn.use(activity('a1', 'read_file', 'running'));
+  turn.say('작성 중');
+  const row = open({ ...turn.message, state: 'cancelled' });
+  assert.deepEqual(bubbleTexts(row), ['살펴볼게요.', '작성 중중단됨']);
+  assert.equal(all(row, 'message-undo').length, 1);
+  row.update(agent({ text: '하나', state: 'cancelled' }), CONTEXT);
+  const frame = byClass(row, 'chatrow-frame')[0];
+  assert.equal(frame.childNodes[1].textContent, '중단됨', '안내 줄 여백을 위해 본문 바로 뒤에 둔다');
+});
+
+test('완료 때만 온 긴 보고도 앞말과 합친 길이로 서식을 정하고 앞말의 노드를 재사용한다', () => {
+  const { row: open } = setup();
+  const turn = replyStream();
+  turn.say('**먼저** 볼게요.');
+  turn.use(activity('a1', 'read_file', 'running'));
+  const row = open(turn.message);
+  const first = one(row, 'message-text').firstChild;
+  assert.deepEqual(bubbleTexts(row), ['먼저 볼게요.']);
+  const report = '**결과**' + '가'.repeat(19990);
+  turn.finish(report, [{ index: 0, text: '**먼저** 볼게요.', in_text: false }]);
+  row.update(turn.message, CONTEXT);
+  assert.deepEqual(bubbleTexts(row), ['**먼저** 볼게요.', report]);
+  assert.equal(byClass(row, 'chatrow-bubble')[0].firstChild, first);
+});
+
+test('결과물 안의 활동은 펜스를 자르지 않고 앞말과 보고만 나눈다', () => {
+  const { row: open } = setup();
+  const turn = replyStream();
+  turn.say('기다려 주세요.');
+  turn.use(activity('a1', 'web_search', 'running'));
+  turn.say('\n````hejo-artifact id="a" type="document" title="보고서"\n내용');
+  turn.use(activity('a2', 'read_file', 'running'));
+  turn.say('\n````\n마침');
+  const row = open(turn.message);
+  assert.equal(bubbleTexts(row).length, 2);
+  assert.equal(one(row, 'artifact-chip').closest('.chatrow-bubble'), byClass(row, 'chatrow-bubble')[1]);
+  assert.doesNotMatch(row.node.textContent, /hejo-artifact/);
 });
 
 test('본문의 꺾쇠는 글자로 남고 그림이나 버튼이 되지 않는다', () => {

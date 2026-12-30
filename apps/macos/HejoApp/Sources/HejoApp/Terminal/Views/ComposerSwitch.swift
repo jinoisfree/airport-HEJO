@@ -44,8 +44,8 @@ struct ChatComposer: View {
                     .transition(turn(85))
             }
         }
-        .onChange(of: available, initial: true) { _, offered in
-            if offered { model.uncoverComposer() } else { model.coverComposer() }
+        .onChange(of: available ? topic.id : nil, initial: true) { _, shown in
+            if shown != nil { model.uncoverComposer() } else { model.coverComposer() }
         }
     }
 

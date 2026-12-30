@@ -79,8 +79,8 @@ SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-su
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
                         "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
                         "secure-inputs-list-auth.json": "list-auth"}
-# 10종 표의 대표 10개 + 변형 9개(예약 결과 글, 검색 사진 완료, 개발 작업과 짝인 주제·개발이 끝난 주제·맡기고 기다리는 주제 갱신, 끼워 넣은 글 포함)
-EXPECTED_EVENT_EXAMPLES = 19
+# 10종 표의 대표 10개 + 변형 10개(도구 앞말, 예약 결과 글, 검색 사진 완료, 개발 작업과 짝인 주제·개발이 끝난 주제·맡기고 기다리는 주제 갱신, 끼워 넣은 글 포함)
+EXPECTED_EVENT_EXAMPLES = 20
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -1458,6 +1458,15 @@ async def test_app_release_archive_example_request(tmp_path):
 
 def _example_event(name: str) -> dict[str, Any]:
     return json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+def test_tool_prelude_is_separate_from_completed_report():
+    activity = _example_event("event-message-activity.json")["data"]
+    done = _example_event("event-message-completed-preludes.json")["data"]["message"]
+    assert done["id"] == activity["message_id"] and done["delivery_id"] == activity["delivery_id"]
+    assert activity["prelude"]["in_text"] is True
+    assert done["preludes"] == [dict(activity["prelude"], in_text=False)]
+    assert done["text"] == "프리뷰 페이지를 비교했어요. 푸터가 빠져 있었습니다."
 
 
 def test_search_message_matches_completed_event():

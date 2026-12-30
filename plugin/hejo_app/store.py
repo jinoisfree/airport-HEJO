@@ -702,7 +702,7 @@ class Store:
         self._ensure_delivery_browser_used()
         self._ensure_finance_columns()
         self._ensure_message_voice()
-        self._ensure_message_written_by()
+        self._ensure_message_metadata()
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS daily_jobs ("
             "id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE, "
@@ -951,18 +951,19 @@ class Store:
             self.conn.execute("ROLLBACK")
             raise StoreError(f"스키마 이행 실패(음성 표시 열): {type(exc).__name__}") from exc
 
-    def _ensure_message_written_by(self) -> None:
-        """계약 10절 '스키마 4 안의 열 추가(글쓴이)': `messages.written_by`(`user`·`head`·`system`, 모르면 NULL)를 번호를 올리지 않고
-        더한다. 기존 행은 NULL로 읽힌다."""
+    def _ensure_message_metadata(self) -> None:
+        """계약 10절 글쓴이와 직원 답의 앞말. 버전을 바꾸지 않고 추가하며 기존 행은 NULL이다."""
         try:
             self.conn.execute("BEGIN IMMEDIATE")
             columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(messages)").fetchall()}
             if "written_by" not in columns:
                 self.conn.execute("ALTER TABLE messages ADD COLUMN written_by TEXT")
+            if "preludes" not in columns:
+                self.conn.execute("ALTER TABLE messages ADD COLUMN preludes TEXT")
             self.conn.execute("COMMIT")
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")
-            raise StoreError(f"스키마 이행 실패(글쓴이 열): {type(exc).__name__}") from exc
+            raise StoreError(f"스키마 이행 실패(메시지 표시 열): {type(exc).__name__}") from exc
 
     def _ensure_artifacts(self) -> None:
         """계약 10절 '스키마 4 안의 추가(아티팩트)': 번호를 올리지 않는 표·열·색인·트리거 추가. 있는 것은 건드리지 않는다."""
