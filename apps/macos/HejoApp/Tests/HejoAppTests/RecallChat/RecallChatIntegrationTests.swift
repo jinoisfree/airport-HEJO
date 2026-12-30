@@ -182,6 +182,32 @@ struct RecallChatIntegrationTests {
         #expect(h.server.sent("POST", "/head/recall").isEmpty)
     }
 
+    @Test(arguments: [true, false])
+    func backgroundKeepsImportUntilFinished(_ success: Bool) async throws {
+        let h = try await scene()
+        defer { h.cleanup() }
+        let m = h.model
+        m.overlay = .newTopic
+        let url = try file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        await m.attachURLsToTopicStart([url])
+        let session = try #require(m.recallChat)
+        m.tapOverlayBackground()
+        try #require(m.overlay == .newTopic && m.recallChat === session)
+        m.setTopicStartText("이걸 기억해 줘")
+        _ = await m.sendTopicStart()
+        let source = try #require(session.phase.choices.first)
+        m.tapOverlayBackground()
+        try #require(m.overlay == .newTopic && m.recallChat === session)
+        session.phase = .busy
+        m.tapOverlayBackground()
+        #expect(m.overlay == .newTopic && m.recallChat === session)
+        session.phase = success ? .result(source) : .failure("실패")
+        m.tapOverlayBackground()
+        #expect(m.overlay == nil && m.recallChat == nil)
+        #expect(!h.server.writes.contains { $0.pluginPath.hasSuffix("/topics/start") })
+    }
+
     @Test func newTopicDoesNotSendFileAsMessage() async throws {
         let h = try await scene()
         defer { h.cleanup() }

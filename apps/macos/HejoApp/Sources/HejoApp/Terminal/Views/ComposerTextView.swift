@@ -40,6 +40,7 @@ struct ComposerTextView: NSViewRepresentable {
     var accessibilityIdentifier = "composer.input"
     /// 창에 올라가면 바로 입력칸에 커서를 넣는다(질문창).
     var focusOnAppear = false
+    var onEditorReady: ((Coordinator) -> Void)?
 
     static let verticalInset: CGFloat = 4
     static let minimumHeight: CGFloat = 44
@@ -81,6 +82,7 @@ struct ComposerTextView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let textView = context.coordinator.textView else { return }
         context.coordinator.parent = self
+        onEditorReady?(context.coordinator)
         textView.font = font
         textView.textColor = textColor
         textView.insertionPointColor = caretColor ?? textColor
@@ -211,6 +213,13 @@ struct ComposerTextView: NSViewRepresentable {
         var height: CGFloat?
         /// 이 칸만의 되돌리기 기록(창의 것을 함께 쓰면 비울 때 다른 칸의 기록까지 지워진다).
         let undo = UndoManager()
+
+        /// 창을 닫을 때 아직 textDidChange로 전달되지 않은 조합 문자열만 확정한다.
+        func commitMarkedText(for id: String) -> String? {
+            guard owner == id, let parent, let textView, textView.hasMarkedText() else { return nil }
+            parent.endComposing(textView, self)
+            return textView.string
+        }
 
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 

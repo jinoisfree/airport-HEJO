@@ -28,7 +28,7 @@ export function isSendable(text) {
 /** 글을 쓰고 고칠 수 있는가. 확정된 거절 뒤도 그렇다. */
 export const isEditable = (state, projectId) => ['failed', undefined].includes(state.starts[projectId]?.state);
 
-/** 글이나 첨부가 있으면 바깥을 눌러도 닫지 않는다. */
+/** 작성 중인 글이나 첨부가 있는가. */
 export const hasContent = (state, projectId) =>
   Boolean(state.drafts[draftKey(projectId)]?.text || state.uploads[draftKey(projectId)]?.length);
 
@@ -109,11 +109,15 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
     show(run, 'failed', { kind: error?.kind || 'invalid', code: error?.code ?? null });
   }
 
-  /** 카드를 닫고 글·첨부·사본을 버린다. */
-  function discard(projectId) {
-    runs.delete(projectId);
+  function closeCard(projectId) {
     const { sheet } = store.get();
     if (sheet?.name === 'newtopic' && sheet.arg?.projectId === projectId) ui.close();
+  }
+
+  /** 빈 카드의 오류나 전송이 끝난 요청, 취소한 요청의 상태를 정리한다. */
+  function discard(projectId) {
+    runs.delete(projectId);
+    closeCard(projectId);
     store.update((state) => {
       const { [projectId]: _, ...starts } = state.starts;
       return { ...state, starts };
@@ -189,6 +193,10 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
       await send(run, current);
     },
 
-    cancel: discard,
+    cancel(projectId) {
+      const state = store.get();
+      if (isEditable(state, projectId) && hasContent(state, projectId)) closeCard(projectId);
+      else discard(projectId);
+    },
   };
 }

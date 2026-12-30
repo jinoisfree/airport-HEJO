@@ -377,7 +377,7 @@ test('쓰는 사이 헤드가 바뀌면 새 헤드를 지정해야 보낼 수 �
   assert.equal(headWarning(state('일'), 'p2', 'jarvis'), null);
 });
 
-test('쓴 글이 있으면 닫지 않고, 이유는 보내는 중에만 알린다', () => {
+test('편집할 수 있으면 바깥을 눌러 닫고, 이유는 보내는 중에만 알린다', () => {
   const { canClose, onBlocked } = sheets.newtopic;
   const arg = { projectId: 'p1' };
   const texts = [];
@@ -386,7 +386,7 @@ test('쓴 글이 있으면 닫지 않고, 이유는 보내는 중에만 알린�
   assert.equal(canClose(deps({}), arg), true);
   for (const state of [undefined, 'failed', 'unknown', 'expired', 'sending']) {
     const now = deps({ drafts, starts: state ? { p1: { state } } : {} });
-    assert.equal(canClose(now, arg), false, state);
+    assert.equal(canClose(now, arg), state === undefined || state === 'failed', state);
     onBlocked(now, arg);
     assert.equal(texts.length, state === 'sending' ? 1 : 0, state);
   }
@@ -563,7 +563,7 @@ test('끈 채로 보내거나 켰다가 끄면 본문에 secret 칸이 없다', 
   }
 });
 
-test('취소하거나 글 없이 닫으면 꺼지고, 쓰던 글이 있으면 다시 열어도 켜져 있다', async () => {
+test('글 없이 닫으면 꺼지고, 쓰던 글이 있으면 취소 후 다시 열어도 켜져 있다', async () => {
   const env = await openCard();
   await env.press('secret');
   env.open();
@@ -573,8 +573,12 @@ test('취소하거나 글 없이 닫으면 꺼지고, 쓰던 글이 있으면 �
   env.open();
   assert.deepEqual([env.isOn(), env.get('input').value], [true, '쓰던 글']);
   await env.press('cancel');
+  assert.equal(env.store.get().sheet, null);
   env.open();
-  assert.deepEqual([env.isOn(), env.get('input').value], [false, '']);
+  assert.deepEqual([env.isOn(), env.get('input').value], [true, '쓰던 글']);
+  await env.press('send');
+  assert.deepEqual(env.bodies, [{ text: '쓰던 글', client_message_id: 'c1', secret: true }]);
+  assert.deepEqual(env.store.get().drafts, {});
 });
 
 test('AC-1.4 결과를 모를 때 다시 보내는 본문도 secret이 같고, 그사이 바꿀 수 없다', async () => {
@@ -662,6 +666,17 @@ test('옛 서버가 secret을 모르면 업데이트를 알리고, 글을 두어
   await other.press('secret');
   await other.press('send');
   assert.equal(other.notice(), '요청을 처리할 수 없어요.', '다른 칸의 거절은 업데이트 탓이 아니다');
+});
+
+test('거절된 글을 지우고 취소하면 다시 연 빈 카드에 오류가 없다', async () => {
+  const env = await openCard({ answer: () => { throw contractError(400, 'invalid_request'); } });
+  await env.write('질문');
+  await env.press('send');
+  assert.equal(env.notice(), '요청을 처리할 수 없어요.');
+  await env.write('');
+  await env.press('cancel');
+  env.open();
+  assert.deepEqual([env.get('input').value, env.notice()], ['', '']);
 });
 
 test('금융 공간의 새 주제 카드에는 시크릿 모드가 없다', async () => {

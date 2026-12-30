@@ -121,6 +121,51 @@ enum FinanceScene {
         return Opened(harness: harness, desk: desk)
     }
 
+    @Test(arguments: ["직접 쓴 글", ""])
+    func reportProtectsParkedNewTopic(_ text: String) async throws {
+        let h = await TerminalHarness.make {
+            FinanceScene.install($0)
+            $0.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page([])))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        let client = try #require(m.pluginClient)
+        let desk = FinanceDesk(ledger: FinanceModel(client: client, profiles: ["nova"]), terminal: m)
+        await desk.ledger.run()
+        await desk.open()
+        try #require(await waitUntil { m.isFinanceSelected && m.topics.hasLoadedInitialPage && m.selectedTopic == nil })
+        desk.newTopic()
+        m.setTopicStartText(text)
+        m.attachToTopicStart([PendingFile(name: "영수증.txt", mime: "text/plain", data: Data([65]))])
+        m.tapOverlayBackground()
+        desk.draft("월간 보고 질문")
+        #expect(m.overlay == nil && m.hasNewTopicDraft)
+        #expect(desk.pendingReport?.text == "월간 보고 질문")
+        desk.pendingReport = nil
+        desk.newTopic()
+        #expect(m.topicStart?.text == text && m.topicStart?.attachments.map(\.name) == ["영수증.txt"])
+        m.tapOverlayBackground()
+        desk.draft("월간 보고 질문")
+        let report = try #require(desk.pendingReport)
+        desk.applyReport(report)
+        #expect(m.topicStart?.text == "월간 보고 질문" && m.topicStart?.attachments.isEmpty == true)
+        #expect(desk.pendingReport == nil)
+    }
+
+    @Test func reportProtectsChat() async throws {
+        let o = try await open()
+        defer { o.harness.cleanup() }
+        o.model.setDraftText("직접 쓴 글")
+        o.desk.draft("월간 보고 질문")
+        #expect(o.model.draft.text == "직접 쓴 글")
+        let report = try #require(o.desk.pendingReport)
+        o.desk.applyReport(report)
+        #expect(o.model.draft.text == "월간 보고 질문" && o.desk.pendingReport == nil)
+        o.model.setDraftText("")
+        o.desk.draft("새 질문")
+        #expect(o.model.draft.text == "새 질문" && o.desk.pendingReport == nil)
+    }
+
     private func financeRequests(_ server: MockHejoServer, _ action: String) -> [MockRequest] {
         server.sent("POST", "/finance").filter { $0.json["action"] == .string(action) }
     }

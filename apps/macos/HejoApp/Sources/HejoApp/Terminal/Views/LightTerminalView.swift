@@ -64,7 +64,7 @@ struct LightTerminalView: View {
                     // 닫기 전 작성 중이던 카드는 재확인 전까지 가린다. 설정 이동을 위해 자동으로 버리지 않는다.
                     Text("관제실을 다시 확인하면 작성 중이던 화면으로 돌아갑니다.")
                     Button("작성 화면 닫기") {
-                        if model.topicStart?.hasContent == true { confirmDiscard = true }
+                        if model.topicStart?.isLocked == true { confirmDiscard = true }
                         else { model.overlay = nil }
                     }
                     .disabled(model.topicStart?.isSending == true)
