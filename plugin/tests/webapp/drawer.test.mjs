@@ -254,6 +254,25 @@ test('4줄 이하면 더 보기가 없다', (t) => {
 
 const hasDot = (row) => [...within(row)].some((node) => node.classList.contains('drawer-dot-on'));
 
+test('최근 대화와 전체 검색은 개발 지연·위임 실패 중에도 헤드의 답변 진행을 보인다', async (t) => {
+  const items = [
+    topic('a', 1, { status: 'BOARDING', dev_link: { status: 'delayed' } }),
+    topic('b', 2, { status: 'BOARDING', waiting_on: [{ state: 'failed' }] }),
+  ];
+  const lab = setup(t, { items });
+  const badges = () => items.map(({ id }) => lab.row(id).textContent.endsWith('진행 중'));
+  const recent = badges();
+  await lab.open();
+  lab.type('주제');
+  lab.pass(250);
+  await lab.found({ items });
+  assert.deepEqual({ recent, search: badges() }, { recent: [true, true], search: [true, true] });
+  for (const item of items) {
+    assert.equal(badgeOf(item, new Set([item.id])).text, '확인 필요');
+    assert.equal(badgeOf(item, new Set(), true).text, 'DELAYED');
+  }
+});
+
 test('줄에는 제목, 프로젝트와 때, 알림표, 새 글의 점이 보인다', async (t) => {
   const lab = setup(t, { items: [topic('a', 0, { title: '' }), topic('b', 8, { project_id: 'web', status: 'HOLDING' }), topic('c', 20, { status: 'BOARDING' }), topic('d', 1500, { project_id: 'new' })], unread: { d: { projectId: null } } });
   const text = (id) => lab.row(id).textContent;
