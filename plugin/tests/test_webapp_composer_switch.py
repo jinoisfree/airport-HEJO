@@ -1,6 +1,7 @@
 """입력면 전환을 시험용 Chromium과 임시 플러그인에서 확인한다."""
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -49,14 +50,14 @@ async def go(page, side):
 
 
 async def hint(page):
-    """빈 칸에 지금 보이는 회색 글. 글이 있어 보이지 않으면 None."""
+    """빈 칸에 지금 보이는 안내 글. 글이 있어 보이지 않으면 None."""
     return await page.evaluate("""(() => {
         const field = [...document.querySelectorAll('.composer textarea')].find((el) => el.getClientRects().length);
         return field.matches(':placeholder-shown') ? field.placeholder : null;
     })()""")
 
 
-async def check_side(page, side, color, thickness):
+async def check_side(page, side, color, scheme):
     style = await page.evaluate("""(() => {
         const panel = document.querySelector('.composer');
         const card = [...panel.querySelectorAll('.composer-face')].find(n => n.getClientRects().length);
@@ -64,14 +65,15 @@ async def check_side(page, side, color, thickness):
         const send = getComputedStyle(card.querySelector('.composer-send'));
         return [panel.dataset.side, fill ? getComputedStyle(fill).backgroundColor : null,
                 getComputedStyle(card.querySelector('textarea')).caretColor, send.backgroundColor,
-                send.color, getComputedStyle(card).outlineWidth, getComputedStyle(card).outlineColor,
+                send.color, getComputedStyle(card).outlineWidth, getComputedStyle(card.querySelector('textarea'), '::placeholder').color,
                 [...panel.querySelectorAll('.composer-sides button')].map(n =>
                     [n.innerText, n.childElementCount, getComputedStyle(n, '::after').content])];
     })()""")
     wide = await page.count(".composer-sides") == 1
-    assert style[:4] == [side, color if wide else None, color, color], style
-    assert style[4] in ("rgb(10, 13, 18)", "rgb(26, 20, 0)"), style
-    assert style[5:] == [thickness, "rgb(255, 197, 61)" if side == "chat" else "rgb(212, 214, 220)", [["New topic", 0, "none"], ["Chat", 0, "none"]]], style
+    ink = color if scheme == "dark" else ("rgb(96, 60, 0)" if side == "chat" else "rgb(36, 50, 74)")
+    assert style[:4] == [side, color if wide else None, ink, ink], style
+    assert style[4] == ("rgb(255, 255, 255)" if scheme == "light" else ("rgb(10, 13, 18)" if side == "new" else "rgb(26, 20, 0)")), style
+    assert style[5:] == ["0px", ink, [["New topic", 0, "none"], ["Chat", 0, "none"]]], style
 
 
 @pytest.mark.parametrize("width,scheme,still", [(390, "dark", False), (1280, "light", True), (390, "light", True), (1280, "dark", False)])
@@ -101,7 +103,7 @@ async def test_both_faces_keep_drafts_and_only_send_to_their_own_destination(bro
             await page.attach(css("composer-attach"), [chat_file])
             await page.shows(css("attach-item", state="ready"))
             await page.shows(SEND + ":enabled")
-            await check_side(page, "chat", "rgb(255, 197, 61)", "2px")
+            await check_side(page, "chat", "rgb(255, 197, 61)", scheme)
             await page.shot(f"chat-{width}-{scheme}")
             if width == 390:
                 await go(page, "New topic")
@@ -123,7 +125,7 @@ async def test_both_faces_keep_drafts_and_only_send_to_their_own_destination(bro
             await page.tap('.composer ' + css("newtopic-secret"))
             await page.shows(START + ":enabled")
             await settled(page)
-            await check_side(page, "new", "rgb(255, 255, 255)", "1px")
+            await check_side(page, "new", "rgb(255, 255, 255)", scheme)
             await page.shot(f"new-{width}-{scheme}")
             await go(page, "Chat")
             assert await page.value(INPUT) == "이어서"
@@ -374,11 +376,9 @@ async def test_swiping_follows_then_returns_or_switches_without_sending(browser,
             await touch(page, "touchStart", start)
             await move(page, start, -130, 0, 240)
             await frames(page)
-            x = (await page.box(INPUT))["left"]
-            if still:
-                assert x == 31
-            else:
-                assert x < 20
+            x = await page.evaluate("document.querySelector('.composer-input').getBoundingClientRect().left")
+            assert (await page.box(".composer-card"))["left"] == 12
+            assert x == (31 if still else 11)
             await touch(page, "touchEnd")
             await settled(page)
             assert await side_of(page) == "New topic"
@@ -663,6 +663,17 @@ async def test_the_empty_field_says_which_side_it_is(browser, hermes_home, width
                     await go(page, side)
                 name = f"hint-{width}-{scheme}-{crew}-{'chat' if side == 'Chat' else 'new'}"
                 assert await hint(page) == HINTS[side]
+                assert await page.evaluate("""(() => {
+                    const face = document.querySelector('.composer-face:not([hidden])');
+                    const send = face.querySelector('.composer-send');
+                    const field = face.querySelector('textarea');
+                    return send.disabled && getComputedStyle(send).backgroundColor.startsWith('color(srgb') &&
+                        getComputedStyle(send).boxShadow === 'none' &&
+                        getComputedStyle(send).color === getComputedStyle(field, '::placeholder').color &&
+                        getComputedStyle(face).backgroundColor === 'rgba(0, 0, 0, 0)' &&
+                        getComputedStyle(face).boxShadow === 'none' &&
+                        getComputedStyle(field).color === getComputedStyle(face).color;
+                })()""")
                 await check_no_switch(page)
                 assert (await page.box(".composer-card"))["height"] == height
                 await page.shot(f"{name}-empty")
@@ -772,7 +783,7 @@ async def test_a_screen_reader_can_still_switch(browser, hermes_home, title):
 
 
 @async_test
-async def test_only_the_card_follows_the_finger(browser, hermes_home):
+async def test_only_the_contents_follow_the_finger(browser, hermes_home):
     async with opened(browser, hermes_home, before=seeded) as room:
         page = room.page
         start = await grip(page)
@@ -780,7 +791,8 @@ async def test_only_the_card_follows_the_finger(browser, hermes_home):
         await touch(page, "touchStart", start)
         await move(page, start, -90, 0, 150)
         await frames(page)
-        assert (await page.box(".composer-card"))["left"] < 0
+        assert (await page.box(".composer-card"))["left"] == 12
+        assert await page.evaluate("document.querySelector('.composer-input').getBoundingClientRect().left < 31")
         assert await page.box(".composer") == still
         await touch(page, "touchEnd")
         await settled(page)
@@ -812,3 +824,109 @@ async def test_the_last_message_and_floating_things_come_down_to_the_card(browse
         await settled(page)
         assert 0 <= await page.evaluate(gap % ".approval-card") <= 24
         await page.shot(f"above-{width}-approval")
+
+
+@async_test
+async def test_partial_swipe_blends_then_returns_and_short_flick_switches(browser, hermes_home):
+    async with opened(browser, hermes_home) as room:
+        page = room.page
+        start = await grip(page)
+        await touch(page, "touchStart", start)
+        await move(page, start, -41.5, 0, 220)
+        await frames(page)
+        assert await page.evaluate("""(() => {
+            const active = document.querySelector('.composer-face:not([hidden]):not(.composer-preview)');
+            const next = document.querySelector('.composer-preview');
+            const half = el => Math.abs(Number(getComputedStyle(el).opacity) - .5) < .04;
+            const a = active.querySelector('textarea'), b = next.querySelector('.composer-input');
+            const left = el => el.getBoundingClientRect().left;
+            return next.inert && half(a) && half(b) && left(b) - left(a) >= 100 &&
+                half(active.querySelector('.composer-settings')) && half(next.querySelector('.composer-default')) &&
+                half(active.querySelector('.composer-send')) && half(next.querySelector('.composer-send')) &&
+                left(active.querySelector('.composer-plus')) === left(next.querySelector('.composer-plus')) &&
+                left(active.querySelector('.composer-send')) === left(next.querySelector('.composer-send'));
+        })()""")
+        await move(page, (start[0] - 41.5, start[1]), -16, 0, 200)
+        await frames(page)
+        assert await page.evaluate("""(() => {
+            const field = document.querySelector('.composer-preview .composer-input');
+            return field.placeholder === 'New topic' && Number(getComputedStyle(field).opacity) > .7 &&
+                Number(getComputedStyle(document.querySelector('.composer-input')).opacity) < .3;
+        })()""")
+        await touch(page, "touchEnd")
+        await settled(page)
+        assert await side_of(page) == "Chat"
+        # 서버의 프레임 간격과 무관하게 55ms 동안 52px을 튕긴 터치 시각을 보낸다.
+        begin = time.time() - .055
+        for kind, ms, dx in [("touchStart", 0, 0), ("touchMove", 19, 18), ("touchMove", 53, 52), ("touchEnd", 55, 52)]:
+            points = [] if kind == "touchEnd" else [{"x": start[0] - dx, "y": start[1], "id": 0}]
+            await page.call("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points, "timestamp": begin + ms / 1000})
+        await settled(page)
+        assert await side_of(page) == "New topic"
+        # playState가 finished로 바뀐 다음 브라우저가 완료 콜백을 전달한다.
+        await page.gone(".composer-preview", timeout=1)
+        assert not await page.evaluate("Boolean(document.querySelector('.composer-preview'))")
+
+
+@async_test
+async def test_tall_draft_moves_glass_and_approval_together(browser, hermes_home):
+    async with opened(browser, hermes_home, before=long_chat) as room:
+        page = room.page
+        room.fake.script(HEAD, Approval(request_id="req_glass"), Complete(text="끝"))
+        await send(room.env, room.topic, "확인 요청")
+        await page.shows(".approval-card")
+        await page.type(INPUT, "길게 쓴 초안 " * 36)
+        await settled(page)
+        positions = '''(() => {
+            const rect = s => document.querySelector(s).getBoundingClientRect();
+            const glass = document.querySelector('.composer-glass');
+            const top = glass ? glass.getBoundingClientRect().top : rect('.composer-card').top;
+            return [top, rect('.approval-card').bottom, rect('.composer-face:not([hidden]):not(.composer-preview) .composer-row').bottom];
+        })()'''
+        for dx in (-90, 90):
+            start = await grip(page)
+            before = await page.evaluate(positions)
+            await touch(page, "touchStart", start)
+            half = 41.5 if dx > 0 else -41.5
+            await move(page, start, half, 0, 180)
+            await frames(page)
+            middle = await page.evaluate(positions)
+            await move(page, (start[0] + half, start[1]), dx - half, 0, 180)
+            await frames(page)
+            held = await page.evaluate(positions)
+            await touch(page, "touchEnd")
+            await frames(page, 1)
+            released = await page.evaluate(positions)
+            await settled(page)
+            after = await page.evaluate(positions)
+            assert abs(after[0] - before[0]) > 60
+            for i in (0, 1, 2):
+                assert abs(middle[i] - (before[i] + after[i]) / 2) <= 2
+            for point in (held, released):
+                assert abs(point[0] - after[0]) <= 1
+                assert abs(point[1] - after[1]) <= 1
+            assert abs(after[2] - before[2]) <= 1
+
+
+@async_test
+async def test_recipient_rows_crossfade_without_new_controls(browser, hermes_home):
+    async with opened(browser, hermes_home, before=seeded) as room:
+        page = room.page
+        await open_drawer(page)
+        await page.tap(ROW, "주간 계획")
+        await page.shows(TITLE, "주간 계획")
+        await settled(page)
+        for dx in (-41.5, 41.5):
+            start = await grip(page)
+            await touch(page, "touchStart", start)
+            await move(page, start, dx, 0, 200)
+            await frames(page)
+            assert await page.evaluate('''(() => {
+                const rows = [...document.querySelectorAll('.composer-face:not([hidden]) :is(.composer-chat-people, .composer-recipients)')];
+                return rows.length === 2 && rows.every(el => Math.abs(Number(getComputedStyle(el).opacity) - .5) < .04)
+                    && rows.filter(el => el.closest('[inert]')).length === 1;
+            })()''')
+            await move(page, (start[0] + dx, start[1]), dx, 0, 150)
+            await touch(page, "touchEnd")
+            await settled(page)
+            assert await side_of(page) == ("New topic" if dx < 0 else "Chat")

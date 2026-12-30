@@ -85,6 +85,12 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
   body.append(card);
 
   const strip = mountStrip(chips, deps, () => key);
+  // 밀기 장식은 분리된 노드에 한 번만 그린다. 초점·입력·전송·메뉴를 연결하지 않는다.
+  if (inline?.preview) {
+    render();
+    strip.destroy();
+    return;
+  }
   const menu = createMenu(inline?.anchor ?? field, {
     read() {
       const { members } = recipientOf(input.value, project());
@@ -192,7 +198,7 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
       field.dataset.text = '';
     }
     // 글보다 먼저 파일만 붙인 뒤 입력면을 바꿔도 당시 헤드를 잊지 않는다.
-    if (owner && state.uploads[key]?.length && !state.drafts[key]) session.setDraft(key, { text: '', to: [], owner });
+    if (!inline?.preview && owner && state.uploads[key]?.length && !state.drafts[key]) session.setDraft(key, { text: '', to: [], owner });
     const hasFiles = hasSecretFiles(state, projectId);
     const text = input.value;
     const { state: rule, members } = recipientOf(text, project());

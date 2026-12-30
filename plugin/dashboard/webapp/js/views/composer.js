@@ -301,6 +301,16 @@ export function mountComposer(root, deps) {
     };
   }
 
+  function previewSide() {
+    if (inline) return card.cloneNode(true);
+    const body = document.createElement('div');
+    const preview = { preview: true, isPhone: () => true };
+    mountTopicStart(body, { projectId: startProject(store.get(), topic), inline: preview }, deps);
+    const { secret, slot } = preview.rows;
+    if (panel.classList.contains('composer-solo')) slot.append(secret);
+    return body.firstElementChild;
+  }
+
   function leaveStart() {
     if (!inline) return;
     inline.destroy();
@@ -310,13 +320,12 @@ export function mountComposer(root, deps) {
     card.hidden = false;
   }
 
-  function switchTo(side, from = 0) {
+  function switchTo(side) {
     const state = store.get();
     const projectId = startProject(state, topic);
     if (!projectId || state.sheet || state.epoch !== epoch || typing.composing || inline?.isComposing()) return;
     const compact = phone?.matches;
     if (compact && swipeState().locked) {
-      swipe.slide(8, true);
       setText(announcement, '전송 중에는 입력창을 바꿀 수 없어요.');
       return;
     }
@@ -360,7 +369,6 @@ export function mountComposer(root, deps) {
         editor.scrollTop = saved[2];
       }
       setText(announcement, inline ? 'New topic, 새 주제 시작' : CHAT_HINT);
-      swipe.slide(from || (inline ? -24 : 24));
     } else if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const target = inline ? start.firstChild : card;
       target.animate?.([{ transform: `perspective(1050px) rotateX(${inline ? -85 : 85}deg)`, opacity: 0.3 },
@@ -746,7 +754,7 @@ export function mountComposer(root, deps) {
 
   let menu = null;
   if (phone) swipe = bindComposerSwipe(frame, {
-    phone, read: swipeState, flip: (from) => switchTo(inline ? 'chat' : 'new', from), releaseHold: release,
+    phone, read: swipeState, previewSide, flip: () => switchTo(inline ? 'chat' : 'new'), releaseHold: release,
   });
   render();
   const unsubscribe = store.subscribe(refresh); // 아래 부품들보다 먼저 그려 그들이 새 view를 읽게 한다.
