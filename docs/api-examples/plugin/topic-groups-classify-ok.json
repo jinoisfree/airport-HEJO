@@ -1,0 +1,26 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects/proj_example_1/topic-groups/classify",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "revision": 2,
+      "request_id": "req_example_1"
+    }
+  },
+  "status": 202,
+  "response": {
+    "job": {
+      "request_id": "req_example_1",
+      "state": "running",
+      "total": 1,
+      "processed": 0,
+      "assigned": 0,
+      "failed": 0
+    }
+  }
+}

@@ -38,6 +38,7 @@
       "stage": "plan",
       "status": "paging",
       "hold": null
-    }
+    },
+    "group_id": null
   }
 }

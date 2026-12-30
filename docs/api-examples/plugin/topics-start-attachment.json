@@ -44,7 +44,8 @@
       "updated_at": "2026-01-01T00:20:00Z",
       "last_message_at": "2026-01-01T00:20:00Z",
       "origin": null,
-      "dev_link": null
+      "dev_link": null,
+      "group_id": null
     },
     "message": {
       "id": "msg_example_71",

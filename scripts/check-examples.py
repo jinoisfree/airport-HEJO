@@ -21,7 +21,7 @@ EXAMPLES = os.path.join(ROOT, EXAMPLES_REL)
 MOUNT_PREFIX = "/api/plugins/hejo_app"
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 KINDS = ("http", "event", "sse")
-# 계약 11절의 이벤트 10종(계약 순서).
+# 계약 11절의 이벤트 11종(계약 순서).
 EVENT_ORDER = (
     "message.created",
     "message.delta",
@@ -33,6 +33,7 @@ EVENT_ORDER = (
     "agent.status",
     "topic.updated",
     "message.activity",
+    "topic_groups.updated",
 )
 SSE_REL = "plugin/events.sse"
 
@@ -1006,7 +1007,7 @@ def check_events(rows, listed, examples):
                 sorted(set(keys) - set(dd.keys())), sorted(set(dd.keys()) - set(keys))))
         event_json[r[1]] = (rel, d)
     if tuple(names) != EVENT_ORDER or len(rows) != len(EVENT_ORDER):
-        fail(where, "이벤트가 계약 11절 10종 순서와 다르다: %s" % ", ".join(names))
+        fail(where, "이벤트가 계약 11절 11종 순서와 다르다: %s" % ", ".join(names))
 
     # events.sse
     sse_where = "%s/%s" % (EXAMPLES_REL, SSE_REL)
