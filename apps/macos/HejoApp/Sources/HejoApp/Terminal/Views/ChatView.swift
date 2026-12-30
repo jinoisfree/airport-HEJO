@@ -1590,13 +1590,13 @@ struct MessageRow: View {
         let texts = isCustomer
             ? [CustomerCardRules.fallbackText(for: message)] : model.replyBubbles.texts(for: message)
         return AnswerBubbles(texts: texts, isStreaming: message.state == .streaming, artifacts: message.artifacts ?? [], reveal: revealContext) {
-            visible, first, last in
-            bubble(visible, source: texts.last ?? "", first: first, last: last)
+            visible, index, last in
+            bubble(visible, source: texts[index ?? 0], index: index, last: last)
         }
         .bubbleEntrance(id: rowID ?? message.id, mine: false, tracker: entrance)
     }
 
-    private func bubble(_ visible: [AnswerRevealParts.Visible]?, source: String, first: Bool, last: Bool) -> some View {
+    private func bubble(_ visible: [AnswerRevealParts.Visible]?, source: String, index: Int?, last: Bool) -> some View {
         let stateLine = last ? AgentRowRules.stateLine(for: message) : nil
         return VStack(alignment: .leading, spacing: 4) {
             // 직원 답(·카드를 그릴 수 없을 때의 markdown)은 서식으로 그린다. 글자 선택은 `FormattedMessageText`가 켠다.
@@ -1615,13 +1615,13 @@ struct MessageRow: View {
             UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 14)
                 .strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
         .overlay(alignment: .topTrailing) {
-            if first && message.cleared {
+            if (index ?? 0) == 0 && message.cleared {
                 ClearedStamp(gate: gate, dateText: TerminalFormat.stampDate(iso: message.completedAt ?? message.createdAt))
                     .offset(x: 26, y: -34)
             }
         }
         .contextMenu {
-            Button("복사") { model.submit(.copyMessage(messageID: message.id)) }
+            Button("복사") { model.submit(.copyMessage(messageID: message.id, bubbleIndex: index)) }
             // 직원 글을 인용해 개발실 새 작업 초안으로 넘긴다(아이디어 10). 실제 발주는 개발실에서 사용자가 보낸다.
             if !isSecret, let epoch = model.clients?.health.dbEpoch {
                 Button("개발실에 맡기기") {

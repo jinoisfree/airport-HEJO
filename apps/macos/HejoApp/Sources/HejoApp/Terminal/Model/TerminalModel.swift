@@ -3799,12 +3799,21 @@ final class TerminalModel {
     // MARK: 메시지 동작(H6·H7·H8)
 
     /// 메시지 본문을 클립보드에 복사한다(요청 없음).
-    func copyMessage(id: String) {
+    func copyMessage(id: String, bubbleIndex: Int? = nil) {
         guard let message = chatRows.lazy.map(\.message).first(where: { $0.id == id && $0.topicID == selectedTopicID }) else {
             notice = "복사할 메시지를 찾지 못했어요."
             return
         }
-        clipboard.copy(message.text)
+        if let bubbleIndex {
+            let texts = replyBubbles.texts(for: message)
+            guard texts.indices.contains(bubbleIndex) else {
+                notice = "복사할 말풍선을 찾지 못했어요."
+                return
+            }
+            clipboard.copy(texts[bubbleIndex])
+        } else {
+            clipboard.copy(message.text)
+        }
     }
 
     /// 지금 주제의 **전체 기록**(화면에 올라온 페이지만이 아니라 `before` 커서로 맨 앞 페이지까지)을 읽어 시간순 일반 글로 클립보드에 넣는다(H9).

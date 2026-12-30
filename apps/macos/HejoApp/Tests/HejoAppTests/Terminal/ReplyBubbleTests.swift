@@ -60,6 +60,9 @@ import Testing
         #expect(model.chatRows.count == 2)
         await model.perform(.copyMessage(messageID: completed.id))
         #expect((model.clipboard as? RecordingClipboard)?.copied == [report])
+        await model.perform(.copyMessage(messageID: completed.id, bubbleIndex: 1))
+        await model.perform(.copyMessage(messageID: completed.id, bubbleIndex: 2))
+        #expect((model.clipboard as? RecordingClipboard)?.copied == [report, "확인할게요.", report])
 
         h.server.plugin("GET", "/topics/topic_a/messages", .ok(Fixture.page([done])))
         let generation = model.messages.generation

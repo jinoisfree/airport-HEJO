@@ -89,6 +89,7 @@ function pressCard(message, label, { store, session, outbox }) {
 function createBody({ store, session, window }, card) {
   const node = h('div', { class: 'chatrow-text', testid: 'message-text', on: { click: openFlight } });
   let pieces = [];
+  const sources = new Map();
   let views = [];    // 말풍선별 조각마다 {node, key 또는 update}
   let hasCard = false;
   let isWatched = false;
@@ -116,6 +117,7 @@ function createBody({ store, session, window }, card) {
   }
 
   function draw(message, isCustomer) {
+    sources.clear();
     hasCard = Boolean(card && layoutOf(message.card));
     if (hasCard) {
       pieces = [{ text: summaryOf(message.card) }];
@@ -126,7 +128,8 @@ function createBody({ store, session, window }, card) {
     }
     card?.remove();
     pieces = piecesOf(message);
-    const groups = isCustomer ? [pieces] : byBubble(message, pieces);
+    const bubbles = isCustomer ? null : byBubble(message, pieces);
+    const groups = bubbles ? bubbles.map((bubble) => bubble.pieces) : [pieces];
     const isLong = groups.reduce((n, group) => group.reduce((total, { text = '' }) => total + text.length, n), 0) >= LIMITS.renderPlainChars;
     const split = groups.length > 1;
     if (split) {
@@ -134,6 +137,7 @@ function createBody({ store, session, window }, card) {
       if (views.length === 1) node.append(h('div', { class: 'chatrow-text chatrow-bubble' }, [...node.childNodes]));
       while (node.childNodes.length < groups.length) node.append(h('div', { class: 'chatrow-text chatrow-bubble' }));
       while (node.childNodes.length > groups.length) node.lastChild.remove();
+      bubbles.forEach(({ source }, index) => sources.set(node.childNodes[index], source));
     } else if (views.length > 1) {
       node.replaceChildren();
       views = [];
@@ -158,48 +162,49 @@ function createBody({ store, session, window }, card) {
   }
   return {
     node, get pieces() { return pieces; }, get hasCard() { return hasCard; }, get split() { return views.length > 1; },
+    sourceOf(bubble) { return sources.get(bubble); },
     update(message, isCustomer) { unwatch(); draw(message, isCustomer); watch(); }, destroy: unwatch,
   };
 }
 
 /** 경계는 모두 첫 결과물보다 앞에 있다. 칩과 그 뒤의 본문은 마지막 말풍선에 함께 남긴다. */
 function byBubble(message, pieces) {
-  if (message.card || message.author_kind !== 'agent' || !message.delivery_id || isCardOnly(message)) return [pieces];
+  if (message.card || message.author_kind !== 'agent' || !message.delivery_id || isCardOnly(message)) return null;
   const saved = message.preludes;
   if (Array.isArray(saved) && saved.length) {
     const groups = [];
     let start = 0;
     for (const part of saved) {
       if (part?.index !== groups.length || typeof part.text !== 'string' || !part.text.trim()
-        || typeof part.in_text !== 'boolean') return [pieces];
+        || typeof part.in_text !== 'boolean') return null;
       if (part.in_text) {
-        if (!message.text.startsWith(part.text, start)) return [pieces];
+        if (!message.text.startsWith(part.text, start)) return null;
         start += part.text.length;
       }
-      groups.push([{ text: part.text }]);
+      groups.push({ source: part.text, pieces: [{ text: part.text }] });
     }
     const report = message.text.slice(start);
-    if (report.trim()) groups.push(start ? piecesOf({ ...message, text: report }) : pieces);
+    if (report.trim()) groups.push({ source: report, pieces: start ? piecesOf({ ...message, text: report }) : pieces });
     return groups;
   }
   // 앞말을 보내지 않는 옛 서버는 열린 대화에서 본 경계만 쓴다.
   const ends = message[bubbleEnds];
   const first = pieces[0]?.text;
-  if (!ends || !first) return [pieces];
+  if (!ends || !first) return null;
   const offset = message.text.indexOf(first); // 결과물 앞 조각에서 빠진 첫 줄바꿈만큼 보정한다
   const groups = [];
   let start = 0;
   for (const position of ends) {
     const end = position - offset;
     const text = first.slice(start, end);
-    if (text.trim()) groups.push([{ text }]);
+    if (text.trim()) groups.push({ source: text, pieces: [{ text }] });
     start = end;
   }
   const last = pieces.slice(1);
   const tail = first.slice(start);
   if (tail.trim()) last.unshift({ text: tail });
-  if (last.length) groups.push(last);
-  return groups.length > 1 ? groups : [pieces];
+  if (last.length) groups.push({ source: message.text.slice(offset + start), pieces: last });
+  return groups.length > 1 ? groups : null;
 }
 
 /** window → 본문의 크기를 지켜보는 것. 모든 줄이 하나를 함께 쓴다. */
@@ -322,6 +327,7 @@ function mountAgent(node, body, deps, profile, card) {
   let message = null;
   let context = null;
   let isOpen = false;   // 지난 답의 도구를 꺼냈다
+  let selectedBubble = null;
   let press = null;     // 손가락을 댄 자리와 그때 글자를 고르고 있었는지
   let copiedTimer = null;
   let retrying = false;
@@ -339,12 +345,15 @@ function mountAgent(node, body, deps, profile, card) {
   function pressBubble({ target, clientX, clientY }) {
     const from = press;
     press = null;
-    if (!isPast() || target.closest(CONTROLS) || from?.isSelecting || isSelecting()) return;
+    if (target.closest(CONTROLS) || from?.isSelecting || isSelecting()) return;
     if (from && Math.hypot(clientX - from.x, clientY - from.y) > DRAG_PX) return;
-    fold(!isOpen);
+    const bubble = body.split ? target.closest('.chatrow-bubble') : null;
+    if (isPast()) fold(!isOpen || (bubble !== null && bubble !== selectedBubble));
+    if (!isPast() || isOpen) selectedBubble = bubble;
   }
 
   function fold(open) {
+    if (!open && (isPast() || !body.split)) selectedBubble = null;
     isOpen = open;
     toggle.setAttribute('aria-expanded', String(open));
     tools.hidden = isPast() && !open;
@@ -357,7 +366,7 @@ function mountAgent(node, body, deps, profile, card) {
   /** 클립보드 쓰기는 누름 안에서 바로 시작해야 사파리가 받아들인다. */
   async function copyText() {
     try {
-      await window.navigator.clipboard.writeText(message.text);
+      await window.navigator.clipboard.writeText(body.sourceOf(selectedBubble) ?? message.text);
     } catch {
       ui.toast('복사하지 못했어요. 글자를 길게 눌러 복사해 주세요.', { tone: 'error' });
       return;
@@ -431,7 +440,7 @@ function mountAgent(node, body, deps, profile, card) {
       button.setAttribute('aria-pressed', String(value === choice));
     }
     rateError.hidden = rating.hidden || !context.rating?.error;
-    copy.hidden = !message.text.trim() || isCardOnly(message);
+    copy.hidden = (!body.split && !message.text.trim()) || isCardOnly(message);
 
     const canFold = !context.isLatest && !(rating.hidden && copy.hidden);
     if (canFold !== isPast()) {

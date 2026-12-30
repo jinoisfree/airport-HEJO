@@ -571,6 +571,39 @@ test('평가: 고르면 그 값, 같은 것을 다시 누르면 null, 저장하�
   assert.equal(one(open(agent({ state: 'streaming' })), 'rate-good'), null);
 });
 
+test('나뉜 답은 누른 말풍선의 원문만 복사한다', () => {
+  const lab = setup();
+  const message = agent({ text: '확인**보고**', preludes: [
+    { index: 0, text: '준비', in_text: false },
+    { index: 1, text: '확인', in_text: true },
+  ] });
+  for (const isLatest of [true, false]) {
+    const row = lab.row(message, { isLatest });
+    for (const bubble of byClass(row, 'chatrow-bubble')) {
+      bubble.firstChild.click();
+      one(row, 'message-copy').click();
+      if (!isLatest) bubble.click();
+    }
+  }
+  assert.deepEqual(lab.named('write'), [['준비'], ['확인'], ['**보고**'], ['준비'], ['확인'], ['**보고**']]);
+});
+
+test('옛 서버의 도구 경계로 고른 말풍선은 갱신 뒤에도 그 말만 복사한다', () => {
+  const lab = setup();
+  const turn = replyStream();
+  turn.say('확인 중');
+  turn.use(activity('a1', 'read_file', 'running'));
+  turn.say('초안');
+  const row = lab.row(turn.message);
+  byClass(row, 'chatrow-bubble')[0].click();
+  turn.say(' 추가');
+  row.update(turn.message, CONTEXT);
+  one(row, 'message-copy').click();
+  byClass(row, 'chatrow-bubble')[1].click();
+  one(row, 'message-copy').click();
+  assert.deepEqual(lab.named('write'), [['확인 중'], ['초안 추가']]);
+});
+
 test('복사는 누름 안에서 원문 그대로 쓰고 1.5초 동안 체크로 바뀐다', async () => {
   const lab = setup();
   const row = lab.row(agent({ text: '**원문** `그대로`\n' }));

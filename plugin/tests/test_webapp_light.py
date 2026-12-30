@@ -2941,6 +2941,22 @@ async def test_ac9_message_copy_puts_the_answer_on_the_clipboard(browser, hermes
         assert {f"{r.method} {r.path}" for r in s.server.requests} - before <= {f"GET {API}/topics/{s.topic}/secure-inputs"}
 
 
+@async_test
+async def test_copy_middle_bubble_after_tools(browser, hermes_home):
+    async def split_answer(s: Stage) -> None:
+        s.fake.script(HEAD, Delta("잠깐만요."), ToolStart("a", "read_file"), ToolEnd("a", "read_file"),
+                      Delta("확인할게요."), ToolStart("b", "read_file"), ToolEnd("b", "read_file"),
+                      Complete(text="결과입니다."))
+        await send(s.env, s.topic, "확인해 줘")
+        await s.env.idle()
+
+    async with stage(browser, hermes_home, before=split_answer) as s:
+        await s.page.shows(TEXT, "결과입니다.")
+        await s.page.tap(".chatrow-bubble", "확인할게요.")
+        await s.page.tap(css("message-copy"))
+        assert await _clipboard(s.page) == "확인할게요."
+
+
 async def _clipboard(page: Page) -> str:
     return await page.until(page.clipboard, "클립보드의 글")
 
