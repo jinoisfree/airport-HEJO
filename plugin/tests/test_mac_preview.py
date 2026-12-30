@@ -1028,6 +1028,15 @@ async def test_only_a_confirmed_head_waits_longer_for_a_stuck_service(hermes_hom
 
 
 @async_test
+async def test_copy_check_requires_a_current_head_even_with_an_attached_answer(hermes_home, monkeypatch):
+    async with server(hermes_home, monkeypatch) as env:
+        query = dict(phase="before", call="one", copy=True)
+        assert env.preview.hook("mira", "session", query) == BLOCK
+        env.runtime.head.mem.save_state(HeadState(profile="atlas", revision=2))
+        assert env.preview.hook("mira", "session", query) is None
+
+
+@async_test
 async def test_confirming_a_head_never_opens_a_call_or_skips_the_check(hermes_home, monkeypatch):
     async with server(hermes_home, monkeypatch) as env:
         ask = dict(phase="confirm", name="computer_use", call="one", filter=True, local=True, copy=False, probe=False)
