@@ -47,7 +47,7 @@ class HejoRoute(APIRoute):
                                           agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image,
                                           get_machines,
-                                          get_head_skills, get_head_usage, list_messages, put_rating, get_rating_summary,
+                                          get_head_skills, get_head_usage, memo_world, list_messages, put_rating, get_rating_summary,
                                           get_rating_feedback, put_rating_feedback, skill_requirements, skill_explain,
                                           skill_catalog, skill_terms,
                                           get_head_voice, put_head_voice, delete_head_voice,
@@ -56,7 +56,7 @@ class HejoRoute(APIRoute):
                                           add_artifact_version, get_artifact_version, get_artifact_file,
                                           get_push, put_push_subscription, delete_push_subscription, push_presence, push_test,
                                           get_schedules, put_schedule, get_schedule_notepad, put_schedule_notepad,
-                                          cancel_schedule_run, rearm_schedule, get_schedule_incidents, ack_schedule_incident)
+                                          cancel_schedule_run, rearm_schedule, resume_schedule, get_schedule_incidents, ack_schedule_incident)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -70,7 +70,7 @@ class HejoRoute(APIRoute):
                 response = JSONResponse(
                     {"error": {"code": "internal_error", "message": "플러그인 내부 오류가 났습니다."}}, status_code=500
                 )
-            if sensitive:
+            if sensitive or getattr(request.state, "no_store", False):  # no_store: 오류 추적은 남기고 저장만 막는 명령
                 response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -579,6 +579,8 @@ def _secure_body(pending, body: dict) -> Any:
 
     field = next(iter(body))
     if pending.mode not in _SECURE_BODY_MODE[field]:
+        if pending.mode == "screen":
+            raise errors.invalid_request("이 요청은 카드 입력을 받지 않습니다. 도움 화면(screen)에서 직접 입력하세요.", "body")
         raise errors.invalid_request("이 보안 입력 요청에 맞지 않는 본문입니다.", "body")
     data = body[field]
     if field == "action":
@@ -1100,6 +1102,13 @@ async def get_head_usage(request: Request) -> Response:
     return _ok(_desk().head.api.usage())
 
 
+@router.post("/head/memo-world", include_in_schema=False)
+async def memo_world(request: Request) -> Response:
+    from .head.memo_world import dispatch
+
+    return _ok(await dispatch(request, _svc()))
+
+
 @router.get("/head/skills", include_in_schema=False)
 async def get_head_skills(request: Request) -> Response:
     svc = _svc()
@@ -1439,9 +1448,18 @@ def _studio_jobs(svc):
 
 @router.post("/studio/jobs", include_in_schema=False)
 async def post_studio_jobs(request: Request) -> Response:
+    from .studio.development.policy import HUB_COMMANDS, Caller, require_hub_owner
+
+    body = await _body(request)
     svc = _svc()
-    jobs, caller = _studio_jobs(svc), await _studio_caller(svc)
-    return JSONResponse(await asyncio.to_thread(jobs.command, caller, await _body(request)), headers={"Cache-Control": "no-store"})
+    if isinstance(body, dict) and body.get("command") in HUB_COMMANDS:
+        request.state.no_store = True
+        require_hub_owner(request)
+        body = await _body(request, unique=True)
+        caller = Caller("local", frozenset(), written_by="user", hub_owner=True)
+    else:
+        caller = await _studio_caller(svc)
+    return JSONResponse(await asyncio.to_thread(_studio_jobs(svc).command, caller, body), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/studio/consent", include_in_schema=False)
@@ -1574,3 +1592,8 @@ async def cancel_schedule_run(request: Request) -> Response:
 @router.post("/schedules/{agent_profile}/{job_id}/rearm", include_in_schema=False)
 async def rearm_schedule(request: Request) -> Response:
     return await schedules_api.rearm(request, _svc())
+
+
+@router.post("/schedules/{agent_profile}/{job_id}/resume", include_in_schema=False)
+async def resume_schedule(request: Request) -> Response:
+    return await schedules_api.resume(request, _svc())

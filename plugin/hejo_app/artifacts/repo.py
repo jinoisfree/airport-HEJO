@@ -6,7 +6,6 @@ import base64
 import hashlib
 import json
 import re
-import secrets
 import sqlite3
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -14,11 +13,10 @@ from datetime import timedelta
 from typing import Any
 
 from .. import errors, pages, routing
-from ..clock import format_ts, next_daily
+from ..clock import format_ts
 from ..constants import (
     ARTIFACT_BATCH_MAX,
     ARTIFACT_COLLECTION_NAME_MAX_CHARS,
-    ARTIFACT_DAILY_TIME,
     ARTIFACT_KINDS,
     ARTIFACT_MAX_CHARS,
     ARTIFACT_PREVIEW_CHARS,
@@ -29,6 +27,7 @@ from ..constants import (
     ARTIFACTS_LIMIT_MAX,
 )
 from ..ids import new_id
+from ..schedules.book import ARTIFACT_IDS, Book
 from ..store import Store
 from .files import FileBlob
 
@@ -42,14 +41,12 @@ _REQUEST_TITLE_CHARS = 60     # 만들기 요청의 제목으로 쓰는 사용�
 _SLUG_MAX_CHARS = 64
 _MATCH_BEFORE, _MATCH_AFTER = 40, 80  # 검색 앞뒤 글
 
-_DAILY_IDS = "(SELECT artifact_id FROM daily_jobs WHERE artifact_id IS NOT NULL)"
-
 # Artifact 한 건을 그리는 데 드는 것을 한 질의로 읽는다(목록의 N+1 방지). 프로젝트가 살아 있으면 지금 이름을 쓴다.
 _ARTIFACT_SQL = f"""
 SELECT a.*, COALESCE(p.name, a.project_name) AS shown_project, v.note AS note,
   substr(v.content, 1, {ARTIFACT_PREVIEW_CHARS}) AS preview,
   b.name AS file_name, b.mime AS file_mime, b.size AS file_size,
-  a.id IN {_DAILY_IDS} AS daily,
+  a.id IN {ARTIFACT_IDS} AS daily,
   (a.protected OR EXISTS (SELECT 1 FROM meta WHERE key = 'recall.topic.' || a.topic_id)) AS shown_protected,
   (SELECT group_concat(collection_id) FROM (
      SELECT i.collection_id FROM artifact_collection_items i JOIN artifact_collections c ON c.id = i.collection_id
@@ -176,7 +173,7 @@ def _filters(query: dict[str, str]) -> tuple[str, list[Any], str]:
     elif view == "pinned":
         where.append("a.pinned = 1")
     elif view == "daily":
-        where.append(f"a.id IN {_DAILY_IDS}")
+        where.append(f"a.id IN {ARTIFACT_IDS}")
     for key, value in (("project_id", query.get("project_id")), ("kind", kind)):
         if value is not None:
             where.append(f"a.{key} = ?")
@@ -268,6 +265,7 @@ def _request(row: sqlite3.Row) -> dict[str, Any]:
 class ArtifactRepo:
     def __init__(self, store: Store):
         self.store = store
+        self._book = Book(store)
 
     # -- 경로 응답(계약 5절 모양의 딕셔너리, 오류는 errors.ApiError). `file_preview`는 항상 None으로 두고 api.py가 채운다 --
     def list(self, query: dict[str, str]) -> dict[str, Any]:
@@ -322,7 +320,7 @@ class ArtifactRepo:
         counts: dict[str, Any] = {"all": 0, "unread": 0, "pinned": 0, "daily": 0, "trash": 0, "kinds": dict.fromkeys(ARTIFACT_KINDS, 0)}
         for row in self.store.all(
                 "SELECT trashed_at IS NOT NULL AS trashed, kind, COUNT(*) AS n, SUM(opened_version < version) AS unread, "
-                f"SUM(pinned) AS pinned, SUM(id IN {_DAILY_IDS}) AS daily FROM artifacts GROUP BY 1, 2"):
+                f"SUM(pinned) AS pinned, SUM(id IN {ARTIFACT_IDS}) AS daily FROM artifacts GROUP BY 1, 2"):
             if row["trashed"]:
                 counts["trash"] += row["n"]
                 continue
@@ -384,29 +382,12 @@ class ArtifactRepo:
                 raise errors.artifact_unavailable("trashed")
             if "title" in body:
                 self.store.run("UPDATE artifacts SET title = ?, title_by_user = 1 WHERE id = ?", (title, artifact_id))
-                self._retitle_daily(artifact_id, title)
+                self._book.retitle_artifact(artifact_id, title)
             if body.get("daily") is True:
                 self.check_revise(None, artifact_id, row["version"])
-                self._start_daily(row, title)
-            elif "daily" in body:
-                self.store.run("DELETE FROM daily_jobs WHERE artifact_id = ?", (artifact_id,))
+            if "daily" in body:
+                self._book.set_artifact(self.row(artifact_id), body["daily"])
             return self.detail(artifact_id)
-
-    @staticmethod
-    def _daily_prompt(artifact_id: str, title: str) -> str:
-        return f"아티팩트 새로 만들기 {artifact_id}: {title}"
-
-    def _start_daily(self, row: sqlite3.Row, title: str) -> None:
-        if self.store.one("SELECT 1 FROM daily_jobs WHERE artifact_id = ?", (row["id"],)) is not None:
-            return
-        first = next_daily(self.store.clock.now(), ARTIFACT_DAILY_TIME, "Asia/Seoul")
-        self.store.run(
-            "INSERT INTO daily_jobs(id, topic_id, profile, prompt, due, artifact_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (secrets.token_hex(5), row["topic_id"], row["profile"], self._daily_prompt(row["id"], title), format_ts(first), row["id"]))
-
-    def _retitle_daily(self, artifact_id: str, title: str) -> None:
-        """매일 실행할 때 대화에 남는 글이 지금 제목과 맞게 한다."""
-        self.store.run("UPDATE daily_jobs SET prompt = ? WHERE artifact_id = ?", (self._daily_prompt(artifact_id, title), artifact_id))
 
     def add_version(self, artifact_id: str, body: Any) -> tuple[dict[str, Any], bool]:
         """직접 고침·되돌리기. (ArtifactDetail, 새 판을 만들었는가)."""
@@ -571,7 +552,7 @@ class ArtifactRepo:
             "updated_at = ?, updated_ord = ? WHERE id = ?",
             (new.kind, title, version, version, now, self.store.next_ord(), row["id"]))
         if title != row["title"]:
-            self._retitle_daily(row["id"], title)
+            self._book.retitle_artifact(row["id"], title)
         self._write(row["id"], version, new, origin, message_id, now)
 
     def _write(self, artifact_id: str, version: int, new: NewVersion, origin: str, message_id: str | None, now: str) -> None:
@@ -689,4 +670,7 @@ class ArtifactRepo:
             "UPDATE artifacts SET project_name = (SELECT name FROM projects p WHERE p.id = project_id) "
             "WHERE EXISTS (SELECT 1 FROM projects p WHERE p.id = project_id AND p.name <> project_name)")
         cutoff = format_ts(self.store.clock.now() - timedelta(days=ARTIFACT_TRASH_DAYS))
-        return self.store.run("DELETE FROM artifacts WHERE trashed_at <= ?", (cutoff,)).rowcount
+        with self.store.txn():
+            for row in self.store.all(f"SELECT * FROM artifacts WHERE trashed_at <= ? AND id IN {ARTIFACT_IDS}", (cutoff,)):
+                self._book.set_artifact(row, False)
+            return self.store.run("DELETE FROM artifacts WHERE trashed_at <= ?", (cutoff,)).rowcount

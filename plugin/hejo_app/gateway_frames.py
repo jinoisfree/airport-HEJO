@@ -85,6 +85,7 @@ class FrameTranslator:
     def __init__(self, answered: Callable[[str], bool] | None = None) -> None:
         self._answered = answered or (lambda _prompt_id: False)
         self._open: set[str] = set()
+        self._sealed: set[tuple[str, int]] = set()
         self._running_tool: str | None = None  # 마지막으로 시작했고 아직 끝나지 않은 도구 이름(허락 요청의 도구 이름)
 
     def translate(self, frame: dict[str, Any]) -> list[TurnEvent]:
@@ -98,6 +99,16 @@ class FrameTranslator:
         if kind == "message.delta":
             text = payload.get("text")
             return [{"type": "delta", "text": text}] if isinstance(text, str) and text else []
+        if kind == "message.interim":
+            text = payload.get("text")
+            if payload.get("already_streamed") is not False or not isinstance(text, str) or not text.strip():
+                return []
+            turn, segment = payload.get("turn_id"), payload.get("segment")
+            if isinstance(turn, str) and type(segment) is int:
+                if (turn, segment) in self._sealed:
+                    return []
+                self._sealed.add((turn, segment))
+            return [{"type": "interim", "text": text}]
         if kind in ("tool.start", "tool.complete"):
             name = str(payload.get("name") or "tool")
             key = str(payload.get("tool_id") or f"anon:{name}")

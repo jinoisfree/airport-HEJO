@@ -20,8 +20,8 @@
   턴 조건만 보고 작업과 짝, 승인 기록은 주입받은 어댑터(`dev()`, `types.DevP`)가 맡는다. 쓰기는 설정과 같은 턴 조건으로만 받고,
   어댑터가 올린 오류의 문장은 시작할 값(`start`)과 `dev_ship`의 거절만 옮긴다. `dev_ship`은 요청일 뿐이고 푸시는 사용자 기기의
   서명으로 시작된다. 질문 답·검토와 저장소 선택은 여기에 없다(사용자가 카드로 한다).
-- `schedule_*`은 Hermes 예약을 보고 만들고 바꾼다. 여기서는 인자·턴 조건·관리 범위만 보고 나머지는 주입받은 창구(`schedules()`,
-  `types.ScheduleP`)가 맡는다. `schedule_list`가 아니면 사용자 글에 답하는 턴에서만 받는다(계약 1.9.1절 **예약 다루기**).
+- `schedule_*`은 Hermes 예약을 보고 만들고 바꾼다. 여기서 인자·턴 조건·관리 범위를 확인하고 금융 위임은 `connector.schedule`이,
+  예약 처리는 `schedules()`로 받는 `types.ScheduleP`가 맡는다. 쓰기는 사용자 글에 답하는 턴에서만 받는다(계약 1.9.1절 **예약 다루기**).
 - `settings_*`은 HEJO 설정을 보고 바꾸고 맥 앱 화면을 연다. 여기서는 인자·턴 조건만 보고 어떤 설정이 있고 무엇이 확인 카드를
   받는지는 주입받은 창구(`settings()`, `types.SettingsP`)가 정한다(계약 1.9.1절 **설정 다루기**).
 - `sms_*`은 서버 Mac의 문자를 보고, 보낼 문자의 확인 카드를 만들고, 다시 알림을 정한다. 여기서는 인자·턴 조건만 보고 나머지는
@@ -114,6 +114,7 @@ from .types import (
     SettingsP,
     ShipTurn,
     SmsP,
+    check_schedule_name,
     zone_new,
 )
 
@@ -172,18 +173,17 @@ TOOL_SCHEMA = {
         "아직 거절됩니다. approval_id는 그 개발의 offer에 있는 값이고, offer가 없으면 빈 글입니다. ok가 true여도 서명을 기다리는 것이지 "
         "푸시했다는 뜻이 아닙니다. 사용자 글에 답하는 턴에서만 됩니다. "
         f"{DEV_GUIDE} {DEV_DECISION_GUIDE} {DEV_SHIP_GUIDE} "
-        "schedule_list {profile?}: 예약 목록. profile이 없으면 관리하는 모든 직원의 예약입니다. "
-        f"schedule_add {{name, prompt, when, profile?, topic_id?}}: 예약을 만들고 켭니다(name {SCHEDULE_NAME_MAX_CHARS}자, prompt "
+        "schedule_list {profile?, job_id?}: 번호가 없으면 목록을, 번호가 있으면 한 건의 할 일 전문을 봅니다. "
+        "목록에 profile이 없으면 관리하는 모든 직원의 예약입니다. "
+        f"schedule_add {{name, prompt, when, profile?, topic_id?, start?, finance?}}: 예약을 만듭니다(name {SCHEDULE_NAME_MAX_CHARS}자, prompt "
         f"{SCHEDULE_PROMPT_MAX_CHARS}자 이하). when은 cron식 다섯 칸(0 9 * * 1-5), ISO-8601 날짜와 시각(한 번만), 주기(every 30m·3h·1d) "
-        "가운데 하나이고 한국 시간입니다. created가 false면 같은 글에서 이미 만든 예약입니다. next_run_at이 null이면 아직 켜지지 않은 "
-        "것입니다. "
-        "schedule_change {job_id, profile?, name?, prompt?, when?}: 준 것만 고칩니다. "
+        "가운데 하나이고 한국 시간입니다. created가 false면 같은 글에서 이미 만든 예약입니다. "
+        "schedule_change {job_id, profile?, name?, prompt?, when?, start?, topic_id?, to_profile?}: 준 것만 고칩니다. "
         "schedule_pause·schedule_resume·schedule_remove {job_id, profile?}: 멈추기·켜기·지우기. "
         "schedule_run {job_id, profile?}: 지금 한 번 실행을 시작만 하고 끝을 기다리지 않습니다. "
         f"schedule_stop {{job_id, profile?, reason?}}: 실행 중인 것을 멈춥니다(reason {SCHEDULE_REASON_MAX_CHARS}자 이하). cancelled가 "
         "false면 실행 중이 아니었습니다. "
-        "schedule_*의 profile이 없으면 헤드 자신의 예약입니다. schedule_list 말고는 사용자 글에 답하는 턴에서만 됩니다. "
-        "금융 공간의 예약은 아직 만들 수 없습니다. "
+        "기존 예약의 번호만 쓰면 헤드 자신의 예약입니다. schedule_list 말고는 사용자 글에 답하는 턴에서만 됩니다. "
         f"{SCHEDULE_GUIDE} "
         "settings_list {area?, profile?, project_id?}: 바꿀 수 있는 설정과 지금 값, 고를 수 있는 값(choices), 확인 카드 여부(card). "
         "items가 있는 줄은 key 뒤에 /와 item을 붙여 바꿉니다(예: agent.toolset/web). "
@@ -255,9 +255,12 @@ TOOL_SCHEMA = {
                     "note": {"type": "string", "description": "connect 브리핑에 붙일 헤드 메모"},
                     "instruction": {"type": "string", "description": "connect로 보낼 헤드의 지시문(없으면 사용자 원문). "
                                                                      "dev_start·dev_tell에서는 개발팀장에게 보낼 지시문(필수)"},
-                    "start": {"type": ["object", "boolean"],
+                    "start": {"type": ["object", "boolean", "string", "null"],
                               "description": "dev_start를 이번만 다르게 시작할 항목(method·build·plan·implement·review 가운데 필요한 것). "
-                                             "시작 카드로 고르게 하려면 false. 기본값대로면 넣지 않는다"},
+                                             "시작 카드로 고르게 하려면 false. 기본값대로면 넣지 않는다. "
+                                             "schedule_add·schedule_change는 반복 시작 날짜나 ISO-8601 시각, schedule_change에서 null은 시작 기준 해제"},
+                    "to_profile": {"type": "string", "description": "schedule_change에서 새로 예약을 실행할 직원"},
+                    "finance": {"type": "boolean", "enum": [True], "description": "schedule_add로 금융 총괄에게 금융 예약을 맡길 때만 true"},
                     "do": {"type": "string", "enum": list(DEV_SHIP_DO),
                            "description": "dev_ship에서 사용자의 글을 알아들은 동작. 릴리스로 알아들었으면 push로 바꾸지 않고 release로 적는다"},
                     "approval_id": {"type": "string", "description": "dev_ship으로 푸시할 개발의 dev_list offer에 있는 값. offer가 없으면 빈 글"},
@@ -425,9 +428,10 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "dev_start": ({"title": str, "instruction": str}, {"start": object}),
     "dev_tell": ({"instruction": str}, {"topic_id": str}),
     "dev_ship": ({"do": str, "approval_id": str}, {}),
-    "schedule_list": ({}, {"profile": str}),
-    "schedule_add": ({"name": str, "prompt": str, "when": str}, {"profile": str, "topic_id": str}),
-    "schedule_change": ({"job_id": str}, {"profile": str, "name": str, "prompt": str, "when": str}),
+    "schedule_list": ({}, {"profile": str, "job_id": str}),
+    "schedule_add": ({"name": str, "prompt": str, "when": str}, {"profile": str, "topic_id": str, "start": str, "finance": bool}),
+    "schedule_change": ({"job_id": str}, {"profile": str, "name": str, "prompt": str, "when": str, "start": str,
+                                          "topic_id": str, "to_profile": str}),
     "schedule_pause": ({"job_id": str}, {"profile": str}),
     "schedule_resume": ({"job_id": str}, {"profile": str}),
     "schedule_run": ({"job_id": str}, {"profile": str}),
@@ -445,8 +449,9 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
 _UNSAFE = re.compile("[\x00\ud800-\udfff]")  # DB와 명령 인자에 넣을 수 없는 글자
 _SMS_PHONE = re.compile(r"[0-9+() -]+")  # 숫자 수(3~15)는 따로 센다
 _SMS_MAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
-# action → null 값이 "없는 필드"가 아니라 값 자체인 필드(remind·sms_remind의 remind_at: null은 날짜 지우기, settings_set의 value)
-_NULLABLE: dict[str, tuple[str, ...]] = {"remind": ("remind_at",), "settings_set": ("value",), "sms_remind": ("remind_at",)}
+# null로 날짜·시작 기준을 지우거나 설정 값을 지정하는 필드
+_NULLABLE: dict[str, tuple[str, ...]] = {"remind": ("remind_at",), "settings_set": ("value",), "sms_remind": ("remind_at",),
+                                        "schedule_change": ("start",)}
 
 log = logging.getLogger("hejo_app")
 
@@ -490,6 +495,9 @@ def _parse(args: Any) -> tuple[str, dict[str, Any]]:
     cmd = args["command"]
     if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str) or cmd["action"] not in _FIELDS:
         raise _BadArgs
+    # 금융 요청이 모호할 때 null을 생략으로 처리해 일반 예약을 만들지 않는다.
+    if cmd["action"] == "schedule_add" and "finance" in cmd and cmd["finance"] is not True:
+        raise _BadArgs
     required, optional = _FIELDS[cmd["action"]]
     nullable = _NULLABLE.get(cmd["action"], ())
     fields = {k: v for k, v in cmd.items() if k != "action" and (v is not None or k in nullable)}
@@ -525,6 +533,7 @@ def _schedule_name(name: str) -> str:
     name = " ".join(name.split())
     if not 1 <= len(name) <= SCHEDULE_NAME_MAX_CHARS:
         raise Refused(SCHEDULE_BAD_NAME)
+    check_schedule_name(name)
     return name
 
 
@@ -1090,47 +1099,65 @@ class HeadOps:
         desk = self._schedule_desk()
         return desk, self._schedule_staff(desk, flags, profile), origin
 
-    def _schedule_list(self, flags: SessionFlags, profile: str | None = None) -> list[dict[str, Any]]:
+    def _schedule_list(self, flags: SessionFlags, profile: str | None = None, job_id: str | None = None) -> list[dict[str, Any]]:
         desk = self._schedule_desk()
+        if job_id is not None:
+            return [desk.job(self._schedule_staff(desk, flags, profile), job_id, here=flags.topic_id)]
         if profile is not None:
-            return desk.jobs([self._schedule_staff(desk, flags, profile)])
-        return desk.jobs([name for name in desk.staff() if self.scope.is_managed(name)])
+            return desk.jobs([self._schedule_staff(desk, flags, profile)], here=flags.topic_id)
+        return desk.jobs([name for name in desk.staff() if self.scope.is_managed(name)], here=flags.topic_id)
 
     def _schedule_add(self, flags: SessionFlags, name: str, prompt: str, when: str, profile: str | None = None,
-                      topic_id: str | None = None) -> list[dict[str, Any]]:
-        desk, staff, origin = self._schedule_write(flags, profile, name, prompt)
-        return [desk.add(origin_key=origin, profile=staff, topic_id=flags.topic_id if topic_id is None else topic_id,
-                         name=_schedule_name(name), prompt=_schedule_prompt(prompt), when=when)]
+                      topic_id: str | None = None, start: str | None = None, finance: bool = False) -> list[dict[str, Any]]:
+        desk, staff, origin = self._schedule_write(flags, profile, name, prompt, when, start, topic_id)
+        values = dict(origin_key=origin, name=_schedule_name(name), prompt=_schedule_prompt(prompt), when=when, start=start)
+        result = self.connector.schedule(flags, desk, "schedule_add", profile=profile, topic_id=topic_id,
+                                         finance=finance, **values)
+        if result is not None:
+            return [result]
+        if finance:
+            raise Refused(SCHEDULE_UNAVAILABLE)
+        target = flags.topic_id if topic_id is None else topic_id
+        return [desk.add(profile=staff, topic_id=target, here=flags.topic_id, **values)]
 
-    def _schedule_change(self, flags: SessionFlags, job_id: str, profile: str | None = None, name: str | None = None,
-                         prompt: str | None = None, when: str | None = None) -> list[dict[str, Any]]:
-        if name is None and prompt is None and when is None:
+    def _schedule_modify(self, flags: SessionFlags, action: str, job_id: str, profile: str | None,
+                         **changes: str | None) -> list[dict[str, Any]]:
+        desk, staff, _ = self._schedule_write(flags, profile, job_id, *changes.values())
+        if "to_profile" in changes:
+            self._schedule_staff(desk, flags, changes["to_profile"])
+        if (name := changes.get("name")) is not None:
+            changes["name"] = _schedule_name(name)
+        if (prompt := changes.get("prompt")) is not None:
+            changes["prompt"] = _schedule_prompt(prompt)
+        result = self.connector.schedule(flags, desk, f"schedule_{action}", profile=profile, job_id=job_id, **changes)
+        if result is not None:
+            return [result]
+        return [getattr(desk, action)(staff, job_id, here=flags.topic_id, **changes)]
+
+    def _schedule_change(self, flags: SessionFlags, job_id: str, profile: str | None = None,
+                         **changes: str | None) -> list[dict[str, Any]]:
+        # _parse에서 허용한 필드만 온다. start가 생략된 경우와 명시적 null을 구분해 그대로 전달한다.
+        if not changes:
             raise _BadArgs
-        desk, staff, _ = self._schedule_write(flags, profile, name, prompt)
-        return [desk.change(staff, job_id, name=None if name is None else _schedule_name(name),
-                            prompt=None if prompt is None else _schedule_prompt(prompt), when=when)]
+        return self._schedule_modify(flags, "change", job_id, profile, **changes)
 
     def _schedule_pause(self, flags: SessionFlags, job_id: str, profile: str | None = None) -> list[dict[str, Any]]:
-        desk, staff, _ = self._schedule_write(flags, profile)
-        return [desk.pause(staff, job_id)]
+        return self._schedule_modify(flags, "pause", job_id, profile)
 
     def _schedule_resume(self, flags: SessionFlags, job_id: str, profile: str | None = None) -> list[dict[str, Any]]:
-        desk, staff, _ = self._schedule_write(flags, profile)
-        return [desk.resume(staff, job_id)]
+        return self._schedule_modify(flags, "resume", job_id, profile)
 
     def _schedule_run(self, flags: SessionFlags, job_id: str, profile: str | None = None) -> list[dict[str, Any]]:
-        desk, staff, _ = self._schedule_write(flags, profile)
-        return [desk.run(staff, job_id)]
+        return self._schedule_modify(flags, "run", job_id, profile)
 
     def _schedule_stop(self, flags: SessionFlags, job_id: str, profile: str | None = None, reason: str = "") -> list[dict[str, Any]]:
         desk, staff, _ = self._schedule_write(flags, profile, reason)
         if len(reason) > SCHEDULE_REASON_MAX_CHARS:
             raise Refused(SCHEDULE_LONG_REASON)
-        return [desk.stop(staff, job_id, reason)]
+        return [desk.stop(staff, job_id, reason, here=flags.topic_id)]
 
     def _schedule_remove(self, flags: SessionFlags, job_id: str, profile: str | None = None) -> list[dict[str, Any]]:
-        desk, staff, _ = self._schedule_write(flags, profile)
-        return [desk.remove(staff, job_id)]
+        return self._schedule_modify(flags, "remove", job_id, profile)
 
     # -- 설정(HEJO 설정) ---------------------------------------------------------------------------------------------
     def _settings_desk(self) -> SettingsP:

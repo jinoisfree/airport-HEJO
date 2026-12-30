@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import runpy
 import sys
 import time
 import types
@@ -68,9 +69,14 @@ def command(name, options=(), positionals=()):
 
 ID = [("job_id", {})]
 OPTIONAL = {"nargs": "?"}
-command("create", ["--name", "--deliver", "--timezone", "--workdir", "--grace-minutes", "--paused-reason"],
-        [("schedule", {}), ("prompt", OPTIONAL)]).add_argument("--paused", action="store_true")
-command("edit", ["--schedule", "--prompt", "--name", "--timezone", "--grace-minutes"], ID)
+create = command("create", ["--name", "--deliver", "--timezone", "--workdir", "--grace-minutes", "--paused-reason",
+                            "--catch-up", "--script", "--repeat", "--model", "--provider", "--reasoning-effort"],
+                 [("schedule", {}), ("prompt", OPTIONAL)])
+create.add_argument("--paused", action="store_true")
+create.add_argument("--no-agent", action="store_true")
+create.add_argument("--continuity", action="store_const", const=True)  # 값을 받지 않는다(hermes_cli/subcommands/cron.py)
+create.add_argument("--skill", action="append")
+command("edit", ["--schedule", "--prompt", "--name", "--timezone", "--grace-minutes", "--repeat", "--catch-up"], ID)
 command("pause", (), ID)
 command("resume", ["--at"], ID)
 command("run", (), ID)
@@ -303,6 +309,236 @@ def test_jobs_asks_for_every_job_of_that_agent_and_converts_the_times(hermes, cr
     assert (second.paused_at, second.paused_reason) == ("2026-01-01T00:30:00Z", "HEJO msg:1")
 
 
+def test_list_keeps_preview_timezone_and_signal_configuration(hermes, cron):
+    hermes.save(jobs=[_row(prompt_preview="가" * 100 + "...", timezone="Asia/Seoul", script="hejo-signal.py",
+                           no_agent=True, repeat="2/3")])
+    job, = cron.jobs("mira")
+    assert job.prompt_preview == "가" * 100 + "..."
+    assert (job.timezone, job.no_agent, job.script, job.completed, job.repeat) == ("Asia/Seoul", True, "hejo-signal.py", 2, 3)
+
+
+def test_signal_checks_distinguish_omitted_fields_from_a_confirmed_change():
+    assert not hermes_cron._job(_row()).conflicts_with_signal
+    assert hermes_cron._job(_row(no_agent=False)).conflicts_with_signal
+    assert hermes_cron._job(_row(script="other.py")).conflicts_with_signal
+
+
+def _verify_detail(monkeypatch, lookup):
+    api = types.ModuleType("cron.plugin_api")
+    api.ensure_named_job = lookup
+    monkeypatch.setitem(sys.modules, "cron.plugin_api", api)
+    monkeypatch.setattr(hermes_cron, "_detail_allowed", lambda profile, enabled: True)
+
+
+def test_detail_only_reads_same_job_and_preserves_original_settings(cron, hermes, monkeypatch, tmp_path):
+    calls = []
+
+    def lookup(*, home, name, schedule, prompt):
+        calls.append((Path(home), name, schedule, prompt))
+        return {"id": JOB, "name": name, "prompt": "가" * 101, "schedule": {"kind": "interval", "minutes": 180},
+                "repeat": {"times": 9, "completed": 3}, "skills": ["news"], "deliver": "local", "catch_up": False,
+                "timezone": "Asia/Seoul", "workdir": "/example/workspace", "context_from": ["self"], "model": "example"}
+
+    _verify_detail(monkeypatch, lookup)
+    hermes.save(jobs=[_row(schedule="every 180m", prompt_preview="가" * 100 + "...")])
+    detail = cron.detail("mira", JOB)
+    assert calls == [(tmp_path / "hroot" / "profiles" / "mira", "아침 정리", "", "")]
+    assert (detail.name, detail.schedule, detail.prompt) == ("아침 정리", "every 180m", "가" * 101)
+    assert (detail.repeat, detail.completed, detail.catch_up, detail.continuity) == (9, 3, False, True)
+    assert (detail.skills, detail.timezone, detail.workdir, detail.model) == (("news",), "Asia/Seoul", "/example/workspace", "example")
+    assert hermes.calls == []
+
+
+@pytest.mark.parametrize("case", ["unverified", "duplicate", "mismatch", "removed", "signal", "import", "registration"])
+def test_detail_fails_closed_when_lookup_cannot_be_proven(monkeypatch, hermes, cron, case):
+    calls = []
+
+    def lookup(**kwargs):
+        calls.append(kwargs)
+        if case == "registration":
+            raise ValueError("노출 금지")
+        if case == "removed":
+            return None
+        return {"id": OTHER, "name": "아침 정리", "prompt": "노출 금지"}
+
+    if case != "unverified":
+        _verify_detail(monkeypatch, lookup)
+    if case == "import":
+        monkeypatch.setitem(sys.modules, "cron.plugin_api", None)
+    if case == "duplicate":
+        hermes.save(jobs=[_row(), _row(OTHER)])
+    if case == "signal":
+        hermes.save(jobs=[_row(no_agent=True, script="hejo-signal.py")])
+    with pytest.raises(HermesError) as error:
+        cron.detail("mira", JOB)
+    assert "노출 금지" not in str(error.value)
+    assert len(calls) == int(case in {"registration", "removed", "mismatch"})
+    assert hermes.calls == []
+
+
+@pytest.mark.parametrize("schedule", ["every 3h", "2026-01-05T09:00:00+09:00"])
+def test_signal_is_always_local_empty_and_catches_up(cron, hermes, tmp_path, schedule):
+    script = tmp_path / "hroot" / "profiles" / "mira" / "scripts" / "hejo-signal.py"
+    script.parent.mkdir(parents=True)
+    script.write_bytes((Path(hermes_cron.__file__).parent / "schedules" / script.name).read_bytes())
+    hermes.save(jobs=[])
+    cron.create("mira", CronDraft("금융 예약", "", schedule, "Asia/Seoul", signal="finance"), "HEJO req")
+    opts = hermes.state["jobs"][0]["options"]
+    assert (opts["script"], opts["no_agent"], opts["catch_up"], opts["deliver"]) == (script.name, True, "on", "local")
+    assert (opts["name"], opts["prompt"], opts["workdir"], opts["grace_minutes"]) == ("금융 예약", "", None, None)
+    assert opts["paused"]
+
+
+@pytest.mark.parametrize("case", ["missing", "different", "symlink", "hardlink", "unsafe", "profile", "content"])
+def test_signal_never_overwrites_or_executes_untrusted_files(hermes, cron, tmp_path, case):
+    script = tmp_path / "hroot" / "profiles" / "mira" / "scripts" / "hejo-signal.py"
+    script.parent.mkdir(parents=True)
+    source = Path(hermes_cron.__file__).parent / "schedules" / script.name
+    if case == "different":
+        script.write_text("비밀")
+    elif case == "symlink":
+        script.symlink_to(source)
+    elif case != "missing":
+        script.write_bytes(source.read_bytes())
+    if case == "unsafe":
+        script.parent.chmod(0o777)
+    if case == "profile":
+        script.parent.parent.chmod(0o777)
+    if case == "hardlink":
+        (script.parent / "copy").hardlink_to(script)
+    with pytest.raises(HermesError):
+        cron.create("mira", CronDraft("금융 예약", "비밀" if case == "content" else "", "every 1h", signal="finance"), "HEJO req")
+    assert hermes.calls == [] and script.exists() == (case != "missing")
+    if case == "different":
+        assert script.read_text() == "비밀"
+
+
+def test_preserves_repeat_and_catch_up_when_reinstating_cron(hermes, cron):
+    cron.edit("mira", JOB, {"schedule": "0 8 * * *", "repeat": 3, "grace_minutes": 10, "catch_up": False})
+    fields = hermes.state["jobs"][0]["options"]
+    assert (fields["repeat"], fields["grace_minutes"], fields["catch_up"]) == ("3", "10", "off")
+
+
+def test_signal_cannot_be_enabled_after_the_installed_script_disappears(hermes, cron):
+    hermes.save(jobs=[_row(enabled=False, no_agent=True, script="hejo-signal.py")])
+    with pytest.raises(HermesUnsupported):
+        cron.resume("mira", JOB)
+    assert hermes.calls == []
+
+
+def test_registered_signal_keeps_its_guards_if_the_gateway_omits_script(hermes, cron):
+    hermes.save(jobs=[_row(enabled=False)])
+    with pytest.raises(HermesUnsupported):
+        cron.resume("mira", JOB, signal=True)
+    with pytest.raises(HermesUnsupported):
+        cron.edit("mira", JOB, {"prompt": "보내지 말 것"}, signal=True)
+    assert hermes.calls == []
+    cron.edit("mira", JOB, {"schedule": "every 2h"}, signal=True)
+    assert hermes.state["jobs"][0]["options"]["grace_minutes"] is None
+
+
+def test_signal_script_does_not_print_anything(capsys):
+    runpy.run_path(str(Path(hermes_cron.__file__).parent / "schedules" / "hejo-signal.py"), run_name="__main__")
+    assert capsys.readouterr() == ("", "")
+
+
+def test_signal_schedule_edit_does_not_set_grace(hermes, cron):
+    hermes.save(jobs=[_row(enabled=False, no_agent=True, script="hejo-signal.py")])
+    cron.edit("mira", JOB, {"schedule": "every 2h"})
+    assert hermes.state["jobs"][0]["options"]["grace_minutes"] is None
+    with pytest.raises(HermesUnsupported):
+        cron.edit("mira", JOB, {"catch_up": False})
+    assert len(hermes.calls) == 1
+
+
+@pytest.mark.parametrize("field", ["name", "prompt"])
+def test_signal_cannot_be_edited_to_include_actual_content(hermes, cron, field):
+    hermes.save(jobs=[_row(enabled=False, no_agent=True, script="hejo-signal.py")])
+    with pytest.raises(HermesUnsupported):
+        cron.edit("mira", JOB, {field: "허용 안 됨"})
+    assert hermes.calls == []
+
+
+def test_preserves_settings_on_recreation(hermes, cron):
+    hermes.save(jobs=[])
+    draft = CronDraft("정리", "긴 글", "0 8 * * *", "Asia/Seoul", "/example/workspace", 15, catch_up=False,
+                      repeat=5, skills=("news", "review"), model="example-model", provider="example-provider",
+                      reasoning_effort="high", continuity=True)
+    cron.create("mira", draft, "HEJO test")
+    opts = hermes.state["jobs"][0]["options"]
+    assert (opts["repeat"], opts["grace_minutes"], opts["catch_up"], opts["continuity"]) == ("5", "15", "off", True)
+    assert (opts["skill"], opts["model"], opts["provider"], opts["reasoning_effort"]) == (
+        ["news", "review"], "example-model", "example-provider", "high")
+
+
+@pytest.mark.parametrize("continuity", [None, False])
+def test_continuity_that_is_off_is_not_sent(hermes, cron, continuity):
+    hermes.save(jobs=[])
+    cron.create("mira", CronDraft("정리", "글", "0 8 * * *", continuity=continuity), "HEJO test")
+    assert hermes.state["jobs"][0]["options"]["continuity"] is None
+
+
+@pytest.mark.parametrize("shown, expected", [
+    ("forever", (0, None)), ("once", (0, 1)), ("1/1", (1, 1)), ("5 times", (0, 5)), ("2/5", (2, 5)), (None, (0, None))])
+def test_every_repeat_text_of_hermes_is_read(shown, expected):
+    job = hermes_cron._job(_row(repeat=shown))
+    assert (job.completed, job.repeat) == expected
+
+
+def test_a_past_one_shot_is_told_apart_from_other_refusals(hermes, cron):
+    hermes.say("Failed to resume job: Cannot resume: one-shot time 2026-01-01T09:00:00+09:00 is in the past", 1)
+    with pytest.raises(hermes_cron.CronPast):
+        cron.resume("mira", JOB)
+
+
+def test_a_missing_signal_script_is_known_before_anything_is_made(hermes, cron, tmp_path):
+    with pytest.raises(hermes_cron.SignalScriptMissing):
+        cron.check_signal("mira")
+    script = tmp_path / "hroot" / "profiles" / "mira" / "scripts" / "hejo-signal.py"
+    script.parent.mkdir(parents=True)
+    script.write_bytes((Path(hermes_cron.__file__).parent / "schedules" / script.name).read_bytes())
+    cron.check_signal("mira")
+    assert hermes.calls == []
+
+
+def test_detail_limits_verified_versions_to_known_schedulers(hermes, monkeypatch):
+    version = types.ModuleType("hermes_cli.version_info")
+    version.hermes_user_agent = lambda: "hermes/v1.0.2"
+    config = types.ModuleType("hermes_cli.config")
+    config.read_user_config_raw = lambda path: {}
+    monkeypatch.setitem(sys.modules, "hermes_cli.version_info", version)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", config)
+    monkeypatch.setattr(hermes_cron, "load_surface", lambda: {"cron_detail_verified": ["1.0.3"]})
+    assert not hermes_cron._detail_allowed("mira", False)
+    version.hermes_user_agent = lambda: "hermes/v1.0.3"
+    assert hermes_cron._detail_allowed("mira", False)
+    # 실행기를 고르는 키는 cron.provider다(cron/scheduler_provider.py의 resolve_cron_scheduler)
+    for builtin in ({}, {"cron": None}, {"cron": {}}, {"cron": {"provider": ""}}, {"cron": {"provider": "builtin"}},
+                    {"cron": {"provider": " in-process "}}, {"cron": {"provider": "inprocess"}}):
+        config.read_user_config_raw = lambda path: builtin
+        assert hermes_cron._detail_allowed("mira", True)
+    config.read_user_config_raw = lambda path: {"cron": {"provider": "external", "scheduler": "default"}}
+    assert not hermes_cron._detail_allowed("mira", True) and hermes_cron._detail_allowed("mira", False)
+
+
+def test_detail_reports_untransferable_setting_names_only(cron, hermes, monkeypatch):
+    _verify_detail(monkeypatch, lambda **kw: {
+        "id": JOB, "name": "아침 정리", "prompt": "비밀 할 일", "schedule": {"kind": "cron", "expr": "0 9 * * *"},
+        "repeat": {"times": None, "completed": 5}, "monitor_url": "https://example.com", "base_url": "예시"})
+    draft = cron.detail("mira", JOB)
+    assert set(draft.unsupported) == {"monitor_url", "base_url"}
+    assert "example.com" not in repr(draft)
+
+
+def test_detail_keeps_seconds_and_offset_missing_from_the_preview(cron, hermes, monkeypatch):
+    when = "2026-01-03T12:34:56+09:00"
+    hermes.save(jobs=[_row(schedule="once at 2026-01-03 12:34", next_run_at=when)])
+    _verify_detail(monkeypatch, lambda **kw: {
+        "id": JOB, "name": "아침 정리", "prompt": "비밀 할 일", "schedule": {"kind": "once", "run_at": when},
+        "repeat": {"times": 1, "completed": 0}})
+    assert cron.detail("mira", JOB).schedule == when
+
+
 @pytest.mark.parametrize("answer", [
     {"success": True, "count": 1, "jobs": [_row()], "scoped": "kai"},      # 다른 직원의 목록
     {"success": True, "count": 1, "jobs": [_row()]},                       # 직원을 가리지 않는 옛 게이트웨이
@@ -429,7 +665,7 @@ EVERY = ["create", "edit", "pause", "resume", "remove", "cancel", "rearm", "note
 
 @pytest.mark.parametrize("name, out, expected", [
     ("create", "Failed to create job: Requested one-shot time 2020-01-01T00:00:00+00:00 is more than 120s in the past and cannot be scheduled.",
-     HermesError),
+     hermes_cron.CronPast),
     ("create", "Failed to create job: Invalid schedule '비밀'. Use:\n  - Interval: '30m', 'every 30m', 'every 2h' (recurring)", HermesError),
     ("edit", f"Job not found: {JOB}", CronNotFound),
     ("edit", "Failed to update job: Cannot activate terminal cron job '비밀' through update_job; use cron resume --run-now or --at.", CronConflict),
@@ -438,7 +674,7 @@ EVERY = ["create", "edit", "pause", "resume", "remove", "cancel", "rearm", "note
     ("pause", f"Failed to pause job: Job '{JOB}' not found.", CronNotFound),
     ("pause", "Failed to pause job: Cannot pause '비밀': it has finished and has no scheduled runs left.", CronConflict),
     ("resume", "Failed to resume job: Cannot resume: one-shot time 2020-01-01T00:00:00+00:00 is in the past (grace window: 120s) and will never fire.",
-     HermesError),
+     hermes_cron.CronPast),
     ("remove", f"Failed to remove job: Failed to remove job '{JOB}'", CronNotFound),
     ("cancel", f"Failed to cancel run: Job with ID or name '{JOB}' not found. Use cronjob(action='list') to inspect jobs.", CronNotFound),
     ("rearm", f"Job not found: {JOB}", CronNotFound),

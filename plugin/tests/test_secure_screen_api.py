@@ -213,6 +213,25 @@ async def test_only_first_controller_can_read_input_or_finish(hermes_home):
 
 
 @async_test
+async def test_screen_refuses_old_card_payloads_without_claiming_or_echoing(hermes_home, caplog):
+    async with make_env(hermes_home) as env:
+        screen = Screen()
+        req = card(env, screen)
+        path = f"/secure-inputs/{req.id}"
+        for body, marker in [({"value": "sample-secret"}, "sample-secret"), ({"value": "834695"}, "834695"),
+                             ({"keys": ["cb" * 16] * 6}, "cb" * 16)]:
+            response = await env.post(path, body)
+            assert response.status_code == 400 and response.headers["cache-control"] == "no-store"
+            error = response.json()["error"]
+            assert error["code"] == "invalid_request" and "screen" in error["message"]
+            assert marker not in response.text + caplog.text
+        assert not screen.calls and screen.count == 0
+        assert (await env.ok(await env.get("/topics/topic_1/secure-inputs")))["items"] == [req.item()]
+        assert (await env.get(path + "/screen")).status_code == 200
+        assert await env.ok(await env.post(path, {"action": "done"})) == {"state": "done"}
+
+
+@async_test
 async def test_screen_only_latest_once_and_explicit_done(hermes_home):
     async with make_env(hermes_home) as env:
         screen = Screen()

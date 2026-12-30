@@ -99,9 +99,18 @@ class Reminders:
         self.guard_ready, self.mask = guard_ready, mask
 
     # -- 정산 ----------------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _retry_at(now: datetime) -> str:
+        return format_ts(now + timedelta(minutes=HEAD_WAKE_RETRY_MINUTES))
+
+    def release(self, wake_id: str) -> None:
+        """범위가 바뀌어 제출하지 않은 알림도 다음 전달까지의 간격은 지킨다."""
+        now = self.clock.now()
+        self.mem.wake_release(wake_id, format_ts(now), self._retry_at(now))
+
     def _settle_all(self, now: datetime) -> None:
         stamp = format_ts(now)
-        retry_at = format_ts(now + timedelta(minutes=HEAD_WAKE_RETRY_MINUTES))
+        retry_at = self._retry_at(now)
         for wake_id in self.mem.wakes_sending():
             try:
                 self.mem.wake_settle(wake_id, stamp, HEAD_WAKE_MAX_ATTEMPTS, retry_at)
@@ -261,6 +270,13 @@ class Reminders:
 
     def _claimed(self, wake_id: str) -> list[Reminder]:
         return self._visible(self.mem.wake_items(wake_id))
+
+    def all_hidden(self, wake_id: str) -> bool:
+        """글을 만들 수 없을 때, 묶인 알림이 남아 있지만 모두 관리 범위 밖인지 본다."""
+        if not wake_id.startswith(HEAD_WAKE_ID_PREFIX):
+            return False
+        items = self.mem.wake_items(wake_id)
+        return bool(items) and not self._visible(items)
 
     def text(self, wake_id: str) -> str | None:
         """깨우기 턴의 글(계약 9.7절 9번). 지금도 범위 안인 항목이 없으면 None."""

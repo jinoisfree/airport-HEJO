@@ -164,10 +164,81 @@ struct ScheduleModelActionTests {
         #expect(rig.state.detail?.pauseNote == "연말까지 쉬어요")
         #expect(rig.links.sent.last?.name == "아침 브리핑")
         await rig.send(.setOn(Self.id, true))
+        #expect(rig.links.gate.count("resume") == 1)
         #expect(rig.section(Self.jobID) == .upcoming)
         #expect(rig.state.toast?.text == "‘아침 브리핑’ 예약을 다시 켰어요. 다음 실행은 12월 25일(금) 오전 9:00이에요.")
         // 다음에 멈출 때 옛 이유가 나오지 않는다.
         #expect(rig.links.link(Self.jobID)?.pauseNote == nil)
+    }
+
+    /// 0.8.19 플러그인에는 켜기 경로가 없다. 그때는 그 판의 앱처럼 Hermes에서 켠다.
+    @Test(arguments: [404, 405])
+    func resumeOnAnOlderPluginTurnsOnThroughHermes(_ status: Int) async {
+        let rig = await rig()
+        await rig.send(.setOn(Self.id, false))
+        rig.links.gate.fail("resume", HejoError.http(status: status, ServerMessage()))
+        await rig.send(.setOn(Self.id, true))
+        #expect(rig.links.gate.count("resume") == 1 && rig.cron.gate.count("resume") == 1)
+        #expect(rig.section(Self.jobID) == .upcoming && rig.state.detail?.error == nil)
+    }
+
+    /// 플러그인이 까닭을 적어 거절하면 Hermes에서 켜지 않고 그 까닭을 쉬운 말로 보인다.
+    @Test(arguments: [("예약을 옮기거나 정리하는 중입니다. 잠시 뒤 다시 시도해 주세요.", "잠시 뒤"),
+                      ("지난 한 번짜리 예약은 켤 수 없습니다.", "다시 예약"),
+                      ("금융 예약은 헤드에게 다시 켜 달라고 요청해 주세요.", "헤드"),
+                      ("지금 상태에서는 예약을 켤 수 없습니다.", "목록을 확인")])
+    func refusedResumeSaysWhy(_ message: String, _ words: String) async {
+        let rig = await rig()
+        await rig.send(.setOn(Self.id, false))
+        rig.links.gate.fail("resume", HejoError.conflict(.other, ServerMessage(code: "conflict", message: message)))
+        await rig.send(.setOn(Self.id, true))
+        #expect(rig.state.detail?.error?.contains(words) == true)
+        #expect(rig.cron.gate.count("resume") == 0 && rig.section(Self.jobID) == .paused)
+    }
+
+    @Test func missingJobAndStaffAreNotUpdateErrors() async {
+        let rig = await rig()
+        await rig.send(.setOn(Self.id, false))
+        rig.links.gate.fail("resume", ScheduleError.jobGone)
+        await rig.send(.setOn(Self.id, true))
+        #expect(rig.state.detail?.error == "이미 지워진 예약이에요.")
+        rig.links.gate.fail("resume", HejoError.notFound(.profile, ServerMessage(code: "profile_not_found")))
+        await rig.send(.setOn(Self.id, true))
+        #expect(rig.state.detail?.error == "이 직원을 찾지 못했어요.")
+        #expect(rig.cron.gate.count("resume") == 0)
+    }
+
+    @Test func lostResumeReplyUsesListWithoutRetry() async {
+        let rig = await rig()
+        await rig.send(.setOn(Self.id, false))
+        rig.links.gate.fail("resume", Self.timeout, applied: true)
+        await rig.send(.setOn(Self.id, true))
+        #expect(rig.links.gate.count("resume") == 1)
+        #expect(rig.cron.gate.count("resume") == 1)
+        #expect(rig.state.detail?.error == nil && rig.section(Self.jobID) == .upcoming)
+    }
+
+    @Test func resumeRequiresAnEnabledJobOnTheList() async {
+        let rig = await rig()
+        await rig.send(.setOn(Self.id, false))
+        rig.cron.gate.breaks("jobs atlas", Self.timeout)
+        await rig.send(.setOn(Self.id, true))
+        #expect(rig.state.detail?.error != nil)
+        #expect(rig.links.gate.count("resume") == 1 && rig.cron.gate.count("resume") == 1)
+        rig.cron.gate.breaks("jobs atlas", nil)
+        await rig.poll()
+        #expect(rig.section(Self.jobID) == .upcoming)
+    }
+
+    /// 켰다는 답만 믿지 않는다. 목록에서 켜진 것을 봐야 켜진 것이다.
+    @Test func resumeAnswerWithoutAnEnabledJobIsAFailure() async {
+        let rig = await rig()
+        await rig.send(.setOn(Self.id, false))
+        rig.links.resumeAnswersOnly = true
+        await rig.send(.setOn(Self.id, true))
+        #expect(rig.links.gate.count("resume") == 1 && rig.cron.gate.count("resume") == 0)
+        #expect(rig.state.detail?.error?.contains("확인하지 못했어요") == true)
+        #expect(rig.section(Self.jobID) == .paused)
     }
 
     /// 누르는 동안 바로 바뀌어 보이고 두 번 눌러도 요청은 한 번이다. 실패하면 되돌아온다.
@@ -205,6 +276,7 @@ struct ScheduleModelActionTests {
         #expect(rig.cron.gate.count("resume") == 0)
         // 새 시각을 먼저 적고 켠다.
         await rig.send(.runAt(Self.id, ScheduleFixture.date(2026, 12, 26, 11)))
+        #expect(rig.links.gate.count("resume") == 1)
         #expect(rig.cron.gate.calls.filter { $0.hasPrefix("update") || $0.hasPrefix("resume") }
             == ["update atlas/\(Self.jobID)", "resume atlas/\(Self.jobID)"])
         #expect(rig.cron.all().first?.nextRunAt == ScheduleFixture.date(2026, 12, 26, 11))
@@ -389,6 +461,105 @@ struct ScheduleModelActionTests {
         #expect(rig.state.editor == nil)
     }
 
+    @Test(arguments: [true, false])
+    func signalsStayReadOnlyEvenWithoutLinks(_ loaded: Bool) async {
+        let job = ScheduleFixture.job {
+            $0.script = "hejo-signal.py"
+            $0.noAgent = true
+            $0.live = .at(16, 20, id: "e9", "running")
+        }
+        let link = ScheduleLink(profile: "atlas", jobID: Self.jobID, name: "금융 예약", signal: .finance)
+        let rig = ScheduleRig([job], links: [link])
+        if !loaded { rig.links.gate.breaks("links", Self.timeout) }
+        await rig.open()
+        await rig.send(.select(Self.id))
+        #expect(rig.state.detail?.source == .signal)
+        #expect(rig.state.detail?.name == (loaded ? "금융 예약" : "예약 신호"))
+        #expect(rig.state.detail?.ask.contains("헤드") == true)
+        #expect(rig.state.detail?.primary == ScheduleDetailState.Primary.none)
+        #expect(rig.state.detail?.secondary == ScheduleDetailState.Secondary.none)
+        #expect(rig.state.detail?.menu == [])
+        #expect(rig.row(Self.jobID)?.canToggle == false)
+        rig.cron.gate.clear()
+        rig.links.gate.clear()
+        for action: ScheduleAction in [.run(Self.id), .setOn(Self.id, false), .delete(Self.id), .edit(Self.id, .basic),
+                                       .openPane(.notes), .stop(Self.id, reason: "중지")] {
+            await rig.send(action)
+        }
+        #expect(rig.cron.gate.calls.isEmpty && rig.links.gate.calls.isEmpty)
+        #expect(rig.state.editor == nil)
+    }
+
+    @Test func artifactSignalUsesTheMatchingStaffAndJob() async {
+        let next = ScheduleFixture.date(2026, 12, 25, 11)
+        let job = ScheduleFixture.job(cron: "0 11 * * *") {
+            $0.nextRunAt = next
+            $0.script = "hejo-signal.py"
+        }
+        let link = ScheduleLink(profile: "atlas", jobID: Self.jobID, name: "아티팩트 새로 만들기",
+                                signal: .artifact, artifactID: "art1")
+        let other = ScheduleFixture.job(Self.jobID, profile: "mira")
+        let rig = ScheduleRig([job, other], links: [link])
+        rig.artifacts = [Artifact(
+            id: "art1", topicID: nil, projectID: nil, projectName: "공부", flightCode: "HJ029", profile: "atlas", slug: "chart", kind: .table,
+            title: "반년 지출 흐름", version: 3, openedVersion: 3, daily: true, createdAt: "", updatedAt: "")]
+        await rig.open()
+        await rig.send(.select(.artifact("art1")))
+        #expect(rig.state.list.total == 2)
+        #expect(rig.row(Self.jobID)?.staff.profile == "mira" && rig.row(Self.jobID)?.canToggle == true)
+        #expect(rig.state.detail?.next == next && rig.state.detail?.when.contains("11") == true)
+        #expect(rig.state.detail?.secondary == .turnOffDaily)
+        rig.cron.edit(Self.jobID) { ($0.enabled, $0.state) = (false, "paused") }
+        await rig.poll()
+        #expect(rig.state.detail?.condition == .paused && rig.state.detail?.next == nil)
+        rig.artifacts = []
+        rig.links.edit { $0.schedules = [] }
+        await rig.poll()
+        #expect(rig.state.detail == nil)
+        #expect(rig.model.entry(Self.id)?.source == .signal)
+    }
+
+    /// 다른 직원의 신호는 같은 아티팩트 번호를 적어 와도 그 아티팩트의 줄에 합치지 않는다.
+    @Test func anotherStaffsSignalIsNotMergedIntoTheArtifact() async {
+        let job = ScheduleFixture.job(Self.jobID, profile: "mira", cron: "0 11 * * *") { $0.script = "hejo-signal.py" }
+        let link = ScheduleLink(profile: "mira", jobID: Self.jobID, name: "아티팩트 새로 만들기", signal: .artifact, artifactID: "art1")
+        let rig = ScheduleRig([job], links: [link])
+        rig.artifacts = [LibraryBench.artifact("art1", profile: "atlas")]
+        await rig.open()
+        #expect(rig.state.list.total == 2 && rig.model.entry(.job(profile: "mira", jobID: Self.jobID))?.source == .signal)
+        await rig.send(.select(.artifact("art1")))
+        #expect(rig.state.detail?.when.contains("11") == false && rig.state.detail?.next == nil)
+    }
+
+    /// 연결 정보를 읽지 못했거나, 넘어간 신호의 예약이 목록에 없으면 시각을 지어내지 않는다.
+    @Test(arguments: [true, false])
+    func artifactScheduleIsNotInventedWhenTheSignalIsUnknown(_ read: Bool) async {
+        let link = ScheduleLink(profile: "atlas", jobID: "gone1", name: "아티팩트 새로 만들기", signal: .artifact, artifactID: "art1")
+        let rig = ScheduleRig([ScheduleFixture.job()], links: [link])
+        if !read { rig.links.gate.breaks("links", Self.timeout) }
+        rig.artifacts = [LibraryBench.artifact("art1", profile: "atlas")]
+        await rig.open()
+        await rig.send(.select(.artifact("art1")))
+        #expect(rig.state.detail?.when == "일정 확인 중" && rig.state.detail?.next == nil)
+        #expect(rig.state.detail?.secondary == .turnOffDaily)
+    }
+
+    @Test func oldEditorCannotOverwriteAnArtifactSignal() async throws {
+        let rig = await rig()
+        await rig.send(.edit(Self.id, .basic))
+        var draft = try #require(rig.state.editor?.initial)
+        draft.name = "새 이름"
+        rig.links.edit {
+            $0.schedules = [ScheduleLink(profile: "atlas", jobID: Self.jobID, name: "아티팩트 새로 만들기",
+                                         signal: .artifact, artifactID: "art1")]
+        }
+        rig.artifacts = [LibraryBench.artifact("art1", profile: "atlas")]
+        await rig.poll()
+        await rig.send(.save(draft, paused: false))
+        #expect(rig.state.editor?.error?.contains("헤드") == true)
+        #expect(rig.cron.updates.isEmpty)
+    }
+
     /// 아티팩트 줄은 끄기와 열기만 된다.
     @Test func artifactRowsCanOnlyBeTurnedOff() async {
         let rig = ScheduleRig([ScheduleFixture.job()])
@@ -399,8 +570,9 @@ struct ScheduleModelActionTests {
         let id = ScheduleID.artifact("art1")
         await rig.send(.select(id))
         #expect(rig.state.detail?.caption == "아티팩트 갱신")
-        // 매일 아침 8시(서울).
+        // 신호로 넘어가지 않은 것은 매일 아침 8시(서울).
         #expect(rig.state.detail?.next == ScheduleFixture.date(2026, 12, 25, 8))
+        #expect(rig.state.detail?.when.contains("8:00") == true)
         #expect(rig.state.detail?.primary == .openArtifact && rig.state.detail?.secondary == .turnOffDaily)
         await rig.send(.openArtifact(id))
         #expect(rig.opened == ["art1"])

@@ -15,10 +15,13 @@ from types import SimpleNamespace
 import pytest
 
 from fake_hermes import Complete, Delta, Gate, Wait
+from finance_agent_util import assign as assign_finance, ledger
 from harness import async_test, make_env, messages, new_topic, wait_for
 from hejo_app import runtime as rt_mod
+from hejo_app.finance_tool import FinanceOps
 from hejo_app.head import Head
 from hejo_app.head.connect import PRIVATE_SESSION
+from hejo_app.head.finance_schedule import NO_LEAD
 from hejo_app.head.recall import GUIDE_TEXT
 from hejo_app.head.tool import (
     INVALID_ARGS,
@@ -52,11 +55,11 @@ from hejo_app.head_schedule import (
 from hejo_app.hermes_cron import CronConflict, CronDraft, CronNotFound
 from hejo_app.runner import HermesError, HermesUnavailable, HermesUnsupported
 
-from .test_acceptance_delegation import ask_head
+from .test_acceptance_delegation import ask_head, delegations, turns
 from .test_acceptance_head import HEAD, assign
 
 SECRET = "/" + "work/secret 할 일의 내용"
-ROW = {"job_id", "profile", "name", "when", "next_run_at", "state", "last_status", "topic_id"}
+ROW = {"job_id", "profile", "name", "when", "start", "next_run_at", "state", "last_status", "topic_id"}
 ADD = {"action": "schedule_add", "name": "아침 정리", "prompt": "어제 일을 정리해 줘", "when": "0 9 * * *"}
 NOTE = "이 예약에서는 hejo_head 도구를 쓸 수 없으니 쓰지 말고 하세요."
 TOMORROW_9 = "2026-01-02T00:00:00Z"  # 한국 1월 2일 09:00
@@ -125,10 +128,14 @@ def test_description_and_guide_explain_schedules():
     for text in (description, GUIDE_TEXT):
         for phrase in ("다시 묻지 않고", "첫 실행 시각", "한국 시간으로", "둘 이상이면 고르게", "켠 뒤에만 실행", "맥락을 모르므로"):
             assert phrase in text, phrase
-    for phrase in ("schedule_list {profile?}", "schedule_add {name, prompt, when, profile?, topic_id?}",
-                   "schedule_change {job_id, profile?, name?, prompt?, when?}", "schedule_run {job_id, profile?}",
+        for phrase in ("finance: true", "금융 총괄", "delegated", "start: null", "자정", "to_profile", "할 일 전문",
+                       "멈춘 예약에도 next_run_at", "0 9 * * *", "state"):
+            assert phrase in text, phrase
+        assert "금융 공간의 예약은 아직 만들 수 없습니다" not in text
+    for phrase in ("schedule_list {profile?, job_id?}", "schedule_add {name, prompt, when, profile?, topic_id?, start?, finance?}",
+                   "schedule_change {job_id, profile?, name?, prompt?, when?, start?, topic_id?, to_profile?}", "schedule_run {job_id, profile?}",
                    "schedule_stop {job_id, profile?, reason?}", "사용자 글에 답하는 턴에서만",
-                   "금융 공간의 예약은 아직 만들 수 없습니다"):
+                   "멈춘 예약에도 next_run_at"):
         assert phrase in description, phrase
     assert not any(action.startswith("schedule") for action in WAKE_ACTIONS)
 
@@ -140,13 +147,13 @@ async def test_add_defaults_to_head_and_this_topic_and_the_result_arrives(hermes
     async with office(hermes_home) as w:
         row = await w.row(ADD)
         assert row == {"job_id": row["job_id"], "profile": HEAD, "name": "아침 정리", "when": "0 9 * * *",
-                       "next_run_at": TOMORROW_9, "topic_id": w.topic, "created": True}
+                       "start": None, "next_run_at": TOMORROW_9, "topic_id": w.topic, "created": True}
         stored = w.cron.stored[HEAD, row["job_id"]]
         assert stored.job.enabled and (stored.draft.prompt, stored.draft.timezone) == (f"어제 일을 정리해 줘\n\n{NOTE}", "Asia/Seoul")
         link = w.book.get(HEAD, row["job_id"])
         assert (link.owner, link.state, link.topic_id) == ("head", "ready", w.topic)
         # 중복은 안내를 붙이기 전의 할 일로 가린다
-        same = '["default", "0 9 * * *", "어제 일을 정리해 줘"]'
+        same = json.dumps([HEAD, "0 9 * * *", "어제 일을 정리해 줘", w.topic, None, False], ensure_ascii=False)
         assert link.key == f"msg:{w.origin}:{hashlib.sha256(same.encode()).hexdigest()[:16]}"
 
         w.env.clock.advance(86400)
@@ -232,7 +239,7 @@ async def test_where_results_can_go(hermes_home):
         w.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic,))
         assert await w.no(ADD, profile="mira", when="0 7 * * *", topic_id=topic) == TOPIC_REASONS["topic_archived"]
         w.store.run("UPDATE projects SET kind = 'finance' WHERE id = ?", (project,))
-        assert await w.no(ADD, profile="mira", when="0 7 * * *", topic_id=topic) == TOPIC_REASONS["conflict"]
+        assert await w.no(ADD, profile="mira", when="0 7 * * *", topic_id=topic) == NO_LEAD
         assert len(w.cron.stored) == before
 
 
@@ -247,15 +254,129 @@ async def test_list_shows_managed_staff_only(hermes_home):
         listed = {r["job_id"]: r for r in await w.rows(action="schedule_list")}
         assert set(listed) == {made["job_id"], mira}
         assert listed[made["job_id"]] == {"job_id": made["job_id"], "profile": HEAD, "name": "아침 정리", "when": "0 9 * * *",
-                                          "next_run_at": TOMORROW_9, "state": "scheduled", "last_status": None, "topic_id": w.topic}
-        assert listed[mira] == {"job_id": mira, "profile": "mira", "name": "뉴스", "when": "0 9 * * *", "next_run_at": None,
-                                "state": "paused", "last_status": None, "topic_id": None}
+                                          "start": None, "next_run_at": TOMORROW_9, "state": "scheduled", "last_status": None, "topic_id": w.topic}
+        assert listed[mira] == {"job_id": mira, "profile": "mira", "name": "뉴스", "when": "0 9 * * *", "next_run_at": TOMORROW_9,
+                                "start": None, "state": "paused", "last_status": None, "topic_id": None}
         assert [r["job_id"] for r in await w.rows(action="schedule_list", profile="mira")] == [mira]
+        never_started = w.job("mira", on=False)
+        paused = {r["job_id"]: r for r in await w.rows(action="schedule_list", profile="mira")}
+        assert paused[never_started] == {**listed[mira], "job_id": never_started, "name": "있던 예약", "next_run_at": None}
         assert await w.no(action="schedule_list", profile="atlas") == SCHEDULE_NO_STAFF
         for command in (dict(ADD), {"action": "schedule_remove", "job_id": atlas}, {"action": "schedule_run", "job_id": atlas}):
             assert await w.no(command, profile="atlas") == SCHEDULE_NO_STAFF                 # 범위 밖은 없는 직원과 같다
             assert await w.no(command, profile="ghost") == SCHEDULE_NO_STAFF
         assert ("atlas", atlas) in w.cron.stored
+
+
+@async_test
+async def test_only_a_single_managed_job_returns_the_prompt(hermes_home):
+    async with office(hermes_home) as w:
+        job = w.job("mira")
+        assert await w.no(action="schedule_list", job_id=job) == NOT_FOUND
+        listed = await w.row(action="schedule_list", profile="mira")
+        assert set(listed) == ROW
+        detail = await w.row(action="schedule_list", profile="mira", job_id=job)
+        assert detail == {**listed, "prompt": "할 일"}
+        await w.env.ok(await w.env.put("/head/scope/mira", {"managed": False}))
+        assert await w.no(action="schedule_list", profile="mira", job_id=job) == SCHEDULE_NO_STAFF
+        assert w.writes() == []
+
+
+@async_test
+async def test_schedule_changes_use_the_session_and_distinguish_clear_from_omission(hermes_home):
+    async with office(hermes_home) as w:
+        ops = w.env.runtime.head.ops
+        ops.connector = SimpleNamespace(schedule=lambda *args, **kwargs: None)
+        ops.schedules = lambda: SimpleNamespace(staff=lambda: [HEAD, "mira", "atlas"], change=lambda profile, job, **kw: kw)
+        change = {"action": "schedule_change", "job_id": "0" * 12}
+        assert await w.row(change, start=None) == {"here": w.topic, "start": None}
+        assert await w.row(change, to_profile="mira", topic_id="t_target") == {
+            "here": w.topic, "to_profile": "mira", "topic_id": "t_target"}
+        assert await w.row(change, start="2026-01-02") == {"here": w.topic, "start": "2026-01-02"}
+        await w.env.ok(await w.env.put("/head/scope/atlas", {"managed": False}))
+        for profile in ("atlas", "unknown"):
+            assert await w.no(change, to_profile=profile, name="바꾸지 않음") == SCHEDULE_NO_STAFF
+        assert await w.no(change, here="t_fake", start=None) == INVALID_ARGS
+
+
+@async_test
+async def test_finance_requests_use_only_the_verified_turn_and_acknowledge_delegation(hermes_home):
+    async with office(hermes_home) as w:
+        seen = []
+        ack = {"status": "delegated", "profile": "mira", "topic_id": "t_fin", "delegation_id": "dlg_example"}
+
+        def receive(flags, desk, action, **fields):
+            seen.append((flags.topic_id, action, fields))
+            return ack
+
+        w.env.runtime.head.ops.connector = SimpleNamespace(schedule=receive)
+        args = {**ADD, "name": "  금융   정리 ", "finance": True, "start": "2026-01-02"}
+        for name in ("hejo-recall", " HEJO-recall   추가 "):
+            assert await w.no(args, name=name) == INTERNAL
+            assert await w.no(action="schedule_change", profile="mira", job_id="1" * 12, name=name) == INTERNAL
+        assert not seen
+        assert await w.row(args) == ack
+        assert seen == [(w.topic, "schedule_add", {
+            "profile": None, "topic_id": None, "origin_key": w.origin, "finance": True, "start": args["start"],
+            "name": "금융 정리", "prompt": ADD["prompt"], "when": ADD["when"]})]
+        for action in ("change", "pause", "resume", "run", "remove"):
+            values = {"profile": "mira", "job_id": "1" * 12}
+            if action == "change":
+                values["start"] = None
+            assert await w.row(action=f"schedule_{action}", **values) == ack
+            assert seen[-1] == (w.topic, f"schedule_{action}", values)
+        w.delivery(head_relay="dlg_example")
+        assert await w.no(args) == SCHEDULE_RELAY_TURN
+        assert len(seen) == 6 and not w.writes()
+
+
+@async_test
+async def test_finance_lead_receives_the_request_and_head_reads_what_was_saved(hermes_home):
+    """일반 대화에서 헤드가 맡긴 요청은 접수만 된다. 총괄이 처리한 뒤 헤드가 그 예약을 다시 본다."""
+    async with office(hermes_home) as w:
+        rt = w.env.runtime
+        rt.service.head_desk.loop = asyncio.get_running_loop()  # 운영에서는 Runtime이 시작할 때 건다.
+        await assign_finance(w.env, "nova")
+        before = ledger(w.env)
+        gate = Gate()
+        w.env.fake.script("nova", Wait(gate), Complete(text="예약을 만들었습니다."))
+        try:
+            request = {**ADD, "name": "지출 정리", "prompt": "어제 지출을 정리해 줘", "finance": True}
+            receipt = await w.row(request)
+            assert receipt["status"] == "delegated" and receipt["profile"] == "nova"
+            assert await w.row(request) == receipt and len(delegations(w.env)) == 1
+            assert not w.writes() and not w.book.links()
+            await wait_for(lambda: bool(turns(w.env, "nova")))
+            session = turns(w.env, "nova")[-1]["session"]
+            tool = FinanceOps(rt.store, rt.runner, schedule=rt.head.finance_schedule)
+            command = {"command": {"action": "schedule_add"}}
+            response = json.loads(await asyncio.to_thread(tool.handle, "nova", session, command))
+            assert response["ok"], response
+            made, = response["rows"]
+            job = made["job_id"]
+            assert made == {"job_id": job, "profile": "nova", "name": request["name"], "when": ADD["when"], "start": None,
+                            "next_run_at": TOMORROW_9, "topic_id": receipt["topic_id"], "created": True}
+            assert json.loads(await asyncio.to_thread(tool.handle, "nova", session, command)) == response
+            assert len(w.cron.stored) == 1 and w.cron.stored["nova", job].draft.prompt == ""
+            listed = await w.row(action="schedule_list")
+            assert set(listed) == ROW and listed["name"] == request["name"] and listed["topic_id"] == receipt["topic_id"]
+            assert await w.row(action="schedule_list", profile="nova", job_id=job) == {**listed, "prompt": request["prompt"]}
+            assert ledger(w.env) == before
+        finally:
+            gate.open()
+
+
+@async_test
+async def test_finance_flag_never_falls_through_to_a_plain_reservation(hermes_home):
+    async with office(hermes_home) as w:
+        calls = []
+        w.env.runtime.head.ops.connector = SimpleNamespace(schedule=lambda *args, **kwargs: calls.append(kwargs))
+        for flag in (False, None, 0, 1, "true"):
+            assert await w.no(ADD, finance=flag) == INVALID_ARGS
+        assert calls == []
+        assert await w.no(ADD, finance=True) == SCHEDULE_UNAVAILABLE
+        assert len(calls) == 1 and calls[0]["finance"] is True
+        assert not w.writes() and not w.book.links()
 
 
 @async_test
@@ -289,7 +410,7 @@ async def test_change_pause_resume_and_remove(hermes_home):
             assert w.cron.stored[HEAD, made["job_id"]].draft.prompt == f"오늘 일을 정리해 줘\n\n{NOTE}"
 
         row = await w.row(action="schedule_pause", **job)
-        assert set(row) == ROW and (row["state"], row["next_run_at"]) == ("paused", None)
+        assert set(row) == ROW and (row["state"], row["next_run_at"]) == ("paused", "2026-01-01T09:00:00Z")
         row = await w.row(action="schedule_resume", **job)
         assert set(row) == ROW and (row["state"], row["next_run_at"]) == ("scheduled", "2026-01-01T09:00:00Z")
 
@@ -410,6 +531,10 @@ async def test_bad_arguments_and_limits(hermes_home):
     async with office(hermes_home) as w:
         job = w.job()
         for command in ({"action": "schedule_add", "name": "이름", "prompt": "할 일"}, {**ADD, "job_id": job}, {**ADD, "prompt": 3},
+                        {**ADD, "finance": False}, {**ADD, "finance": 1}, {**ADD, "start": False}, {**ADD, "start": {}},
+                        {"action": "schedule_change", "job_id": job, "start": True},
+                        {"action": "schedule_change", "job_id": job, "start": {}},
+                        {"action": "schedule_change", "job_id": job, "finance": True},
                         {**ADD, "prompt": "할\x00일"}, {**ADD, "name": "이\ud800름"}, {"action": "schedule_pause"},
                         {"action": "schedule_pause", "job_id": 1}, {"action": "schedule_change", "job_id": job},
                         {"action": "schedule_list", "topic_id": w.topic}, {"action": "schedule_run", "job_id": job, "when": "every 1h"},
@@ -470,7 +595,7 @@ async def test_made_but_not_yet_on_has_no_first_run(hermes_home):
 @async_test
 async def test_change_failures(hermes_home, action, call):
     async with office(hermes_home) as w:
-        command = {"action": f"schedule_{action}", "job_id": w.job(), **({"name": "새 이름"} if action == "change" else {})}
+        command = {"action": f"schedule_{action}", "job_id": w.job(on=action != "resume"), **({"name": "새 이름"} if action == "change" else {})}
         for exc, reason in ((HermesError, REJECTED), (HermesUnsupported, UNSUPPORTED), (HermesUnavailable, UNCONFIRMED),
                             (CronNotFound, NOT_FOUND), (CronConflict, CONFLICT)):
             w.cron.fail(call, exc(SECRET))

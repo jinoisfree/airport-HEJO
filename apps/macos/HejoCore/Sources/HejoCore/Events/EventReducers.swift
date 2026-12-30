@@ -24,7 +24,13 @@ extension PageLoader where Item == Message {
         case .messageDelta(let data) where data.topicID == topicID:
             modify(id: data.messageID) { $0.text += data.text }
         case .messageActivity(let data) where data.topicID == topicID:
-            modify(id: data.messageID) { ActivityMerge.merging(data.activity, into: &$0) }
+            modify(id: data.messageID) { message in
+                if let part = data.prelude, message.state == .streaming, message.authorKind == .agent,
+                   message.deliveryID == data.deliveryID, part.index == (message.preludes?.count ?? 0) {
+                    message.preludes = (message.preludes ?? []) + [part]
+                }
+                ActivityMerge.merging(data.activity, into: &message)
+            }
         case .messageCompleted(let data) where data.topicID == topicID:
             var completed = data.message
             // 평가를 싣지 않는 완료 이벤트의 재전송으로 기존 선택·취소를 잃지 않는다.

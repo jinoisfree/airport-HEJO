@@ -13,8 +13,8 @@ import Foundation
     private var revealing: Set<String> = []
     /// 아직 그리지 않은 글이 있는 답과 그 글이 처음 온 시각.
     private var waiting: [String: TimeInterval] = [:]
-    /// `received`가 마지막으로 본 글의 길이.
-    private var latest: (id: String, length: Int)?
+    /// 행이 목록보다 먼저 그려질 수 있다. 같은 원문을 뒤늦게 받은 것으로 세지 않는다.
+    private var latest: [String: Int] = [:]
 
     /// 답 하나가 다 나타나 선명해졌다. 상자는 관찰되지 않으므로 목록이 이때 한 번 다시 그린다.
     var onFinished: (@MainActor () -> Void)?
@@ -30,8 +30,8 @@ import Foundation
     /// 나타내는 중인 답이 이 길이까지 왔다. 목록이 그릴 때마다 부른다.
     /// 행이 화면 밖이라 그리지 못한 동안 온 글을 방금 온 글과 구별하는 데 쓴다.
     func received(_ id: String, length: Int, now: TimeInterval) {
-        guard latest?.id != id || latest?.length != length else { return }
-        latest = (id, length)
+        guard latest[id] != length else { return }
+        latest[id] = length
         if waiting[id] == nil { waiting[id] = now }
     }
 
@@ -39,7 +39,8 @@ import Foundation
     func isRevealing(_ id: String) -> Bool { revealing.contains(id) }
 
     /// 한 장면. 효과가 끝났거나 쓰지 않는 답은 `.all`이다. 같은 `now`로 여러 번 불러도 결과가 같다.
-    func frame(_ id: String, total: Int, phase: AnswerRevealPhase, reduceMotion: Bool, now: TimeInterval) -> RevealFrame {
+    func frame(_ id: String, total: Int, phase: AnswerRevealPhase, reduceMotion: Bool, now: TimeInterval, sourceLength: Int? = nil) -> RevealFrame {
+        if let sourceLength { latest[id] = sourceLength }
         // 이미 완료된 채 처음 보는 답(옛 답)과 효과가 끝난 답은 글이 바뀌어도 바로 보인다.
         guard phase != .stopped, !reduceMotion, phase == .streaming || isRevealing(id) else {
             return finish(id, total: total, now: now)
@@ -62,6 +63,7 @@ import Foundation
         reveals[id] = AnswerReveal(shown: total, now: now)
         revealing.remove(id)
         waiting[id] = nil
+        latest[id] = nil
         return .all
     }
 }

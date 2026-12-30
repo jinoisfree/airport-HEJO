@@ -99,6 +99,7 @@ class RunnerSettings:
     model: ModelRef | None = None
     reasoning: Literal["low", "medium", "high", "max"] | None = None
     yolo: bool | None = None
+    inherited_model: bool = False  # 직원 기본값 복귀가 실패하면 엔진이 그 턴의 전송을 막는다
 
 
 @dataclass(frozen=True)
@@ -173,7 +174,7 @@ def read_question_timeout(config: dict[str, Any]) -> tuple[int, tuple[str, str]]
 
 
 # TurnEvent는 `type`으로 구분하는 dict이다(계약 2절 표):
-#   started | delta{text} | approval{request_id, tool_name, command, description, pattern_key, offers}
+#   started | delta{text} | interim{text} | approval{request_id, tool_name, command, description, pattern_key, offers}
 #   | question{request_id, questions[{qid, question, choices, multi_select}]}
 #   | request_cancelled{request_id, reason} | usage{used, limit}
 #   | activity{key, kind: tool|skill|thinking, name, context, state: running|done|failed}

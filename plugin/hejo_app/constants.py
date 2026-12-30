@@ -89,7 +89,8 @@ CUSTOMER_POLL_SECONDS = 5
 CUSTOMER_TITLE_ID_CHARS = 6
 CUSTOMER_CARD_UNREADABLE_TEXT = "카드를 읽지 못했어요"
 CUSTOMER_CHANNEL_SOURCES = ("instagram", "naver_talk")
-CUSTOMER_TOOL_NAME = "conduit_show"                 # 고객 카드 도구 호출 이름(계약 1.9절)
+CUSTOMER_TOOL_NAME = "customer_card_show"
+CUSTOMER_TOOL_NAMES = (CUSTOMER_TOOL_NAME, "conduit_show")  # 계약 1.9절. 옛 기록은 읽기만 한다.
 CUSTOMER_DELIVERY_KEY = "customer_delivery_id"      # 고객 채널이 턴 밖에서 붙인 행의 `display_metadata` 키(계약 1.9절)
 CUSTOMER_CARD_ASK_LABELS = ("승인", "의견")         # 고객 카드 대기(계약 8절)를 가르는 `card.next`의 버튼 글자. 하나라도 있으면 대기다
 CUSTOMER_RESULT_GRACE_SECONDS = 60                 # 사장의 글을 처리한 뒤 결과 카드를 기다리는 시간. 지나도 새 카드가 없으면 대기로 돌아온다(계약 8절)
@@ -119,13 +120,13 @@ RATING_DAYS = 90
 RATING_MIN_COUNT = 10
 
 # 예약(계약 6절 **예약**)
-SCHEDULE_POLL_SECONDS = 30                       # 연결된 예약의 끝난 실행을 읽고 만들기를 이어 가는 간격
+SCHEDULE_POLL_SECONDS = 30                       # 예약 만들기·재개·신호·끝난 실행의 점검 간격
 SCHEDULE_NOTE_KEY_MAX_CHARS = 128
 SCHEDULE_NOTE_MAX_BYTES = 16384
 SCHEDULE_REASON_MAX_CHARS = 200
 SCHEDULE_MOVE_GUARD_MINUTES = 10                 # 예정 시각 앞뒤 이만큼은 매일 예약을 옮기지 않는다
 
-HEAD_GUIDE_GEN = 14                              # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
+HEAD_GUIDE_GEN = 15                              # 헤드 안내문의 판 번호. 안내문 뜻을 바꿀 때 올린다(저장된 값과 다르면 다시 붙인다)
 HEAD_GUIDE_GEN_META_KEY = "head_guide_gen"       # `meta`에 적어 두는, 마지막으로 맞춘 안내문 판 번호
 HEAD_SETTING_CARD_HOURS = 24                     # 헤드가 부탁받은 설정의 확인 카드가 유효한 시간. 맥에 보낸 실행의 결과를 기다리는 시간도 같다
 HEAD_SETTING_TIMEOUT_SECONDS = 60                # 도구 스레드가 설정 적용을 기다리는 상한(도구 통로 기한 90초보다 짧다)

@@ -429,7 +429,7 @@ extension TerminalModel {
         let connectionID = pluginClient?.connectionID
         let topic = selectedTopicID
         let project = selectedProjectID
-        let card = topicStart?.clientMessageID
+        let composer = composerGeneration
         let mode = presentation.mode
         let generation = presentation.generation
         Task {
@@ -447,7 +447,7 @@ extension TerminalModel {
                 guard connectionID == pluginClient?.connectionID, mode == presentation.mode,
                       generation == presentation.generation, mode == .full || lightReady,
                       topic == selectedTopicID, project == selectedProjectID,
-                      card == topicStart?.clientMessageID else { return }
+                      composer == composerGeneration else { return }
             default: break
             }
             await perform(action)

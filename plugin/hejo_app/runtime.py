@@ -234,7 +234,7 @@ def build_runtime(
     bus = EventBus(store, retention=retention)
     views = Views(store)
     announcer = Announcer(store, bus, views)
-    engine = Engine(store, bus, views, runner, announcer)
+    engine = Engine(store, bus, views, runner, announcer, admin.get_agent_config)
     engine.secret_toolsets = admin.secret_toolsets
     sync = CustomerChannelSync(store, bus, views, announcer, customers, clock, **({} if poll_seconds is None else {"poll_seconds": poll_seconds}))
     service = Service(
@@ -243,7 +243,7 @@ def build_runtime(
         hermes_status=hermes_status or getattr(runner, "compat_report", None) or _unknown_hermes,
     )
     engine.artifacts = service.artifacts = views.artifacts = ArtifactRepo(store)
-    service.schedules = Schedules(store, cron or HermesCron(None), clock, bus, views, announcer)
+    service.schedules = Schedules(store, cron or HermesCron(None), clock, bus, views, announcer, service=service)
     views.schedule_mark = service.schedules.book.mark
     head = _build_head(store, runner, clock, service)
     engine.head = service.head = head
@@ -684,7 +684,8 @@ def dispatch_finance(profile: str, session_id: str, args: dict) -> str:
         current = _current
     if current is None:
         return refuse(UNAVAILABLE)
-    return FinanceOps(current.store, current.runner).handle(profile, session_id, args)
+    schedule = current.head.finance_schedule if current.head else None
+    return FinanceOps(current.store, current.runner, schedule=schedule).handle(profile, session_id, args)
 
 
 def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:

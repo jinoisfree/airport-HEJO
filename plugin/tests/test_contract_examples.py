@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch as env_patch
 
 import pytest
 
@@ -27,6 +29,7 @@ from hejo_app.constants import CURSOR_TTL_SECONDS
 from hejo_app.events import EVENT_TYPES
 from hejo_app.pages import CursorScope, encode_cursor
 from hejo_app.runtime import build_runtime
+from schedule_examples import prepare_schedule_example
 from seed import Seeder, contract_world
 
 PLUGIN_EXAMPLES = REPO_ROOT / "docs" / "api-examples" / "plugin"
@@ -51,7 +54,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # 헤드가 바꾸는 설정과 맥 앱 설정 13개를 더했다.
 # 기기 서명과 푸시 승인의 순증 7개(번호 2·승인 5·막힌 검토 2, 옛 푸시 2개 뺌), 개발 기본값 6개, 말로 한 푸시 3개를 더했다.
 # 시크릿 대화 2개(시작·첨부 거절)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 480  # 기존 탭 연결 대기와 표시 전용 예시 포함
+EXPECTED_HTTP_EXAMPLES = 485  # 기존 탭 연결 대기와 표시 전용 예시 포함
 # 개발 작업과 짝인 헤드 주제 예시와, 그 작업이 채우는 키(뒤의 셋은 있을 때만 있다).
 DEV_TOPIC_EXAMPLES = ("topics-get-dev.json", "topics-get-push-offer.json")
 DEV_TOPIC_KEYS = ("dev_link", "offers", "offer_messages", "sign_request")
@@ -76,8 +79,8 @@ SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-su
                         "secure-input-done.json": "wait", "secure-input-mode-mismatch.json": "wait",
                         "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
                         "secure-inputs-list-auth.json": "list-auth"}
-# 10종 표의 대표 10개 + 변형 9개(예약 결과 글, 검색 사진 완료, 개발 작업과 짝인 주제·개발이 끝난 주제·맡기고 기다리는 주제 갱신, 끼워 넣은 글 포함)
-EXPECTED_EVENT_EXAMPLES = 19
+# 10종 표의 대표 10개 + 변형 10개(도구 앞말, 예약 결과 글, 검색 사진 완료, 개발 작업과 짝인 주제·개발이 끝난 주제·맡기고 기다리는 주제 갱신, 끼워 넣은 글 포함)
+EXPECTED_EVENT_EXAMPLES = 20
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -140,13 +143,13 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표 및 6절 확장 경로가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 133  # 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 8행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
+    assert len(table) == 134  # 개발 기본값 2행, 헤드 문자 1행, 헤드가 바꾸는 설정·맥 앱 설정 4행, 예약 9행, 직원 단위 허용 2행, 전용 인증 화면 GET·POST, 스킬 장터 보조 POST 넷, 컴퓨터 1행, 헤드 음성대화 3행, 아티팩트 10행 포함
     section = CONTRACT.read_text(encoding="utf-8").split("## 6. 경로별 규칙", 1)[1].split("## 7.", 1)[0]
     extra = {(method, path) for methods, path in re.findall(
-        r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|messages/\{id\}/rating|ratings/summary|ratings/feedback"
+        r"^- (GET·PUT|GET|PUT|POST|DELETE) (/(?:head/usage|head/skills|head/memo-world|messages/\{id\}/rating|ratings/summary|ratings/feedback"
         r"|recent-topics|unread-topics|topics/\{topic_id\}/read|push(?:/[a-z]+)?)) ",
         section, re.MULTILINE) for method in methods.split("·")}
-    assert len(extra) == 14
+    assert len(extra) == 15
     table |= extra
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
@@ -635,7 +638,7 @@ async def _prepare_schedules(env: Env, name: str) -> None:
     job_id, cron = "a1b2c3d4e5f6", env.cron
     made = cron.create("atlas", CronDraft("아침 뉴스 정리", "할 일", "0 9 * * *"), "예시")
     entry = cron.stored["atlas", job_id] = cron.stored.pop(("atlas", made))
-    entry.job = replace(entry.job, id=job_id, **({"state": "completed"} if name == "schedules-rearm-ok.json" else {}))
+    entry.job = replace(entry.job, id=job_id)
     entry.notes["last_topic"] = CronNote("last_topic", "어제는 반도체 소식을 다뤘다", "2026-01-02T00:01:00Z")
     cron.incident_rows["atlas"] = [CronIncident("inc_example_1", "alerted", job_id, "timeout", "2026-01-01T00:00:00Z",
                                                 "2026-01-02T00:00:00Z", "provider timeout")]
@@ -653,6 +656,7 @@ async def _prepare_schedules(env: Env, name: str) -> None:
         cron.start("atlas", job_id)
     elif name == "schedules-notepad-hermes-error.json":
         cron.fail("notes", HermesUnsupported("이 Hermes에서는 지원하지 않습니다."))
+    prepare_schedule_example(env, name)
 
 
 def _prepare_skills(env: Env, name: str) -> None:
@@ -1077,6 +1081,15 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 request.state.session = object()
                 return await call_next(request)
 
+        if name.startswith("studio-jobs-post-hub-"):  # 지정한 관리자의 로그인만 받는다
+            login = {"HEJO_DEV_HUB_PROVIDER": "example-password", "HEJO_DEV_HUB_USER_ID": "owner"}
+
+            @env.app.middleware("http")
+            async def owner(request, call_next):
+                request.state.session = SimpleNamespace(provider="example-password", user_id="owner")
+                with env_patch.dict(os.environ, login):
+                    return await call_next(request)
+
         if name.startswith("vault-"):
             if name in ("vault-staff.json", "vault-v2-signing.json", "vault-consent.json", "vault-consent-head.json"):
                 import hashlib
@@ -1445,6 +1458,15 @@ async def test_app_release_archive_example_request(tmp_path):
 
 def _example_event(name: str) -> dict[str, Any]:
     return json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+def test_tool_prelude_is_separate_from_completed_report():
+    activity = _example_event("event-message-activity.json")["data"]
+    done = _example_event("event-message-completed-preludes.json")["data"]["message"]
+    assert done["id"] == activity["message_id"] and done["delivery_id"] == activity["delivery_id"]
+    assert activity["prelude"]["in_text"] is True
+    assert done["preludes"] == [dict(activity["prelude"], in_text=False)]
+    assert done["text"] == "프리뷰 페이지를 비교했어요. 푸터가 빠져 있었습니다."
 
 
 def test_search_message_matches_completed_event():

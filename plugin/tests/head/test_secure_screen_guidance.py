@@ -34,6 +34,7 @@ def test_toolset_explains_when_ai_resumes():
     guide = toolset_guide.describe("hejo_secure_input")
     assert "같은 화면에서 도움을 요청" in guide
     assert "‘AI에게 권한 넘기기’를 누르면 AI가 즉시 결과 확인을 재개" in guide
+    assert "외부 인증 대기" in guide and "사용자가 명시한 기존 문자·숫자판 카드도 지원" in guide
 
 
 def test_screen_guidance_precedes_legacy_modes_and_limits_follow_up():

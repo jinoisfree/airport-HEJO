@@ -9,24 +9,38 @@ struct TopicStartCardView: View {
     static let width: CGFloat = 460
 
     let model: TerminalModel
+    var inline = false
     @Environment(\.palette) private var palette
+    @Environment(\.isLightTerminal) private var light
     @Local private var caret = 0
     @Local private var caretRequest = CaretRequest()
     @Local private var mentionIndex = 0
     @Local private var dismissedMentionStart: Int?
+    private var dim: Color { inline && !palette.isDark ? Color(hex: 0x394150) : palette.composerDim }
 
     var body: some View {
         if let card = model.topicStart {
-            content(card)
+            if inline {
+                content(card)
+                    .modifier(ComposerSurface(side: .newTopic))
+                    .padding(EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
+            } else {
+                content(card)
+                    .chatDrop(enabled: card.isEditable, cornerRadius: 18) { urls in
+                        model.submit(.attachURLsToTopicStart(urls))
+                    }
+            }
         }
     }
 
     private func content(_ card: TopicStartCard) -> some View {
         let recipient = model.topicStartRecipient
         let mention = mention(card)
-        return VStack(alignment: .leading, spacing: 12) {
-            Text(TopicStartText.title).font(.system(size: 17, weight: .bold))
-                .accessibilityAddTraits(.isHeader)
+        return VStack(alignment: .leading, spacing: inline ? 6 : 12) {
+            if !inline {
+                Text(TopicStartText.title).font(.system(size: 17, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+            }
             if card.isEditable, let line = ComposerView.recipientNoticeText(recipient) {
                 Text(line).font(.system(size: 11)).foregroundStyle(TerminalPalette.error)
                     .accessibilityIdentifier("topicstart.recipient")
@@ -39,6 +53,7 @@ struct TopicStartCardView: View {
                 .overlay(alignment: .topLeading) {
                     if let mention {
                         ComposerMentionList(members: mention.members, mentionIndex: mentionIndex) {
+                            guard isCurrent(card), model.topicStart?.text == card.text else { return }
                             accept($0, mention.query)
                         }
                         .alignmentGuide(.top) { $0[.bottom] + 6 }
@@ -50,22 +65,42 @@ struct TopicStartCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("topicstart.notice")
             }
-            HStack {
+            HStack(spacing: inline ? 6 : nil) {
+                if inline {
+                    ComposerAttachButton(identifier: "topicstart.attach") { urls in
+                        guard isCurrent(card) else { return }
+                        model.submit(.attachURLsToTopicStart(urls))
+                    }
+                    .disabled(!card.isEditable)
+                    if !light {
+                        Text("직원 기본 모델").font(.system(size: 12)).foregroundStyle(dim)
+                            .lineLimit(1)
+                    }
+                    recipientMenu(card, recipient: recipient)
+                }
                 if model.offersSecretTopic { secretToggle(card) }
                 if card.isSending { ProgressView().controlSize(.small) }
                 Spacer()
-                ForEach(card.buttons, id: \.self) { button(for: $0, card: card) }
+                if inline && !card.isLocked {
+                    ComposerSendButton(side: .newTopic, enabled: model.canSendTopicStart, size: 32) {
+                        if isCurrent(card) { model.submit(.sendTopicStart) }
+                    }
+                    .accessibilityLabel("새 주제에 보내기").accessibilityIdentifier("topicstart.send")
+                } else {
+                    ForEach(card.buttons, id: \.self) { button(for: $0, card: card) }
+                }
             }
             if card.secret {
-                Text(TopicStartText.secretGuide).font(.system(size: 11)).foregroundStyle(palette.composerDim)
+                Text(TopicStartText.secretGuide).font(.system(size: 11)).foregroundStyle(dim)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("topicstart.secret.guide")
             }
         }
-        .chatDrop(enabled: card.isEditable, cornerRadius: 18) { urls in
-            model.submit(.attachURLsToTopicStart(urls))
-        }
         .onChange(of: mention?.query) { _, _ in mentionIndex = 0 }
+    }
+
+    private func isCurrent(_ card: TopicStartCard) -> Bool {
+        model.topicStart?.clientMessageID == card.clientMessageID && inline == model.writingNewTopic
     }
 
     // MARK: 입력칸
@@ -75,29 +110,35 @@ struct TopicStartCardView: View {
     }
 
     private func input(_ card: TopicStartCard, recipient: RecipientDisplay, mention: (query: MentionQuery, members: [Member])?) -> some View {
-        ComposerTextView(
+        let field = ComposerTextView(
             text: card.text, isEditable: card.isEditable, keyContext: keyContext(card, mentionOpen: mention != nil),
-            preferences: model.chatPreferences, caretRequest: caretRequest, textColor: NSColor(palette.cardInk), maxLines: 8,
+            preferences: model.chatPreferences, caretRequest: caretRequest,
+            textColor: NSColor(inline ? palette.composerInk : palette.cardInk), caretColor: inline ? .white : nil,
+            maxLines: inline ? (light ? 6 : 5) : 8, expandsFromSingleLine: inline && light,
             onTextChange: { text, newCaret in
+                guard isCurrent(card) else { return }
                 caret = newCaret
                 dismissedMentionStart = nil
                 model.setTopicStartText(text)
             },
             onCaretChange: { caret = $0 },
-            onKeyAction: { handle($0) },
-            onPasteImage: { file in model.submit(.attachToTopicStart([file])) },
-            onPasteURLs: { urls in model.submit(.attachURLsToTopicStart(urls)) },
-            accessibilityLabel: TopicStartText.inputLabel, accessibilityIdentifier: TopicStartText.inputIdentifier,
+            onKeyAction: { if isCurrent(card) { handle($0) } },
+            onPasteImage: { file in if isCurrent(card) { model.submit(.attachToTopicStart([file])) } },
+            onPasteURLs: { urls in if isCurrent(card) { model.submit(.attachURLsToTopicStart(urls)) } },
+            accessibilityLabel: inline ? "New topic, 새 주제 첫 글, " + ComposerView.recipientAccessibilityLabel(recipient) : TopicStartText.inputLabel,
+            accessibilityIdentifier: TopicStartText.inputIdentifier,
             focusOnAppear: true)
-            .frame(minHeight: 88, alignment: .top)
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(palette.composerBackground, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.composerBorder, lineWidth: 1))
+        return field
+            .frame(minHeight: inline ? (light ? nil : ComposerTextView.minimumHeight) : 88, alignment: .top)
+            .padding(.horizontal, inline ? 0 : 10).padding(.vertical, inline ? 0 : 6)
+            .background(inline ? Color.clear : palette.composerBackground, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(inline ? .clear : palette.composerBorder, lineWidth: 1))
             .overlay(alignment: .topLeading) {
                 if card.text.isEmpty {
                     Text(TopicStartText.placeholder(recipient))
-                        .font(.system(size: 14)).foregroundStyle(palette.composerDim)
-                        .padding(.top, ComposerTextView.verticalInset + 6).padding(.leading, 10)
+                        .font(.system(size: 14)).foregroundStyle(dim)
+                        .lineLimit(inline && light ? 1 : nil)
+                        .padding(.top, ComposerTextView.verticalInset + (inline ? 0 : 6)).padding(.leading, inline ? 0 : 10)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
@@ -109,7 +150,9 @@ struct TopicStartCardView: View {
         let mention = mention(card)
         switch action {
         case .send: model.submit(.sendTopicStart)   // 질문창은 `mode`를 보내지 않는다(계약)
-        case .cancel: model.submit(.dismissOverlay)
+        case .cancel:
+            if inline { model.switchComposer(toNew: false) }
+            else { model.submit(.dismissOverlay) }
         case .acceptMention:
             if let mention, mention.members.indices.contains(mentionIndex) { accept(mention.members[mentionIndex], mention.query) }
         case .mentionNext:
@@ -147,7 +190,7 @@ struct TopicStartCardView: View {
                     HStack(spacing: 6) {
                         Image(systemName: file.kind == .image ? "photo" : "doc").font(.system(size: 11))
                         Text(file.name).font(.system(size: 11, weight: .medium)).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
-                        Text(AttachmentRules.sizeText(file.data.count)).font(.system(size: 10)).foregroundStyle(palette.composerDim)
+                        Text(AttachmentRules.sizeText(file.data.count)).font(.system(size: 10)).foregroundStyle(dim)
                         Button { model.submit(.removeTopicStartAttachment(id: file.id)) } label: {
                             Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
                         }
@@ -166,8 +209,29 @@ struct TopicStartCardView: View {
 
     // MARK: 단추
 
+    /// 질문창의 기존 @멘션 규칙으로 받는 직원을 추가한다.
+    private func recipientMenu(_ card: TopicStartCard, recipient: RecipientDisplay) -> some View {
+        Menu {
+            ForEach(model.crew, id: \.profile) { member in
+                Button(member.displayNameOrProfile) {
+                    guard isCurrent(card), model.crew.contains(where: { $0.profile == member.profile }) else { return }
+                    accept(member, MentionQuery(start: 0, length: 0, query: ""))
+                }
+                .disabled(recipient.explicitRecipients?.contains(member.profile) == true)
+            }
+        } label: {
+            Label(recipient.title.isEmpty ? "직원" : recipient.title, systemImage: "person")
+                .lineLimit(1).font(.system(size: 12))
+        }
+        .menuStyle(.borderlessButton).frame(maxWidth: 120)
+        .disabled(!card.isEditable || model.crew.isEmpty)
+        .help("받는 직원 멘션을 추가해요. 첫 답은 직원 기본 모델을 사용해요.")
+        .accessibilityLabel("받는 직원 \(recipient.title), 직원 멘션 추가")
+        .accessibilityIdentifier("topicstart.recipient.menu")
+    }
+
     private func secretToggle(_ card: TopicStartCard) -> some View {
-        Toggle(TopicStartText.secret, isOn: Binding(get: { card.secret }, set: { model.setTopicStartSecret($0) }))
+        Toggle(TopicStartText.secret, isOn: Binding(get: { card.secret }, set: { if isCurrent(card) { model.setTopicStartSecret($0) } }))
             .toggleStyle(.switch).controlSize(.small).font(.system(size: 12)).fixedSize()
             .disabled(!card.isEditable)
             .accessibilityLabel(TopicStartText.secret)
@@ -176,12 +240,13 @@ struct TopicStartCardView: View {
 
     @ViewBuilder private func button(for kind: TopicStartButton, card: TopicStartCard) -> some View {
         switch kind {
-        case .cancel:
-            Button(kind.title) { model.submit(.dismissOverlay) }.keyboardShortcut(.cancelAction)
-                .accessibilityIdentifier("topicstart.cancel")
-        case .close:
-            Button(kind.title) { model.submit(.dismissOverlay) }.keyboardShortcut(.cancelAction)
-                .accessibilityIdentifier("topicstart.close")
+        case .cancel, .close:
+            let cancel = Button(kind.title) {
+                if inline { model.discardLockedStart() }
+                else { model.submit(.dismissOverlay) }
+            }
+            .accessibilityIdentifier(kind == .cancel ? "topicstart.cancel" : "topicstart.close")
+            if inline { cancel } else { cancel.keyboardShortcut(.cancelAction) }
         case .send:
             // 보내기 키는 입력칸이 설정 값(Enter·⌘Enter)대로 처리한다. 단추에 Return 단축키를 따로 걸지 않는다(두 번 보내지 않게).
             Button(kind.title) { model.submit(.sendTopicStart) }

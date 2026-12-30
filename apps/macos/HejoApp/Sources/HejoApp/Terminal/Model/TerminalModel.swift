@@ -310,10 +310,16 @@ final class TerminalModel {
     private(set) var selectedTopicID: String? {
         didSet {
             guard selectedTopicID != oldValue else { return }
+            replyBubbles = ReplyBubbles()
             browserScrollTarget = nil
             browserHistory.select(topicID: selectedTopicID)
             syncSecureInputs()
             syncTickets()
+            if let oldValue, writingNewTopic {
+                startTopicIDs.insert(oldValue)
+                parkTopicStart()
+            }
+            startTopicIDs.formIntersection(returnTopicIDs)
         }
     }
     private(set) var topicFilter: TopicFilter = .all
@@ -343,16 +349,16 @@ final class TerminalModel {
     var isOverlayShown: Bool { overlay != nil && phase.isConnected }
     var overlay: TerminalOverlay? {
         didSet {
-            if oldValue != overlay { cancelRecallChat() }
-            // 질문창(hejo-v1-2)은 열 때마다 새 카드(새 `client_message_id`)이고, 닫으면 글·첨부를 버린다(메모리에만 있었다).
-            if overlay == .newTopic {
-                if oldValue != .newTopic {
-                    topicStart = TopicStartCard(
-                        clientMessageID: makeClientMessageID(), projectID: selectedProjectID, head: isHeadSelected ? head?.profile : nil)
-                }
-            } else if topicStart != nil {
-                topicStart = nil
+            guard oldValue != overlay else { return }
+            cancelRecallChat()
+            // 기존 질문창의 명시적 취소는 폐기다. 다른 창을 열 때는 입력면의 초안만 접는다.
+            if oldValue == .newTopic { topicStart = nil }
+            else if topicStart != nil {
+                if let selectedTopicID { startTopicIDs.insert(selectedTopicID) }
+                parkTopicStart()
             }
+            if overlay == .newTopic { openTopicStart() }
+            else { uncoverComposer() }
         }
     }
     private var topicBulkState: TopicBulk?
@@ -361,8 +367,25 @@ final class TerminalModel {
         guard let state = topicBulkState, state.projectID == selectedProjectID else { return nil }
         return state
     }
-    /// "무엇을 할까요?" 질문창 상태(`overlay == .newTopic`일 때만 있다). 첨부 바이트는 **메모리에만** 둔다.
-    private(set) var topicStart: TopicStartCard?
+    /// 질문창 또는 New topic 입력면 하나만 편집한다. 접어 둔 카드와 첨부도 메모리에만 둔다.
+    private(set) var topicStart: TopicStartCard? {
+        didSet {
+            if oldValue?.clientMessageID != topicStart?.clientMessageID { composerGeneration &+= 1 }
+        }
+    }
+    /// 전송을 예약한 뒤 원래 면으로 돌아와도 그 전의 키 입력은 무효다.
+    private(set) var composerGeneration = 0
+    private var parkedStarts: [String: TopicStartCard] = [:]
+    /// New topic을 고른 채 가려졌거나 앱이 잠깐 떠난 주제. 그 주제가 다시 보이면 New topic으로 돌아간다.
+    @ObservationIgnored private var startTopicIDs: Set<String> = []
+    /// 앱이 잠깐 다른 대화를 보이는 동안 돌아오려고 적어 둔 주제(아티팩트·예약, 라이트 모드, 금융이나 끊긴 연결).
+    private var returnTopicIDs: Set<String> {
+        let general = selectedProjectID == nil || isFinanceSelected ? generalReturn : nil
+        // 관제실에서 라이트 모드로 갔으면 돌아와도 주제를 되돌리지 않는다.
+        let full = presentation.returnSelection.flatMap { $0.projectID == headProject?.id ? nil : $0 }
+        return Set([deskReturn?.topicID, full?.topicID, general?.topicID].compactMap { $0 })
+    }
+    var hasParkedStart: Bool { parkedStarts.values.contains { $0.hasContent } }
     /// 앱의 시계(질문창 `다시 보내기` 기한 판정. 시험에서 바꾼다).
     @ObservationIgnored var now: @Sendable () -> Date = { Date() }
     /// 목록에 없는 주제로 바로 이동했을 때(내 답 필요) 읽어 온 주제.
@@ -407,6 +430,8 @@ final class TerminalModel {
     private(set) var drafts: [String: TopicDraft] = [:]
     /// 서버가 받았다고 답하기 전의 내 글(주제별 보낸 순서). **메모리에만** 둔다.
     private(set) var outgoing = OutgoingMessages()
+    /// 메시지가 바뀔 때 그 행만 다시 그리므로 경계 자체는 목록이 관찰하지 않는다.
+    @ObservationIgnored private(set) var replyBubbles = ReplyBubbles()
     /// 채팅 목록이 그리는 줄: 서버 목록에 보내는 중인 내 글을 합친 것.
     var chatRows: [ChatRow] { selectedTopicID.map { outgoing.rows(topicID: $0, items: messages.items) } ?? [] }
     /// 내 글별 전달 상태(읽음 판정). **메모리에만** 둔다. 입력창 위 전달 줄(`drafts`의 `deliveries`)과 따로 든다.
@@ -953,6 +978,9 @@ final class TerminalModel {
         presentation.resetSession()
         drafts.removeAll()
         draftHeads.removeAll()
+        topicStart = nil
+        startTopicIDs.removeAll()
+        parkedStarts.removeAll()
         dropSends()
         overlay = nil
         readingPositions.removeAll()
@@ -1234,6 +1262,7 @@ final class TerminalModel {
         guard let clients else { return }
         if selectedProjectID == id, topicID == nil || topicID == selectedTopicID { return }
         let projectChanged = selectedProjectID != id
+        let starts = startTopicIDs.intersection(returnTopicIDs)
         if projectChanged { cancelRecallChat() }
         if projectChanged { crossFinanceBoundary(to: id) }
         selectedProjectID = id
@@ -1257,7 +1286,11 @@ final class TerminalModel {
                 lookupUnlistedProject(id)
             }
         }
-        if let topicID { selectTopic(topicID, known: known) }
+        if let topicID {
+            selectTopic(topicID, known: known)
+            if starts.contains(topicID) { startTopicIDs.insert(topicID) }
+            uncoverComposer()
+        }
     }
 
     // MARK: 금융 창(내장 금융 공간, V7.4)
@@ -1546,7 +1579,11 @@ final class TerminalModel {
             ?? (head?.isAssigned == true && head?.profile == profile ? headProject?.id : nil)
             ?? general.first?.id
         guard let target else { return .noProject }
-        if topicStart?.hasContent == true, !replacing { return .hasDraft }
+        if !replacing, topicStart?.hasContent == true || parkedStarts[target]?.hasContent == true { return .hasDraft }
+        if replacing {
+            parkedStarts[target] = nil
+            if topicStart?.projectID == target { topicStart = nil }
+        }
         overlay = nil
         navigation.showChat()
         selectProject(target)
@@ -1669,6 +1706,9 @@ final class TerminalModel {
                     break
                 }
                 guard let self, self.selectedTopicID == id else { break }
+                if self.messages.generation != state.generation || self.messages.items.first?.id != state.items.first?.id {
+                    self.replyBubbles.keepListed(state.items)
+                }
                 self.messages = ListState(state)
                 self.pruneOutgoing()
                 self.syncBrowserHistory()
@@ -2143,6 +2183,60 @@ final class TerminalModel {
 
     // MARK: 질문창 "무엇을 할까요?"(C4, hejo-v1-2)
 
+    var offersComposerSwitch: Bool {
+        guard presentation.mode == .light || navigation.screen == .chat, crewManager == nil,
+              let project = selectedProject, let topic = selectedTopic, topic.projectID == project.id,
+              !topic.archived, !topic.isCustomer, !isHeadSpaceReadOnly else { return false }
+        return project.kind != .head || isHeadSelected
+    }
+
+    var writingNewTopic: Bool { overlay == nil && topicStart != nil }
+
+    var hasNewTopicDraft: Bool {
+        selectedProjectID.flatMap { parkedStarts[$0] }?.hasContent == true
+    }
+
+    private func openTopicStart() {
+        if let selectedTopicID { startTopicIDs.remove(selectedTopicID) }
+        topicStart = selectedProjectID.flatMap { parkedStarts.removeValue(forKey: $0) }
+            ?? TopicStartCard(clientMessageID: makeClientMessageID(), projectID: selectedProjectID,
+                              head: isHeadSelected ? head?.profile : nil)
+    }
+
+    private func parkTopicStart() {
+        guard let card = topicStart, let project = card.projectID else { return }
+        if card.hasContent || card.secret { parkedStarts[project] = card }
+        topicStart = nil
+    }
+
+    func switchComposer(toNew: Bool) {
+        guard overlay == nil, recallChat == nil, writingNewTopic != toNew else { return }
+        if toNew {
+            guard offersComposerSwitch else { return }
+            openTopicStart()
+        } else {
+            parkTopicStart()
+        }
+    }
+
+    /// 다른 화면이 입력창을 가렸다. 고른 면은 기억하고 접어 두어, 늦은 응답이 그 화면을 가로채지 않게 한다.
+    func coverComposer() {
+        guard writingNewTopic, recallChat == nil, let selectedTopicID else { return }
+        startTopicIDs.insert(selectedTopicID)
+        parkTopicStart()
+    }
+
+    /// 가린 창이나 화면이 사라졌다. 가려지기 전에 New topic이었으면 그 면으로 돌아간다.
+    func uncoverComposer() {
+        guard let selectedTopicID, startTopicIDs.contains(selectedTopicID) else { return }
+        switchComposer(toNew: true)
+    }
+
+    func discardLockedStart() {
+        guard writingNewTopic, topicStart?.isLocked == true else { return }
+        topicStart = nil
+    }
+
     /// 질문창이 미리 보여 주는 받는 직원(본문의 @멘션 → 프로젝트 담당). 규칙은 채팅 입력창과 같은 `RecipientResolver`다.
     var topicStartRecipient: RecipientDisplay {
         let lead = selectedProject?.leadProfile.map { DefaultRecipient(profile: $0, reason: .lead) }
@@ -2151,8 +2245,10 @@ final class TerminalModel {
 
     /// `보내기`를 누를 수 있는가: 고칠 수 있는 상태이고, 글이 공백뿐이 아니고 20,000자 이하이며, 받는 직원이 정해졌다(채팅 입력창과 같은 규칙).
     var canSendTopicStart: Bool {
-        guard presentation.mode == .full || lightReady, let card = topicStart, card.isEditable, card.hasSendableText,
-              !isHeadSpaceReadOnly, topicStartWarning == nil else { return false }
+        guard presentation.mode == .full || lightReady, let card = topicStart, card.projectID == selectedProjectID,
+              card.isEditable, card.hasSendableText,
+              !isHeadSpaceReadOnly, topicStartWarning == nil,
+              !writingNewTopic || offersComposerSwitch else { return false }
         return topicStartRecipient.canSend
     }
 
@@ -2242,7 +2338,8 @@ final class TerminalModel {
     /// 결과를 모를 때의 `다시 보내기`: 같은 `client_message_id`·같은 내용으로 다시 보낸다. 처음 보낸 때부터 1시간이 지났으면
     /// 보내지 않고 기한 안내로 바꾼 뒤 주제 목록 첫 쪽을 한 번 다시 읽는다(카드에는 `닫기`만 남는다).
     func retryTopicStart() async -> String? {
-        guard presentation.mode == .full || lightReady, let card = topicStart, card.phase == .unknownResult else { return nil }
+        guard presentation.mode == .full || lightReady, let card = topicStart, card.phase == .unknownResult,
+              card.projectID == selectedProjectID, !writingNewTopic || offersComposerSwitch else { return nil }
         if let topicStartWarning { return topicStartWarning }
         guard let request = topicStart?.beginRetry(now: now()) else {
             if topicStart?.phase == .expired { await topicsLoader?.reload() }
@@ -2270,50 +2367,64 @@ final class TerminalModel {
         } catch {
             outcome = .failure(.unknown(hejoError(error)))
         }
-        // 그 사이 카드를 닫았거나 다른 카드가 열렸으면 결과는 버린다(만들어진 주제는 기존 이벤트·목록 갱신으로 안내판에 나타난다).
-        guard topicStart?.sentRequest?.clientMessageID == key, topicStart?.isSending == true else { return nil }
+        // 다른 입력면으로 옮겨도 같은 요청만 정리한다. 다른 대화나 창을 가로채지 않는다.
+        let active = topicStart?.sentRequest?.clientMessageID == key && topicStart?.isSending == true
+        guard var card = active ? topicStart : parkedStarts[request.projectID],
+              card.sentRequest?.clientMessageID == key, card.isSending else { return nil }
         switch outcome {
         case .success(let result):
-            await finishTopicStart(result, retry: retry)
+            guard active else {
+                parkedStarts[request.projectID] = nil
+                return nil
+            }
+            await finishTopicStart(result, retry: retry, key: key)
             return nil
         case .failure(.rejected(let error)):
             if case .conflict(.topicDeleted, _) = error {
                 // 이미 지운 주제의 글과 첨부를 새 요청으로 바꾸지 않는다.
-                overlay = nil
+                if active { topicStart = nil; overlay = nil }
+                else { parkedStarts[request.projectID] = nil }
                 let message = "이 요청으로 만든 주제가 이미 삭제되어 목록을 다시 불러왔어요."
                 notice = message
                 await topicsLoader?.reload()
                 return message
             }
-            topicStart?.rejected(reason: TerminalErrorText.text(error), newClientMessageID: makeClientMessageID())
-            return topicStart?.notice
+            card.rejected(reason: TerminalErrorText.text(error), newClientMessageID: makeClientMessageID())
         case .failure(.unknown):
-            topicStart?.resultUnknown()
-            return topicStart?.notice
+            card.resultUnknown()
         }
+        if active { topicStart = card } else { parkedStarts[request.projectID] = card }
+        return card.notice
     }
 
     /// 성공: 카드를 닫고(글·첨부를 버린다) 새 주제를 안내판 맨 위에 넣어 고르고, 내 글을 첫 글로 보인다.
     /// 응답의 `topic`으로 더 새로운 상태를 덮지 않는다: 이미 안내판에 있으면 그대로 두고, 없고 `다시 보내기`의 응답이면
     /// `GET /topics/{id}`로 지금 상태를 읽어 넣으며(읽기가 실패하면 응답의 topic), 없고 첫 시도면 응답의 topic을 넣는다.
-    private func finishTopicStart(_ result: TopicStartResult, retry: Bool) async {
+    private func finishTopicStart(_ result: TopicStartResult, retry: Bool, key: String) async {
+        let topic = result.topic
+        var inserted: Topic?
+        if selectedProjectID == topic.projectID, let loader = topicsLoader,
+           !deletedTopics.contains(topic.id), await !loader.contains(id: topic.id) {
+            var fresh = topic
+            if retry, let plugin = clients?.plugin, let current = try? await plugin.topic(id: topic.id) { fresh = current }
+            if await loader.insertAtStartIfAbsent(fresh), !deletedTopics.contains(topic.id) {
+                inserted = fresh
+            }
+        }
+        // 목록을 기다리는 동안에도 다른 주제나 Chat으로 옮길 수 있다.
+        guard topicStart?.sentRequest?.clientMessageID == key else {
+            if parkedStarts[topic.projectID]?.sentRequest?.clientMessageID == key { parkedStarts[topic.projectID] = nil }
+            return
+        }
+        topicStart = nil
         overlay = nil
-        guard !deletedTopics.contains(result.topic.id) else {
+        guard !deletedTopics.contains(topic.id) else {
             notice = "다른 창에서 이미 삭제한 주제예요."
             return
         }
-        let topic = result.topic
         startedMessageID = result.message.id
-        if selectedProjectID == topic.projectID, let loader = topicsLoader {
-            var inserted: Topic?
-            if await !loader.contains(id: topic.id) {
-                var fresh = topic
-                if retry, let plugin = clients?.plugin, let current = try? await plugin.topic(id: topic.id) { fresh = current }
-                if await loader.insertAtStartIfAbsent(fresh), !deletedTopics.contains(topic.id) {
-                    takeoff.record(snapshot: [fresh])
-                    inserted = fresh
-                }
-            }
+        if let inserted { takeoff.record(snapshot: [inserted]) }
+        if selectedProjectID == topic.projectID, topicsLoader != nil {
             selectTopic(topic.id, known: inserted)
         } else {
             selectProject(topic.projectID, topic: topic.id)
@@ -2478,7 +2589,7 @@ final class TerminalModel {
 
     /// 보낼 수 있는가: 받는 직원이 정해졌고, 본문이 있고, 업로드가 끝났고(실패한 첨부도 없고), 보관된 주제가 아니다.
     var canSendDraft: Bool {
-        guard presentation.mode == .full || lightReady, let topic = selectedTopic, !topic.archived, !isSendingCard, !isHeadSpaceReadOnly else { return false }
+        guard !writingNewTopic, presentation.mode == .full || lightReady, let topic = selectedTopic, !topic.archived, !isSendingCard, !isHeadSpaceReadOnly else { return false }
         let draft = draft
         return draftHeadWarning == nil && composerRecipient.canSend && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !draft.hasUploading && !draft.hasFailedAttachment
@@ -3542,6 +3653,7 @@ final class TerminalModel {
                 let reconnecting = eventStream != .idle
                 eventStream = .live
                 if reconnecting {
+                    replyBubbles.reconnected()
                     voiceCall.eventsRestarted()
                     // 헤드 읽기가 늦거나 실패해도 이벤트는 바로 읽는다.
                     Task { [weak self] in await self?.refreshHead() }
@@ -3737,8 +3849,20 @@ final class TerminalModel {
             }
         case .messageDelta, .messageActivity:
             if case .messageActivity(let data) = event { tickets.apply(data) }
-            if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
+            if let topicID = selectedTopicID, let loader = messagesLoader {
+                if case .messageDelta(let delta) = event, delta.topicID == topicID {
+                    replyBubbles.received(delta)
+                } else if case .messageActivity(let data) = event, data.topicID == topicID,
+                          replyBubbles.needsText(data), selectedTopic?.isCustomer == false,
+                          // 화면은 여러 이벤트를 모아 그릴 수 있다. 바로 앞 조각까지 반영한 로더에서 읽는다.
+                          let before = await loader.state.items.first(where: { $0.id == data.messageID }),
+                          loader === messagesLoader {
+                    replyBubbles.record(data, before: before)
+                }
+                await loader.apply(event, topicID: topicID)
+            }
         case .messageCompleted(let data):
+            if data.topicID == selectedTopicID { replyBubbles.completed(data.message) }
             tickets.seed(data.message)
             // 카드 없이 바로 바꾼 서버 설정은 이 이벤트로만 알 수 있다.
             reloadAfterSettings(data.message.settingChanges ?? [])

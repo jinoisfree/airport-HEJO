@@ -25,7 +25,8 @@ def test_reservations_are_made_by_the_head_only():
     assert "예약은 헤드에게 말해 주세요" in staff and "schedule_" not in staff
     assert "hejo_head의 schedule_*" in head and "헤드에게 말해" not in head
     for guide in (staff, head):
-        assert "금융 공간의 예약은 아직 만들 수 없습니다" in guide
+        assert "금융 예약은 헤드가 금융 총괄에게 맡깁니다" in guide
+        assert "금융 공간의 예약은 아직 만들 수 없습니다" not in guide
         assert "성공 결과를 확인한 뒤에만 검색 결과나 예약 완료를 알리세요" in guide
         assert "매일" not in guide and "예약 확인" not in guide  # 채팅으로 만드는 형식을 알려 주지 않는다
 

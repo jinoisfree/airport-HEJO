@@ -119,6 +119,7 @@ struct ArtifactLibraryActionTests {
         await bench.appear()
         await bench.library.setDaily("a1", on: true)
         #expect(bench.server.calls.contains("update a1 daily=true"))
+        #expect(bench.library.notice?.text == "매일 새로 만들기를 켰어요. 예약 화면에서 일정을 확인하세요.")
         bench.server.failures = ["update": LibraryServerDouble.conflict("artifact_unavailable", ["reason": .string("topic_deleted")])]
         await bench.library.setDaily("a1", on: true)
         #expect(bench.library.notice?.text == "이 결과물이 나온 대화가 지워졌어요")

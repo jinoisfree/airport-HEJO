@@ -5,6 +5,7 @@ import SwiftUI
 struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
     let bindings: ComposerBindings
     let editor: ComposerTextView
+    var side: ComposerSide? = nil
     var allowsQueuedSend = false
     var pickers: ComposerPickerSession? = nil
     var notice: String? = nil
@@ -64,15 +65,13 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
                 sendOrStop
             }
         }
-        .padding(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 12))
-        .background(palette.composerBackground, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(palette.composerBorder, lineWidth: 1))
-        .foregroundStyle(palette.composerInk)
+        .modifier(ComposerSurface(side: side))
     }
 
     private var styledEditor: ComposerTextView {
         var field = editor
         field.textColor = NSColor(palette.composerInk)
+        field.caretColor = side.map { NSColor($0.fill) }
         if isLight {
             field.expandsFromSingleLine = true
             field.maxLines = 6
@@ -157,14 +156,9 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
     }
 
     private func sendButton(enabled: Bool, size: CGFloat) -> some View {
-        Button { bindings.send() } label: {
-            Image(systemName: "arrow.up").font(.system(size: size * 0.44, weight: .bold))
-                .foregroundStyle(enabled ? TerminalPalette.amberInk : palette.composerDim)
-                .frame(width: size, height: size)
-                .background(enabled ? Color(hex: 0xF2A900) : palette.composerVoice, in: Circle())
-        }
-        .buttonStyle(.hejo).disabled(!enabled).help(sendHelp)
-        .accessibilityLabel("보내기").accessibilityIdentifier("composer.send")
+        ComposerSendButton(side: side, enabled: enabled, size: size, send: bindings.send)
+            .help(sendHelp)
+            .accessibilityLabel("보내기").accessibilityIdentifier("composer.send")
     }
 
     private func chip(_ kind: ComposerPickerKind, _ chip: ComposerChip, action: (() -> Void)?, compact: Bool = false) -> some View {
@@ -206,6 +200,43 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
         .accessibilityLabel("컨텍스트 " + bindings.usageLabel)
         .accessibilityIdentifier("composer.context")
         .popover(isPresented: $showsContext, arrowEdge: .top, content: context)
+    }
+}
+
+struct ComposerSurface: ViewModifier {
+    let side: ComposerSide?
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18)
+        let whiteCaret = side == .newTopic && !palette.isDark
+        content
+            .padding(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 12))
+            .background(whiteCaret ? Color(hex: 0xBDC5D1) : palette.composerBackground, in: shape)
+            .overlay(shape.strokeBorder(side?.rim ?? palette.composerBorder, lineWidth: side == .chat ? 2 : 1))
+            .foregroundStyle(palette.composerInk)
+    }
+}
+
+struct ComposerSendButton: View {
+    let side: ComposerSide?
+    let enabled: Bool
+    let size: CGFloat
+    let send: () -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let tint = side?.fill ?? Color(hex: 0xF2A900)
+        let muted = side != nil && !palette.isDark ? Color(hex: 0x596273) : palette.composerVoice
+        return Button(action: send) {
+            Image(systemName: "arrow.up").font(.system(size: size * 0.44, weight: .bold))
+                .foregroundStyle(enabled ? side?.ink ?? TerminalPalette.amberInk : side?.fill ?? palette.composerDim)
+                .frame(width: size, height: size)
+                .background(enabled ? tint : muted, in: Circle())
+                .overlay(Circle().strokeBorder(enabled ? palette.composerBorder : side?.rim ?? .clear,
+                                              lineWidth: enabled && (palette.isDark || side != .newTopic) ? 0 : 1))
+        }
+        .buttonStyle(.hejo).disabled(!enabled)
     }
 }
 

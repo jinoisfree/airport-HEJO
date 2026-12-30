@@ -194,6 +194,28 @@ async def test_hire_confirmation_rejects_changed_source(hermes_home):
 
 
 @async_test
+async def test_hire_source_cannot_change_during_profile_lookup(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        chat = _chat(env)
+        env.fake.add_profile("base", "base")
+        number = _confirm(await chat("리서처 example2 고용해줘"))
+        service = env.runtime.service
+        profiles = service._profiles
+
+        async def change_during_lookup(*, internal=False):
+            known = await profiles(internal=internal)
+            if internal:
+                monkeypatch.setattr(service, "_profiles", profiles)
+                await env.ok(await env.put("/hire-template", {"profile": "base"}))
+            return known
+
+        monkeypatch.setattr(service, "_profiles", change_during_lookup)
+        reply = await chat(number)
+        assert not env.fake.calls_of("create_profile")
+        assert "다시 요청" in reply
+
+
+@async_test
 async def test_queries_and_unrelated_messages(hermes_home):
     async with make_env(hermes_home) as env:
         chat = _chat(env)
@@ -220,10 +242,22 @@ async def test_queries_and_unrelated_messages(hermes_home):
 
 
 @async_test
+async def test_help_without_a_head_keeps_staff_commands_and_reservation_screen(hermes_home):
+    async with make_env(hermes_home) as env:
+        assert not env.runtime.head.scope.head()
+        shown = await _chat(env)("채팅 관리 도움말")
+        assert "헤드에게 변경을 부탁" not in shown
+        assert "예약 화면" in shown
+        for example in ("web 도구 켜줘", "이 주제 추론을 중간으로 바꿔줘", "리서처 example2 고용해줘", "주제 제목을 새 이름으로 바꿔줘"):
+            assert example in shown
+
+
+@async_test
 async def test_help_sends_reservations_to_the_head(hermes_home):
     async with make_env(hermes_home) as env:
         shown = await _chat(env)("채팅 관리 도움말")
-        assert "예약은 헤드에게 말해 주세요" in shown and "금융 공간의 예약은 아직 만들 수 없어요" in shown
+        assert "예약은 헤드에게 말해 주세요" in shown and "금융 예약은 헤드가 금융 총괄에게 맡깁니다" in shown
+        assert "금융 공간의 예약은 아직 만들 수 없어요" not in shown
         assert "예약 확인" not in shown and "매일" not in shown
 
 

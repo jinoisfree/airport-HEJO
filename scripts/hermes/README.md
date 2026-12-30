@@ -124,10 +124,14 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 - **예약 검사**는 `--schedule`을 지정한 경우에만 실행한다. 실제 예정 시각을 기다리는 항목이 있어 15분 넘게 걸린다.
   `compat_schedule.py`가 복사한 플러그인을 별도 웹 프로세스로 띄워 `service.schedules`와 예약 REST를 부르고, 앱이 쓰는 표준 경로 `/api/cron/…`은 운영과 같은 웹앱(`hermes dashboard`)에 부른다.
   - 플러그인: 만들기·목록·고치기·켜기·지금 실행·중지·지우기, 결과가 대화에 한 번 들어오고 답장 요청에 들어 있는지, 메모장, 문제 기록, 되살리기, 띄운 프로세스가 갑자기 죽은 뒤의 실행.
-  - 옮기기: 옛 `daily_jobs` 행이 Hermes 예약 하나가 되고 예정 시각에 한 번만 도는지, 도중에 끊긴 것을 이어 가는지, 예정 시각이 가까운 것은 옛 실행기가 그날 한 번 돌린 뒤 옮겨지는지, 대화를 지우면 옮긴 예약도 지워지는지.
-  - 앱 REST: 이유를 적어 멈춘 채 만들기, 나중에 붙이는 일곱 칸(`failure_deliver`·`reasoning_effort`·`pinned`·`monitor_script`·`monitor_url`·`interpreter`·`attach_to_session`), 켜기, 지금 실행, 중지, 삭제, 받을 곳, 견본.
+  - 새 DB의 `daily_jobs`가 비어 있는지 확인한다. 시험용 HEJO를 내리고 0.8.19의 행과 옮기다 끊긴 행을 재현한 뒤 다시 켠다. 예정 시각이 가까운(3분 뒤) 예약은 옛 실행기가 그날 한 번 돌린 뒤 옮겨지고, 나머지는 Hermes만 하루 한 번 실행해야 한다. 다시 켜도 기존 번호를 이어 쓰고 대화를 지우면 옮긴 예약도 지워져야 한다.
+  - 신호 시험은 복사본의 `hejo_app/schedules/hejo-signal.py`를 **임시 직원**의 `scripts/`에 한 번 준비한다. 기존 파일이나 링크가 있으면 중단한다. 금융 예약을 미리 등록한 뒤 HEJO만 내리고 실제 예정 시각에 Hermes의 모델 요청 0건과 `last_run_at` 변화를 확인한다. 121초 이상 늦게 돌아온 HEJO가 원래 대화로 한 번만 전달하는지, 재기동해도 답이 하나인지, 명령·실행 기록·로그·앱 연결·다른 주제에 표식이 없는지 센다. 첫 차례에 HEJO가 꺼져 있던 일반 주기 예약도 따로 센다.
+  - 주간 신호의 이른 수동 실행은 전달하지 않아야 한다. 정시 실행이 끝나면 HEJO의 시계만 하루 뒤로 주입해 놓침 안내가 한 번만 뜨는지 확인한다. 한 번짜리와 주간 예약 모두 `catch_up: true`를 읽어 확인한다.
+  - 전문을 읽을 때 같은 이름이 둘이면 거절하고 조회 도중 사라져도 새로 만들지 않아야 한다. 켜진 예약은 조회 뒤에도 정시에 한 번만 돌아야 한다. 멈춘 예약은 두 스킬·모델·제공자·추론·이어 보기·횟수·따라잡기 끔을 읽고 다시 만들어 비교한다.
+  - 검증 전 후보의 공개 함수도 시험할 수 있도록 전문 조회·설정 복사·지난 반복 재개 장면에서만 검사 프로세스의 `_detail_allowed` 판정을 임시로 허용한다. 실제 `ensure_named_job` 및 명령 응답은 대체하지 않는다. 이 결과가 제품의 지원 버전 목록이나 실행기 설정을 바꾸지는 않는다.
+  - 앱 REST는 이유를 적어 멈춘 채 만들기, 나중에 붙이는 일곱 칸(`failure_deliver`·`reasoning_effort`·`pinned`·`monitor_script`·`monitor_url`·`interpreter`·`attach_to_session`), HEJO와 옛 앱의 켜기, 지금 실행, 중지, 삭제, 받을 곳, 견본을 확인한다. 멈춘 사이 지난 차례는 같은 식과 바뀐 식 모두 다시 켜도 실행하지 않고 유예와 횟수가 보존돼야 한다. 완료한 한 번짜리는 켜기만 거절하고 새 시각으로 되살릴 수 있어야 한다.
   - 나머지 실행은 `hermes cron run`으로 앞당긴다. 장면이 중단되면 그 장면이 `FAIL`이고 뒤 항목은 확인하지 못한 것이다. `OBSERVED 예약` 줄에는 응답 시점·상태·사유 코드만 남긴다.
-  - 증명하지 못하는 것: launchd가 웹앱을 끝낼 때의 실행, 메신저로 보내기, 실제 모델의 답. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_schedule_compat.py`.
+  - 이 명령은 실행 중인 Hermes의 전역 놓침 설정을 바꾸거나 실행기를 내리지 않는다. AC-C13의 전역 따라잡기 꺼짐은 별도 격리 검증이 남는다. 전역 설정을 끈 상태에서 미리 등록한 주간 신호와 한 번짜리 신호가 실행기 중단으로 각각 하루·121초 늦었을 때, Hermes 실행 한 번과 HEJO 안내 한 번·같은 날 전달 한 번을 구분해 확인해야 한다. 지난 시각으로 새로 만드는 시험에는 120초 유예가 적용된다. launchd 종료, 메신저 전송, 실제 모델 답도 이 명령으로 증명하지 않는다. 판정 함수 자체 시험은 `python3 -I scripts/hermes/test_schedule_compat.py`.
 - **정적 검사**(`check_compat.py static`, 표준 라이브러리만): 선언 파일 `plugin/hejo_app/hermes_surface.json`의 공개 import가 후보의
   `hermes_cli/data/plugin_api.json`에 있고 정의가 있는지, 게이트웨이 메서드의 표본 파라미터가 후보 OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`)를
   통과하는지, 필수 메서드의 장부 결정(`tests/hermes_cli/serve_handler_ledger.json`)이 `authority`·`keep-host-wide`인지, 필수 기능·프로토콜·`gateway attach --json`·
@@ -389,13 +393,13 @@ bash scripts/hermes/check-projects-db.sh --self-test  # 임시 폴더의 가짜 
 
 ## 고객 채널(10단계 G) — `customer-channel.sh`
 
-흑우의 고객 DM(인스타그램·네이버 톡톡)이 HEJO 프로젝트의 고객 주제로 들어오게 하는 **Conduit 전환**의 운영 도구다. **실제 호스트에서는 `status`만 쓴다.** 실제 전환(`enable`에 해당하는 일)은 이 도구가 하지 않으며 계획 담당이 사용자 승인 뒤 별도 절차로 한다(이 도구의 `enable`·`disable`은 실제 호스트 홈이면 우회 옵션 없이 거부한다).
+흑우의 고객 DM(인스타그램·네이버 톡톡)이 HEJO 프로젝트의 고객 주제로 들어오게 하는 **고객 세션 전환**의 운영 도구다. **실제 호스트에서는 `status`만 쓴다.** 옛 team-kit은 새 값을 거부한다. 임시 홈의 설정을 운영에 복사하지 않는다. 실제 전환(`enable`에 해당하는 일)은 이 도구가 하지 않으며 계획 담당이 사용자 승인 뒤 별도 절차로 한다(이 도구의 `enable`·`disable`은 실제 호스트 홈이면 우회 옵션 없이 거부한다).
 
-**키 위치(team-kit 소스 `conduit_chat.destination`·`project_settings`로 확인, 파일 종류·키 이름만).** 둘 다 프로필 폴더가 아니라 **루트 홈(`$HERMES_HOME`)** 아래라 흑우 프로필만이 아니라 같은 루트 홈을 쓰는 모든 프로필에 적용된다(team-kit이 프로필 홈에서 불러도 두 단계 위 루트 홈을 쓴다).
+**키 위치(team-kit 소스의 `destination`·`project_settings`로 확인, 파일 종류·키 이름만).** 둘 다 프로필 폴더가 아니라 **루트 홈(`$HERMES_HOME`)** 아래라 흑우 프로필만이 아니라 같은 루트 홈을 쓰는 모든 프로필에 적용된다(team-kit이 프로필 홈에서 불러도 두 단계 위 루트 홈을 쓴다).
 
 | 무엇 | 파일(YAML, JSON도 읽힘) | 키 |
 | --- | --- | --- |
-| 흑우 전환 값 | `$HERMES_HOME/owner/policy.yaml`(소유자 결정 정책) | 최상위 `customer_chat:` 아래 `delivery` — `conduit`이면 Conduit 방식, `hejo`·없음은 기존 방식. 허용 값은 `hejo`·`conduit` |
+| 흑우 전환 값 | `$HERMES_HOME/owner/policy.yaml`(소유자 결정 정책) | 최상위 `customer_chat:` 아래 `delivery` — 임시 홈에 쓰는 고객 세션 값은 `customer_chat`. 상태 조회는 옛 값도 인식한다. `hejo`·없음은 기존 방식 |
 | 소유자 설정의 고객 채널 | `$HERMES_HOME/owner/vault.yaml`(소유자 금고) | 최상위 `customer_chat:` 아래 `project`(HEJO·Hermes 프로젝트 이름 문자열)·`folder`(고객 세션 `cwd`가 되는 절대 경로, Hermes 홈 밖) |
 
 고객 세션은 흑우 프로필의 `$HERMES_HOME/profiles/<프로필>/state.db`(`sessions.source`가 `instagram`·`naver_talk`)에 있다.
@@ -407,8 +411,8 @@ bash scripts/hermes/customer-channel.sh disable --home <임시 HERMES_HOME> [--p
 bash scripts/hermes/customer-channel.sh --self-test
 ```
 
-- **`status`**(환경 변수 `HERMES_HOME`·`HEJO_CUSTOMER_PROFILE`(기본 `black-cow`) 또는 `--home`·`--profile`): 출력은 예/아니오/키 없음/있음/없음/읽기 실패와 숫자뿐이다. 전환 값이 `conduit`인가(예·아니오·키 없음), 소유자 설정에 프로젝트·폴더 키가 있는가(**존재 여부만**), 그 프로필 `state.db`의 고객 세션 수(전체·뿌리·출처별). 값·고객 이름·경로·세션 id는 출력하지 않는다. 아무 파일에도 쓰지 않는다: `state.db`는 `mode=ro`로 읽고, WAL 모드인데 `-wal`·`-shm`이 없으면(읽기 전용 연결도 `-shm`을 만들 수 있다) 처음부터 `mode=ro&immutable=1`로 읽는다(`check-projects-db.sh`와 같은 폴백).
-- **`enable`**(임시 홈 전용): `--home`을 명시하지 않으면 거부(환경 변수 `HERMES_HOME`은 쓰지 않는다). `$HOME/.hermes`와 그 안·밖(윗 폴더·그곳을 가리키는 링크)이면 무조건 거부(종료 코드 4, `--i-know-this-is-real` 같은 우회 옵션 없음). 통과하면 백업(임시 홈 안 `.customer-channel-backup/`, 폴더 700·파일 600, 원래 파일이 없었다는 사실과 sha256 포함) → 두 설정 쓰기(`customer_chat.delivery=conduit`, 소유자 금고의 `project`·`folder`; 다른 키·주석·파일 권한은 그대로) → 다시 읽어 단정 → 값 없이 성공 출력. 단정이 틀리면 백업으로 되돌린다. 고칠 수 없는 파일 모양이면 아무것도 쓰지 않고 거부한다. 백업이 이미 있으면 두 번째 `enable`을 거부한다.
+- **`status`**(환경 변수 `HERMES_HOME`·`HEJO_CUSTOMER_PROFILE`(기본 `black-cow`) 또는 `--home`·`--profile`): 출력은 예/아니오/키 없음/있음/없음/읽기 실패와 숫자뿐이다. 고객 세션 전송을 선택했는가(예·아니오·키 없음), 소유자 설정에 프로젝트·폴더 키가 있는가(**존재 여부만**), 그 프로필 `state.db`의 고객 세션 수(전체·뿌리·출처별). 값·고객 이름·경로·세션 id는 출력하지 않는다. 아무 파일에도 쓰지 않는다: `state.db`는 `mode=ro`로 읽고, WAL 모드인데 `-wal`·`-shm`이 없으면(읽기 전용 연결도 `-shm`을 만들 수 있다) 처음부터 `mode=ro&immutable=1`로 읽는다(`check-projects-db.sh`와 같은 폴백).
+- **`enable`**(임시 홈 전용): `--home`을 명시하지 않으면 거부(환경 변수 `HERMES_HOME`은 쓰지 않는다). `$HOME/.hermes`와 그 안·밖(윗 폴더·그곳을 가리키는 링크)이면 무조건 거부(종료 코드 4, `--i-know-this-is-real` 같은 우회 옵션 없음). 통과하면 백업(임시 홈 안 `.customer-channel-backup/`, 폴더 700·파일 600, 원래 파일이 없었다는 사실과 sha256 포함) → 두 설정 쓰기(`customer_chat.delivery=customer_chat`, 소유자 금고의 `project`·`folder`; 다른 키·주석·파일 권한은 그대로) → 다시 읽어 단정 → 값 없이 성공 출력. 단정이 틀리면 백업으로 되돌린다. 고칠 수 없는 파일 모양이면 아무것도 쓰지 않고 거부한다. 백업이 이미 있으면 두 번째 `enable`을 거부한다.
 - **`disable`**(같은 거부 규칙): 백업으로 두 파일을 복원하고 복원 해시가 같음(원래 없던 파일은 다시 없음)을 단정한 뒤 백업을 지운다. 해시는 앞 12자리만 출력한다.
 - **`--self-test`**: 임시 홈의 가짜 정책·금고·`state.db`(일반·WAL)로 `status` 출력(값 없음·파일 불변·새 파일 없음), `enable`→`status`→`disable` 왕복(복원 sha256 일치·권한), 원래 없던 파일·JSON 모양 파일, 실제 호스트 거부(HOME을 임시 폴더로 바꿔 그 안의 `.hermes`를 '실제 홈'으로 보는 방식 — 실제 `~/.hermes`는 열지 않는다)를 단정한다.
   - 한계: 사용자 행(`role=user`)은 임시 `state.db`에 쓰지 않는다(Hermes `SessionDB`가 user 행을 읽으면 에이전트 모듈 부트스트랩이 따라와 이 별개 프로세스에서 실제 홈을 열려 한다 — 가드가 막는다). 그래서 사용자 턴은 가짜 게이트웨이가 받은 `prompt.submit` 글·세션으로 단정한다. 어댑터의 프로필·모델 목록처럼 Hermes 웹앱(fastapi)을 거치는 읽기는 가짜 관리자가 한다.
