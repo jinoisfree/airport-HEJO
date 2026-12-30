@@ -29,6 +29,15 @@ extension HubItem {
         return receipts[pinned.id]
     }
 
+    // 모니터의 미리 읽기는 제외한다. 전환 중 잠시 비는 자리도 직전 요청과 비교한다.
+    private var lastShown: HubAnswerKey?
+
+    func showing(_ key: HubAnswerKey?) {
+        guard let key, key != lastShown else { return }
+        if lastShown != nil { placement = UUID() }
+        lastShown = key
+    }
+
     // 새 카드가 화면에 배치된 뒤부터 잰다. 판을 벗어나면 SwiftUI가 대기를 취소한다.
     func placed() async {
         guard let token = placement else { return }
@@ -94,9 +103,6 @@ extension HubItem {
             let response = try await client.hubDetail(item)
             guard !Task.isCancelled, loading[id] == token else { return }
             if response.state == "connected" {
-                if placement != nil && pages[id]?.questions.map(\.fingerprint) != response.questions.map(\.fingerprint) {
-                    placement = UUID()
-                }
                 let active = Set(response.questions.map { HubAnswerKey(item, $0) })
                 for key in work.answers.keys where key.itemID == id && !active.contains(key) {
                     work.answers[key] = nil
@@ -124,7 +130,7 @@ extension HubItem {
 
     func answer(_ request: HubRequest, item: HubItem, client: PluginClient, action: String? = nil) {
         let key = request.fingerprint
-        guard !busy(request), current(item), let page = page(item), page.questions.contains(where: { $0.fingerprint == key }) == true else { return }
+        guard !busy(request), current(item), let page = page(item), page.questions.contains(where: { $0.id == request.id && $0.fingerprint == key }) else { return }
         let answerKey = HubAnswerKey(item, request)
         let answers = action == nil ? work.answers[answerKey] : nil
         work.answering = true

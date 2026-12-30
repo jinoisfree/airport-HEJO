@@ -128,7 +128,14 @@ extension HubRefreshTests {
         await second.details.read(a, client: client)
         let request = try #require(second.details.page(a)?.questions.first)
         let key = HubAnswerKey(a, request)
-        second.work.answers[key] = ["순서": "최근 순"]
+        let field = second.details.value("순서", for: key)
+        field.wrappedValue = "최근 순"
+        let prior = try #require(second.details.page(a)?.questions.last)
+        second.details.showing(HubAnswerKey(a, prior))
+        #expect(second.details.placement == nil)
+        second.details.showing(key)
+        #expect(second.details.busy(request))
+        #expect(field.wrappedValue == "최근 순")
         #expect(open().work.answers[key]?["순서"] == "최근 순")
         #expect(h.model.hubWork.hasUnsentWork)
         h.server.plugin("POST", "/studio/jobs", .error(503, code: "hermes_unavailable"))

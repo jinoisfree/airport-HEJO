@@ -119,9 +119,15 @@ private struct HubConversation: View {
                 composer(item).id(item.id)
             } else { Text("목록에서 이 개발을 찾을 수 없어요.") }
         }
+        .onChange(of: firstRequest, initial: true) { _, key in hub.details.showing(key) }
         .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(palette.cardInk)
         .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var firstRequest: HubAnswerKey? {
+        guard let item = hub.current, let request = hub.details.page(item)?.questions.first else { return nil }
+        return HubAnswerKey(item, request)
     }
 
     private func ticket(_ item: HubItem) -> some View {

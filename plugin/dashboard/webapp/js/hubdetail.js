@@ -180,11 +180,11 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
     }
     if (note) output.push(output.shift());
     for (const card of data.questions) {
-      const previous = existing.get(card.fingerprint);
+      const previous = existing.get(answerKey(card));
       if (previous && !previous.disabled) output.push(previous);
       else {
         const box = form(item,card);
-        box.dataset.fingerprint = card.fingerprint;
+        box.dataset.request = answerKey(card);
         output.push(box);
       }
     }

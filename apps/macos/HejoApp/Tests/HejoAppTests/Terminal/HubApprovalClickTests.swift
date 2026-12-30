@@ -61,14 +61,14 @@ import HejoCore
         RowInteraction.nodes(w).filter { $0.role == "AXButton" && ($0.title == "허용" || $0.label == "허용") }.map(\.frame)
     }
 
-    private func press(_ w: NSWindow, _ frame: CGRect, interval: Int) async throws {
+    private func press(_ w: NSWindow, _ frame: CGRect, interval: Int, count: Int = 2) async throws {
         let p = w.convertPoint(fromScreen: CGPoint(x: frame.midX, y: frame.midY))
-        for n in 1...2 {
+        for n in 1...count {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 w.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: n, pressure: type == .leftMouseDown ? 1 : 0)))
             }
-            if n == 1 { try await Task.sleep(for: .milliseconds(interval)) }
+            if n < count { try await Task.sleep(for: .milliseconds(interval)) }
         }
     }
 
@@ -104,4 +104,39 @@ import HejoCore
         }
     }
 
+}
+
+extension HubApprovalClickTests {
+    @Test(arguments: [false, true])
+    func externalReplacementUnderPointer(removeFirst: Bool) async throws {
+        let one = Self.card(1, "echo 1"), two = Self.card(2, "echo 2")
+        let (h, w, hub, done) = try await window(removeFirst ? [one, two] : [one])
+        defer { done() }
+        let client = try #require(h.model.pluginClient)
+        let item = try #require(hub.current)
+        try #require(await waitUntil { buttons(w).count == (removeFirst ? 2 : 1) })
+        #expect(hub.details.placement == nil)
+        let frame = try #require(buttons(w).max { $0.midY < $1.midY })
+        h.server.plugin("POST", "/studio/jobs", .ok(Self.detail([two])))
+        await hub.details.read(item, client: client, force: true)
+        try await Task.sleep(for: .milliseconds(150))
+        let second = try #require(hub.details.page(item)?.questions.first)
+        #expect(second.id == "req2")
+        #expect(hub.details.busy(second))
+        try await press(w, frame, interval: 0, count: 1)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(h.server.sent("POST", "/studio/jobs").allSatisfy { $0.json["command"] != .string("hub_answer") })
+        let lock = try #require(hub.details.placement)
+        await hub.details.read(item, client: client, force: true)
+        #expect(hub.details.placement == lock)
+        try #require(await waitUntil { !hub.details.busy(second) })
+        await hub.details.read(item, client: client, force: true)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(hub.details.placement == nil)
+        let other = try #require(hub.items.first { $0.id != item.id })
+        await hub.details.read(other, client: client, force: true)
+        #expect(hub.details.placement == nil)
+        hub.selected = other.id
+        try #require(await waitUntil { hub.details.placement != nil })
+    }
 }

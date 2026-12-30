@@ -407,3 +407,53 @@ async def test_head_draft_does_not_undo_manual_selection(browser, hermes_home, w
         assert len(reads) >= 2
         assert await page.evaluate("document.querySelector('#room').classList.contains('hub-dev')")
         assert await page.evaluate("document.querySelector('#composer .composer-input').value") == "헤드에게 쓰던 글"
+
+
+@async_test
+async def test_external_card_replacement_locks_only_new_position(browser, hermes_home):
+    async with opened(browser, hermes_home, screen={"width": 390, "height": 852}, still=True) as room:
+        page, route = room.page, room.server._route
+        answers = []
+        item = dict(server_id="demo", agent_id="a", name="사진", state="waiting",
+                    permissions=2, questions=1, updated_at="2026-12-30T11:30:00Z")
+        cards = [dict(id=f"req{i}", kind="tool", title=f"요청 {i}", blocked="", masked=False,
+                      detail="date", fingerprint=f"{i:064x}", questions=[],
+                      actions=[dict(id="accept", label="허용", behavior="allow")]) for i in (1, 2)]
+        cards.append(dict(id="question", kind="question", title="순서", blocked="", masked=False,
+                          detail="", fingerprint="c"*64, actions=[], questions=[
+                              dict(question="어떤 순서?", header="순서", multi_select=False, options=[])]))
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            request = json.loads(body)
+            if request["command"] == "hub_list":
+                return await _json(send, 200, dict(state="connected", items=[item]))
+            if request["command"] == "hub_answer":
+                answers.append(request["question_id"])
+                return await _json(send, 200, dict(state="accepted"))
+            return await _json(send, 200, dict(state="connected", timeline=[
+                dict(kind="assistant_message", text=item["updated_at"], masked=False, truncated=False)],
+                questions=cards))
+
+        room.server._route = fake
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.tap(".hub-wall button:first-child")
+        await page.shows(".hub-request", "요청 1")
+        await page.type(".hub-request input", "최근 순")
+        await asyncio.sleep(1.1)
+        cards.pop(0)
+        item["permissions"] = 1
+        for minute in (31, 32):
+            item["updated_at"] = f"2026-12-30T11:{minute}:00Z"
+            await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            await page.shows(".hub-log", item["updated_at"])
+            await asyncio.sleep(.15)
+            assert await page.value(".hub-request input") == "최근 순"
+            await page.tap(".hub-request:first-of-type .hub-answer")
+            await asyncio.sleep(.1)
+            if minute == 31:
+                assert answers == []
+                await asyncio.sleep(1.05)
+        assert answers == ["req2"]
