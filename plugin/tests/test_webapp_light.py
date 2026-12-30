@@ -29,7 +29,7 @@ import pytest
 from PIL import Image
 
 from fake_customers import card_board
-from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait, example
+from fake_hermes import Approval, Complete, Delta, Gate, Interim, Question, ToolEnd, ToolStart, Wait, example
 from harness import PasskeyDevice, async_test, new_topic, send, sha, wait_for
 from hejo_app import runtime as rt_mod
 from hejo_app.head import browser_cdp, mac_capture
@@ -2939,6 +2939,27 @@ async def test_ac9_message_copy_puts_the_answer_on_the_clipboard(browser, hermes
         await s.page.tap(css("message-copy"))
         assert await _clipboard(s.page) == ANSWER  # 첫 답의 원문
         assert {f"{r.method} {r.path}" for r in s.server.requests} - before <= {f"GET {API}/topics/{s.topic}/secure-inputs"}
+
+
+@async_test
+async def test_copy_only_after_picking_a_prelude(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        gate = Gate()
+        s.fake.script(HEAD, Interim("준비할게요.", False), ToolStart("a", "read_file"), ToolEnd("a", "read_file"),
+                      Interim("확인할게요.", False, segment=1), ToolStart("b", "read_file"), Wait(gate), Complete("결과입니다."))
+        try:
+            await write(s.page, "확인해 줘")
+            await s.page.shows(".chatrow-bubble", "확인할게요.")
+            row = ".chatrow-agent:has(.chatrow-text > .chatrow-bubble)"
+            await s.page.tap(f"{row} .chatrow-when")
+            await s.page.shows(f'{row} .chatrow-when[aria-expanded="true"]')
+            copy = f"{row} {css('message-copy')}"
+            assert await s.page.count(copy) == 0
+            await s.page.tap(".chatrow-bubble", "준비할게요.")
+            await s.page.tap(copy)
+            assert await _clipboard(s.page) == "준비할게요."
+        finally:
+            gate.open()
 
 
 @async_test

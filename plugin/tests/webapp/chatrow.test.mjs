@@ -571,6 +571,33 @@ test('평가: 고르면 그 값, 같은 것을 다시 누르면 null, 저장하�
   assert.equal(one(open(agent({ state: 'streaming' })), 'rate-good'), null);
 });
 
+test('빈 답은 복사를 숨기고 숨은 단추를 눌러도 쓰거나 체크하지 않는다', async () => {
+  const lab = setup();
+  const row = lab.row(agent({ text: '  ', state: 'failed', preludes: [
+    { index: 0, text: '준비', in_text: false },
+    { index: 1, text: '확인', in_text: false },
+  ] }));
+  const copy = [...within(row.node)].find((node) => node.dataset.testid === 'message-copy');
+  copy.click();
+  await settle();
+  assert.deepEqual([copy.hidden, lab.named('write'), icons(copy)], [true, [], ['copy']]);
+  byClass(row, 'chatrow-bubble')[1].click();
+  one(row, 'message-copy').click();
+  assert.deepEqual(lab.named('write'), [['확인']]);
+});
+
+test('중단된 지난 답은 시각만 누르면 복사를 숨기고 안내 하나를 고르면 복사한다', () => {
+  const lab = setup();
+  const row = lab.row(agent({ text: '', state: 'cancelled', preludes: [
+    { index: 0, text: '살펴볼게요.', in_text: false },
+  ] }), { isLatest: false });
+  toggleOf(row).click();
+  assert.equal(one(row, 'message-copy'), null);
+  byClass(row, 'chatrow-bubble')[0].click();
+  one(row, 'message-copy').click();
+  assert.deepEqual(lab.named('write'), [['살펴볼게요.']]);
+});
+
 test('나뉜 답은 누른 말풍선의 원문만 복사한다', () => {
   const lab = setup();
   const message = agent({ text: '확인**보고**', preludes: [

@@ -138,9 +138,12 @@ function createBody({ store, session, window }, card) {
       while (node.childNodes.length < groups.length) node.append(h('div', { class: 'chatrow-text chatrow-bubble' }));
       while (node.childNodes.length > groups.length) node.lastChild.remove();
       bubbles.forEach(({ source }, index) => sources.set(node.childNodes[index], source));
-    } else if (views.length > 1) {
-      node.replaceChildren();
-      views = [];
+    } else {
+      if (bubbles) sources.set(node, bubbles[0].source);
+      if (views.length > 1) {
+        node.replaceChildren();
+        views = [];
+      }
     }
     views = groups.map((group, index) => drawPieces(split ? node.childNodes[index] : node, group, views[index], message, isLong));
     node.hidden = !groups[0].length;
@@ -162,6 +165,7 @@ function createBody({ store, session, window }, card) {
   }
   return {
     node, get pieces() { return pieces; }, get hasCard() { return hasCard; }, get split() { return views.length > 1; },
+    get hasSources() { return sources.size > 0; },
     sourceOf(bubble) { return sources.get(bubble); },
     update(message, isCustomer) { unwatch(); draw(message, isCustomer); watch(); }, destroy: unwatch,
   };
@@ -347,13 +351,14 @@ function mountAgent(node, body, deps, profile, card) {
     press = null;
     if (target.closest(CONTROLS) || from?.isSelecting || isSelecting()) return;
     if (from && Math.hypot(clientX - from.x, clientY - from.y) > DRAG_PX) return;
-    const bubble = body.split ? target.closest('.chatrow-bubble') : null;
-    if (isPast()) fold(!isOpen || (bubble !== null && bubble !== selectedBubble));
-    if (!isPast() || isOpen) selectedBubble = bubble;
+    const bubble = body.split ? target.closest('.chatrow-bubble') : body.hasSources ? body.node : null;
+    const open = isPast() && (!isOpen || bubble !== selectedBubble);
+    fold(open, bubble);
   }
 
-  function fold(open) {
-    if (!open && (isPast() || !body.split)) selectedBubble = null;
+  function fold(open, bubble = null) {
+    selectedBubble = !open && isPast() ? null : bubble;
+    copy.hidden = !copySource();
     isOpen = open;
     toggle.setAttribute('aria-expanded', String(open));
     tools.hidden = isPast() && !open;
@@ -363,10 +368,17 @@ function mountAgent(node, body, deps, profile, card) {
     if (!context.rating?.saving) session.rate(message.id, ratingOf(message, context) === choice ? null : choice);
   }
 
+  function copySource() {
+    const text = body.sourceOf(selectedBubble) ?? message.text;
+    return text.trim() && !isCardOnly(message) ? text : null;
+  }
+
   /** 클립보드 쓰기는 누름 안에서 바로 시작해야 사파리가 받아들인다. */
   async function copyText() {
+    const text = copySource();
+    if (!text) return;
     try {
-      await window.navigator.clipboard.writeText(body.sourceOf(selectedBubble) ?? message.text);
+      await window.navigator.clipboard.writeText(text);
     } catch {
       ui.toast('복사하지 못했어요. 글자를 길게 눌러 복사해 주세요.', { tone: 'error' });
       return;
@@ -440,13 +452,11 @@ function mountAgent(node, body, deps, profile, card) {
       button.setAttribute('aria-pressed', String(value === choice));
     }
     rateError.hidden = rating.hidden || !context.rating?.error;
-    copy.hidden = (!body.split && !message.text.trim()) || isCardOnly(message);
-
-    const canFold = !context.isLatest && !(rating.hidden && copy.hidden);
+    const canFold = !context.isLatest && (!rating.hidden || body.hasSources || !!copySource());
     if (canFold !== isPast()) {
       if (canFold) { time.replaceWith(toggle); toggle.replaceChildren(time, toggleHint); } else toggle.replaceWith(time);
     }
-    fold(canFold && isOpen);
+    fold(canFold && isOpen, selectedBubble);
   }
 
   return {
