@@ -1104,7 +1104,7 @@ async def _newtopic_unknown(s: Stage) -> None:
     await lose_answer(s, held)
 
 
-@scene("topicmenu", "chathead-copy", "chathead-shield", "topicmenu-pin", "topicmenu-rename", "topicmenu-archive", "topicmenu-delete", "sheet-close", within=SHEET)
+@scene("topicmenu", "chathead-copy", "chathead-shield", "@개발실", "topicmenu-pin", "topicmenu-rename", "topicmenu-archive", "topicmenu-delete", "sheet-close", within=SHEET)
 async def _topicmenu(s: Stage) -> None:
     await open_sheet(s.page, "chathead-menu", "topicmenu")
 
@@ -1944,6 +1944,12 @@ async def test_ac2_every_button_does_something(browser, hermes_home, name):
             assert await labels(s.page, name) == found
             if problem := await (await watcher(s)).problem(within, number):
                 dead.append(f"{number} {button}: {problem}")
+            elif name == "topicmenu" and button == "@개발실":
+                await s.page.shows("#room.hub-open .hub-board", "개발 모니터")
+                await s.page.shows(".hub-nav", "채팅 · 헤드")
+                await s.page.tap(".hub-nav button:first-child")
+                await s.page.until(lambda: s.page.evaluate("!document.querySelector('.hub-shell')"), "개발실 닫힘")
+                await s.page.shows(css("chathead-menu"))
     assert dead == []
 
 
