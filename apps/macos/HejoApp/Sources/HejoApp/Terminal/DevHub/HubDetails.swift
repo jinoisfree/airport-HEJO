@@ -64,9 +64,13 @@ extension HubItem {
         !unsupported && stamps[item.id] == item && failures[item.id] == nil &&
             pages[item.id]?.state == "connected" && loading[item.id] == nil
     }
-    private var settled: Set<String> = []
+    private let work: HubWork
+    init(work: HubWork = HubWork()) { self.work = work }
     private(set) var unsupported = false
-    var drafts: [String: [String:String]] = [:]
+    func value(_ question: String, for key: HubAnswerKey) -> Binding<String> {
+        Binding(get: { self.work.answers[key]?[question] ?? "" },
+                set: { self.work.answers[key, default: [:]][question] = $0 })
+    }
 
     func page(_ item: HubItem) -> HubDetail? {
         if let pinned, pinned.id == item.id { return pinned.page }
@@ -80,13 +84,22 @@ extension HubItem {
         let token = UUID()
         loading[id] = token
         stamps[id] = item
-        defer { if loading[id] == token { loading[id] = nil } }
+        defer {
+            if loading[id] == token {
+                loading[id] = nil
+                if Task.isCancelled { stamps[id] = nil }
+            }
+        }
         do {
             let response = try await client.hubDetail(item)
-            guard loading[id] == token else { return }
+            guard !Task.isCancelled, loading[id] == token else { return }
             if response.state == "connected" {
                 if placement != nil && pages[id]?.questions.map(\.fingerprint) != response.questions.map(\.fingerprint) {
                     placement = UUID()
+                }
+                let active = Set(response.questions.map { HubAnswerKey(item, $0) })
+                for key in work.answers.keys where key.itemID == id && !active.contains(key) {
+                    work.answers[key] = nil
                 }
                 pages[id] = response
                 failures[id] = nil
@@ -94,32 +107,34 @@ extension HubItem {
                 failures[id] = "개발 대화 연결 끊김"
             }
         } catch HejoError.invalidRequest, HejoError.invalidValue {
-            guard loading[id] == token else { return }
+            guard !Task.isCancelled, loading[id] == token else { return }
             unsupported = true
         } catch HejoError.notFound {
-            guard loading[id] == token else { return }
+            guard !Task.isCancelled, loading[id] == token else { return }
             failures[id] = "상세 내용을 불러올 수 없어요. 이전 서버에서는 일반 지시만 보낼 수 있어요."
         } catch {
-            guard loading[id] == token else { return }
-            if Task.isCancelled { stamps[id] = nil }
+            guard !Task.isCancelled, loading[id] == token else { return }
             failures[id] = "개발 대화 연결 끊김"
         }
     }
 
     func busy(_ request: HubRequest) -> Bool {
-        answerLocked || settled.contains(request.fingerprint)
+        answerLocked || work.answering || work.settled.contains(request.fingerprint)
     }
 
     func answer(_ request: HubRequest, item: HubItem, client: PluginClient, action: String? = nil) {
         let key = request.fingerprint
         guard !busy(request), current(item), let page = page(item), page.questions.contains(where: { $0.fingerprint == key }) == true else { return }
-        let answers = action == nil ? drafts[key] : nil
+        let answerKey = HubAnswerKey(item, request)
+        let answers = action == nil ? work.answers[answerKey] : nil
+        work.answering = true
         pinned = (item.id, key, page)
         receipts[item.id] = "전달 중"
         Task {
             let reply = try? await client.hubAnswer(item, request: request, action: action, answers: answers)
             let state = reply?.state ?? "unknown"
-            if state != "disconnected" { settled.insert(key) }
+            if state != "disconnected" { work.settled.insert(key) }
+            if ["accepted", "changed", "resolved"].contains(state) { work.answers[answerKey] = nil }
             receipts[item.id] = ["accepted":"답변을 전달했어요", "resolved":"이미 답한 요청이에요",
                                 "changed":"내용이 바뀌었어요. 다시 확인하세요", "rejected":"답변이 거절됐어요",
                                 "disconnected":"연결 끊김 · 보내지 않음"][state] ?? "전달 결과 모름 · 자동으로 다시 보내지 않아요"
@@ -128,6 +143,7 @@ extension HubItem {
             await read(stamps[item.id] ?? item, client: client, force: true)
             placement = UUID()
             pinned = nil
+            work.answering = false
         }
     }
 }
@@ -141,8 +157,7 @@ struct HubRequestView: View {
 
 
     private func value(_ question: String) -> Binding<String> {
-        Binding(get: { details.drafts[request.fingerprint]?[question] ?? "" },
-                set: { details.drafts[request.fingerprint, default: [:]][question] = $0 })
+        details.value(question, for: HubAnswerKey(item, request))
     }
 
     var body: some View {

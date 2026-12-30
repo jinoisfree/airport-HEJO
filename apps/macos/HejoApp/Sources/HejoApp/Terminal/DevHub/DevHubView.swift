@@ -5,7 +5,15 @@ struct DevHubView: View {
     let model: TerminalModel
     let client: PluginClient
     let close: () -> Void
-    @Local var hub = DevHub()
+    @Local var hub: DevHub
+
+    init(model: TerminalModel, client: PluginClient, close: @escaping () -> Void, hub: DevHub? = nil) {
+        self.model = model
+        self.client = client
+        self.close = close
+        _hub = Local(wrappedValue: hub ?? DevHub(work: model.hubWork))
+    }
+
     private var flip: DevFlipModel { hub.flip }
     @Local private var visible = false
     @Local private var sheet = false
@@ -15,7 +23,7 @@ struct DevHubView: View {
     private var editingAnswer: Bool {
         guard let item = hub.current, let page = hub.details.page(item) else { return false }
         return page.questions.contains { request in
-            hub.details.drafts[request.fingerprint]?.values.contains(where: { !$0.isEmpty }) == true
+            hub.work.answers[HubAnswerKey(item, request)]?.values.contains(where: { !$0.isEmpty }) == true
         }
     }
 

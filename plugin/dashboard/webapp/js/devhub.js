@@ -32,7 +32,8 @@ export function instruction(item, text, id) {
 
 export function mountDevHub(room, deps) {
   const { store } = deps;
-  let hub;
+  // 일반 주제 초안처럼 로그인 동안 메모리에만 보관한다.
+  let hub, work;
   const close = () => { hub?.destroy(); hub = null; };
   function available(s) {
     return s.phase === 'ready' && !s.expired && s.head.state === 'ready' && s.projectId === s.head.projectId;
@@ -40,19 +41,23 @@ export function mountDevHub(room, deps) {
   function sync() {
     const s = store.get();
     if (hub && (!available(s) || hub.epoch !== s.epoch)) close();
+    if (s.phase === 'login' || s.expired || work?.epoch !== s.epoch) work = null;
     hub?.follow(s);
   }
   const unsubscribe = store.subscribe(sync);
   return {
     available,
     open() {
-      if (!hub && available(store.get())) hub = openHub(room, deps, close);
+      if (hub || !available(store.get())) return;
+      work ??= {epoch:store.get().epoch, drafts:new Map(), pending:new Set(), history:new Map(),
+        answers:new Map(), locked:new Set()};
+      hub = openHub(room, deps, close, work);
     },
     destroy() { unsubscribe(); close(); },
   };
 }
 
-function openHub(room, { store, api, newId }, close) {
+function openHub(room, { store, api, newId }, close, work) {
   const card = room.querySelector('#card');
   const header = room.querySelector('#header');
   const canvas = h('canvas', { width:432, height:309 });
@@ -90,7 +95,9 @@ function openHub(room, { store, api, newId }, close) {
   room.classList.add('hub-open');
   let items = [], selected, dev = false, returning = false, seen = new Set(), fresh = new Set();
   let timer, request, dead = false, lastPage;
-  const gates = new Map(), drafts = new Map(), history = new Map(), pending = new Set();
+  const gates = new Map();
+  const { drafts, history, pending } = work;
+  work.refresh = renderChat;
   const current = () => items.find(item => key(item) === selected);
   // 첫 한글이 초안에 반영되기 전에도 현재 면과 입력기를 유지한다.
   let composing = null, headLabel = '헤드';
@@ -109,7 +116,7 @@ function openHub(room, { store, api, newId }, close) {
     const item = items.find(x => key(x) === id);
     if (item && el) updatePreview(el,item);
     if (dev && selected === id) { renderChat(); follow(store.get()); }
-  });
+  }, undefined, work);
   // 누르기 시작한 시점에 잠겨 있었다면 손을 뗄 때 생기는 클릭도 버린다.
   let held = false;
   log.addEventListener('pointerdown', () => { held = details.blocked(); }, true);
@@ -234,18 +241,18 @@ function openHub(room, { store, api, newId }, close) {
     renderChat();
     let receipt;
     try { receipt = await api.devHub(body); } catch (error) { if (refused(error)) receipt = {state:'rejected'}; }
-    if (dead) return;
     pending.delete(id);
     const result = ({ accepted:'접수됨', rejected:'거절됨', disconnected:'끊김 · 보내지 않음' })[receipt?.state] ||
       '접수 불명 · 다시 보내면 중복될 수 있어요';
-    if (receipt?.state === 'accepted') drafts.delete(id);
-    if (receipt?.state === 'disconnected') {
+    if (receipt?.state === 'accepted' && drafts.get(id) === body.text) drafts.delete(id);
+    if (!dead && receipt?.state === 'disconnected') {
       items = items.map(item => key(item) === id ? {...item,state:'disconnected'} : item);
       lastPage = null;
       draw();
     }
     const prior = receipt?.prior_unknown ? ' · 앞서 보낸 같은 글도 전달됐을 수 있어요' : '';
     history.set(id, [...(history.get(id) || []), body.text + '\n' + result + prior].slice(-30));
+    if (dead) { work.refresh?.(); return; }
     const preview = [...wall.children].find(node => node.dataset.key === id)?.querySelector('b');
     if (preview && !items.some(item => key(item) === id && waiting(item))) {
       preview.textContent = visible(history.get(id).at(-1));
@@ -353,6 +360,7 @@ function openHub(room, { store, api, newId }, close) {
   poll();
   return { epoch:store.get().epoch, follow, destroy() {
     dead = true;
+    work.refresh = null;
     room.removeEventListener('compositionstart', startComposition, true);
     room.removeEventListener('compositionend', endComposition, true);
     clearTimeout(timer);

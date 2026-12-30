@@ -106,3 +106,39 @@ extension HubRefreshTests {
         #expect(hub.notice.contains("지원"))
     }
 }
+
+extension HubRefreshTests {
+    @Test func reopenKeepsUnsentWorkOnlyForSameSessionAndRequest() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        func open() -> DevHub { DevHubView(model: h.model, client: client, close: {}).hub }
+        let a = try item()
+        let first = open()
+        first.selected = a.id
+        first.draft = "남겨"
+        let second = open()
+        second.selected = a.id
+        #expect(second.draft == "남겨")
+        #expect(h.model.hubWork.hasUnsentWork)
+        second.draft = ""
+        #expect(!h.model.hubWork.hasUnsentWork)
+        let original = try page().replacingOccurrences(of: "tool", with: "question")
+        h.server.plugin("POST", "/studio/jobs", .ok(original))
+        await second.details.read(a, client: client)
+        let request = try #require(second.details.page(a)?.questions.first)
+        let key = HubAnswerKey(a, request)
+        second.work.answers[key] = ["순서": "최근 순"]
+        #expect(open().work.answers[key]?["순서"] == "최근 순")
+        #expect(h.model.hubWork.hasUnsentWork)
+        h.server.plugin("POST", "/studio/jobs", .error(503, code: "hermes_unavailable"))
+        await second.details.read(a, client: client, force: true)
+        #expect(second.work.answers[key] != nil)
+        h.server.plugin("POST", "/studio/jobs", .ok(#"{"state":"connected","questions":[],"timeline":[]}"#))
+        await second.details.read(a, client: client, force: true)
+        #expect(!h.model.hubWork.hasUnsentWork)
+        second.draft = "남겨"
+        h.model.shutdown()
+        #expect(!h.model.hubWork.hasUnsentWork)
+    }
+}

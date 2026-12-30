@@ -15,8 +15,42 @@ extension HubItem {
     }
 }
 
+struct HubAnswerKey: Hashable {
+    let itemID: String
+    let requestID: String
+    let fingerprint: String
+
+    init(_ item: HubItem, _ request: HubRequest) {
+        itemID = item.id
+        requestID = request.id
+        fingerprint = request.fingerprint
+    }
+}
+
+// 화면을 닫아도 전송과 초안은 현재 로그인에 남는다. 화면의 읽기 작업은 보관하지 않는다.
+@MainActor @Observable final class HubWork {
+    var drafts: [String: String] = [:]
+    var history: [String: [String]] = [:]
+    var pending: Set<String> = []
+    var answers: [HubAnswerKey: [String: String]] = [:]
+    var answering = false
+    var settled: Set<String> = []
+
+    var hasUnsentWork: Bool {
+        answering || !pending.isEmpty || drafts.values.contains { !$0.isEmpty } ||
+            answers.values.contains { $0.values.contains { !$0.isEmpty } }
+    }
+}
+
 @MainActor @Observable final class DevHub {
-    let details = HubDetails()
+    let work: HubWork
+    let details: HubDetails
+
+    init(work: HubWork = HubWork()) {
+        self.work = work
+        details = HubDetails(work: work)
+    }
+
     let flip = DevFlipModel()
     var counts: [String:Int] { Dictionary(grouping: items, by: \.state).mapValues(\.count) }
     var items: [HubItem] = []
@@ -26,9 +60,6 @@ extension HubItem {
     var notice = "연결 확인 중"
     var fresh: Set<String> = []
     private var gates: [String: Int] = [:]
-    private var drafts: [String: String] = [:]
-    private var history: [String: [String]] = [:]
-    private var pending: Set<String> = []
     func lastUpdate(_ item: HubItem) -> String {
         if let page = details.page(item) {
             if page.state != "connected" { return "연결 끊김" }
@@ -37,17 +68,17 @@ extension HubItem {
             }
             if let line = page.timeline.last { return line.text }
         }
-        if let last = history[item.id]?.last { return last }
+        if let last = work.history[item.id]?.last { return last }
         if item.state == "waiting" { return "요청 내용은 제공되지 않아요" }
         return item.statusLine
     }
 
     var draft: String {
-        get { drafts[selected ?? ""] ?? "" }
-        set { if let selected { drafts[selected] = newValue } }
+        get { work.drafts[selected ?? ""] ?? "" }
+        set { if let selected { work.drafts[selected] = newValue } }
     }
-    var messages: [String] { history[selected ?? ""] ?? [] }
-    var sending: Bool { pending.contains(selected ?? "") }
+    var messages: [String] { work.history[selected ?? ""] ?? [] }
+    var sending: Bool { work.pending.contains(selected ?? "") }
     var canSend: Bool {
         guard let item = current, ["running","waiting","finished","error"].contains(item.state), !sending else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draft.unicodeScalars.count <= 32768
@@ -94,13 +125,13 @@ extension HubItem {
     func send(_ client: PluginClient) -> Task<Void, Never>? {
         guard canSend, let item = current else { return nil }
         let id = item.id, text = draft
-        pending.insert(id)
+        work.pending.insert(id)
         return Task { await deliver(client, item: item, text: text) }
     }
 
     private func deliver(_ client: PluginClient, item: HubItem, text: String) async {
         let id = item.id
-        defer { pending.remove(id) }
+        defer { work.pending.remove(id) }
         let reply = try? await client.hubMessage(to: item, text: text, requestID: UUID().uuidString)
         let status: String
         switch reply?.state {
@@ -110,8 +141,8 @@ extension HubItem {
         default: status = "접수 불명 · 다시 보내면 중복될 수 있어요"
         }
         let prior = reply?.prior_unknown == true ? " · 앞서 보낸 같은 글도 전달됐을 수 있어요" : ""
-        history[id] = Array(((history[id] ?? []) + [text + "\n" + status + prior]).suffix(30))
-        if reply?.state == "accepted", drafts[id] == text { drafts[id] = "" }
+        work.history[id] = Array(((work.history[id] ?? []) + [text + "\n" + status + prior]).suffix(30))
+        if reply?.state == "accepted", work.drafts[id] == text { work.drafts[id] = "" }
         if reply?.state == "disconnected", let i = items.firstIndex(where: { $0.id == id }) {
             items[i].state = "disconnected"
         }

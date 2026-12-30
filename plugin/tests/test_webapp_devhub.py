@@ -308,3 +308,40 @@ async def test_draft_holds_head_request_until_manual_turn(browser, hermes_home, 
         await page.tap(".hub-nav button:last-child")
         await page.shows(".hub-back strong", "사진 정리")
         assert await page.evaluate("document.querySelector('.hub-back textarea').value") == "한글 초안"
+
+
+@async_test
+async def test_reopen_keeps_instruction_and_only_same_question(browser, hermes_home):
+    async with opened(browser, hermes_home, screen={"width": 390, "height": 852}, still=True) as room:
+        page, route = room.page, room.server._route
+        item = dict(server_id="demo", agent_id="a", name="사진 정리", state="waiting",
+                    permissions=0, questions=1, updated_at="2026-12-30T11:30:00Z")
+        card = dict(id="one", fingerprint="a"*64, kind="question", title="순서", detail="",
+                    blocked="", masked=False, actions=[], questions=[
+                        dict(question="어떤 순서?", header="순서", multi_select=False, options=[])])
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            if json.loads(body)["command"] == "hub_list":
+                return await _json(send, 200, dict(state="connected", items=[item]))
+            assert json.loads(body)["command"] == "hub_detail"
+            return await _json(send, 200, dict(state="connected", timeline=[], questions=[card]))
+
+        room.server._route = fake
+        for index, expected in enumerate(["", "최근 순", "", ""]):
+            if index == 2:
+                card["id"] = "two"
+            if index == 3:
+                card["id"] = "one"
+            await page.tap('[data-testid="chathead-menu"]')
+            await page.tap(".hub-entry")
+            await page.tap(".hub-wall button:first-child")
+            await page.shows(".hub-request")
+            if not index:
+                await page.type(".hub-request input", "최근 순")
+                await page.type(".hub-back textarea", "그대로 남겨")
+            else:
+                assert await page.evaluate("document.querySelector('.hub-back textarea').value") == "그대로 남겨"
+                assert await page.evaluate("document.querySelector('.hub-request input').value") == expected
+            await page.tap(".hub-nav button:first-child")

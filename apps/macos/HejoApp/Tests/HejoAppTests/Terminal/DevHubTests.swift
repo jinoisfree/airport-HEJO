@@ -45,6 +45,9 @@ extension DevHubTests {
         hub.draft = "허락"
         h.server.plugin("POST", "/studio/jobs", .ok(#"{"state":"unknown","prior_unknown":true}"#))
         let delivery = hub.send(client)
+        hub.draft = ""
+        #expect(hub.work.hasUnsentWork)
+        hub.draft = "허락"
         hub.selected = hub.items[0].id
         await delivery?.value
         #expect(hub.messages.isEmpty)

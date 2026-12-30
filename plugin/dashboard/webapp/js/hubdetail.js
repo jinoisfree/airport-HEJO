@@ -46,12 +46,15 @@ export function messageRow(mine,label,text) {
 export const refused = error => [400,401,403,404,409,413,422,429].includes(error?.status);
 
 // 모니터와 채팅이 한 번의 읽기를 공유한다. 항목이 달라지면 이전 응답을 버린다.
-export function createHubDetails(api,newId,refresh,now = () => performance.now()) {
-  const pages = new Map(), drafts = new Map(), notices = new Map(), locked = new Set();
+export function createHubDetails(api,newId,refresh,now = () => performance.now(), work = {}) {
+  const pages = new Map(), notices = new Map();
+  const { answers = new Map(), locked = new Set() } = work;
+  const answerKey = card => JSON.stringify([card.id, card.fingerprint]);
   let dead = false, unsupported = false;
   let answering, settleUntil = 0, timer;
   const guardPlacement = () => { settleUntil = now() + 1000; };
   const blocked = () => !!answering || now() < settleUntil;
+  work.reload = id => read(pages.get(id)?.item, true);
   function page(item) {
     const id = key(item), record = pages.get(id);
     if (!record || (record.stamp !== stamp(item) && answering !== id)) return null;
@@ -72,7 +75,13 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
       record.data = {state:error.status === 404 || unsupported ? 'unsupported' : 'disconnected'};
     }
     if (record.data?.state === 'disconnected') record.retryAt = now() + 1500;
-    if (!dead && pages.get(id) === record) refresh(id);
+    if (dead || pages.get(id) !== record) return;
+    const drafts = answers.get(id);
+    if (drafts && record.data?.state === 'connected') {
+      const active = new Set(record.data.questions.map(answerKey));
+      for (const k of drafts.keys()) if (!active.has(k)) drafts.delete(k);
+    }
+    refresh(id);
   }
   async function answer(item,card,choice,box) {
     const id = key(item), token = card.fingerprint;
@@ -89,8 +98,9 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
         request_id:newId(),question_id:card.id,fingerprint:token,...choice});
       state = receipt.state;
     } catch (error) { state = refused(error) ? 'rejected' : 'unknown'; }
-    if (dead) return;
     if (state === 'disconnected' || state === 'rejected') locked.delete(token);
+    if (['accepted','changed','resolved'].includes(state)) answers.get(id)?.delete(answerKey(card));
+    if (dead) { work.reload?.(id); return; }
     receiptLine.textContent = result[state] || result.unknown;
     // 결과를 읽는 동안 자리를 유지하고, 새 카드 배치 뒤부터 다시 시간을 잰다.
     timer = setTimeout(async () => {
@@ -119,8 +129,11 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
       if (!card.blocked && card.detail.length <= 600) detail.open = true;
     }
     if (card.kind === 'question' && !card.blocked) {
-      const values = drafts.get(token) || Object.create(null);
-      drafts.set(token,values);
+      const id = key(item), k = answerKey(card);
+      const drafts = answers.get(id) || new Map();
+      answers.set(id,drafts);
+      const values = drafts.get(k) || Object.create(null);
+      drafts.set(k,values);
       const submit = button('답 보내기',() => answer(item,card,{answers:{...values}},box));
       submit.className = 'hub-answer';
       const validate = () => { submit.disabled = !card.questions.length || card.questions.some(q => !values[q.question]?.trim()); };
@@ -187,7 +200,7 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
   return { read, render, preview, blocked, guardPlacement,
     version(item) { return item && page(item); },
     editing(item) {
-      return item && page(item)?.questions?.some(q => Object.values(drafts.get(q.fingerprint) || {}).some(Boolean));
+      return item && page(item)?.questions?.some(q => Object.values(answers.get(key(item))?.get(answerKey(q)) || {}).some(Boolean));
     },
     retain(items) {
       const next = new Map(items.map(item => [key(item),stamp(item)]));
@@ -201,6 +214,7 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
     },
     destroy() {
       dead = true;
+      work.reload = null;
       clearTimeout(timer);
       for (const record of pages.values()) record.controller.abort();
       pages.clear();
