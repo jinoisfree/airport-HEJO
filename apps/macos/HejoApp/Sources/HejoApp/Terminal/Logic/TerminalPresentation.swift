@@ -20,6 +20,8 @@ extension EnvironmentValues {
 final class TerminalPresentation {
     var mode: TerminalMode = .full
     var pinned = false
+    /// 일반 창은 nil. 전체 화면에서 신호등 위에 남길 공간(pt).
+    var fullScreenTopInset: CGFloat?
     private(set) var switching = false
     var pendingFocusTopicID: String?
     @ObservationIgnored var onSwitch: ((TerminalMode) -> Bool)?

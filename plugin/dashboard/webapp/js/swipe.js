@@ -14,12 +14,19 @@ const NO_SWIPE = 'input, textarea, [contenteditable], [data-swipe="off"]';
 
 export const composerSwipeLimit = (width) => Math.max(56, Math.min(76, Math.round(width * 0.2)));
 
-/** 입력창은 양쪽 모두 같은 거리에서 전환한다. 보내기에서 출발한 끌기는 누름도 취소한다. */
+/** 쓰고 있는 글이 든 칸이다. 그 위의 손가락은 커서와 글자 고르기의 것이다. composer.css의 touch-action도 같은 조건을 쓴다. */
+const isWriting = (field) => field === document.activeElement && field.value !== '';
+
+/**
+ * 입력창은 양쪽 모두 같은 거리에서 전환한다. 보내기에서 출발한 끌기는 누름도 취소한다.
+ */
 export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   let finger = null;
   let animation = null;
   let swallow = false;
+
+  const carets = () => [...card.querySelectorAll('textarea')].map((field) => `${field.selectionStart},${field.selectionEnd}`).join();
 
   function slide(from, bounce = false) {
     animation?.cancel();
@@ -51,7 +58,7 @@ export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
     if (!g.drag) return;
     const now = read();
     if (event?.type === 'pointerup' && !g.blocked && !g.locked && !now.locked && !now.blocked &&
-        now.key === g.key && !selected() && Math.abs(dx) >= g.limit && Math.abs(dx) > dy * SIDEWAYS) {
+        now.key === g.key && !selected() && carets() === g.carets && Math.abs(dx) >= g.limit && Math.abs(dx) > dy * SIDEWAYS) {
       flip(-Math.sign(dx) * g.limit);
     } else slide(g.offset);
   }
@@ -60,16 +67,19 @@ export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
     swallow = false;
     if (finger) {
       end();
-      swallow = true;
-      return;
+      // 새 첫 손가락이면 앞의 것은 이미 없다. iOS 27은 글자 동작이 가져간 손가락의 끝을 알리지 않는다.
+      if (!event.isPrimary) {
+        swallow = true;
+        return;
+      }
     }
     if (!phone.matches || !event.isPrimary || event.button !== 0 || !card.contains(event.target) ||
-        event.target.closest('textarea, input, select, [contenteditable], .attach-strip, .menu, .composer-plus-list, .composer-picker')) return;
+        (event.target.matches('textarea') && isWriting(event.target)) || event.target.closest('input, select, [contenteditable], .attach-strip, .menu, .composer-plus-list, .composer-picker')) return;
     const state = read();
     const { pointerId: id, clientX: x, clientY: y, timeStamp: time } = event;
     const blocked = state.blocked || selected() || Math.min(x, innerWidth - x) < 24 ||
       Boolean(event.target.closest('.composer-actions, .composer-send, .btn'));
-    finger = { id, x, y, time, key: state.key, locked: state.locked, blocked,
+    finger = { id, x, y, time, key: state.key, locked: state.locked, blocked, carets: carets(),
       limit: composerSwipeLimit(card.offsetWidth), drag: false, offset: 0 };
   }
 
@@ -82,7 +92,7 @@ export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
     releaseHold();
     swallow = true;
     const now = read();
-    if (g.blocked || now.blocked || now.key !== g.key || selected() ||
+    if (g.blocked || now.blocked || now.key !== g.key || selected() || carets() !== g.carets ||
         (!g.drag && (event.timeStamp - g.time >= 400 || Math.abs(dx) <= dy * SIDEWAYS))) {
       g.blocked = true;
       return;

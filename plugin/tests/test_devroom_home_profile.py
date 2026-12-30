@@ -42,6 +42,7 @@ REFUSED = {
     "hejo_finance": {"ok": False, "error": finance_tool.NOT_ALLOWED},
     "hejo_head": {"ok": False, "error": head_tool.NOT_ALLOWED},
     "hejo_device": {"ok": False, "error": "denied"},
+    "hejo_choice": {"error": "denied"},
 }
 
 
@@ -179,3 +180,11 @@ def test_every_relayed_tool_follows_the_request_scope(gateway, name):
         gateway.scoped = scoped
         assert call(tools, name, args) == REFUSED[name]
     assert len(gateway.calls) == 2
+
+
+def test_invalid_choice_input_never_leaves_the_tool(gateway):
+    tools = gateway.register()
+    for invalid in ({"action": "current", "ref": "숨길 값"},
+                    {"action": "offer_mail", "subject": "원문", "topic_id": "임의 대화"}):
+        assert call(tools, "hejo_choice", invalid) == {"error": "denied"}
+    assert not gateway.calls

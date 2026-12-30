@@ -344,6 +344,22 @@ private let baseCases: [String: ExampleCase] = [
         _ = try await $0.core.sendJSON([String: Bool].self, method: "POST", path: "/device", body: ["action": "close"])
         return .verified
     },
+    "mac-preview-get.json": .plugin { .model(["enabled": try await $0.macPreviewEnabled()]) },
+    "mac-preview-set.json": .plugin { .model(["enabled": try await $0.setMacPreviewEnabled(false)]) },
+    "mac-preview-shield.json": .plugin {
+        .model(["manual": try await $0.setMacPreviewShield(
+            topicID: "topic_example_1", deliveryID: "dlv_example_31", enabled: false)])
+    },
+    "mac-preview-idle.json": .plugin {
+        let result = try await $0.macPreview(topicID: "topic_example_1", deliveryID: "dlv_example_31")
+        #expect(result.state == .idle && result.frame == nil && result.pointer == nil)
+        return .verified
+    },
+    "mac-preview-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.sendJSON([String: Bool].self, method: "POST", path: "/head/mac-preview",
+                                       body: ["action": "set", "enabled": "false"])
+        return .verified
+    },
     "browser-preview-stream.json": .plugin {
         let events = try await $0.browserPreviewEvents(topicID: "topic_example_1", deliveryID: "dlv_example_31")
         var count = 0
@@ -891,6 +907,30 @@ private let baseCases: [String: ExampleCase] = [
         #expect(page.items.first?.smsCards == nil)
         #expect(page.items.last?.smsCards?.map(\.state) == [.waiting], "messages-list-sms: 상태")
         return .model(page)
+    },
+    "messages-list-choice.json": .plugin {
+        let page = try await $0.messages(topicID: "topic_example_41")
+        #expect(page.items.first?.choiceCards?.map(\.options.count) == [5, 3])
+        #expect(page.items.first?.choiceCards?.allSatisfy(\.isActionable) == true)
+        return .model(page)
+    },
+    "choice-respond-ok.json": .plugin {
+        .model(try await $0.answerChoiceCard(topicID: "topic_example_41", id: "chc_example_1", optionID: "new_memo"))
+    },
+    "choice-respond-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.answerChoiceCard(topicID: "topic_example_41", id: "chc_example_1", optionID: "other"))
+    },
+    "choice-respond-not-found.json": .plugin(.code(404, "not_found")) {
+        .model(try await $0.answerChoiceCard(topicID: "topic_example_1", id: "chc_example_1", optionID: "new_memo"))
+    },
+    "choice-respond-conflict.json": .plugin(.code(409, "conflict")) {
+        .model(try await $0.answerChoiceCard(topicID: "topic_example_41", id: "chc_example_1", optionID: "close"))
+    },
+    "choice-respond-expired.json": .plugin(.code(409, "conflict")) {
+        .model(try await $0.answerChoiceCard(topicID: "topic_example_41", id: "chc_example_1", optionID: "new_memo"))
+    },
+    "choice-retry-refused.json": .plugin(.conflict(.deliveryNotRetryable)) {
+        .model(try await $0.retryDelivery(id: "dlv_example_70"))
     },
     "messages-list-search.json": .plugin {
         .model(try await $0.messages(topicID: "topic_example_78", limit: 2))
@@ -2159,6 +2199,7 @@ let excludedHermesExamples: Set<String> = [
 
 /// 예약 예시. 요청과 결과의 대조는 `ScheduleLinkClientTests`(plugin)와 `ScheduleClientTests`(hermes)가 한다.
 let schedulePluginExamples: Set<String> = [
+    "choice-schedule-put.json",
     "schedules-cancel-not-found.json",
     "schedules-cancel-ok.json",
     "schedules-incident-ack-not-found.json",
@@ -2203,14 +2244,17 @@ private struct ClassifyReply: Codable { let job: TopicGroupJob }
 
 /// 이벤트 11종 표 밖의 같은 이벤트 변형 예시(events.sse에는 들어가지 않는다).
 let eventVariantExampleFiles: [(event: String, file: String)] = [
+    ("topic.updated", "event-topic-updated-choice.json"),
     ("topic.updated", "event-topic-updated-customer.json"),
     ("topic.updated", "event-topic-updated-dev.json"),
     ("topic.updated", "event-topic-updated-dev-done.json"),
     ("topic.updated", "event-topic-updated-waiting.json"),
     ("message.created", "event-message-created-card.json"),
+    ("message.created", "event-message-created-choice.json"),
     ("message.created", "event-message-created-steer.json"),
     ("message.created", "event-message-created-schedule.json"),
     ("message.completed", "event-message-completed-search.json"),
+    ("message.completed", "event-message-completed-choice.json"),
     ("message.completed", "event-message-completed-preludes.json"),
     ("approval.requested", "event-approval-requested-origin.json"),
 ]
@@ -2326,8 +2370,8 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
         guard let thrown else { return problems + ["\(label): 오류 예시인데 성공했다"] }
         guard let hejo = thrown as? HejoError else { return problems + ["\(label): HejoError가 아닌 오류 \(thrown)"] }
         if !expected.matches(hejo) { problems.append("\(label): 오류 타입 \(hejo) != \(expected)") }
-        // 사진·헤드·고용 템플릿(V7.5)·푸시 승인·개발 기본값 오류는 코드·문구·details가 예시 그대로 남는지도 본다(새 코드는 분류 표에 없어 코드로만 구별된다).
-        let keepsErrorBody = ["agent-photo-", "head-", "hire-template-", "studio-approvals-", "studio-defaults-"]
+        // 고르기 충돌 때 서버가 알려 준 카드 등 코드·문구·details가 예시 그대로 남는지도 본다.
+        let keepsErrorBody = ["agent-photo-", "head-", "hire-template-", "studio-approvals-", "studio-defaults-", "choice-"]
             .contains { example.name.hasPrefix($0) }
         if keepsErrorBody, let message = hejo.serverMessage {
             let error = example.response["error"]
@@ -2422,7 +2466,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 467개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 479개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2432,7 +2476,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 467)
+        #expect(checked == 479)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2451,15 +2495,15 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 496 + 이벤트 21 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 509 + 이벤트 24 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
             .union(devHubPluginExamples)
-        #expect(onDisk.count == 518)
-        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 21)
-        #expect(pluginCases.count == 467)
+        #expect(onDisk.count == 534)
+        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 24)
+        #expect(pluginCases.count == 479)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count
             + devHubPluginExamples.count == onDisk.count)
@@ -2493,7 +2537,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 138, "경로 표 행 수")
+        #expect(rows.count == 140, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {
@@ -2566,10 +2610,10 @@ struct ContractExampleTests {
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 
-    @Test("이벤트 예시 21개(표 11 + 변형 10)를 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
+    @Test("이벤트 예시 24개(표 11 + 변형 13)를 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
     func eventExamplesDecodeAndReencode() throws {
         #expect(eventExampleFiles.count == 11)
-        #expect(eventVariantExampleFiles.count == 10)
+        #expect(eventVariantExampleFiles.count == 13)
         var checked = 0
         for (name, file) in eventExampleFiles + eventVariantExampleFiles {
             let example = try ExampleFiles.load("plugin", file)
@@ -2580,7 +2624,7 @@ struct ContractExampleTests {
             #expect(try encodedPayload(event) == example.object["data"], "\(file): 재인코드가 data와 다르다")
             checked += 1
         }
-        #expect(checked == 21)
+        #expect(checked == 24)
     }
 
     @Test("끼워 넣은 글: 전송 응답과 이벤트의 moved·client_message_id가 풀리고, 없으면 다시 내보낼 때 키가 없다")

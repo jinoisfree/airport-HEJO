@@ -110,6 +110,8 @@ class SecureScreens:
 
     def blocks_preview(self, profile, topic_id):
         with self._lock:
+            if profile is None:  # 주 화면 전체
+                return self._stopped or self._direct is not None or bool(self._active)
             # 서로 다른 프로필도 같은 브라우저에 연결될 수 있다.
             return self._direct is not None or any(
                 key[0] == profile and key[2] == topic_id for key in self._active)

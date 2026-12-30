@@ -124,7 +124,227 @@ import Testing
     }
 }
 
+/// 처리하지 않은 명령이 AppKit 기본 동작으로 넘어갔는지 기록하는 패널.
+private final class CommandRecordingPanel: TerminalPanel {
+    var commands: [Selector] = []
+    override func doCommand(by selector: Selector) { commands.append(selector) }
+}
+
 @Suite(.serialized, .oneWindow) @MainActor struct TerminalWindowOrderTests {
+    // 규칙: ⌃⌘F는 F 키(키 코드 3)이거나 글자가 f면 받는다(두벌식·드보락). 보조키가 다르거나 다른 키면 받지 않는다.
+    @Test func t6_shortcutWorksOnAnyKeyboardLayoutWithExactModifiers() throws {
+        let rig = try OrderRig()
+        defer { rig.cleanUp() }
+        var toggles = 0
+        rig.panel.onToggleFullScreen = { toggles += 1 }
+        func press(_ character: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags, again: Bool = false) throws -> Bool {
+            let before = toggles
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: rig.panel.windowNumber, context: nil,
+                characters: character, charactersIgnoringModifiers: character, isARepeat: again, keyCode: code))
+            _ = rig.panel.performKeyEquivalent(with: event)
+            return toggles == before + 1
+        }
+        #expect(try press("f", 3, [.control, .command]))
+        #expect(try press("ㄹ", 3, [.control, .command]))
+        #expect(try press("F", 3, [.control, .command, .capsLock]))
+        #expect(try press("f", 16, [.control, .command]))
+        #expect(try !press("ㄹ", 3, [.control, .command], again: true))
+        #expect(try !press("ㅎ", 5, [.control, .command]))
+        for flags: NSEvent.ModifierFlags in [[], .command, .control, [.control, .command, .shift], [.control, .command, .option]] {
+            #expect(try !press("ㄹ", 3, flags), "보조키 \(flags.rawValue)")
+            #expect(try !press("f", 3, flags), "보조키 \(flags.rawValue)")
+        }
+    }
+
+    // 규칙: 전체 화면에 들어가면 바로 단축키를 받게 키 창으로 만든다. 평소 열 때, 곧 나올 닫기·최소화, 나온 뒤에는 포커스를 건드리지 않는다.
+    @Test func t6_enteringFullScreenTakesKeyOnlyWhenItStays() async throws {
+        let rig = try OrderRig()
+        defer { rig.cleanUp() }
+        let controller = rig.controller, panel = rig.panel
+        var requests = 0, keyRequests = 0
+        controller.requestKey = { window in
+            #expect(window === panel)
+            keyRequests += 1
+        }
+        controller.requestFullScreenToggle = { _ in requests += 1 }
+        let entered = Notification(name: NSWindow.didEnterFullScreenNotification, object: panel)
+        let exited = Notification(name: NSWindow.didExitFullScreenNotification, object: panel)
+
+        controller.show()
+        await controller.model.perform(.toggleFullScreen)
+        #expect(keyRequests == 0)
+        controller.windowDidEnterFullScreen(entered)
+        #expect(keyRequests == 1)
+        await controller.model.perform(.toggleFullScreen)
+        controller.windowDidExitFullScreen(exited)
+        #expect(keyRequests == 1 && requests == 2)
+
+        for action in [TerminalAction.closeTerminal, .minimizeTerminal] {
+            requests = 0
+            controller.show()
+            await controller.model.perform(.toggleFullScreen)
+            await controller.model.perform(action)
+            controller.windowDidEnterFullScreen(entered)
+            #expect(keyRequests == 1, "\(action.name)")
+            #expect(await waitUntil { requests == 2 }, "\(action.name)")
+            controller.show()       // 나온 뒤의 닫기·최소화는 이 시험의 대상이 아니라 취소한다
+            controller.windowDidExitFullScreen(exited)
+            #expect(keyRequests == 1 && controller.isVisible, "\(action.name)")
+        }
+    }
+
+    // 규칙: 아무도 처리하지 않은 Esc는 전체 화면에서 AppKit에 넘기지 않는다(넘기면 전체 화면이 풀린다). 일반 창에서는 그대로 넘긴다.
+    @Test func t6_escapeReachesAppKitOnlyOutsideFullScreen() throws {
+        let panel = CommandRecordingPanel(
+            contentRect: CGRect(x: 100, y: 100, width: 400, height: 300), styleMask: TerminalWindowPolicy.styleMask, backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        panel.collectionBehavior = TerminalWindowPolicy.collectionBehavior
+        panel.orderFrontRegardless()
+        panel.cancelOperation(nil)
+        try #require(!panel.commands.isEmpty)
+        panel.commands = []
+        panel.collectionBehavior = TerminalWindowPolicy.fullScreenBehavior
+        panel.cancelOperation(nil)
+        #expect(panel.commands.isEmpty)
+    }
+
+    // 규칙: 초록 단추는 누른 순간 Option이 눌려 있으면 가득 채우기, 아니면 전체 화면이다.
+    @Test func t6_greenButtonPicksTheActionByOption() async throws {
+        let rig = try OrderRig()
+        defer { rig.cleanUp() }
+        let model = rig.controller.model
+        var actions: [String] = []
+        model.fullScreenHandler = { actions.append("전체 화면") }
+        model.maximizeHandler = { actions.append("가득 채우기") }
+        var flags: NSEvent.ModifierFlags = []
+        let window = RowInteraction.show(TopBarView(model: model, modifierFlags: { flags }), size: CGSize(width: 1280, height: 60))
+        defer { RowInteraction.close(window) }
+        func green() -> AXNode? { RowInteraction.nodes(window).first { $0.label == "전체 화면 시작" } }
+        try #require(await waitUntil(timeout: .seconds(10)) { green() != nil })
+        await RowInteraction.click(window, try #require(green()))
+        #expect(await waitUntil { actions == ["전체 화면"] })
+        flags = .option
+        await RowInteraction.click(window, try #require(green()))
+        #expect(await waitUntil { actions == ["전체 화면", "가득 채우기"] })
+    }
+
+    // 규칙: 전체 화면에서는 펫 붙이기 같은 앱의 프레임 쓰기를 무시한다. 나오면 다시 받는다.
+    @Test func t6_fullScreenIgnoresFrameWrites() async throws {
+        let rig = try OrderRig()
+        defer { rig.cleanUp() }
+        let controller = rig.controller, panel = rig.panel
+        controller.requestFullScreenToggle = { _ in }
+        controller.show()
+        let windowed = controller.frame, moved = windowed.offsetBy(dx: 30, dy: -20)
+        await controller.model.perform(.toggleFullScreen)
+        let screen = try #require(panel.screen).frame
+        panel.setFrame(screen, display: false)
+        controller.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: panel))
+        controller.frame = moved
+        #expect(panel.frame == screen)
+        await controller.model.perform(.toggleFullScreen)
+        controller.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: panel))
+        #expect(controller.frame == windowed)
+        controller.frame = moved
+        #expect(controller.frame == moved)
+    }
+
+    // 규칙: 미뤄 둔 닫기는 다시 열면 취소된다. 들어가는 중이면 전체 화면에 남고, 나오는 중이면 나온 뒤 열려 있다.
+    @Test func t6_showCancelsADeferredClose() async throws {
+        let rig = try OrderRig()
+        defer { rig.cleanUp() }
+        let controller = rig.controller, panel = rig.panel
+        var requests = 0
+        controller.requestFullScreenToggle = { _ in requests += 1 }
+        controller.show()
+        await controller.model.perform(.toggleFullScreen)
+        controller.hide()
+        controller.show()
+        controller.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: panel))
+        try await Task.sleep(for: .milliseconds(100))       // 미뤄 둔 닫기가 남았다면 다음 차례에 나오기를 부른다
+        #expect(requests == 1 && controller.isFullScreen && controller.isVisible)
+        controller.hide()
+        #expect(requests == 2)
+        controller.show()
+        controller.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: panel))
+        #expect(controller.isVisible && !controller.isFullScreen && rig.hides == 0 && rig.willShows == 1)
+    }
+
+    @Test func t6_greenThenShortcutRestoresWindowAndOptionFillHistory() async throws {
+        let rig = try OrderRig()
+        defer { rig.cleanUp() }
+        let controller = rig.controller, panel = rig.panel
+        var requests = 0
+        controller.requestFullScreenToggle = { window in
+            #expect(window === panel)
+            #expect(window.collectionBehavior.contains(.fullScreenPrimary))
+            requests += 1
+        }
+        controller.show()
+        let saved = rig.settings.terminalFrame(for: .full)
+        await controller.model.perform(.maximizeTerminal)
+        let filled = panel.frame, beforeFill = controller.preMaximizeFrame
+        #expect(requests == 0)
+        await controller.model.perform(.toggleFullScreen)
+        await controller.model.perform(.toggleFullScreen)
+        #expect(requests == 1)
+        #expect(controller.isFullScreen && controller.maximumSize.height > filled.height)
+        #expect(panel.styleMask.contains(.nonactivatingPanel))
+        #expect(rig.hides == 0 && rig.willShows == 1)
+        let screen = try #require(panel.screen)
+        #expect(panel.constrainFrameRect(screen.frame, to: screen) == screen.frame)
+        panel.setFrame(screen.frame, display: false)
+        controller.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: panel))
+        #expect(controller.standardButtonsHidden)
+        #expect(controller.model.presentation.fullScreenTopInset != nil)
+        panel.cancelOperation(nil)
+        #expect(requests == 1)
+        let shortcut = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.control, .command], timestamp: 0,
+            windowNumber: panel.windowNumber, context: nil, characters: "f", charactersIgnoringModifiers: "f",
+            isARepeat: false, keyCode: 3))
+        #expect(panel.performKeyEquivalent(with: shortcut))
+        #expect(requests == 2)
+        controller.windowDidFailToExitFullScreen(panel)
+        #expect(panel.collectionBehavior.contains(.fullScreenPrimary))
+        await controller.model.perform(.toggleFullScreen)
+        #expect(requests == 3)
+        controller.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: panel))
+        #expect(panel.collectionBehavior == TerminalWindowPolicy.collectionBehavior)
+        #expect(controller.model.presentation.fullScreenTopInset == nil)
+        #expect(controller.frame == filled && controller.preMaximizeFrame == beforeFill)
+        #expect(rig.settings.terminalFrame(for: .full) == saved)
+        #expect(rig.hides == 0 && rig.willShows == 1)
+    }
+
+    @Test func t6_closeDuringEntryWaitsForExitEvenAfterDisconnect() async throws {
+        let rig = try OrderRig()
+        defer { rig.cleanUp() }
+        let controller = rig.controller, panel = rig.panel
+        var requests = 0
+        controller.requestFullScreenToggle = { _ in requests += 1 }
+        controller.show()
+        let before = controller.frame
+        await controller.model.perform(.toggleFullScreen)
+        let server = MockHejoServer()
+        server.route("GET", "/api/status", .ok(#"{"version":"1.0.2","auth_required":false,"profiles":[]}"#))
+        let connector = HejoConnector(transport: server, credentialStore: InMemoryCredentialStore(nil))
+        controller.model.adopt(await connector.connect())
+        #expect(controller.model.phase == .disconnected(.passwordLoginRequired))
+        await controller.model.perform(.closeTerminal)
+        #expect(requests == 1 && rig.hides == 0)
+        controller.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: panel))
+        try #require(await rig.becomes { requests == 2 })
+        controller.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: panel))
+        #expect(rig.hides == 1 && !controller.isOpen)
+        #expect(panel.collectionBehavior == TerminalWindowPolicy.collectionBehavior)
+        #expect(controller.frame == before)
+        controller.show()
+        #expect(controller.isVisible && rig.willShows == 2 && requests == 2)
+    }
+
     // MARK: 올린 뒤의 상태
 
     // 규칙: 올린 뒤 0.25초 동안은 창 목록이 낡아 가림을 조회하지 않고 맨 앞으로 본다. 숨김은 그 안에서도 바로 반영한다.

@@ -332,6 +332,26 @@
    "messageId"
   ]
  },
+ "mac-preview": {
+  "branch": "ROW",
+  "data": []
+ },
+ "mac-preview-stop": {
+  "branch": "ROW",
+  "data": []
+ },
+ "mac-preview-shield": {
+  "branch": "ROW",
+  "data": []
+ },
+ "mac-preview-zoom": {
+  "branch": "ROW",
+  "data": []
+ },
+ "mac-preview-setting": {
+  "branch": "WEB",
+  "data": []
+ },
  "message-text": {
   "branch": "ROW",
   "data": []
@@ -422,9 +442,7 @@
  },
  "composer-switch": {
   "branch": "CMP",
-  "data": [
-   "next"
-  ]
+  "data": []
  },
  "composer-send": {
   "branch": "CMP",
@@ -915,6 +933,23 @@
  "sms-deny": {
   "branch": "SMS",
   "data": []
+ },
+ "choice-card": {
+  "branch": "WEB",
+  "data": [
+   "cardId",
+   "state"
+  ]
+ },
+ "choice-state": {
+  "branch": "WEB",
+  "data": []
+ },
+ "choice-option": {
+  "branch": "WEB",
+  "data": [
+   "optionId"
+  ]
  },
  "drawer-passkey": {
   "branch": "WEB",

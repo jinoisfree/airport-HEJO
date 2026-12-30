@@ -356,6 +356,8 @@ struct ScheduleDraft: Equatable, Sendable {
     var name = ""
     var destination: Destination = .none
     // 결과 보내기
+    /// HEJO에 예약 결과 원문을 옮기지 않고 고르기 카드만 받는다.
+    var choiceOnly = false
     /// HEJO 대화 말고 받을 곳(`telegram`, `all`, `room:<번호>`, `telegram:<대화방>` …). 비면 저장만 한다. 처음 보는 값도 그대로 든다.
     var deliver: [String] = []
     var failure: FailureDelivery = .same
@@ -385,6 +387,25 @@ struct ScheduleDraft: Equatable, Sendable {
     var graceMinutes: Int?
     /// `nil`은 계속.
     var repeatTimes: Int?
+
+    /// 일반 예약은 관제실에서도 받지만 카드는 직원이 참여하는 일반 대화에서만 받는다.
+    func canUse(_ topic: ScheduleTopicChoice) -> Bool {
+        if topic.isHead { return !choiceOnly }
+        return topic.members.contains(profile) && (!choiceOnly || topic.acceptsCards)
+    }
+
+    func choiceProblem(topics: [ScheduleTopicChoice], projects: [ScheduleProjectChoice], canDisconnect: Bool) -> String? {
+        guard choiceOnly else { return nil }
+        if scriptOnly { return "고르기 카드를 쓰려면 스크립트만 실행하는 설정을 꺼 주세요" }
+        if !deliver.isEmpty { return "고르기 카드를 쓰려면 받을 곳에서 HEJO 대화 외의 선택을 해제해 주세요" }
+        if case .to = failure { return "실패 알림을 ‘같은 곳에 알리기’ 또는 ‘알리지 않기’로 바꿔 주세요" }
+        let allowed = switch destination {
+        case .none: canDisconnect
+        case .topic(let id): topics.contains { $0.id == id && canUse($0) }
+        case .newTopic(let id): projects.contains { $0.id == id && $0.members.contains(profile) }
+        }
+        return allowed ? nil : "고르기 카드를 받을 직원이 있는 일반 대화를 골라 주세요"
+    }
 }
 
 /// 결과를 받을 수 있는 HEJO 대화.
@@ -398,6 +419,7 @@ struct ScheduleTopicChoice: Identifiable, Equatable, Sendable {
     var isHead = false
     /// 이 대화를 쓸 수 있는 직원.
     let members: [String]
+    var acceptsCards = true
 }
 
 struct ScheduleProjectChoice: Identifiable, Equatable, Sendable {
@@ -433,6 +455,7 @@ struct ScheduleEditorState: Equatable {
     var initial: ScheduleDraft
     var topics: [ScheduleTopicChoice] = []
     var projects: [ScheduleProjectChoice] = []
+    var choiceSupported = false
     var choices = ScheduleChoices()
     /// 멈춘 예약을 고치는 중이면 저장해도 켜지 않는다.
     var paused = false

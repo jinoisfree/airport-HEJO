@@ -38,13 +38,17 @@ REPO = TESTS.parents[1]
 DEV = Caller("local", frozenset({"dev"}))
 # 0.8.18 뒤에 DB에 더한 것. 표는 열까지, 옛 표는 더한 열만 적는다.
 ADDED = {
-    "schedule_jobs": {"signal", "due", "artifact_id"},
+    "schedule_jobs": {"signal", "due", "artifact_id", "choice_only"},
     "topics": {"secret", "pin_order"}, "messages": {"written_by", "preludes"}, "head_memory": {"zone"}, "studio_jobs": {"landed"},
     "secret_sessions": {"profile", "hermes_session_id", "deleted_at"},
     "topic_groups": {"id", "project_id", "code", "name", "name_key", "color_key", "position"},
     "topic_group_members": {"topic_id", "project_id", "group_id", "source"},
     "topic_group_state": {"project_id", "revision", "request_id", "state", "total", "processed", "assigned", "failed"},
     "topic_group_queue": {"topic_id", "project_id", "request_id", "title_digest"},
+    "deliveries": {"choice_card_id"},
+    "choice_cards": {"id", "profile", "ref", "revision", "topic_id", "message_id", "source", "job_id", "since", "payload", "state",
+                     "selected_id", "created_at", "expires_at", "resolved_at"},
+    "choice_duplicates": {"profile", "job_id", "source"},
 }
 JOB = "state, completed, push_state, last_push, landed, approval, decisions, revision"
 GUIDE = "head_guide_sent_at, head_index_sent_at, head_recall, head_turn_no"
@@ -222,8 +226,8 @@ def test_opening_changes_nothing_but_the_guide_marks_and_opening_twice_changes_n
     assert rows(path, "SELECT DISTINCT zone FROM head_memory") == [{"zone": ""}]
     assert rows(path, "SELECT DISTINCT written_by FROM messages") == [{"written_by": None}]  # 누가 썼는지 지어내지 않는다
     assert rows(path, "SELECT DISTINCT landed FROM studio_jobs") == [{"landed": None}]
-    assert rows(path, "SELECT DISTINCT signal, due, artifact_id FROM schedule_jobs") == [
-        {"signal": None, "due": None, "artifact_id": None}]
+    assert rows(path, "SELECT DISTINCT signal, due, artifact_id, choice_only FROM schedule_jobs") == [
+        {"signal": None, "due": None, "artifact_id": None, "choice_only": 0}]
     once = dump(path)
     open_once(hermes_home)
     assert dump(path) == once

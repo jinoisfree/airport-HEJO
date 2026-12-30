@@ -120,7 +120,7 @@ function foundNote(found, { isSearch, side, count }) {
  * @param {object} deps
  * @param {{room: HTMLElement}} parts 뒤의 대화 화면(#room)
  */
-export function mountDrawer(root, { store, session, groups, ui, timers, now, window }, { room }) {
+export function mountDrawer(root, { store, session, groups, ui, timers, now, window, macPreview }, { room }) {
   const { document } = window;
 
   let drawn = null;        // 마지막으로 그린 상태
@@ -737,11 +737,13 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
   const user = h('span', { class: 'drawer-user', testid: 'drawer-user' });
   const logout = h('button', { class: 'btn press', type: 'button', testid: 'logout', on: { click: onLogout } }, '로그아웃');
   const passkey = h('button', { class: 'btn press drawer-passkey', type: 'button', testid: 'drawer-passkey', 'aria-haspopup': 'dialog', on: { click: () => ui.open('passkey') } }, '이 아이폰에서 푸시 허용');
-  const person = h('div', { class: 'drawer-person' }, user, logout, passkey);
+  const screenNote = h('p', { class: 'mac-preview-note' }, '모든 기기에 적용돼요. 서버 맥의 다른 창과 알림도 보일 수 있어요.');
+  const person = h('div', { class: 'drawer-person' }, user, logout, macPreview.setting, screenNote, passkey);
 
   function openAccount(isExpanded) {
     person.hidden = !isExpanded;
     account.setAttribute('aria-expanded', String(isExpanded));
+    if (isExpanded) macPreview.loadSetting();
   }
 
   function onReconnect() {

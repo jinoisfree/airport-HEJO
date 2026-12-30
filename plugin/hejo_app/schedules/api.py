@@ -17,6 +17,7 @@ from ..builtin_space import kind_of
 from ..clock import format_ts
 from ..constants import (FINANCE_PROJECT_KIND, HEAD_PROJECT_KIND, SCHEDULE_NOTE_KEY_MAX_CHARS, SCHEDULE_NOTE_MAX_BYTES,
                          SCHEDULE_REASON_MAX_CHARS)
+from ..dev_announce import emit_dev
 from ..format_guide import _customer_topic
 from ..hermes_cron import CronConflict, CronNotFound
 from ..request_body import required_body
@@ -25,7 +26,7 @@ from .timing import PastOneShot
 
 _JOB_ID = re.compile(r"[0-9a-f]{12}")
 _UNSAFE = re.compile("[\x00\ud800-\udfff]")  # DB와 명령 인자에 넣을 수 없는 글자
-_LINK_FIELDS = {"name", "topic_id", "pause_note", "paused_at", "seen_execution_id"}
+_LINK_FIELDS = {"name", "topic_id", "pause_note", "paused_at", "seen_execution_id", "choice_only"}
 
 
 # -- 요청 읽기 ---------------------------------------------------------------------------------------------------------
@@ -107,10 +108,10 @@ async def get_schedules(request: Request, service: Any) -> Response:
     schedules = service.schedules
     rows = [row for row in schedules.book.links() if not (row.draft or {}).get("moving")]  # 아직 옛 실행기가 돌린다
     return JSONResponse({"schedules": [_link(schedules, row) for row in rows],
-                         "moving": schedules.maker.moving()})
+                         "moving": schedules.maker.moving(), "choice_supported": True})
 
 
-def check_topic(service: Any, topic_id: str, profile: str, *, finance: bool = False) -> None:
+def check_topic(service: Any, topic_id: str, profile: str, *, finance: bool = False, choice_only: bool = False) -> None:
     """결과를 받을 수 있는 대화인지(계약 6절 **연결 정보**). 관제실은 어느 직원의 결과든 받는다."""
     topic = service._topic_row(topic_id)
     kind = kind_of(service.store, topic["project_id"])
@@ -120,6 +121,8 @@ def check_topic(service: Any, topic_id: str, profile: str, *, finance: bool = Fa
         raise errors.conflict("고객 채널과 금융 공간의 대화로는 예약 결과를 받을 수 없습니다.")
     if topic["secret"]:
         raise errors.conflict("시크릿 대화로는 예약 결과를 받을 수 없습니다.")
+    if choice_only and (kind != "general" or topic["origin"] is not None):
+        raise errors.conflict("고르기 카드는 직원이 참여하는 일반 대화에서만 받을 수 있습니다.")
     if kind != HEAD_PROJECT_KIND and profile not in routing.project_members(service.store, topic["project_id"]):
         raise errors.invalid_value("이 직원이 구성원인 프로젝트의 대화를 골라 주세요.", "topic_id")
     if topic["archived"]:
@@ -132,17 +135,25 @@ async def put_schedule(request: Request, service: Any) -> Response:
     changes = await _fields(request, _LINK_FIELDS)
     if not changes:
         raise errors.invalid_request("바꿀 값을 하나 이상 보내 주세요.")
-    book = service.schedules.book
+    schedules = service.schedules
     with service.store.txn():
-        row = book.get(profile, job_id)
+        row = schedules.book.get(profile, job_id)
         if row and row.signal and changes.keys() & {"name", "topic_id"}:
             raise errors.conflict("신호 예약의 이름과 결과 주제는 여기서 바꿀 수 없습니다.")
-        _validate_link(service, profile, changes)
-        saved = book.put(profile, job_id, changes)
+        if row and "choice_only" in changes:
+            if row.signal:
+                raise errors.conflict("신호 예약은 고르기 카드 전용으로 쓸 수 없습니다.")
+            if any((row.draft or {}).get(k) for k in ("transfer", "transferring_to")):
+                # 옛 예약과 새 예약의 설정이 갈리면 전용 예약의 원문이 일반 글로 공개될 수 있다.
+                raise errors.conflict("예약을 옮기거나 정리하는 중입니다. 잠시 뒤 다시 시도해 주세요.")
+        _validate_link(service, profile, changes, row)
+        saved = schedules.maker.link(profile, job_id, changes)
+    for previous in schedules.maker.take_closed_choices():
+        emit_dev(service.bus, service.views, previous)
     return JSONResponse(_link(service.schedules, saved))
 
 
-def _validate_link(service: Any, profile: str, changes: dict[str, Any]) -> None:
+def _validate_link(service: Any, profile: str, changes: dict[str, Any], old: Any) -> None:
     if "name" in changes:
         _text(changes["name"], "name")
     if changes.get("pause_note") is not None:
@@ -154,8 +165,14 @@ def _validate_link(service: Any, profile: str, changes: dict[str, Any]) -> None:
         changes["paused_at"] = format_ts(paused_at)
     if changes.get("seen_execution_id") is not None:
         _text(changes["seen_execution_id"], "seen_execution_id")
-    if changes.get("topic_id") is not None:
-        check_topic(service, _text(changes["topic_id"], "topic_id"), profile)
+    if "choice_only" in changes and not isinstance(changes["choice_only"], bool):
+        raise errors.invalid_request("choice_only는 참 또는 거짓이어야 합니다.", "choice_only")
+    topic_id = changes.get("topic_id", old.topic_id if old else None)
+    if changes.get("choice_only") and topic_id is None:
+        raise errors.invalid_value("고르기 카드를 받을 대화를 골라 주세요.", "topic_id")
+    if topic_id is not None and ("topic_id" in changes or changes.get("choice_only")):
+        choice_only = changes.get("choice_only", old.choice_only if old else False)
+        check_topic(service, _text(topic_id, "topic_id"), profile, choice_only=choice_only)
 
 
 # -- 메모장 ------------------------------------------------------------------------------------------------------------

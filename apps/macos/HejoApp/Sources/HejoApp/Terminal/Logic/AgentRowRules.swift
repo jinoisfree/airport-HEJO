@@ -24,6 +24,9 @@ enum AgentRowRules {
 
     /// 말풍선 안 상태 글. 진행 중에는 작업 줄(WorkLine)이 진행 상태를 보여 주므로 없다.
     static func stateLine(for message: Message) -> String? {
+        if message.choiceReply && (message.state == .failed || message.state == .cancelled) {
+            return "결과 확인 필요"
+        }
         switch message.state {
         case .completed: return nil
         case .streaming: return nil

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from ..announce import Announcer
 from ..clock import Clock
+from ..dev_announce import emit_dev
 from ..events import EventBus
 from ..hermes_cron import CronDraft, HermesCron
 from ..store import Store
@@ -70,6 +71,8 @@ class Schedules:
             await self.signals.tick()
         except Exception as exc:  # noqa: BLE001
             log.warning("예약 신호 점검 실패: %s", type(exc).__name__)
+        for topic_id in self.maker.take_closed_choices():
+            emit_dev(self.results.bus, self.results.views, topic_id)
         try:
             await self.results.tick()
         except Exception as exc:  # noqa: BLE001

@@ -9,7 +9,8 @@ enum TerminalAction {
     // T: 위쪽 막대·연결·로그인
     case jumpToNextAttention
     case closeTerminal
-    /// 창 최대화와 이전 크기 전환(T6)·Dock으로 최소화(T7). 창 컨트롤러가 맡는다(요청 없음).
+    /// 초록 단추(T6)는 전체 화면, Option을 누르면 가득 채우기. 노란 단추(T7)는 Dock으로 최소화.
+    case toggleFullScreen
     case maximizeTerminal
     case minimizeTerminal
     case switchTerminalMode, toggleLightPin
@@ -110,7 +111,7 @@ enum TerminalAction {
 
     /// 동작의 이름(인자 없음). ID 대응표와 시험이 쓴다.
     enum Name: String, CaseIterable, Sendable {
-        case jumpToNextAttention, closeTerminal, maximizeTerminal, minimizeTerminal, switchTerminalMode, toggleLightPin, reconnect, changeAddress, login
+        case jumpToNextAttention, closeTerminal, toggleFullScreen, maximizeTerminal, minimizeTerminal, switchTerminalMode, toggleLightPin, reconnect, changeAddress, login
         case selectProject, projectRowAppeared, showOverlay, dismissOverlay, createProject, setProjectSearch, retryProjects
         case completeFolder, revealWorkspace, copyWorkspacePath, changeWorkspace, loadProjectAgents
         case pinProject, unpinProject, movePinnedProject, dropPinnedProject
@@ -131,6 +132,7 @@ enum TerminalAction {
         switch self {
         case .jumpToNextAttention: return .jumpToNextAttention
         case .closeTerminal: return .closeTerminal
+        case .toggleFullScreen: return .toggleFullScreen
         case .maximizeTerminal: return .maximizeTerminal
         case .minimizeTerminal: return .minimizeTerminal
         case .switchTerminalMode: return .switchTerminalMode
@@ -233,8 +235,7 @@ enum TerminalControlMap {
         "T3": [.reconnect],
         "T4": [.changeAddress],
         "T5": [.login],
-        // 창 최대화 ↔ 이전 크기(T6, 초록 점)·최소화(T7, 노란 점). 사용자 저장 크기는 최대화가 바꾸지 않는다.
-        "T6": [.maximizeTerminal],
+        "T6": [.toggleFullScreen, .maximizeTerminal],
         "T7": [.minimizeTerminal],
         "T8": [.switchTerminalMode],
         "T9": [.toggleLightPin],
@@ -319,6 +320,7 @@ extension TerminalModel {
         switch action {
         case .jumpToNextAttention: jumpToNextAttention()
         case .closeTerminal: closeHandler?()
+        case .toggleFullScreen: fullScreenHandler?()
         case .maximizeTerminal: maximizeHandler?()
         case .minimizeTerminal: minimizeHandler?()
         case .switchTerminalMode: switchTerminalMode()

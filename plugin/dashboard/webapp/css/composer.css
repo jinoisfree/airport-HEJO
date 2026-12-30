@@ -2,10 +2,13 @@
 .composer { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding: 0 12px max(8px, calc(var(--safe-bottom) - 8px)); }
 .composer-card { --side-height: 30px; --side-gap: 8px; }
 .composer-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(202px, calc(100% - 8px)); height: var(--side-height); margin: 0 0 var(--side-gap) 4px;
-  overflow: hidden; border: 1px solid var(--field-border); border-radius: 8px; background: var(--card); }
-.composer-sides button { padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--field-ink); font: 500 13px var(--font); }
-.composer-sides button:focus-visible { outline: 1px solid currentColor; outline-offset: -4px; }
-.composer-sides button[aria-pressed="true"] { background: var(--key); color: var(--key-ink); }
+  border: 1px solid var(--field-border); border-radius: 8px; background: var(--card); }
+/* 보이는 높이는 28px이고, 누르는 자리는 투명한 테두리로 위아래 여백까지 44px이다. 세로 모서리 값에는 그 테두리 8px이 들어 있다 */
+.composer-sides button:first-child { border-radius: 7px 0 0 7px / 15px 0 0 15px; }
+.composer-sides button:last-child { border-radius: 0 7px 7px 0 / 0 15px 15px 0; }
+.composer-sides button { margin: -8px 0; padding: 0; border: 0 solid transparent; border-width: 8px 0; background: transparent padding-box; color: var(--field-ink); font: 500 13px var(--font); }
+.composer-sides button:focus-visible { outline: 1px solid currentColor; outline-offset: -12px; }
+.composer-sides button[aria-pressed="true"] { background-color: var(--key); color: var(--key-ink); }
 .composer-chat-people, .composer-side-slot { display: contents; }
 .composer-start .newtopic-secret > [data-icon] { display: none; }
 .composer[data-side="new"] { --key: #fff; --key-ink: #0a0d12; --rim: #d4d6dc; --stroke: 1px; }
@@ -118,22 +121,16 @@
 /* 막힌 버튼을 눌러도 이벤트가 바깥으로 가서 키보드가 닫히지 않는다 */
 .composer-card button:disabled { pointer-events: none; }
 
-/* 폰은 원래 26px인 직원 줄 또는 36px인 도구 줄 안에서만 전환한다. */
-.composer-card[data-swipe="off"] { touch-action: pan-y pinch-zoom; }
+/* 폰에서는 가로 밀기를 swipe.js가 받는다. 글 쓰는 칸은 스스로 스크롤하는 상자라 따로 적는다. 쓰고 있는 글이 있으면 글자 동작에 맡긴다 */
+.composer-card[data-swipe="off"], .composer-card[data-swipe="off"] .composer-input:is(:not(:focus), :placeholder-shown) { touch-action: pan-y pinch-zoom; }
 .composer-card[data-swipe="off"] .composer-input { -webkit-user-select: text; user-select: text; }
-.composer-mobile {
-  flex: none; display: grid; place-items: center; min-width: 46px; height: var(--tap);
-  padding: 0; margin-block: -4px; border: 0; background: transparent; color: var(--key-ink);
-  white-space: nowrap; font: 500 12px/1 var(--font);
-}
-.composer-mobile span { display: flex; align-items: center; justify-content: center; height: 22px;
-  min-width: 100%; border-radius: 7px; padding: 0 7px; background: var(--key); }
+/* 화면 읽기에만 있는 전환 단추. 사파리는 손가락 가까이의 누를 것을 찾아 누르므로 손가락을 아예 받지 않게 한다 */
+.composer-spoken { padding: 0; border: 0; pointer-events: none; }
 .composer-compact:not(.composer-solo) :is(.composer-chat-people, .composer-recipients) {
   display: flex; align-items: center; gap: 6px; height: 26px; min-width: 0; margin-right: 3px;
 }
-.composer-compact .composer-pill { align-self: center; min-width: var(--tap); margin-right: auto; }
+.composer-compact .composer-pill { align-self: center; min-width: var(--tap); }
 .composer-compact .composer-pill::after { top: calc(50% - 4px); }
-.composer-compact:not(.composer-solo) .composer-mobile { position: relative; top: -4px; padding-top: 8px; min-width: 50px; }
 .composer-compact .composer-recipients .newtopic-secret { position: relative; top: -4px; }
 .composer-compact[data-side="new"] .composer-start .newtopic-secret {
   justify-content: center; height: var(--tap); min-width: var(--tap); min-height: var(--tap);
@@ -157,13 +154,11 @@
 .composer-solo .setting-context::after { left: 50%; }
 .composer-solo .setting-chip { max-width: calc(100% - var(--tap)); min-width: var(--tap); padding-inline: 3px; }
 .composer-compact .composer-settings { container: composer-settings / inline-size; }
+/* 좁으면 장식(그림, 꺾쇠)을 먼저 빼고 모델 이름을 줄인다. 추론 수준은 숨기지 않는다 */
 @container composer-settings (max-width: 176px) {
   .setting-chip > :first-child { display: none; }
 }
 @container composer-settings (max-width: 150px) {
-  .setting-chip .setting-level { display: none; }
-}
-@container composer-settings (max-width: 119px) {
   .setting-chip > [data-icon="chevron-down"] { display: none; }
 }
 

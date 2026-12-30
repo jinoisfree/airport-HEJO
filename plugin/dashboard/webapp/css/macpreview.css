@@ -1,0 +1,34 @@
+/* 비어 있는 1px 자리가 대화에 보일 때만 확인한다. 확대 중에는 줄 높이를 지킨다. */
+.mac-preview-slot { width: var(--chatrow-max); min-height: var(--monitor-height, 1px); }
+.mac-preview { width: 100%; overflow: hidden; border: 1px solid #334862; border-radius: 16px; background: #17273c; color: #edf2fb;
+  font-size: 13px; line-height: 1.55; -webkit-user-select: none; user-select: none; }
+.mac-preview-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; }
+.mac-preview-bar strong { color: #ffd16a; }
+.mac-preview-bar small { font-size: 13px; color: #a7b8ce; }
+.mac-preview:has(.mac-preview-view:not([hidden])) strong::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 0; background: currentColor; border-radius: 50%; }
+.mac-preview-bar .btn { position: relative; flex: none; padding: 7px 13px; min-height: 36px; border: 1px solid #526680; border-radius: 8px;
+  background: #1b2f47; color: inherit; font: inherit; font-weight: 550; }
+.mac-preview-bar .btn::after { content: ""; position: absolute; inset: -5px 0; }
+.mac-preview-bar .btn:last-child { margin-left: auto; }
+.mac-preview-bar .btn-danger { color: #ffb4ab; border-color: #805356; }
+@media (hover: hover) { .mac-preview-bar .btn:hover { background: #314762; } }
+.mac-preview-view { position: relative; display: block; width: 100%; padding: 0; border: none; background: #080e1b; cursor: zoom-in; }
+.mac-preview-view:focus-visible { outline-offset: -2px; }
+.mac-preview-view canvas { display: block; width: 100%; max-height: 52dvh; object-fit: contain; pointer-events: none; }
+.mac-preview-view canvas + canvas { position: absolute; inset: 0; height: 100%; }
+.mac-preview-shield { font-weight: 700; }
+.mac-preview-shield[data-state="limited"] { color: #ffb4ab; }
+.mac-preview-blocked { display: grid; place-items: center; aspect-ratio: 16 / 10; color: white; }
+.mac-preview-dialog { margin: auto; padding: 0; border: 0; width: min(100vw - var(--safe-left) - var(--safe-right), 138dvh); max-width: none;
+  max-height: calc(var(--app-height) - var(--safe-top) - var(--safe-bottom)); background: transparent; overscroll-behavior: contain; }
+.mac-preview-dialog::backdrop { background: #080e1bea; }
+.mac-preview-dialog .mac-preview-view { cursor: zoom-out; }
+.mac-preview-dialog canvas { max-height: max(80px, var(--app-height) - var(--safe-top) - var(--safe-bottom) - 172px); }
+
+.drawer-person > .btn.mac-preview-setting { flex: 1 0 100%; }
+.mac-preview-setting[aria-pressed="true"] { border-color: var(--accent); color: var(--ticket); }
+.mac-preview-note { margin-top: -4px; font-size: 12px; line-height: 1.5; word-break: keep-all; }
+/* 서랍이 낮으면 새 설정과 안내가 검색칸이나 새 대화 단추를 가리지 않게 한다. */
+@container drawer (max-height: 460px) {
+  .drawer-person:has(.mac-preview-setting) { max-height: max(64px, 100cqh - 250px); overflow-y: auto; }
+}

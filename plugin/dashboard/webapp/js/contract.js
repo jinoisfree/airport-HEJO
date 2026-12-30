@@ -119,7 +119,7 @@ export function errorText(error) {
  * @typedef {{id: string, name: string, kind: string, lead_profile: string|null, status: string, members: Member[]}} Project
  * @typedef {{id: string, project_id: string, title: string, flight_code: string, status: string, archived: boolean,
  *   default_recipient: {profile: string, reason: string}|null, pending_count: number, created_at: string, updated_at: string,
- *   last_message_at: string|null, origin: {kind: string}|null, pin_order?: number, group_id?: string|null, isPartial?: true, secret?: true, offers?: PushRecord[],
+ *   last_message_at: string|null, origin: {kind: string}|null, pin_order?: number, setting_waiting?: boolean, group_id?: string|null, isPartial?: true, secret?: true, offers?: PushRecord[],
  *   sign_request?: {message_id: string, approval_id: string}}} Topic
  *   offers는 이 대화에 보여 준 유효한 푸시 승인 기록, sign_request는 그 글로 지시한 푸시가 서명을 기다린다는 뜻이다.
  * @typedef {{approval_id: string, kind: 'push', job_id: string, developer: string, flight: string|null, topic_id: string|null, title: string,
@@ -132,7 +132,10 @@ export function errorText(error) {
  *   error: {code: string, message: string}|null, created_at: string, completed_at: string|null,
  *   preludes?: {index: number, text: string, in_text: boolean}[],
  *   activities: Activity[], attachments?: Attachment[], artifacts?: MessageArtifact[], route?: object, card: object|null,
- *   setting_changes?: SettingChange[], sms_cards?: SmsCard[]}} Message
+ *   setting_changes?: SettingChange[], sms_cards?: SmsCard[], choice_cards?: ChoiceCard[], choice_reply?: true}} Message
+ * @typedef {{id: string, question: string, summary?: string, options: {id: string, label: string}[],
+ *   state: 'waiting'|'answered'|'expired'|'stale', selected_id: string|null, created_at: string, expires_at: string,
+ *   resolved_at: string|null}} ChoiceCard
  * @typedef {{id: string, name: string, handle: string, is_group: boolean, text: string, state: string, note?: string,
  *   created_at: string, resolved_at: string|null}} SmsCard
  * @typedef {{id: string, card_id: string|null, key: string, label: string, target_label: string, before_label: string, after_label: string,
@@ -200,6 +203,7 @@ export function errorText(error) {
  * @property {Object<string, {skipped: string[], sending: boolean, undoSent: boolean}>} settingAnswers   session.js. 열쇠는 설정 카드 id(답하기) 또는 변경 id(되돌리기).
  *   skipped는 카드에서 체크를 끈 줄, undoSent는 맥 앱에 되돌리기를 보내고 결과를 기다림
  * @property {Object<string, 'send'|'deny'>} smsAnswers           session.js. 문자 카드 id → 눌러서 결과를 기다리는 단추
+ * @property {Object<string, 'sending'|'checking'>} choiceAnswers  session.js. 고르기 카드 id → 응답 중 또는 결과 확인 중
  * @property {{name: string, arg: any}|null} sheet               ui.js
  * @property {'left'|'right'|false} drawer                       ui.js. 열려 있는 서랍의 쪽
  * @property {{id: number, text: string, tone: 'info'|'error'}|null} toast   ui.js
@@ -238,7 +242,7 @@ export function initialState() {
     recents: { items: [], truncated: false, loaded: false, loading: false, error: null }, found: null, grouping: null,
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
     artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, cardCreatedAt: {}, responding: {}, notices: {},
-    sends: [], sentSeq: {}, drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {}, settingAnswers: {}, smsAnswers: {},
+    sends: [], sentSeq: {}, drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {}, settingAnswers: {}, smsAnswers: {}, choiceAnswers: {},
     sheet: null, drawer: false, toast: null, confirm: null,
     settings: {}, models: {}, context: {}, skills: {}, uploads: {}, starts: {},
     secure: { topicId: null, items: [], busy: {}, notices: {} }, secureScreen: null,

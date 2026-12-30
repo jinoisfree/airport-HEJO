@@ -8,6 +8,17 @@ import Testing
     // 화면 1440×900, 메뉴 막대 25pt(visibleFrame 위쪽이 875까지).
     private let screen = ScreenGeometry(frame: CGRect(x: 0, y: 0, width: 1440, height: 900), visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 875))
 
+    @Test func fullScreenReservesOnlyTheMenuAreaInsideTheWindow() {
+        let second = CGRect(x: -2560, y: 200, width: 2560, height: 1440)
+        func inset(_ frame: CGRect, safeTop: CGFloat, menu: CGFloat) -> CGFloat {
+            TerminalWindowPolicy.fullScreenTopInset(frame: frame, screen: second, safeTop: safeTop, menuHeight: menu)
+        }
+        #expect(inset(second, safeTop: 0, menu: 25) == 25)
+        #expect(inset(second, safeTop: 0, menu: 0) == 24)
+        #expect(inset(second, safeTop: 38, menu: 25) == 38)
+        #expect(inset(second.offsetBy(dx: 0, dy: -38), safeTop: 38, menu: 25) == 0)
+    }
+
     // 규칙: 메뉴 막대 영역은 화면 위쪽에서 visibleFrame을 뺀 띠다.
     @Test func menuBarRegionIsTheStripAboveVisibleFrame() {
         #expect(TerminalWindowPolicy.menuBarRegion(screen: screen) == CGRect(x: 0, y: 875, width: 1440, height: 25))

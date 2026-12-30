@@ -10,8 +10,10 @@ import re
 import secrets
 import sqlite3
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
+from .. import choice_cards
 from ..clock import format_ts, in_zone, next_daily, parse_ts
 from ..constants import ARTIFACT_DAILY_TIME, FINANCE_PROJECT_KIND, HEAD_TIMEZONE
 from ..store import Store, StoreError
@@ -44,7 +46,7 @@ def artifact_text(artifact_id: str, title: str) -> str:
 
 
 _COLUMNS = ("key, profile, job_id, owner, state, name, draft, wants_topic, topic_id, since, pause_note, paused_at, "
-            "seen_execution_id, signal, due, artifact_id")
+            "seen_execution_id, signal, due, artifact_id, choice_only")
 _NOT_MOVING = "json_extract(draft, '$.transfer') IS NULL AND json_extract(draft, '$.transferring_to') IS NULL"
 
 
@@ -67,6 +69,7 @@ class Row:
     signal: str | None = None
     due: str | None = None
     artifact_id: str | None = None
+    choice_only: bool = False
 
     def link(self) -> dict[str, Any]:
         """계약 5절 **ScheduleLink**."""
@@ -74,6 +77,8 @@ class Row:
         data = {"profile": self.profile, "job_id": self.job_id, "name": self.name, "destination": destination,
                 "topic_id": self.topic_id, "pause_note": self.pause_note, "paused_at": self.paused_at,
                 "seen_execution_id": self.seen_execution_id}
+        if self.choice_only:
+            data["choice_only"] = True
         if self.signal:
             data.update(signal=self.signal, name=signal_name(self.signal))
             if self.signal == "finance":
@@ -86,7 +91,8 @@ class Row:
 def _row(row: sqlite3.Row) -> Row:
     return Row(row["key"], row["profile"], row["job_id"], row["owner"], row["state"], row["name"],
                json.loads(row["draft"]) if row["draft"] else None, bool(row["wants_topic"]), row["topic_id"], row["since"],
-               row["pause_note"], row["paused_at"], row["seen_execution_id"], row["signal"], row["due"], row["artifact_id"])
+               row["pause_note"], row["paused_at"], row["seen_execution_id"], row["signal"], row["due"], row["artifact_id"],
+               bool(row["choice_only"]))
 
 
 def _json(draft: dict[str, Any] | None) -> str | None:
@@ -172,7 +178,7 @@ class Book:
 
     # -- 만들기 단계 ---------------------------------------------------------------------------------------------
     def begin(self, key: str, *, profile: str, owner: str, name: str, draft: dict[str, Any], topic_id: str | None,
-              signal: str | None = None, due: str | None = None, artifact_id: str | None = None) -> Row:
+              signal: str | None = None, due: str | None = None, artifact_id: str | None = None, choice_only: bool = False) -> Row:
         """만들 내용을 적는다. 같은 `key`가 이미 있으면 그 행을 그대로 돌려준다."""
         draft = dict(draft)
         draft.pop("signal", None)
@@ -186,9 +192,10 @@ class Book:
             name = signal_name(signal)
             draft = _signal_draft(signal, draft)
         self.store.run(
-            "INSERT INTO schedule_jobs(key, profile, owner, state, name, draft, wants_topic, topic_id, since, signal, due, artifact_id) "
-            "VALUES (?, ?, ?, 'making', ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING",
-            (key, profile, owner, name, _json(draft), int(topic_id is not None), topic_id, self.store.now_ts(), signal, due, artifact_id))
+            "INSERT INTO schedule_jobs(key, profile, owner, state, name, draft, wants_topic, topic_id, since, signal, due, artifact_id, "
+            "choice_only) VALUES (?, ?, ?, 'making', ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING",
+            (key, profile, owner, name, _json(draft), int(topic_id is not None), topic_id, self.store.now_ts(), signal, due, artifact_id,
+             choice_only))
         row = self.by_key(key)
         assert row is not None
         return row
@@ -232,13 +239,14 @@ class Book:
             if other is not None and other.key != key:
                 if other.signal or other.owner != "app":
                     raise StoreError("다른 예약이 같은 번호로 등록돼 있습니다.")
-                self.drop(other.key)
+                # 같은 예약의 연결을 이어받으므로 대기 카드를 닫지 않는다.
+                self.store.run("DELETE FROM schedule_jobs WHERE key = ?", (other.key,))
                 linked = other if not mine.signal and (other.draft or {}).get("topic_chosen") else mine
                 self.store.run(
                     "UPDATE schedule_jobs SET owner = ?, wants_topic = ?, topic_id = ?, since = ?, pause_note = ?, paused_at = ?, "
-                    "seen_execution_id = ? WHERE key = ?",
+                    "seen_execution_id = ?, choice_only = ? WHERE key = ?",
                     (mine.owner if mine.signal else "app", int(linked.wants_topic), linked.topic_id, linked.since,
-                     other.pause_note, other.paused_at, other.seen_execution_id, key))
+                     other.pause_note, other.paused_at, other.seen_execution_id, linked.choice_only, key))
             self.store.run("UPDATE schedule_jobs SET job_id = ?, state = 'created' WHERE key = ?", (job_id, key))
 
     def ready(self, key: str, tell: str | None = None) -> None:
@@ -289,7 +297,8 @@ class Book:
 
     # -- 고치기·지우기 -------------------------------------------------------------------------------------------
     def put(self, profile: str, job_id: str, changes: dict[str, Any]) -> Row:
-        """예약 화면의 부분 저장. 일반 예약만 소유자가 app으로 바뀌며 신호는 표시용 값만 받는다."""
+        """예약 화면의 부분 저장. 일반 예약만 소유자가 app으로 바뀌며 신호는 표시용 값만 받는다.
+        옛 앱이 보내지 않은 고르기 전용 설정은 유지한다."""
         with self.store.txn():
             now = self.store.now_ts()
             self.store.run(
@@ -297,15 +306,17 @@ class Book:
                 (f"job:{profile}:{job_id}", profile, job_id, now))
             row = self.get(profile, job_id)
             assert row is not None
-            if row.signal and ("topic_id" in changes or "name" in changes):
-                raise ValueError("신호 예약의 이름과 받을 대화는 고칠 수 없습니다.")
+            if row.signal and changes.keys() & {"topic_id", "name", "choice_only"}:
+                raise ValueError("신호 예약의 이름과 받을 대화, 고르기 전용 설정은 고칠 수 없습니다.")
             values: dict[str, Any] = {"owner": row.owner if row.signal else "app"}
-            values.update({k: changes[k] for k in ("name", "pause_note", "paused_at", "seen_execution_id") if k in changes})
+            values.update({k: changes[k] for k in ("name", "pause_note", "paused_at", "seen_execution_id", "choice_only") if k in changes})
+            if changes.get("topic_id", row.topic_id) != row.topic_id or changes.get("choice_only", row.choice_only) != row.choice_only:
+                # 실행 시각은 초 단위다. 전용 연결을 바꾼 바로 그 초의 실행까지 넘겨야 이전 답이 일반 글로 공개되지 않는다.
+                boundary = format_ts(self.store.clock.now() + timedelta(seconds=1)) if row.choice_only else now
+                values["since"] = max(row.since, boundary)
             if "topic_id" in changes:
                 topic_id = changes["topic_id"]
                 values.update(topic_id=topic_id, wants_topic=int(topic_id is not None))
-                if topic_id != row.topic_id:
-                    values["since"] = now  # 새 대화에는 이제부터 시작한 실행만 넣는다
                 if row.draft is None:
                     values["draft"] = '{"topic_chosen": true}'  # 만드는 중인 예약과 합쳐질 때(`created`) 고른 것을 지킨다
             self.store.run(f"UPDATE schedule_jobs SET {', '.join(f'{k} = ?' for k in values)} WHERE key = ?", (*values.values(), row.key))
@@ -316,11 +327,16 @@ class Book:
     def rename(self, profile: str, job_id: str, name: str) -> None:
         self.store.run("UPDATE schedule_jobs SET name = ? WHERE profile = ? AND job_id = ? AND signal IS NULL", (name, profile, job_id))
 
-    def drop(self, key: str) -> None:
+    def drop(self, key: str) -> list[str]:
+        """연결 삭제와 남은 카드 닫기를 함께 확정하고 대기가 바뀐 주제만 돌려준다."""
         with self.store.txn():
-            if row := self.by_key(key):
+            row = self.by_key(key)
+            if row:
                 self._drop_daily(row)
             self.store.run("DELETE FROM schedule_jobs WHERE key = ?", (key,))
+            if row and row.job_id and row.choice_only:
+                return choice_cards.expire_link(self.store, row.profile, row.job_id)
+            return []
 
     def detach(self, row: Row) -> bool:
         """즉시 전달 자격과 내용을 지우고 번호를 모르더라도 Hermes에서 찾을 식별자는 남긴다."""

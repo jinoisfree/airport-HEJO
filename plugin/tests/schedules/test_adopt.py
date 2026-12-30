@@ -96,7 +96,8 @@ async def test_without_the_script_the_old_runner_keeps_running_and_nothing_is_le
         await desk.live("2026-01-07T12:00:00")
         assert desk.runs() == {"01-05": 1, "01-06": 1, "01-07": 1}
         assert desk.row() is None and desk.cron.stored == {} and "create" not in desk.cron.names()
-        assert desk.said() == [] and (await env.ok(await env.get("/schedules"))) == {"schedules": [], "moving": 0}
+        assert desk.said() == [] and (await env.ok(await env.get("/schedules"))) == {
+            "schedules": [], "moving": 0, "choice_supported": True}
 
 
 @async_test

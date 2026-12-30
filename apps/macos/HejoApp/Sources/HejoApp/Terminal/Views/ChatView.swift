@@ -18,8 +18,8 @@ struct ChatView: View {
     @Local private var flip = DevFlipModel()
     /// 지금 화면에 붙인 개발실 연결. 앞면의 개발실 창과 뒷면이 함께 쓴다. 보관은 `model.devRooms`가 한다.
     @Local private var devRoom: DevRoom? = nil
-    /// 창이 가려지면 거짓(개발실 갱신을 멈춘다).
-    @Local private var windowVisible = true
+    /// 창이 보이는지 확인될 때만 개발실과 미니 모니터를 갱신한다.
+    @Local private var windowVisible = false
     /// 창에 시트(푸시 검토, 금고 승인 등)가 떠 있다. 그동안 스스로 뒤집으면 시트를 띄운 면이 내려가 시트가 닫힌다.
     @Local private var sheetOpen = false
 
@@ -49,6 +49,7 @@ struct ChatView: View {
                         voiceBar(topic.id)
                     } else {
                         towerSide(topic, session: session)
+                            .environment(\.macPreviewVisible, showsTower && windowVisible && !sheetOpen)
                     }
                 } else {
                     if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
@@ -231,7 +232,6 @@ struct ChatView: View {
     private func closeDevRoom() {
         guard let devRoom else { return }
         devRoom.session.detach()
-        windowVisible = true
     }
 
     /// 놓은 것 중 폴더는 받지 않고 한 줄로 알리며, 나머지 파일은 `attachURLs` 한 번으로 넘긴다(크기·개수 검사는 기존 첨부 규칙).
@@ -1051,10 +1051,11 @@ struct MessageList: View {
         // 나타내는 중인 답의 글자 수는 아직 화면 높이가 아니므로 넣지 않는다(`onRowGrowth`가 대신 알린다).
         let text = MessageScrollPolicy.growthSignature(
             lastID: last?.id, textLength: revealingReply(last) == nil ? last?.text.count ?? 0 : 0, state: last.map { "\($0.state)" } ?? "", activityCount: last?.activities.count ?? 0)
-        // 설정 줄과 문자 카드는 처리되거나 실패 까닭이 붙으면 높이가 바뀐다.
+        // 카드가 처리되거나 실패 까닭이 붙으면 높이가 바뀐다.
         let settings = (last?.settingChanges ?? []).map { "|set|\($0.state)" }.joined()
         let sms = (last?.smsCards ?? []).map { "|sms|\($0.state)" }.joined()
-        return text + settings + sms
+        let choices = (last?.choiceCards ?? []).map { "|choice|\($0.state)" }.joined()
+        return text + settings + sms + choices
     }
 
     private func measure(id: String?, seq: Int?, destination: MessageScrollPolicy.Destination?) -> some View {
@@ -1528,9 +1529,26 @@ struct MessageRow: View {
                 SmsCardView(card: card, message: message, name: name, model: model).bubbleWidth(.card)
             }
 
+            if message.state == .completed {
+                ForEach(message.choiceCards ?? []) { card in
+                    ChoiceCardView(card: card, message: message, name: name, model: model).bubbleWidth(.card)
+                }
+            }
+
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.
             VStack(alignment: .leading, spacing: 4) {
                 VStack(alignment: .leading, spacing: 0) {
+                    if !light, !isSecret, message.state == .streaming, !model.isFinanceSelected,
+                       model.selectedProject?.customerChannel == nil, model.messages.failure == nil,
+                       let topic = model.selectedTopic, !topic.secret, !topic.archived, topic.origin == nil,
+                       message.topicID == topic.id, let head = model.head, head.isAssigned,
+                       message.authorProfile == head.profile, let deliveryID = message.deliveryID,
+                       model.phase.isConnected, model.eventStream == .live, let client = model.pluginClient {
+                        MacPreviewRow(terminal: model, client: client,
+                                      target: .init(connection: client.connectionID, topic: topic.id, delivery: deliveryID),
+                                      activity: MacPreviewMonitor.activeTool(in: message.activities))
+                            .id(deliveryID)
+                    }
                     if !light, message.topicID == model.selectedTopicID,
                        model.secureInputs.topicID != message.topicID || model.secureInputs.items.isEmpty,
                        let deliveryID = message.deliveryID, let client = model.pluginClient,
@@ -1622,7 +1640,7 @@ struct MessageRow: View {
     }
 
     /// 메시지 아래 버튼 줄: 실패한 답 아래 '다시 시도'(H7), 중지된 답 아래 '되돌리기 요청'(H8).
-    /// '다시 시도'는 S16이 끄면 숨는다. '되돌리기 요청'은 메시지 버튼이 아니라 중지 뒤 조치라 항상 보인다.
+    /// 고르기 답에는 결과를 확인하기 전에 새 지시를 보내는 단추를 두지 않는다.
     @ViewBuilder private var recoveryButtons: some View {
         let shown = visibleButtons
         HStack(spacing: 6) {
@@ -1632,7 +1650,7 @@ struct MessageRow: View {
                     model.submit(.retryDelivery(deliveryID: deliveryID))
                 }
             }
-            if message.state == .cancelled {
+            if message.state == .cancelled && !message.choiceReply {
                 let done = model.undoRequested.contains(message.id)
                 recoveryButton(done ? "되돌리기 요청함" : "되돌리기 요청", icon: "arrow.uturn.backward", disabled: done, id: "message.undo") {
                     model.submit(.requestUndo(messageID: message.id))

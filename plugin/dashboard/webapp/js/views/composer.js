@@ -14,6 +14,7 @@ import { mountSettingChips } from './settings.js';
 const LONG_PRESS_MS = 450;
 const PLUS_MIN_PX = 120; // 카드 위에 더하기 목록이 두 줄 반도 못 들어가면 카드를 덮고 띄운다
 const HISTORY_MAX = 50;
+const CHAT_HINT = '이어서 대화하기'; // 폰에서 이어 쓰는 쪽을 부르는 이름. 새 주제 쪽은 'New topic'이다
 const EMPTY_DRAFT = Object.freeze({ text: '', to: Object.freeze([]) });
 const NOBODY = Object.freeze({ known: false, members: [], mentioned: [], unknown: [], chosen: [], to: [], fallback: null, missing: false, profile: null, title: '' });
 
@@ -80,10 +81,11 @@ export function startProject(state, topic) {
   return project.id;
 }
 
-export function placeholderFor(topic, { known, missing, title }, head) {
+export function placeholderFor(topic, { known, missing, title }, head, isPhone = false) {
   if (topic?.archived) return '보관된 주제예요';
   if (isHeadless(topic, head)) return '헤드가 지정되지 않아 보낼 수 없어요 · 지난 대화는 볼 수 있어요';
   if (missing) return '받을 직원이 없어요 · @직원으로 지정하세요';
+  if (isPhone) return CHAT_HINT;
   return `${known ? `${title}에게 ` : ''}메시지`;
 }
 
@@ -261,9 +263,8 @@ export function mountComposer(root, deps) {
   }, icon('stop'));
   const actions = h('div', { class: 'composer-actions' }, steerButton, sendButton, stopButton);
   const people = h('div', { class: 'composer-chat-people' }, pill);
-  const slot = h('div', { class: 'composer-side-slot' });
   const card = h('div', { class: 'composer-face' }, notice, only, people, picker, h('div', {}, stripRoot, field),
-    h('div', { class: 'composer-row' }, plusButton, plusList, settingsRoot, slot, actions));
+    h('div', { class: 'composer-row' }, plusButton, plusList, settingsRoot, actions));
   const sideButton = (side, title) => h('button', {
     type: 'button', data: { side }, on: { click: () => switchTo(side) },
   }, title);
@@ -271,13 +272,13 @@ export function mountComposer(root, deps) {
   const chat = sideButton('chat', 'Chat');
   const sides = h('div', { class: 'composer-sides', role: 'group', 'aria-label': '입력창 전환' }, fresh, chat);
   const phone = globalThis.matchMedia?.('(max-width: 560px), (pointer: coarse) and (orientation: landscape) and (max-height: 520px)');
-  const mode = h('span');
-  const flip = h('button', { type: 'button', class: 'composer-mobile', testid: 'composer-switch',
-    on: { click: () => switchTo(flip.dataset.next) } }, mode);
+  // 폰에서는 밀어서 바꾼다. 화면 읽기로는 밀 수 없어 보이지 않는 단추를 남긴다. 자판의 초점은 받지 않는다.
+  const flip = h('button', { type: 'button', class: 'sr-only composer-spoken', testid: 'composer-switch', tabindex: '-1', hidden: true,
+    on: { click: () => switchTo(inline ? 'chat' : 'new') } });
   const start = h('div', { hidden: true });
   const frame = h('div', { class: 'composer-card' }, sides, card, start);
   const announcement = h('span', { class: 'sr-only', role: 'status' });
-  const panel = h('div', { class: 'composer', hidden: true }, list, frame, announcement);
+  const panel = h('div', { class: 'composer', hidden: true }, list, flip, frame, announcement);
   root.replaceChildren(panel);
 
   const typing = createTyping(input);
@@ -289,9 +290,11 @@ export function mountComposer(root, deps) {
   function swipeState() {
     const state = store.get();
     const project = startProject(state, topic);
+    // state.drawer는 닫히기 시작할 때 비워진다. 판이 다 들어갈 때까지는 서랍의 것이다.
+    const drawer = state.drawer || document.querySelector('.drawer[data-shown]');
     return {
       key: inline ?? topicId,
-      blocked: state.epoch !== epoch || state.topicId !== topicId || state.sheet || state.drawer || state.confirm ||
+      blocked: state.epoch !== epoch || state.topicId !== topicId || state.sheet || drawer || state.confirm ||
         state.artifact || state.secureScreen || typing.composing || inline?.isComposing(),
       locked: !project || state.starts[project]?.state === 'sending' ||
         state.sends.some((item) => item.topicId === topicId && item.state === 'sending'),
@@ -319,7 +322,6 @@ export function mountComposer(root, deps) {
     }
     const previous = inline ? start.querySelector('textarea') : input;
     const focusEditor = !compact || document.activeElement === previous;
-    const focusButton = document.activeElement === flip;
     if ((side === 'new') === Boolean(inline)) {
       previous.focus({ preventScroll: true });
       return;
@@ -338,6 +340,7 @@ export function mountComposer(root, deps) {
       const face = {
         anchor: frame,
         focusEditor,
+        isPhone: () => Boolean(phone?.matches),
         current: () => {
           const now = store.get();
           const open = now.topics.items.find((item) => item.id === topicId) || session.currentTopic() || topic;
@@ -356,8 +359,7 @@ export function mountComposer(root, deps) {
         editor.setSelectionRange(saved[0], saved[1]);
         editor.scrollTop = saved[2];
       }
-      if (focusButton) flip.focus({ preventScroll: true });
-      setText(announcement, inline ? 'New topic, 새 주제 시작' : 'Chat, 현재 주제에 이어 쓰기');
+      setText(announcement, inline ? 'New topic, 새 주제 시작' : CHAT_HINT);
       swipe.slide(from || (inline ? -24 : 24));
     } else if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const target = inline ? start.firstChild : card;
@@ -377,26 +379,17 @@ export function mountComposer(root, deps) {
     const many = state.projects.find((item) => item.id === projectId)?.members?.length > 1;
     panel.classList.toggle('composer-compact', Boolean(compact));
     panel.classList.toggle('composer-solo', Boolean(compact && !many));
-    const rows = inline?.rows ?? { people, slot };
+    const rows = inline?.rows ?? { people };
     // 직원이 한 명이면 받는 직원 줄이 없다. 시크릿도 아래 도구 줄에 둔다.
     if (rows.secret) {
       const place = compact && !many ? rows.slot : rows.people;
       if (rows.secret.parentNode !== place) place.append(rows.secret);
     }
-    if (!compact) flip.remove();
+    flip.hidden = !compact;
     if (!projectId) return;
     const hasNew = hasContent(state, projectId);
     const hasChat = draftOf(state).text || state.uploads[topicId]?.length;
-    if (compact) {
-      const place = many ? rows.people : rows.slot;
-      if (flip.parentNode !== place) place.append(flip);
-      const name = inline ? 'New topic' : 'Chat';
-      setText(mode, name);
-      flip.dataset.next = inline ? 'chat' : 'new';
-      setAttr(flip, 'aria-label', name);
-      const description = inline ? '새 주제 시작, Chat으로 전환' : '현재 주제에 이어 쓰기, New topic으로 전환';
-      setAttr(flip, 'aria-description', description + ((inline ? hasChat : hasNew) ? ', 초안 있음' : ''));
-    }
+    if (compact) setText(flip, `${inline ? `${CHAT_HINT}로` : 'New topic으로'} 전환${(inline ? hasChat : hasNew) ? ', 초안 있음' : ''}`);
     const mark = (button, selected, saved, label) => {
       setAttr(button, 'aria-pressed', String(selected));
       setAttr(button, 'aria-label', label + (!selected && saved ? ', 초안 있음' : ''));
@@ -660,7 +653,7 @@ export function mountComposer(root, deps) {
     if (popup === 'steer' && !(view.mode === 'queue' && view.canSend)) popup = null;
 
     if (field.dataset.text !== view.text) field.dataset.text = view.text;
-    setAttr(input, 'placeholder', placeholderFor(topic, view.recipients, state.head));
+    setAttr(input, 'placeholder', placeholderFor(topic, view.recipients, state.head, phone?.matches));
     input.readOnly = Boolean(topic?.archived);
     renderRecipients(view.recipients);
     setText(notice, view.notice);
@@ -757,7 +750,11 @@ export function mountComposer(root, deps) {
   });
   render();
   const unsubscribe = store.subscribe(refresh); // 아래 부품들보다 먼저 그려 그들이 새 view를 읽게 한다.
-  phone?.addEventListener('change', render);
+  const turned = () => {
+    render();
+    inline?.render();
+  };
+  phone?.addEventListener('change', turned);
   const strip = mountStrip(stripRoot, deps, () => topicId);
   const chosenSettings = mountSettingChips(settingsRoot, deps, () => {
     const profile = topicId === null ? null : view.recipients.profile;
@@ -780,7 +777,7 @@ export function mountComposer(root, deps) {
     destroy() {
       swipe?.destroy();
       leaveStart();
-      phone?.removeEventListener('change', render);
+      phone?.removeEventListener('change', turned);
       unsubscribe();
       release();
       menu.destroy();

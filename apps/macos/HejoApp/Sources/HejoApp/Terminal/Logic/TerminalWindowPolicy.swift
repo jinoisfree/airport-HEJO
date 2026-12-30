@@ -30,9 +30,17 @@ enum TerminalWindowPolicy {
     /// 메뉴 막대가 자동으로 숨겨져 `visibleFrame`이 화면 위 끝까지 올라온 경우에 쓰는 가정 높이.
     static let fallbackMenuBarHeight: CGFloat = 24
 
-    /// 다른 앱의 전체화면 위에도 뜨고(`fullScreenAuxiliary`), 모든 Spaces에 나타난다(`canJoinAllSpaces`).
-    /// `moveToActiveSpace`·`fullScreenPrimary`·`fullScreenNone`은 이 둘과 함께 쓸 수 없어 넣지 않는다.
+    /// 평소에는 다른 앱의 전체 화면 위와 모든 데스크톱에서 펫과 함께 열 수 있다.
     static let collectionBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+    /// 터미널이 자기 Space를 쓰는 동안만 보조 창 역할과 모든 공간 참여를 함께 내려놓는다.
+    static let fullScreenBehavior: NSWindow.CollectionBehavior = [.fullScreenPrimary, .ignoresCycle]
+
+    /// 메뉴 막대가 내려올 자리를 남기되 노치 등으로 AppKit이 이미 비운 부분은 다시 더하지 않는다.
+    static func fullScreenTopInset(frame: CGRect, screen: CGRect, safeTop: CGFloat, menuHeight: CGFloat) -> CGFloat {
+        let reserved = max(0, screen.maxY - frame.maxY)
+        let menu = menuHeight > 0 ? menuHeight : fallbackMenuBarHeight
+        return max(0, max(safeTop, menu) - reserved)
+    }
 
     /// 애플 기본 방식으로 크기를 바꿀 수 있는 패널(10단계 추가 3). 제목 막대는 투명·제목 숨김·신호등 숨김(컨트롤러가 정한다)이라 모양은 그대로이고,
     /// `.fullSizeContentView`라 내용이 제목 막대 자리까지 채운다. 활성화(포커스)를 빼앗지 않는다. `.miniaturizable`이 있어야 Dock으로 최소화된다.

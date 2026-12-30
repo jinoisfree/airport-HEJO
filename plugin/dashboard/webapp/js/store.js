@@ -1,6 +1,7 @@
 // 화면 상태와 그 상태를 바꾸는 순수 규칙. 통신과 순서는 session.js가 맡는다.
 // 상태는 불변이다. 바뀐 가지만 새 객체로 만들고, 바뀐 것이 없으면 받은 상태를 그대로 돌려준다.
 import { LIMITS, initialState } from './contract.js';
+import { choiceCards } from './choicecards.js';
 
 const ACTIVITIES_MAX = 50;
 const FRAME_FALLBACK_MS = 100;
@@ -118,8 +119,9 @@ export function applyEvent(state, event) {
       return applyRowEvent(applyMessageEvent(state, event), event);
     case 'message.delta':
     case 'message.activity':
-    case 'setting.changed': // 이 둘은 서버의 이벤트가 아니다. 설정·문자 카드의 응답을 session이 이 모양으로 넣는다
+    case 'setting.changed': // 서버의 이벤트가 아니다. 카드의 응답을 session이 이 모양으로 넣는다
     case 'sms.changed':
+    case 'choice.changed':
       return applyMessageEvent(state, event);
     case 'approval.requested':
     case 'question.requested':
@@ -149,16 +151,25 @@ export function applyChatEvent(chat, { type, data }, replay = false) {
   if (type === 'message.completed') return putMessage(dropStream(chat, data.message.id), data.message);
   if (type === 'setting.changed') return putAttached(chat, 'setting_changes', data.changes);
   if (type === 'sms.changed') return putAttached(chat, 'sms_cards', [data.card]);
+  if (type === 'choice.changed') return putAttached(chat, 'choice_cards', [data.card]);
   return chat;
 }
 
-/** 답의 `key` 칸에 붙은 것(설정 변경, 문자 카드)을 id로 맞춰 새 값으로 바꾼다. */
+/** 답의 `key` 칸에 붙은 카드를 id로 맞춰 새 값으로 바꾼다. */
 function putAttached(chat, key, values) {
   const fresh = new Map(values.map((value) => [value.id, value]));
-  const has = (message) => message[key]?.some(({ id }) => fresh.has(id));
+  const has = (message) => Array.isArray(message[key]) && message[key].some((item) => fresh.has(item?.id));
   if (!chat.items.some(has)) return chat;
   return { ...chat, items: chat.items.map((message) => (has(message)
-    ? { ...message, [key]: message[key].map((value) => fresh.get(value.id) ?? value) } : message)) };
+    ? { ...message, [key]: message[key].map((value) => fresh.get(value?.id) ?? value) } : message)) };
+}
+
+/** 답했거나 닫힌 카드는 늦게 온 페이지나 완료 이벤트로 다시 열지 않는다. */
+function keepClosedChoices(local, incoming) {
+  if (!local?.choice_cards || !Array.isArray(incoming.choice_cards)) return incoming;
+  const closed = choiceCards(local).filter(({ state }) => ['answered', 'expired', 'stale'].includes(state));
+  if (!closed.length) return incoming;
+  return { ...incoming, choice_cards: incoming.choice_cards.map((card) => closed.find(({ id }) => id === card?.id) ?? card) };
 }
 
 const isFinished = (message) => message.state !== 'streaming';
@@ -194,6 +205,7 @@ function keepBubbleEnds(known, message) {
 function putMessage(chat, received) {
   const index = chat.items.findIndex((item) => item.id === received.id);
   const known = chat.items[index];
+  received = keepClosedChoices(known, received);
   // 이벤트에는 평가가 실리지 않는다(계약 5절). 자리가 옮겨져도 알고 있던 평가를 지우지 않는다.
   const rated = known?.rating === undefined || 'rating' in received ? received : { ...received, rating: known.rating };
   const message = keepBubbleEnds(known, rated);
@@ -574,7 +586,7 @@ export function mergeMessagePage(state, topicId, page, mode) {
 function mergeMessage(local, message, streams) {
   if (isFinished(message)) {
     delete streams[message.id];
-    return message;
+    return keepClosedChoices(local, message);
   }
   if (local && isFinished(local)) return local;
   const stream = streams[message.id];
@@ -758,14 +770,14 @@ const SILENT_CHARS = 64;
 
 const isSilentText = (text) => text.length <= SILENT_CHARS && SILENT_REPLIES.includes(text.trim().toLowerCase());
 
-/** Hermes의 '답하지 않음' 표시뿐인 답. 말풍선을 그리지 않고 새 답으로도 세지 않는다. 실패한 답은 오류를, 설정 줄이나 문자 카드가 붙은 답은 그것을 보여야 하므로 아니다. */
+/** Hermes의 '답하지 않음' 표시뿐인 답. 실패한 답과 설정 줄이나 카드가 붙은 답은 보여야 한다. */
 export function isSilent(message) {
   return message.author_kind === 'agent' && message.state !== 'failed' && !message.card && !message.setting_changes && !message.sms_cards
-    && isSilentText(message.text);
+    && !choiceCards(message).length && isSilentText(message.text);
 }
 
-/** 글은 '답하지 않음' 표시뿐이고 문자 카드가 붙은 답. 표시는 보이지 않고 카드만 보인다. */
-export const isSmsOnly = (message) => Boolean(message.sms_cards) && isSilentText(message.text);
+/** 글은 '답하지 않음' 표시뿐이면 문자·고르기 카드만 보인다. */
+export const isCardOnly = (message) => Boolean(message.sms_cards || choiceCards(message).length) && isSilentText(message.text);
 
 /** 읽음을 세는 글: 끝까지 쓴 직원 글. 고객 채널에서 가져온 글과 예약 결과처럼 전달이 없는 글도 센다(계약 6절 GET /unread-topics). */
 export const isReply = (message) => message.author_kind === 'agent' && message.state === 'completed';

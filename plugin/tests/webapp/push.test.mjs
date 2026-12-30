@@ -364,6 +364,21 @@ test('알림거리가 아닌 것: 멈춘 답, 쓰는 중, 이미 끝난 허락, 
   assert.equal(noticeOf({ type: 'message.completed', data: completed('x', 't2', { author_profile: null })[1] }).title, 'atlas · 답이 끝났어요');
 });
 
+const waitingChoices = { choice_cards: [{ state: 'answered' }, { state: 'waiting', question: '비밀 질문' }, { state: 'waiting' }] };
+
+test('대화·예약 고르기 카드는 글당 질문 하나만 알리고 주제와 카드 내용을 숨긴다', () => {
+  const schedule = { name: '비밀 예약', profile: 'atlas', ok: true };
+  for (const [type, data] of [completed('m1', 't2', waitingChoices), imported('m1', null, 't2', { schedule, ...waitingChoices })]) {
+    assert.deepEqual(noticeOf({ type, data }, '비밀 제목'), {
+      id: 'choice:m1', kind: 'question', title: 'atlas · 질문이 있어요', topicId: 't2',
+      body: '대화를 열어 확인하세요', at: data.message.completed_at,
+    });
+    assert.equal(noticeOf({ type: type === 'message.created' ? 'message.completed' : 'message.created', data }), null);
+    data.message.choice_cards = [{ state: 'expired' }, { state: 'stale' }, { state: 'answered' }];
+    assert.equal(noticeOf({ type, data }), null);
+  }
+});
+
 test('고객 카드는 사례 표대로 알린다', () => {
   for (const { name, message, next, sections, card, topic = '고객 A', want } of CARD_CASES) {
     const board = card === undefined ? { cards: [{ type: 'composed', sections: sections.map((items) => ({ items: items.map(itemOf) })) }], next, markdown: '' } : card;
@@ -1110,6 +1125,41 @@ test('다른 곳에서 답한 허락의 배너는 사라진다', async () => {
   assert.ok(env.state.banner);
   env.emit('approval.resolved', { pending_id: 'p1' });
   assert.equal(env.state.banner, null);
+});
+
+test('고르기 배너는 뒤에 글이 와도 유지하고 대기가 끝나면 닫는다. 보고 있는 대화와 중복은 알리지 않는다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server, ['question'])).login();
+  const event = completed('m1', 't2', { ...waitingChoices, text: '[SILENT]' });
+  env.emit(...event);
+  assert.equal(env.state.banner?.id, 'choice:m1');
+  env.emit(...imported('m2', null));
+  env.emit('topic.updated', { topic: { id: 't2', setting_waiting: true } });
+  assert.equal(env.state.banner?.id, 'choice:m1');
+  env.emit('topic.updated', { topic: { id: 't2' } });
+  assert.equal(env.state.banner, null);
+  env.emit(...event);
+  await env.patch({ topicId: 't2' });
+  env.emit(...completed('m3', 't2', waitingChoices));
+  assert.equal(env.state.banner, null);
+  const muted = await openApp(server, createDevice('other').subscribed(server, ['completed'])).login();
+  muted.emit(...completed('m4', 't2', waitingChoices));
+  assert.equal(muted.state.banner, null);
+});
+
+test('고르기 카드는 복귀할 때 워커와 시스템이 알린 글을 빼고 남은 글만 배너로 알린다', async () => {
+  const server = createServer();
+  const env = await openApp(server, createDevice().subscribed(server, ['question'])).login();
+  await env.look('hidden');
+  await env.advance(59000);
+  env.listeners.container.message({ data: { type: 'cardShown', id: 'choice:m1' } });
+  env.device.shown.push({ tag: 'choice:m2', data: { topicId: 't2' } });
+  const finish = env.hold('notifications', 'before');
+  await env.look('visible');
+  for (const id of ['m1', 'm2', 'm3']) env.emit(...completed(id, 't2', waitingChoices));
+  assert.equal(env.state.banner, null);
+  await finish();
+  assert.equal(env.state.banner?.id, 'choice:m3');
 });
 
 test('고객 카드의 배너는 아는 주제의 제목을 붙이고, 끈 종류·숨은 동안·보고 있는 대화의 것은 보이지 않는다', async () => {

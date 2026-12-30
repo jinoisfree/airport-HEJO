@@ -278,6 +278,8 @@ protocol SettingsServerAPI: Sendable {
     func saveClaudeMemorySettings(revision: Int, folders: [ClaudeMemorySelection]) async throws -> ClaudeMemorySettings
     func ratingFeedback() async throws -> Bool
     func setRatingFeedback(enabled: Bool) async throws -> Bool
+    func macPreviewEnabled() async throws -> Bool
+    func setMacPreviewEnabled(_ enabled: Bool) async throws -> Bool
     /// `GET /hire-template` → `profile`(빈 값은 자동 선택).
     func hireTemplateProfile() async throws -> String
     /// `PUT /hire-template {profile}` → 서버가 저장한 값(빈 값은 해제).
@@ -319,6 +321,8 @@ extension SettingsServerAPI {
     }
     func ratingFeedback() async throws -> Bool { throw Self.headUnavailable }
     func setRatingFeedback(enabled: Bool) async throws -> Bool { throw Self.headUnavailable }
+    func macPreviewEnabled() async throws -> Bool { throw Self.headUnavailable }
+    func setMacPreviewEnabled(_ enabled: Bool) async throws -> Bool { throw Self.headUnavailable }
     func hireTemplateProfile() async throws -> String { throw Self.headUnavailable }
     func setHireTemplateProfile(_ profile: String) async throws -> String { throw Self.headUnavailable }
     func headProactive() async throws -> HeadProactive { throw Self.headUnavailable }

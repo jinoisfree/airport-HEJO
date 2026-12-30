@@ -19,6 +19,7 @@ private struct ControlRoomSettingsPage: View {
     var body: some View {
         SettingsPage {
             headCard
+            macPreviewCard
             VoiceSettingsView(model: voice)
             memoryProfileCard
             statusCard
@@ -30,6 +31,29 @@ private struct ControlRoomSettingsPage: View {
         }
         .disabled(model.busy)
         .task { await model.load() }
+    }
+
+    private var macPreviewCard: some View {
+        SettingsCard("서버 맥 미니 모니터") {
+            if let enabled = model.macPreviewEnabled {
+                Toggle("헤드가 서버 맥을 조작할 때 채팅에 표시", isOn: Binding(
+                    get: { enabled },
+                    set: { value in Task { await model.updateMacPreview(value) } }))
+                    .disabled(model.macPreviewBusy)
+                    .accessibilityIdentifier("settings.controlRoom.macPreview")
+            } else if model.macPreviewBusy {
+                Text("불러오는 중이에요.").foregroundStyle(.secondary)
+            }
+            Text("모든 기기에 적용돼요. 서버 맥의 주 화면 전체가 보여서 다른 창이나 알림, 입력 중인 정보도 보일 수 있어요.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let message = model.macPreviewMessage {
+                Text(message).font(.caption).foregroundStyle(.orange)
+                Button("다시 불러오기") { Task { await model.updateMacPreview() } }
+                    .disabled(model.macPreviewBusy)
+            }
+        }
+        .settingsAnchor(.macPreview)
+        .task { await model.updateMacPreview() }
     }
 
     private var ratingFeedbackCard: some View {

@@ -27,6 +27,7 @@ import { mountDrawer } from './views/drawer.js';
 import { sheets as groupSheets } from './views/groups.js';
 import { mountHeader } from './views/header.js';
 import { mountLogin } from './views/login.js';
+import { createMacPreview } from './views/macpreview.js';
 import { sheets as menuSheets } from './views/menu.js';
 import { sheets as newtopicSheets } from './views/newtopic.js';
 import { mountBanner, sheets as notifySheets } from './views/notify.js';
@@ -116,6 +117,7 @@ function createDeps() {
     settings: createSettings(tools),
     secure: createSecure(tools),
     screen: createScreen(tools),
+    macPreview: createMacPreview(tools),
     voice: createVoice({ ...tools, loadEngine: () => import('./voice/engine.js') }),
     push: createPush(tools),
   };

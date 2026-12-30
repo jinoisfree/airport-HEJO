@@ -288,6 +288,20 @@ test('직원의 도구 사이 말만 나뉘고 완료·다시 읽기 뒤에도 �
   assert.deepEqual(lab.named('rate'), [['m1', 'good']]);
 });
 
+test('고르기 카드가 붙은 답도 앞말을 나누고, 침묵 표시뿐인 본문은 보이지 않는다', () => {
+  const card = {
+    id: 'chc_example_1', question: '어디에 둘까요?', options: [{ id: 'left', label: '왼쪽' }, { id: 'right', label: '오른쪽' }],
+    state: 'waiting', selected_id: null, created_at: '2026-12-29T01:00:00Z', expires_at: '2026-12-30T01:00:00Z', resolved_at: null,
+  };
+  const more = { preludes: [{ index: 0, text: '확인할게요.', in_text: false }], choice_cards: [card] };
+  const row = setup().row(agent({ text: '골라 주세요.', ...more }));
+  assert.deepEqual(bubbleTexts(row), ['확인할게요.', '골라 주세요.']);
+  assert.equal(all(row, 'choice-card').length, 1);
+  const silent = setup().row(agent({ text: '[SILENT]', ...more }));
+  assert.ok(!silent.node.textContent.includes('SILENT'));
+  assert.equal(all(silent, 'choice-card').length, 1);
+});
+
 test('활동 앞말은 재생 때 한 번만 붙고, 페이지에 포함된 글과 같은 문장으로 시작하는 보고도 남는다', () => {
   const turn = replyStream();
   const first = { index: 0, text: '기다려요.', in_text: false };

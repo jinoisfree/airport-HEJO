@@ -46,7 +46,7 @@ class FakeElement extends FakeNode {
   constructor(tag) {
     super();
     this.nodeName = tag.toUpperCase(); this.nodeType = 1; this.attributes = {}; this.dataset = {}; this.className = ''; this.listeners = {}; this.top = 0;
-    this.style = { setProperty() {} };
+    this.style = { setProperty() {}, removeProperty() {} };
     const names = () => this.className.split(' ').filter(Boolean);
     this.classList = {
       add: (name) => { this.className = [...new Set([...names(), name])].join(' '); },
@@ -56,6 +56,7 @@ class FakeElement extends FakeNode {
     };
   }
   setAttribute(name, value) { this.attributes[name] = String(value); }
+  removeAttribute(name) { delete this.attributes[name]; }
   getAttribute(name) { return this.attributes[name] ?? null; }
   getAttributeNames() { return Object.keys(this.attributes); }
   get hidden() { return 'hidden' in this.attributes; }
@@ -63,7 +64,10 @@ class FakeElement extends FakeNode {
   addEventListener(name, fn) { (this.listeners[name] ??= []).push(fn); }
   removeEventListener(name, fn) { this.listeners[name] = (this.listeners[name] ?? []).filter((item) => item !== fn); }
   fire(name, more) { for (const fn of this.listeners[name] ?? []) fn({ target: this, currentTarget: this, ...more }); }
-  querySelector() { return null; }
+  querySelector(selector) { return selector?.startsWith('.') ? find(this, selector.slice(1)) : null; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  focus() {}
   closest(selector) {
     for (let node = this; node; node = node.parentNode) if (selector === `#${node.attributes.id}`) return node;
     return null;
@@ -146,6 +150,7 @@ registerHooks({
 });
 
 const { mountChat } = await import('../../dashboard/webapp/js/views/chat.js');
+const { createMacPreview } = await import('../../dashboard/webapp/js/views/macpreview.js');
 const { applyChatEvent, emptyChat } = await import('../../dashboard/webapp/js/store.js');
 
 // ── 도우미 ──
@@ -160,7 +165,7 @@ const agent = (id, seq, more) => ({ ...MESSAGE, id, seq, author_kind: 'agent', a
 const writing = (id, seq) => agent(id, seq, { state: 'streaming', completed_at: null });
 
 /** 지난 글 둘과 높이가 `height`인 쓰는 중인 답을 맨 아래에서 보고 있는 대화. */
-function setup(t, { height, now = MESSAGE.created_at }) {
+function setup(t, { height, now = MESSAGE.created_at, macPreview = { destroy() {} } }) {
   view = VIEW;
   head = HEAD;
   given.clear();
@@ -182,6 +187,7 @@ function setup(t, { height, now = MESSAGE.created_at }) {
   const card = new FakeElement('main');
   card.append(root);
   const unmount = mountChat(root, {
+    macPreview,
     store: { get: () => state, subscribe: (fn) => { render = fn; return () => {}; } }, ui: { openDrawer() { drawerCalls++; } }, api: {},
     session: { onForget: () => () => {}, markSeen: (id) => seenTopics.push(id), currentTopic: () => lab?.unlisted ?? null, loadOlder() { olderCalls++; } },
     // 진짜 outbox처럼 바로 대기줄에 넣는다. 화면은 다음 프레임에야 다시 그린다.
@@ -237,6 +243,593 @@ function setup(t, { height, now = MESSAGE.created_at }) {
 }
 
 const MOVED = [{ message_id: 'm3', seq: 5 }];
+
+// 미니 모니터: 장치 대신 합성 JPEG 표식과 고정 크기 비트맵을 주고 캔버스에서 그린 위치를 관측한다.
+const topic = { id: 't1', project_id: 'head', origin: null };
+const running = { id: 'activity1', kind: 'tool', name: 'computer_use', label: 'computer_use', state: 'running' };
+const picture = (step = 1, motion = 'click', pointer = { x: .25, y: .5 }) => ({
+  state: 'visible', frame: '/9j/2Q==', step, motion, pointer,
+});
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+function monitor(t, replies, { reduced = false, decode } = {}) {
+  const reads = [], paints = [], closed = [], timers = new Map(), animations = new Map();
+  let clock = 0, next = 0, forget;
+  const bitmap = () => ({ width: 960, height: 540, close() { closed.push(true); } });
+  const device = Object.assign(new FakeElement('window'), {
+    performance: { now: () => clock }, matchMedia: () => ({ matches: reduced }),
+    requestAnimationFrame(fn) { animations.set(++next, fn); return next; },
+    cancelAnimationFrame(id) { animations.delete(id); },
+    createImageBitmap: decode ?? bitmap,
+  });
+  const macPreview = createMacPreview({
+    window: device, ui: { toast() {} },
+    api: { macPreview(body, signal) { reads.push({ body, signal }); return replies.shift(); } },
+    timers: { set(fn, ms) { timers.set(++next, { fn, at: clock + ms }); return next; }, clear(id) { timers.delete(id); } },
+    session: {
+      onForget(fn) { forget = fn; return () => {}; },
+      async request(call) {
+        const value = await call();
+        return value instanceof Error ? { ok: false, error: value } : { ok: true, value };
+      },
+    },
+  });
+  const lab = setup(t, { height: 100, macPreview });
+  const slot = macPreview.slot;
+  const view = find(slot, 'mac-preview-view');
+  const [image, mouse] = view.childNodes;
+  for (const node of [image, mouse]) {
+    const context = {};
+    for (const key of ['beginPath', 'moveTo', 'lineTo', 'closePath', 'clearRect', 'roundRect', 'drawImage', 'fillText',
+      'arc', 'translate', 'scale', 'save', 'restore', 'fill', 'stroke']) context[key] = (...values) => paints.push([key, ...values]);
+    node.getContext = () => context;
+  }
+  const ready = {
+    phase: 'ready', user: { user_id: 'user' }, head: { state: 'ready', profile: 'jarvis', projectId: 'head' },
+    stream: 'live', topics: { items: [topic] }, secure: { topicId: null, items: [] },
+  };
+  lab.change(ready);
+  return {
+    lab, device, image, mouse, reads, paints, animations, closed, bitmap, slot, view, ready, forget, timers,
+    get box() { return lab.seen('mac-preview')[0]; },
+    click(name) { lab.seen('mac-preview-' + name)[0].fire('click'); },
+    activity(item) { lab.open('t1', [{ ...writing('m3', 3), activities: [item] }]); },
+    async see(isIntersecting = true) { sight.fn([{ target: slot, isIntersecting }]); await settled(); },
+    async tick(ms) {
+      clock += ms;
+      for (const [id, fn] of [...animations]) if (animations.delete(id)) fn(clock);
+      for (const [id, { at, fn }] of [...timers]) if (at <= clock && timers.delete(id)) fn();
+      await settled();
+    },
+  };
+}
+
+test('미니 모니터는 보이는 헤드 답에서만 확인하고 화면 전환·다른 직원·비밀·고객 주제를 뺀다', async (t) => {
+  const m = monitor(t, [picture()]);
+  assert.equal(m.slot.parentNode.dataset.messageId, 'm3');
+  assert.equal(m.reads.length, 0);
+  await m.see();
+  assert.deepEqual(m.reads[0].body, { action: 'read', topic_id: 't1', delivery_id: 'd1' });
+  assert.match(m.box.textContent, /화면 전체를 보여 주는 중/);
+  assert.doesNotMatch(m.lab.said, /9j|화면 전체/);
+  for (const blocked of [{ stream: 'reconnecting' }, { expired: true }, { user: null }, { sheet: {} }, { drawer: true },
+    { secureScreen: {} }, { artifact: {} }, { phase: 'login' }, { head: { ...m.ready.head, profile: 'other' } },
+    { topics: { items: [{ ...topic, secret: true }] } }, { topics: { items: [{ ...topic, origin: { kind: 'customer' } }] } }]) {
+    m.lab.change(blocked);
+    assert.equal(m.slot.parentNode, null);
+    assert.equal(m.image.width, 0);
+    m.lab.change({ ...m.ready, expired: false, sheet: null, drawer: false, artifact: null, secureScreen: null });
+    assert.ok(m.slot.parentNode);
+  }
+  m.lab.open('t1', [agent('m3', 3)]);
+  assert.equal(m.slot.parentNode, null);
+  await m.tick(5000);
+  assert.equal(m.reads.length, 1);
+});
+
+test('일반 프로젝트에서 헤드가 답하는 동안에도 표시하고 금융과 고객 채널은 비운다', async (t) => {
+  const m = monitor(t, [picture()]);
+  const project = { ...PROJECTS[0], id: 'general', kind: 'general' };
+  m.lab.change({ projectId: project.id, projects: [project], topics: { items: [{ ...topic, project_id: project.id }] } });
+  await m.see();
+  assert.equal(m.image.width, 960);
+  for (const privateProject of [{ ...project, kind: 'finance' }, { ...project, customer_channel: {} }]) {
+    m.lab.change({ projects: [privateProject] });
+    assert.equal(m.slot.parentNode, null);
+    assert.equal(m.image.width, 0);
+    m.lab.change({ projects: [project] });
+  }
+});
+
+test('도구 시작 전 초당 한 번, 동작 중 최대 세 번, 활동이 끝나면 즉시 비운다', async (t) => {
+  const m = monitor(t, [{ state: 'idle', frame: null }, picture(), picture(2), picture(3)]);
+  await m.see();
+  await m.tick(999);
+  assert.equal(m.reads.length, 1);
+  await m.tick(1);
+  assert.equal(m.image.width, 960);
+  m.activity(running);
+  await m.tick(333);
+  assert.equal(m.reads.length, 2);
+  await m.tick(1);
+  assert.equal(m.reads.length, 3);
+  await m.tick(334);
+  assert.equal(m.reads.length, 4);
+  m.activity({ ...running, state: 'done' });
+  assert.equal(m.box, undefined);
+  assert.equal(m.image.width, 0);
+  assert.equal(m.mouse.width, 0);
+  assert.equal(m.animations.size, 0);
+});
+
+test('같은 화면에서 클릭 물결은 한 번만, 다음 클릭은 앞 자리에서 출발하고 드래그 선은 확인된 두 점을 잇는다', async (t) => {
+  const m = monitor(t, [picture(), picture(), picture(2, 'click', { x: .75, y: .5 }),
+    picture(3, 'drag', { from_x: .2, from_y: .3, x: .8, y: .4 }), picture(4, 'click', null), picture(5, 'down', null)]);
+  const calls = (key) => m.paints.filter(([name]) => key === name).map(([, ...args]) => args);
+  m.activity(running);
+  await m.see();
+  assert.deepEqual(calls('translate').at(-1), [240, 270]);
+  assert.equal(calls('arc').length, 1);
+  await m.tick(334);
+  assert.equal(calls('arc').length, 1);
+  await m.tick(334);
+  await m.tick(120);
+  assert.deepEqual(calls('translate').at(-1), [480, 270]);
+  await m.tick(120);
+  assert.deepEqual(calls('translate').at(-1), [720, 270]);
+  assert.equal(calls('arc').length, 2);
+  await m.tick(94);
+  await m.tick(210);
+  assert.deepEqual(calls('moveTo').at(-2), [192, 162]);
+  assert.deepEqual(calls('lineTo').at(-4), [480, 189]);
+  await m.tick(124);
+  assert.equal(m.mouse.width, 0);
+  assert.match(m.box.textContent, /누르는 중/);
+  await m.tick(334);
+  assert.match(m.box.textContent, /↓ 아래로 스크롤/);
+  assert.equal(m.closed.length, 6);
+});
+
+test('동작 줄이기는 즉시 이동하고, 화면을 눌러도 확대만 한다. 가리거나 꺼지면 위치도 없앤다', async (t) => {
+  const m = monitor(t, [picture(), { state: 'blocked', frame: null }, { state: 'terminal', frame: null }, { state: 'off', frame: null }], { reduced: true });
+  await m.see();
+  assert.equal(m.animations.size, 0);
+  assert.ok(!m.paints.some(([kind]) => kind === 'arc'));
+  m.view.fire('click');
+  assert.equal(find(m.slot, 'mac-preview-dialog').open, true);
+  assert.equal(m.reads.length, 1);
+  await m.tick(1000);
+  assert.equal(find(m.slot, 'mac-preview-dialog').open, false);
+  assert.match(m.box.textContent, /macOS가 화면 촬영을 차단했어요/);
+  assert.deepEqual([m.mouse.width, m.image.width], [0, 0]);
+  await m.tick(1000);
+  assert.match(m.box.textContent, /터미널/);
+  await m.tick(1000);
+  assert.equal(m.box, undefined);
+});
+
+test('수동 AI 차단과 감지 상태를 구별하고, 손을 떼도 자동 차단이면 계속 알린다', async (t) => {
+  const m = monitor(t, [
+    { ...picture(1, 'type', null), shield: 'limited' }, { manual: true },
+    { state: 'idle', frame: null, manual: true, shield: 'protected' }, { manual: false },
+    { ...picture(2, 'type', null), shield: 'protected' }, { enabled: false },
+  ]);
+  await m.see();
+  assert.match(m.box.textContent, /입력 중/);
+  assert.match(m.box.textContent, /AI 차단 미확인/);
+  assert.equal(m.image.width, 960);
+  m.click('shield');
+  await settled();
+  assert.match(m.box.textContent, /차단 확인 중/);
+  assert.doesNotMatch(m.box.textContent, /AI는 볼 수 없음/);
+  await m.tick(1000);
+  assert.match(m.box.textContent, /이어서 하기/);
+  assert.equal(m.image.width, 0);
+  m.click('shield');
+  await settled();
+  await m.tick(1000);
+  assert.match(m.box.textContent, /AI 눈 가리기/);
+  assert.match(m.box.textContent, /나만 보는 중 · AI는 볼 수 없음/);
+  m.click('stop');
+  assert.equal(m.image.width, 0);
+  await m.tick(4000);
+  assert.deepEqual(m.reads.filter(({ body }) => body.action !== 'read').map(({ body }) => body), [
+    { action: 'shield', enabled: true, topic_id: 't1', delivery_id: 'd1' },
+    { action: 'shield', enabled: false, topic_id: 't1', delivery_id: 'd1' },
+    { action: 'set', enabled: false },
+  ]);
+  assert.equal(m.reads.length, 6);
+});
+
+const failedRead = (kind, code) => Object.assign(new Error('합성 오류'), { kind, code });
+
+for (const [name, failure] of [
+  ['빈 응답', null], ['시간 초과', failedRead('network', 'timeout')], ['연결 오류', failedRead('network', 'connection_failed')],
+]) {
+  test('수동 보호 직후 ' + name + ' 때에도 이어서 하기와 저속 조회를 유지한다', async (t) => {
+    const m = monitor(t, [picture(), { manual: true }, failure,
+      { state: 'idle', frame: null, manual: true, shield: 'limited' }, { manual: false }]);
+    m.activity(running);
+    await m.see();
+    m.click('shield');
+    await settled();
+    await m.tick(334);
+    assert.equal(m.image.width, 0);
+    assert.equal(m.mouse.width, 0);
+    assert.equal(m.lab.seen('mac-preview-shield')[0]?.textContent, '이어서 하기');
+    assert.match(m.box.textContent, /AI 차단 미확인/);
+    assert.doesNotMatch(m.box.textContent, /AI는 볼 수 없음|화면 전체를 보여 주는 중/);
+    await m.tick(999);
+    assert.equal(m.reads.length, 3);
+    await m.tick(1001);
+    assert.equal(m.reads.length, 4);
+    assert.equal(m.reads.at(-1).body.action, 'read');
+    m.click('shield');
+    await settled();
+    assert.deepEqual(m.reads.at(-1).body, { action: 'shield', enabled: false, topic_id: 't1', delivery_id: 'd1' });
+  });
+}
+
+test('도구 종료와 읽기 실패가 겹쳐도 수동 보호를 직접 풀 수 있다', async (t) => {
+  const m = monitor(t, [{ ...picture(), shield: 'protected', manual: true }, failedRead('server'), { manual: false }]);
+  m.activity(running);
+  await m.see();
+  m.activity({ ...running, state: 'done' });
+  await m.tick(1000);
+  assert.equal(m.lab.seen('mac-preview-shield')[0]?.textContent, '이어서 하기');
+  m.click('shield');
+  await settled();
+  assert.equal(m.reads.at(-1).body.enabled, false);
+  assert.equal(m.box, undefined);
+});
+
+test('화면을 읽지 못했다는 안내는 AI 차단을 확인했다는 뜻을 담지 않는다', async (t) => {
+  const m = monitor(t, [{ state: 'hidden', frame: null, shield: 'limited' }]);
+  await m.see();
+  assert.match(m.box.textContent, /화면을 불러오지 못했어요/);
+  assert.match(m.box.textContent, /AI 차단 미확인/);
+  assert.doesNotMatch(m.box.textContent, /보호된 화면|AI는 볼 수 없음/);
+});
+
+test('수동 보호 중 잘못된 shield는 그림과 차단 확답을 지우고, 확인이 끝날 때까지 조회를 겹치지 않는다', async (t) => {
+  let finish;
+  const m = monitor(t, [{ ...picture(), manual: true, shield: 'protected' },
+    { ...picture(2), manual: false, shield: 'unknown' }, new Promise((resolve) => { finish = resolve; })]);
+  await m.see();
+  assert.match(m.box.textContent, /나만 보는 중/);
+  await m.tick(1000);
+  assert.equal(m.image.width, 0);
+  assert.equal(m.mouse.width, 0);
+  assert.equal(m.lab.seen('mac-preview-shield')[0]?.textContent, '이어서 하기');
+  assert.match(m.box.textContent, /AI 차단 미확인/);
+  assert.doesNotMatch(m.box.textContent, /AI는 볼 수 없음/);
+  await m.tick(2000);
+  await m.see();
+  await m.tick(30000);
+  assert.equal(m.reads.length, 3);
+  finish({ state: 'idle', frame: null, manual: false });
+  await settled();
+  assert.equal(m.box, undefined);
+});
+
+test('탭을 숨기면 예약된 확인을 취소하고 돌아오기 전에는 다시 읽지 않는다', async (t) => {
+  const listeners = new Set();
+  t.mock.method(document, 'addEventListener', (key, fn) => { if (key === 'visibilitychange') listeners.add(fn); });
+  t.mock.method(document, 'removeEventListener', (key, fn) => { if (key === 'visibilitychange') listeners.delete(fn); });
+  t.after(() => { document.visibilityState = 'visible'; });
+  const setTab = (state) => { document.visibilityState = state; for (const notify of listeners) notify(); };
+  const m = monitor(t, [{ ...picture(), manual: true, shield: 'protected' }, failedRead('network'), picture(2)]);
+  await m.see();
+  await m.tick(1000);
+  setTab('hidden');
+  assert.equal(m.box, undefined);
+  assert.equal(m.timers.size, 0);
+  await m.tick(30000);
+  assert.equal(m.reads.length, 2);
+  setTab('visible');
+  await settled();
+  assert.equal(m.image.width, 960);
+  m.lab.unmount();
+  assert.equal(m.image.width, 0);
+  assert.equal(m.mouse.width, 0);
+  assert.equal(m.animations.size, 0);
+  assert.equal(m.timers.size, 0);
+  assert.equal(listeners.size, 0);
+});
+
+test('수동 보호 중 권한 거절은 확인 단추와 읽기를 모두 중단한다', async (t) => {
+  const m = monitor(t, [{ ...picture(), manual: true, shield: 'protected' }, failedRead('forbidden')]);
+  await m.see();
+  await m.tick(1000);
+  assert.equal(m.box, undefined);
+  assert.equal(m.image.width, 0);
+  await m.tick(30000);
+  assert.equal(m.reads.length, 2);
+});
+
+test('수동 설정만 확인됐으면 차단은 미확인이며, 해제 요청 실패를 자동 재전송하지 않는다', async (t) => {
+  const m = monitor(t, [{ state: 'idle', frame: null, manual: true }, failedRead('network'),
+    { state: 'idle', frame: null, manual: true, shield: 'protected' }]);
+  await m.see();
+  assert.match(m.box.textContent, /AI 차단 미확인/);
+  assert.doesNotMatch(m.box.textContent, /AI는 볼 수 없음/);
+  m.click('shield');
+  await settled();
+  assert.equal(m.lab.seen('mac-preview-shield')[0]?.textContent, '이어서 하기');
+  await m.tick(2000);
+  assert.deepEqual(m.reads.map(({ body }) => body.action), ['read', 'shield', 'read']);
+  assert.match(m.box.textContent, /AI는 볼 수 없음/);
+});
+
+test('동시 요청을 쌓지 않고 화면 이탈 뒤 도착한 그림과 디코드 결과를 모두 폐기한다', async (t) => {
+  let done, decoded;
+  const pending = new Promise((resolve) => { done = resolve; });
+  const m = monitor(t, [pending, picture()], { decode: () => new Promise((resolve) => { decoded = resolve; }) });
+  await m.see();
+  await m.tick(1000);
+  assert.equal(m.reads.length, 1);
+  await m.see(false);
+  assert.equal(m.reads[0].signal.aborted, true);
+  done(picture());
+  await settled();
+  assert.equal(decoded, undefined);
+  await m.see();
+  m.device.fire('pagehide');
+  assert.equal(m.timers.size, 0);
+  decoded(m.bitmap());
+  await settled();
+  assert.deepEqual(m.closed, [true]);
+  assert.equal(m.paints.length, 0);
+  assert.equal(m.box, undefined);
+});
+
+test('잘못된 서버 응답과 연결 단절·로그아웃은 화면을 즉시 닫는다', async (t) => {
+  const m = monitor(t, [picture(), picture(2, 'click', { x: 1.1, y: .4 }), picture(), picture()]);
+  await m.see();
+  await m.tick(1000);
+  assert.equal(m.box, undefined);
+  await m.see(false);
+  await m.see(true);
+  await m.tick(1000);
+  assert.equal(m.image.width, 960);
+  m.device.fire('offline');
+  assert.equal(m.image.width, 0);
+  m.device.fire('online');
+  await m.tick(1000);
+  assert.equal(m.image.width, 960);
+  m.forget();
+  assert.equal(m.image.width, 0);
+  assert.equal(m.mouse.width, 0);
+});
+
+test('다른 창을 닫고 같은 동작을 다시 볼 때 클릭 물결을 되풀이하지 않는다', async (t) => {
+  const m = monitor(t, [picture(), picture()]);
+  await m.see();
+  m.lab.change({ sheet: {} });
+  m.lab.change({ sheet: null });
+  await m.see();
+  await m.tick(1000);
+  assert.equal(m.image.width, 960);
+  assert.equal(m.paints.filter(([kind]) => kind === 'arc').length, 1);
+});
+
+test('잘못된 차단 상태를 보호 중으로 알리지 않는다', async (t) => {
+  const m = monitor(t, [{ ...picture(), shield: ['protected'] }]);
+  await m.see();
+  assert.equal(m.box, undefined);
+  assert.equal(m.paints.length, 0);
+});
+
+test('다음 그림을 오래 풀지 못해도 직전 보호 표시와 그림이 남지 않는다', async (t) => {
+  let finish, first = true;
+  const m = monitor(t, [{ ...picture(), shield: 'protected' }, picture(2)], {
+    decode() {
+      if (first) { first = false; return m.bitmap(); }
+      return new Promise((resolve) => { finish = resolve; });
+    },
+  });
+  await m.see();
+  assert.equal(m.image.width, 960);
+  await m.tick(1000);
+  await m.tick(2000);
+  assert.equal(m.image.width, 0);
+  finish(m.bitmap());
+  await settled();
+  assert.equal(m.closed.length, 2);
+  assert.equal(m.box, undefined);
+});
+
+test('끄는 순간 읽기를 취소하고, 다른 기기에서 설정을 다시 켜면 다음 답에서는 새로 확인한다', async (t) => {
+  let complete;
+  const m = monitor(t, [picture(), new Promise((resolve) => { complete = resolve; }), { enabled: false }, picture()]);
+  await m.see();
+  await m.tick(1000);
+  m.click('stop');
+  assert.equal(m.reads[1].signal.aborted, true);
+  complete(picture(2));
+  await m.tick(1000);
+  assert.equal(m.image.width, 0);
+  assert.equal(m.reads.length, 3);
+  m.lab.open('t1', [{ ...writing('m4', 4), delivery_id: 'd2' }]);
+  await m.see();
+  assert.equal(m.image.width, 960);
+  assert.equal(m.reads.at(-1).body.delivery_id, 'd2');
+});
+
+test('활동 사이의 빈 화면과 화면 확인을 거쳐도 10초 안에 확인한 점에서만 이동한다', async (t) => {
+  const m = monitor(t, [picture(), { state: 'idle', frame: null }, picture(2, 'watch', null),
+    picture(3, 'click', { x: .75, y: .5 }), { state: 'idle', frame: null }, picture(4)]);
+  const last = () => m.paints.filter(([key]) => key === 'translate').at(-1).slice(1);
+  m.activity(running);
+  await m.see();
+  m.activity({ ...running, state: 'done' });
+  assert.deepEqual([m.image.width, m.mouse.width], [0, 0]);
+  await m.tick(1000);
+  m.activity({ ...running, id: 'watch' });
+  await m.tick(334);
+  assert.equal(m.mouse.width, 0);
+  m.activity({ ...running, id: 'watch', state: 'done' });
+  m.activity({ ...running, id: 'click' });
+  await m.tick(334);
+  await m.tick(120);
+  assert.deepEqual(last(), [480, 270]);
+  m.activity({ ...running, id: 'click', state: 'done' });
+  await m.tick(10000);
+  m.activity({ ...running, id: 'late' });
+  await m.tick(334);
+  assert.deepEqual(last(), [240, 270]);
+});
+
+test('위치 미확인·입력·가림·보호 중에는 앞 위치를 재사용하지 않는다', async (t) => {
+  const barriers = [picture(2, 'click', null), picture(2, 'type', null), { state: 'hidden', frame: null },
+    { ...picture(2), shield: 'pending' }, { ...picture(2), manual: true }];
+  const m = monitor(t, barriers.flatMap((item, i) => [picture(i * 3 + 1), { ...item, step: i * 3 + 2 }, picture(i * 3 + 3, 'click', { x: 1, y: 1 })]));
+  await m.see();
+  for (const [index] of barriers.entries()) {
+    if (index > 0) await m.tick(1000);
+    await m.tick(1000);
+    assert.equal(m.mouse.width, 0);
+    await m.tick(1000);
+    assert.deepEqual(m.paints.filter(([key]) => key === 'translate').at(-1).slice(1), [960, 540]);
+  }
+});
+
+const guardText = (m) => m.lab.seen('mac-preview-shield')[0]?.textContent;
+const zoomed = (m) => Boolean(find(m.slot, 'mac-preview-dialog').open);
+
+test('자동으로 막힌 답도 이어서 하기로 풀고 풀린 뒤에는 단추를 지운다', async (t) => {
+  const m = monitor(t, [{ state: 'idle', frame: null, manual: false, auto: true, shield: 'protected' }, { manual: false },
+    { state: 'idle', frame: null, manual: false, shield: 'clear' }]);
+  await m.see();
+  assert.equal(guardText(m), '이어서 하기');
+  assert.match(m.box.textContent, /AI는 볼 수 없음/);
+  m.click('shield');
+  await settled();
+  assert.deepEqual(m.reads.at(-1).body, { action: 'shield', enabled: false, topic_id: 't1', delivery_id: 'd1' });
+  assert.equal(m.box, undefined);
+  await m.tick(1000);
+  assert.equal(m.box, undefined);
+});
+
+test('도우미가 없으면 경고 없이 그 답에서는 다시 읽지 않고 다음 답에서 한 번 더 확인한다', async (t) => {
+  const none = { state: 'idle', frame: null, available: false };
+  const m = monitor(t, [none, none]);
+  await m.see();
+  m.activity(running);
+  await m.tick(30000);
+  m.activity({ ...running, state: 'done' });
+  await m.tick(30000);
+  assert.equal(m.reads.length, 1);
+  assert.equal(m.box, undefined);
+  m.lab.open('t1', [{ ...writing('m4', 4), delivery_id: 'd2' }]);
+  await m.see();
+  assert.equal(m.reads.length, 2);
+});
+
+test('다른 기기에서 끈 동안에도 남은 보호를 풀 단추를 보이고 5초에 한 번만 확인한다', async (t) => {
+  const off = { state: 'off', frame: null };
+  const m = monitor(t, [off, { ...off, manual: true, shield: 'limited' }, { manual: false }, off, picture()]);
+  m.activity(running);
+  await m.see();
+  assert.equal(m.box, undefined);
+  await m.tick(4999);
+  assert.equal(m.reads.length, 1);
+  await m.tick(1);
+  assert.equal(guardText(m), '이어서 하기');
+  assert.equal(m.lab.seen('mac-preview-stop').length, 0);
+  assert.equal(m.image.width, 0);
+  m.click('shield');
+  await settled();
+  assert.equal(m.reads.at(-1).body.enabled, false);
+  assert.equal(m.box, undefined);
+  await m.tick(5000);
+  assert.equal(m.box, undefined);
+  await m.tick(5000);
+  assert.equal(m.image.width, 960);
+});
+
+for (const [name, saved] of [['저장된', { enabled: false }], ['저장하지 못한', failedRead('network')]]) {
+  test('바로 끄기를 ' + name + ' 뒤에도 수동 보호를 풀 단추는 남고 그림은 다시 나오지 않는다', async (t) => {
+    const m = monitor(t, [{ ...picture(), manual: true, shield: 'protected' }, saved, { manual: false }, picture(2)]);
+    await m.see();
+    m.click('stop');
+    assert.equal(m.image.width, 0);
+    assert.equal(guardText(m), '이어서 하기');
+    await settled();
+    assert.equal(guardText(m), '이어서 하기');
+    // 서랍을 열었다 닫아도 같은 답의 단추는 남는다.
+    if (saved instanceof Error) {
+      m.lab.change({ drawer: true });
+      assert.equal(m.box, undefined);
+      m.lab.change({ drawer: false });
+      await m.see();
+      assert.equal(guardText(m), '이어서 하기');
+      await m.tick(30000);
+      assert.equal(m.reads.length, 2);
+    }
+    m.click('shield');
+    await settled();
+    assert.equal(m.reads[2].body.enabled, false);
+    assert.equal(m.box, undefined);
+    assert.equal(m.image.width, 0);
+  });
+}
+
+test('화면으로 돌아온 직후 첫 읽기에 실패해도 풀 단추를 되살린다', async (t) => {
+  const m = monitor(t, [{ ...picture(), manual: true, shield: 'protected' }, failedRead('network')]);
+  await m.see();
+  await m.see(false);
+  assert.equal(m.box, undefined);
+  await m.tick(1000);
+  await m.see();
+  assert.equal(guardText(m), '이어서 하기');
+});
+
+test('확대하면 작게 보기에 초점을 두고 닫으면 누른 곳으로 돌려준다', async (t) => {
+  const m = monitor(t, [picture()]);
+  const focused = [];
+  t.mock.method(FakeElement.prototype, 'focus', function focus() { focused.push(this); });
+  await m.see();
+  const zoom = m.lab.seen('mac-preview-zoom')[0];
+  m.view.fire('click');
+  assert.equal(focused.at(-1), zoom);
+  assert.equal(zoom.textContent, '작게 보기');
+  zoom.fire('click');
+  assert.equal(focused.at(-1), m.view);
+});
+
+test('도구 호출 사이의 빈틈에는 확대를 잠깐 유지하되 그림은 바로 지운다', async (t) => {
+  const idle = { state: 'idle', frame: null };
+  const m = monitor(t, [picture(), picture(2), ...Array(8).fill(idle)]);
+  m.activity(running);
+  await m.see();
+  m.view.fire('click');
+  m.activity({ ...running, state: 'done' });
+  assert.deepEqual([m.image.width, m.mouse.width, zoomed(m)], [0, 0, true]);
+  assert.match(m.box.textContent, /다음 화면을 기다리는 중/);
+  assert.equal(m.lab.seen('mac-preview-zoom').length, 1, '기다리는 동안에도 직접 닫을 수 있다');
+  m.activity({ ...running, id: 'next' });
+  await m.tick(334);
+  assert.deepEqual([m.image.width, zoomed(m)], [960, true]);
+  m.activity({ ...running, id: 'next', state: 'done' });
+  for (let i = 0; i < 4; i++) await m.tick(1000);
+  assert.equal(zoomed(m), true);
+  await m.tick(1000);
+  assert.equal(zoomed(m), false);
+  assert.equal(m.box, undefined);
+});
+
+for (const [name, leave] of [['끄기', (m) => m.click('stop')], ['답 종료', (m) => m.lab.open('t1', [agent('m3', 3)])],
+  ['연결 끊김', (m) => m.device.fire('offline')], ['서랍', (m) => m.lab.change({ drawer: true })]]) {
+  test('확대는 ' + name + '에서 바로 닫힌다', async (t) => {
+    const m = monitor(t, [{ ...picture(), manual: true, shield: 'protected' }, { enabled: false }]);
+    await m.see();
+    m.view.fire('click');
+    assert.equal(zoomed(m), true);
+    leave(m);
+    assert.equal(zoomed(m), false);
+    assert.equal(m.image.width, 0);
+  });
+}
 
 test('최근 페이지가 모두 숨은 답이면 앞 페이지를 읽고, 앞 페이지가 없을 때만 빈 대화로 보인다', (t) => {
   const lab = setup(t, { height: 60 });
@@ -603,6 +1196,18 @@ test('문자 카드는 답 아래에 보이고, 글이 그대로여도 누른 �
   assert.deepEqual(look(), [false, '']);
   lab.change({ smsAnswers: { smc_example_1: 'send' } });
   assert.deepEqual(look(), [true, '보내는 중']);
+});
+
+test('같은 글의 고르기 카드 둘은 뒤에 새 답이 와도 남고 누른 카드의 단추만 잠근다', (t) => {
+  const { items } = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-choice.json', import.meta.url), 'utf8')).response;
+  const lab = setup(t, { height: 60 });
+  lab.change({ choiceAnswers: {} });
+  lab.open('t1', [...items, agent('next', 2)]);
+  const options = () => lab.seen('choice-option').map((node) => node.disabled);
+  assert.equal(lab.seen('choice-card').length, 2);
+  assert.deepEqual(options(), Array(8).fill(false));
+  lab.change({ choiceAnswers: { chc_example_1: 'sending' } });
+  assert.deepEqual(options(), [true, true, true, true, true, false, false, false]);
 });
 
 // ── 고객 카드 ──

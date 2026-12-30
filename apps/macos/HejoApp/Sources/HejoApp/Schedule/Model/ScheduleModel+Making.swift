@@ -16,6 +16,8 @@ final class ScheduleMaking {
     var stored: ScheduleChanges = [:]
     /// 연결된 대화. 지워진 대화면 빈 글자다.
     var topicID: String?
+    /// 전용 설정을 보냈지만 답을 받지 못하면 nil. 다음 저장 때 사용자가 고른 값을 다시 명시한다.
+    var choiceOnly: Bool? = false
     /// 연결 정보도 고쳐야 한다.
     var needsLink = false
     /// 연결 기록이 이미 있다. 예약을 고치면 이름을 함께 맞춘다.
@@ -36,6 +38,7 @@ final class ScheduleMaking {
         self.job = job
         stored = ScheduleFields.all(ScheduleFields.draft(of: job, link: link))
         topicID = link?.destination == .lost ? "" : link?.topicID
+        choiceOnly = link?.choiceOnly == true
         isLinked = link != nil
         isOn = job.enabled
         existing = true
@@ -58,6 +61,7 @@ final class ScheduleMaking {
         job = nil
         stored = [:]
         topicID = nil
+        choiceOnly = false
         needsLink = false
         isLinked = false
         isOn = false
@@ -70,7 +74,7 @@ final class ScheduleMaking {
 extension ScheduleModel {
     /// `fields`대로 된 예약 하나를 돌려준다. 같은 `making`으로 다시 부르면 남은 단계만 한다.
     func build(
-        _ making: ScheduleMaking, profile: String, fields: ScheduleChanges, destination: ScheduleDraft.Destination, paused: Bool
+        _ making: ScheduleMaking, profile: String, fields: ScheduleChanges, destination: ScheduleDraft.Destination, choiceOnly: Bool, paused: Bool
     ) async throws -> ScheduleJob {
         if making.profile != profile { making.move(to: profile) }
         let fields = making.existing ? fields : ScheduleFields.withoutOrigin(fields)
@@ -87,7 +91,7 @@ extension ScheduleModel {
                 if making.isLinked { making.needsLink = true }
                 keep(job, making)
             }
-            try await connect(making, job, name: fields[.name], to: destination)
+            try await connect(making, job, name: fields[.name], to: destination, choiceOnly: choiceOnly)
             if making.isOn == paused {
                 job = try await changeActivation(profile, job.id, on: !paused)
                 making.isOn = !paused
@@ -141,7 +145,7 @@ extension ScheduleModel {
     // MARK: 대화 연결
 
     private func connect(
-        _ making: ScheduleMaking, _ job: ScheduleJob, name: JSONValue?, to destination: ScheduleDraft.Destination
+        _ making: ScheduleMaking, _ job: ScheduleJob, name: JSONValue?, to destination: ScheduleDraft.Destination, choiceOnly: Bool
     ) async throws {
         guard case .string(let name)? = name else { return }
         let topic: String? = switch destination {
@@ -149,9 +153,22 @@ extension ScheduleModel {
         case .topic(let id): id
         case .newTopic(let project): try await madeTopic(making, in: project, title: name)
         }
-        guard topic != making.topicID || making.needsLink else { return }
-        try await putLink(making.profile, job.id, .init(name: name, topicID: topic == making.topicID ? nil : .some(topic)))
+        guard topic != making.topicID || choiceOnly != making.choiceOnly || making.needsLink else { return }
+        let changes = ScheduleLinkChanges(
+            name: name, topicID: topic == making.topicID ? nil : .some(topic),
+            choiceOnly: choiceOnly == making.choiceOnly ? nil : choiceOnly)
+        // 답이 끊긴 뒤 값을 원래대로 바꾸어도 이전 요청이 그대로 남지 않게 한다.
+        if changes.topicID != nil { making.topicID = "" }
+        if changes.choiceOnly != nil { making.choiceOnly = nil }
+        try await putLink(making.profile, job.id, changes)
+        if choiceOnly || changes.choiceOnly != nil {
+            let saved = raw.links[ScheduleID(job)]
+            guard saved?.choiceOnly == choiceOnly, saved?.topicID == topic else {
+                throw ScheduleNotice("고르기 카드 설정을 확인하지 못했어요. 예약을 다시 열어 확인해 주세요.")
+            }
+        }
         making.topicID = topic
+        making.choiceOnly = choiceOnly
         making.isLinked = true
         making.needsLink = false
     }

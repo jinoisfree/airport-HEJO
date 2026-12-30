@@ -1,6 +1,7 @@
 // 로그인, 스트림과 다시 읽기의 순서, 사용자의 선택과 동작. 상태를 바꾸는 규칙은 store.js에 있다.
 import { ApiError } from './api.js';
 import { isNewTopic } from './attach.js';
+import { choiceCards, openChoiceSeq, optionsFor } from './choicecards.js';
 import { LIMITS, TIMING, errorText } from './contract.js';
 import { openSettingSeq } from './settingchanges.js';
 import { openSmsSeq } from './smscards.js';
@@ -35,8 +36,8 @@ const without = (object, key) => {
   const { [key]: _, ...rest } = object;
   return rest;
 };
-/** 앞으로 상태가 바뀔 설정 줄이나 문자 카드가 있는 가장 앞 글의 순번. 없으면 Infinity. */
-const openSeq = ({ chat, settingAnswers }) => Math.min(openSettingSeq(chat.items, settingAnswers), openSmsSeq(chat.items));
+/** 앞으로 상태가 바뀔 카드가 있는 가장 앞 글의 순번. 없으면 Infinity. */
+const openSeq = ({ chat, settingAnswers }) => Math.min(openSettingSeq(chat.items, settingAnswers), openSmsSeq(chat.items), openChoiceSeq(chat.items));
 const listen = (listeners) => (fn) => {
   listeners.add(fn);
   return () => { listeners.delete(fn); };
@@ -325,7 +326,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
       const changed = previous !== topic.status || ['created', 'archived', 'unarchived'].includes(reason);
       if (changed || !store.get().projects.some((item) => item.id === topic.project_id)) refreshProject(topic.project_id);
       openFirst();
-      // 설정 줄이나 문자 카드의 상태가 바뀌어도 이 이벤트만 온다. 바뀔 것이 남아 있을 때만 읽는다(계약 6절 헤드가 바꾸는 설정, 헤드 문자).
+      // 카드의 상태가 바뀌어도 이 이벤트만 온다. 바뀔 것이 남아 있을 때만 읽는다.
       const state = store.get();
       if (state.chat.topicId === topic.id && openSeq(state) !== Infinity) readMessages();
     }
@@ -587,6 +588,12 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   /** `since`는 이 페이지를 요청할 때의 rateTime. */
   function takeMessages(topicId, mode, { value, events }, since) {
     store.update((state) => advanceDeliveries(replayMessages(mergeMessagePage(state, topicId, value, mode), events), value.items));
+    // 요청을 잃은 뒤에는 해당 카드를 다시 읽었을 때만 잠금을 푼다. 빈 페이지·조회 실패는 근거가 아니다.
+    const { choiceAnswers } = store.get();
+    if (Object.values(choiceAnswers).includes('checking')) {
+      const ids = value.items.flatMap(choiceCards).map(({ id }) => id).filter((id) => choiceAnswers[id] === 'checking');
+      if (ids.length) store.update((state) => ({ ...state, choiceAnswers: ids.reduce(without, state.choiceAnswers) }));
+    }
     const fresh = value.items.filter((item) => rated.get(item.id) <= since).map((item) => item.id);
     if (!fresh.length) return;
     for (const id of fresh) rated.delete(id);
@@ -594,25 +601,31 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   }
 
   /**
-   * 최신 페이지. 가진 대화와 사이가 비거나 상태가 바뀔 설정 줄·문자 카드가 더 앞에 있으면 이전 페이지를 이어 읽는다.
+   * 최신 페이지. 가진 대화와 사이가 비거나 상태가 바뀔 카드가 더 앞에 있으면 이전 페이지를 이어 읽는다.
    * 빈틈을 끝내 못 메우면 mergeMessagePage가 교체한다.
    */
-  async function latestPage({ topicId, replace, reach }) {
+  async function latestPage(run) {
+    const { topicId, replace, reach } = run;
     const isShort = (page) => {
       const state = store.get();
+      if (messageRun !== run || state.chat.topicId !== topicId) return false;
       if (hasGap(state.chat.items, page)) return true;
       return page.page.before !== null && page.items[0]?.seq > Math.min(reach, openSeq(state));
     };
     let page = await api.messages(topicId, { limit: LIMITS.messages });
-    for (let count = 0; !replace && count < GAP_PAGES && isShort(page); count += 1) {
+    for (let count = 0; isShort(page); count += 1) {
+      // 빈틈을 메우는 한도와 별개로 화면에 남은 대기 중인 고르기 카드까지는 확인한다.
+      const needsChoice = page.page.before && page.items[0]?.seq > openChoiceSeq(store.get().chat.items);
+      if (!needsChoice && (replace || count >= GAP_PAGES)) break;
       let older;
       try {
         older = await api.messages(topicId, { before: page.page.before, limit: LIMITS.messages });
       } catch (error) {
-        if (toInfo(error).kind === 'unauthorized') throw error;
+        // 카드를 확인하지 못했으면 단추가 잠긴 채로 남으므로 대화 재조회를 제공한다.
+        if (needsChoice || toInfo(error).kind === 'unauthorized') throw error;
         break;
       }
-      if (!older.items.length) break;
+      if (!older.items.length || older.items[0].seq >= page.items[0]?.seq) break;
       page = { items: [...older.items, ...page.items], page: { ...page.page, before: older.page.before } };
     }
     return page;
@@ -1094,7 +1107,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     return outcome(result);
   }
 
-  /** 설정·문자 카드의 응답을 대화와 주제에 반영한다. */
+  /** 카드의 응답을 대화와 주제에 반영한다. */
   function takeAnswer(topicId, type, values, topic) {
     // 이 주제가 지워졌다(설정 카드가 지우기도 한다). 삭제에는 이벤트가 없다.
     if (topic === null) return dropTopic(topicId);
@@ -1104,7 +1117,43 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     store.update((state) => applyEvent(state, event));
     const kept = recent.get(topicId);
     if (kept) kept.chat = applyChatEvent(kept.chat, event);
-    changeTopic(topicId, { setting_waiting: topic.setting_waiting });
+    if (topic) changeTopic(topicId, { setting_waiting: topic.setting_waiting });
+  }
+
+  /** 단추 하나를 선점한다. 응답이 불확실하면 다시 보내지 않고 같은 글을 새로 읽는다. */
+  async function answerChoiceCard({ id, topic_id: topicId, seq }, cardId, optionId) {
+    const { chat, choiceAnswers } = store.get();
+    const current = choiceCards(chat.items.find((message) => message.id === id)).find((card) => card.id === cardId);
+    if (chat.topicId !== topicId || choiceAnswers[cardId] || !current || !optionsFor(current).some((option) => option.id === optionId)) {
+      return { ok: false, error: null };
+    }
+    const lock = (value) => store.update((state) => ({ ...state, choiceAnswers: value
+      ? { ...state.choiceAnswers, [cardId]: value } : without(state.choiceAnswers, cardId) }));
+    lock('sending');
+    let conflict;
+    const result = await request(async () => {
+      try {
+        const reply = await api.answerChoiceCard(topicId, cardId, optionId);
+        if (reply?.topic?.id !== topicId || reply.card?.id !== cardId || reply.card.state !== 'answered' || reply.card.selected_id !== optionId) {
+          throw new ApiError({ kind: 'server' });
+        }
+        return reply;
+      } catch (error) {
+        if (error.kind === 'conflict') conflict = error.details?.card;
+        throw error;
+      }
+    });
+    if (result.stale) return outcome(result);
+    // 같은 주제의 다른 카드도 그 사이 닫혔을 수 있다. 접수가 늦게 왔으면 대기는 별도로 확인한다.
+    const updated = result.events.some(({ type, data }) => type === 'topic.updated' && data.topic.id === topicId);
+    const card = result.value?.card ?? conflict;
+    if (card?.id === cardId && ['answered', 'expired', 'stale'].includes(card.state)) {
+      takeAnswer(topicId, 'choice.changed', { card }, updated ? undefined : result.value?.topic);
+      lock(null);
+    } else lock('checking');
+    if (!result.ok && store.get().chat.topicId === topicId) readMessages({ restart: true, reach: seq });
+    if (!result.ok || updated) readPending();
+    return outcome(result);
   }
 
   // ---- 헤드가 보낼 문자(계약 6절 헤드 문자) ----
@@ -1270,7 +1319,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   return {
     boot, login, logout, onUnauthorized, request, reload,
     selectProject, selectTopic, openFromLink, clearFocus, refreshHead, loadMoreTopics, loadOlder, setDraft,
-    renameTopic, pinTopic, archiveTopic, deleteTopic, interrupt, retryDelivery, rate, skipSetting, answerSettingCard, undoSetting, answerSmsCard, markSeen,
+    renameTopic, pinTopic, archiveTopic, deleteTopic, interrupt, retryDelivery, rate, skipSetting, answerSettingCard, undoSetting, answerSmsCard, answerChoiceCard, markSeen,
     noteDeliveries: (deliveries) => putDeliveries(deliveries),
     /** 열린 주제의 최신 값. 보관한 주제는 topics.items에 없다. 주제가 없거나 아직 읽지 못했으면 null. */
     currentTopic: () => (openTopic?.id === store.get().topicId ? openTopic : null),

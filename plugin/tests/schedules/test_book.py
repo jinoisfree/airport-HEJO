@@ -62,6 +62,23 @@ def test_tables_are_added_to_an_older_database_without_touching_its_rows(tmp_pat
     store.close()
 
 
+def test_existing_0819_schedule_keeps_its_link_without_opting_in_on_upgrade(tmp_path):
+    path = tmp_path / "hejo.db"
+    old = Store(path, TestClock())
+    old.run("ALTER TABLE schedule_jobs DROP COLUMN choice_only")
+    old.run("INSERT INTO projects(id, name, created_at, updated_at) VALUES ('p', '예시', ?, ?)", (T0, T0))
+    add_topic(old.conn, "t1", 1)
+    old.run("INSERT INTO schedule_jobs(key, profile, job_id, owner, state, name, wants_topic, topic_id, since) "
+            "VALUES ('k', 'mira', ?, 'app', 'ready', '기존 예약', 1, 't1', ?)", (JOB, T0))
+    old.close()
+    for _ in range(2):
+        store = Store(path, TestClock())
+        row = Book(store).get("mira", JOB)
+        assert (store.schema_version, row.name, row.topic_id, row.since, row.choice_only) == (4, "기존 예약", "t1", T0, False)
+        assert "choice_only" not in row.link()
+        store.close()
+
+
 def test_an_older_plugin_writes_to_the_same_database(book):
     """0.8.14는 두 표를 모른 채 같은 DB를 연다. 그 코드가 하는 쓰기(외래 키를 켠 채 주제 만들기·지우기)가 막히지 않고 행도 남는다."""
     book.put("mira", JOB, {"name": "아침", "topic_id": "t1"})
@@ -193,6 +210,14 @@ def test_created_takes_over_what_the_screen_saved_first(book):
     assert row.owner == "app"  # 화면에서 고친 예약은 대화를 지워도 지우지 않는다
     book.created("msg:1", JOB)  # 다시 불러도 같다
     assert book.links() == [row]
+
+
+def test_created_keeps_the_choice_only_link_set_on_the_screen(book):
+    begin(book)
+    saved = book.put("mira", JOB, {"topic_id": "t2", "choice_only": True})
+    book.created("msg:1", JOB)
+    [row] = book.links()
+    assert (row.topic_id, row.since, row.choice_only) == ("t2", saved.since, True)
 
 
 def test_created_leaves_another_agents_job_alone(book):

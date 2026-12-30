@@ -115,6 +115,7 @@ globalThis.window = Object.assign(new FakeElement('window'), {
 });
 
 const { badgeOf, mountDrawer, whenText } = await import('../../dashboard/webapp/js/views/drawer.js');
+const { createMacPreview } = await import('../../dashboard/webapp/js/views/macpreview.js');
 const { mountHeader } = await import('../../dashboard/webapp/js/views/header.js');
 const { sheets: { topicmenu } } = await import('../../dashboard/webapp/js/views/chathead.js');
 const { sheets: { waiting: waitingSheet } } = await import('../../dashboard/webapp/js/views/topics.js');
@@ -164,7 +165,12 @@ function setup(t, { items = FIVE, ...own } = {}) {
   room.append(opener);
   document.body.replaceChildren(room, root);
   document.activeElement = document.body;
-  const unmount = mountDrawer(root, { store, session, groups, ui, timers, now: () => NOW.getTime(), window }, { room });
+  const macPreview = createMacPreview({
+    session: { request: async (fn) => ({ ok: true, value: await fn() }), onForget: () => () => {} },
+    api: { macPreview: note('macPreview', ({ enabled = true }) => ({ enabled })) }, ui, timers, window,
+  });
+  t.after(macPreview.destroy);
+  const unmount = mountDrawer(root, { store, session, groups, ui, timers, now: () => NOW.getTime(), window, macPreview }, { room });
 
   /** store의 알림은 다음 프레임에 온다. */
   const settle = async () => { for (let count = 0; count < 3; count += 1) await new Promise((resolve) => { setTimeout(resolve); }); };
@@ -1001,6 +1007,23 @@ test('연결 상태와 다시 연결, 알림의 켜짐, 헤드 읽기 실패를 
   lab.one('drawer-reconnect').click();
   assert.equal(lab.named('wake').length, 1);
   assert.equal(lab.store.get().toast.text, '다시 연결하고 있어요.');
+});
+
+test('계정을 열 때만 미니 모니터 설정을 읽고 끄거나 다시 켠다', async (t) => {
+  const lab = setup(t);
+  await lab.open();
+  assert.deepEqual(lab.named('macPreview'), []);
+  lab.one('drawer-account').click();
+  await lab.settle();
+  const setting = lab.one('mac-preview-setting');
+  assert.equal(setting.getAttribute('aria-pressed'), 'true');
+  setting.click();
+  await lab.settle();
+  assert.equal(setting.getAttribute('aria-pressed'), 'false');
+  setting.click();
+  await lab.settle();
+  assert.equal(setting.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(lab.named('macPreview'), [[{ action: 'get' }], [{ action: 'set', enabled: false }], [{ action: 'set', enabled: true }]]);
 });
 
 test('계정을 누르면 이름과 로그아웃이 나오고, 로그아웃하면 개인 내용이 바로 사라진다', async (t) => {

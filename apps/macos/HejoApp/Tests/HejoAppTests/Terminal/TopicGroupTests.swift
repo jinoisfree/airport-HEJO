@@ -188,16 +188,26 @@ import Testing
         try #require(await waitUntil { m.displayedTopics.count == 30 })
         m.topicRowAppeared("t100")
         try #require(await waitUntil { m.displayedTopics.count == 60 })
-        let before = m.displayedTopics
+        let path = "/projects/proj_a/topics"
+        let requests = h.server.sent("GET", path).count
+        let gate = h.server.gate("GET", path)
+        defer { gate.open() }
         Self.serve(h.server, numbers.map { Self.topic($0, group: "\"g4\"", pin: $0 == 71 ? 1 : nil, title: "옛 제목") }, revision: 9)
         h.server.emit("topic_groups.updated", id: "r9", data: #"{"project_id":"proj_a","revision":9}"#)
+        try #require(await waitUntil { h.server.sent("GET", path).count > requests })
+        emit(h, "pin", Self.topic(72, pin: 1, title: "새 제목"))
+        try #require(await waitUntil { m.displayedTopics.first?.id == "t72" && m.displayedTopics.first?.title == "새 제목" })
+        let before = m.displayedTopics
+        gate.open()
         try #require(await waitUntil(timeout: .seconds(3)) { m.displayedTopics.first?.membership == .group("g4") })
         #expect(m.displayedTopics.count == 60)
-        #expect(m.displayedTopics == before.map { row in
+        let expected = before.map { row in
             var updated = row
             updated.membership = .group("g4")
             return updated
-        })
+        }
+        #expect(m.displayedTopics == expected)
+        #expect(h.server.sent("GET", path).count == requests + 1)
     }
 
     @Test func changesFromAnotherDeviceAreGatheredAndReadOnce() async throws {
