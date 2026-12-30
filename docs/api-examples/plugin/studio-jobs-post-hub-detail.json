@@ -21,7 +21,7 @@
         "id": "ask1",
         "kind": "tool",
         "title": "명령 실행",
-        "detail": "명령: date",
+        "detail": "{\n  \"name\": \"Bash\",\n  \"title\": \"명령 실행\",\n  \"input\": {\n    \"command\": \"date\"\n  }\n}",
         "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "masked": false,
         "blocked": "",
