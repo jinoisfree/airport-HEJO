@@ -94,6 +94,22 @@ def test_tomorrow_never_runs_today_and_works_after_restart(desk):
     assert desk.book.by_key("a").pause_note is None
 
 
+def test_automatic_first_run_restores_grace_without_detail_lookup(desk):
+    first = "2026-01-02T12:00:00Z"
+    job_id = created(desk, "0 21 * * *", first, "2026-01-01T15:00:00Z")
+    desk.cron.edit("mira", job_id, {"grace_minutes": 45})
+    desk.book.patch("a", grace_minutes=45)
+    desk.cron.resume("mira", job_id)
+    desk.cron.pause("mira", job_id)
+    tick(desk)
+    desk.clock.advance(3601)
+    tick(desk)
+    assert desk.cron.stored["mira", job_id].draft.grace_minutes == 45
+    assert desk.cron.jobs("mira")[0].next_run_at == first
+    assert desk.cron.fire_due() == []
+    assert "resume" not in desk.book.by_key("a").draft
+
+
 def test_periodic_first_due_during_downtime_is_supplemented_once(desk):
     first = "2026-01-01T15:00:00Z"
     job_id = created(desk, "every 3h", first, first)
@@ -155,7 +171,9 @@ def test_a_start_date_on_a_job_with_unknown_settings_is_refused_but_our_own_job_
 
     job_id = created(desk, "every 1h", "2026-01-01T12:00:00Z")
     tick(desk)
-    desk.cron.edit("mira", job_id, {"grace_minutes": 7})
+    # 주기 일정에 유예를 넣는 명령은 거절되므로 옛 저장값을 직접 준비한다.
+    entry = desk.cron.stored["mira", job_id]
+    entry.draft = replace(entry.draft, grace_minutes=7)
     desk.book.patch("a", grace_minutes=7)
     desk.change("mira", job_id, schedule="every 1h", start="2026-01-03")
     desk.cron.fail("edit", HermesUnavailable("끊김"), after=True)  # 임시 일정을 넣었지만 답을 잃음

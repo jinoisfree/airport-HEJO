@@ -370,11 +370,29 @@ class Timing:
         if same_schedule(job, temporary, zone) is True:
             op["stage"] = "restore"
             self._save(row, resume=op)
-            self.cron.edit(profile, job.id, original, signal=bool(row.signal))
+            # Hermes는 새 일정 적용 전에 기존 일정으로 유예를 검사한다.
+            settings = {k: v for k, v in original.items() if k != "grace_minutes"}
+            self.cron.edit(profile, job.id, settings, signal=bool(row.signal))
             job = self._job(profile, job.id)
         if (same_schedule(job, original["schedule"], zone) is not True
                 or job.repeat != original["repeat"] or job.completed < op["completed"]):
             raise CronConflict(job.id)
+        grace = original.get("grace_minutes")
+        if grace is not None and _cron(original["schedule"]):
+            # 일정만 복구한 뒤 끊겼다면 다음 시각을 다시 계산하지 않고 유예만 넣는다.
+            try:
+                actual_grace = self.cron.detail(profile, job.id).grace_minutes
+            except HermesUnsupported:
+                if op["manual"]:
+                    raise
+                # 전문 조회가 없는 판의 첫 차례 대기는 명령 성공 응답으로 확인한다.
+                self.cron.edit(profile, job.id, {"grace_minutes": grace})
+            else:
+                if actual_grace != grace:
+                    self.cron.edit(profile, job.id, {"grace_minutes": grace})
+                    if self.cron.detail(profile, job.id).grace_minutes != grace:
+                        raise CronConflict(job.id)
+            job = self._job(profile, job.id)
         return job
 
     def _first(self, row: Row, job: CronJob, op: dict[str, Any]) -> None:
