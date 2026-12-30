@@ -27,7 +27,7 @@ extension HejoEvent {
         case .questionResolved(let data): data.topicID
         case .topicUpdated(let data): data.topic.id
         case .agentStatus(let data): data.topicID
-        case .unknown: nil
+        case .topicGroupsUpdated, .unknown: nil
         }
     }
 }

@@ -24,6 +24,7 @@ PREFIXES = {
     "sms_card": "smc_",
     "sms_wake": "swk_",
     "note": "note_",
+    "topic_group": "tgrp_",
 }
 
 

@@ -22,7 +22,7 @@ from typing import Any, AsyncIterator, Callable
 
 import logging
 
-from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
+from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_groups, topic_title, workspace as workspace_mod
 from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, hire_template, reads, secret as secret_mod, toolset_guide, voice_guide
 from .finance_store import state_for
 from .artifacts import guide as artifact_guide
@@ -260,6 +260,7 @@ class Service:
         self.engine, self.announcer, self.templates, self.clock = engine, announcer, templates, clock
         self.control = NaturalControl()
         self.head = None       # `head.Head`(runtime이 만든 뒤 넣는다). 없으면 헤드 기능 전체가 없다
+        self.groups = topic_groups.TopicGroups(store, bus, lambda: self.head)
         self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
         self.head_desk = None  # `head.HeadDesk`
         self.head_settings = None  # `head_settings.desk.SettingsDesk`(runtime이 넣는다)
@@ -833,13 +834,14 @@ class Service:
             if (include_archived or not r["archived"])
             and (flt == "all" or (flt == "active") == (r["id"] in active))
         ]
+        groups = topic_groups.memberships(self.store, [r["id"] for r in selected])
         scope = pages.CursorScope("topics", project_id, f"{flt}:{archived_raw}")
         result = pages.build_page(
             self.store,
             pages.ListSource(selected, lambda r: r["flight_no"], descending=True),
             scope,
             limit=limit, before=query.get("before"), after=query.get("after"), default_to_end=False,
-            render=lambda r: self.views.topic(r, project, states[r["id"]], waiting.get(r["id"], [])), now=self._now_epoch(),
+            render=lambda r: self.views.topic(r, project, states[r["id"]], waiting.get(r["id"], []), groups), now=self._now_epoch(),
         )
         result["counts"] = counts
         return result
@@ -888,14 +890,29 @@ class Service:
         if priority and picked:
             active = self._active_topics(picked, state_of, waiting)
             unread = {item["topic_id"] for item in self.unread_topics()["items"]}
-            # SQL에서 정한 최근순은 같은 그룹 안에서 그대로 유지한다. limit을 넘겨서도 주는 것은 고정한 주제뿐이다.
-            picked.sort(key=lambda r: (r["pin_order"] is None, r["pin_order"], r["id"] not in active and r["id"] not in unread))
-            limit = max(limit, sum(r["pin_order"] is not None for r in picked))
-        shown = picked[:limit]
+            hot = active | unread
+
+            def seat(row: Any) -> tuple[int, int]:  # 진행 중·새 글 → 고정한 순서 → 나머지. SQL에서 정한 최근순은 같은 자리 안에서 유지된다
+                if row["id"] in hot:
+                    return 0, 0
+                return (2, 0) if row["pin_order"] is None else (1, row["pin_order"])
+
+            picked.sort(key=seat)
+            room = limit - sum(r["pin_order"] is not None for r in picked)  # 고정한 주제는 limit을 넘겨서도 모두 준다
+            shown = []
+            for row in picked:
+                if row["pin_order"] is None:
+                    room -= 1
+                    if room < 0:
+                        continue
+                shown.append(row)
+        else:
+            shown = picked[:limit]
         projects = {pid: self._project_row(pid) for pid in {r["project_id"] for r in shown}}
+        groups = topic_groups.memberships(self.store, [r["id"] for r in shown])
         return {
-            "items": [self.views.topic(r, projects[r["project_id"]], state_of(r), waiting.get(r["id"], [])) for r in shown],
-            "truncated": len(picked) > limit,
+            "items": [self.views.topic(r, projects[r["project_id"]], state_of(r), waiting.get(r["id"], []), groups) for r in shown],
+            "truncated": len(shown) < len(picked),
         }
 
     def unread_topics(self) -> dict[str, Any]:

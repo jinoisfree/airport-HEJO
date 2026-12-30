@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, secret as secret_mod, settings as settings_mod, topic_title, voice_guide
+from . import agent_grants, attachments, context_attach, document_guide, finance_guide, finance_space, follow_up, format_guide, ratings, routing, secret as secret_mod, settings as settings_mod, topic_groups, topic_title, voice_guide
 from .artifacts import files as artifact_files, guide as artifact_guide, intake
 from .artifacts.files import FileBlob, FileRejected
 from .artifacts.repo import ArtifactRepo
@@ -647,7 +647,7 @@ class Engine:
             context_line = None if wake_id else finance_guide.line(user_msg["finance_context"])
             block = finance_guide.with_finance(block, guide=finance_pending, context_line=context_line)
         if title_guide:
-            block = topic_title.with_guide(block)
+            block = topic_title.with_guide(block, coded=topic_groups.groupable(self.store, topic_id))
         if guidance:
             block = guidance + "\n\n" + (block or "")
         # 바꾼 세션의 첫 전달: 첫 글에 실어 보낸 개발팀장 안내문이 새 세션에는 없다

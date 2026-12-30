@@ -272,7 +272,30 @@ public struct PluginClient: Sendable {
             Topic.self, method: "PUT", path: "/topics/\(pathSegment(id))/pin", body: ["pinned": pinned])
     }
 
-    /// 고정·진행 중·새 글 주제와 최근 대화를 이 순서로 한 번에 읽는다. 서버가 주는 최대 개수(100)까지이고 고정한 주제는 늘 온다.
+    // MARK: 주제 묶음(계약 6절)
+
+    /// 프로젝트의 묶음과 지난 주제 분류의 진행. 모르는 서버이면 `HejoError.isUnsupportedByServer`다.
+    public func topicGroups(projectID: String) async throws -> TopicGroupOverview {
+        try await core.getJSON(TopicGroupOverview.self, path: "/projects/\(pathSegment(projectID))/topic-groups")
+    }
+
+    /// 묶음이나 소속을 바꾼다. `revision`이 지금 값과 다르면 `revision_conflict`이고 아무것도 바뀌지 않는다.
+    public func changeTopicGroups(projectID: String, revision: Int, _ change: TopicGroupChange) async throws -> TopicGroupOverview {
+        try await core.sendJSON(
+            TopicGroupOverview.self, method: "POST", path: "/projects/\(pathSegment(projectID))/topic-groups",
+            body: TopicGroupChangeBody(revision: revision, change: change))
+    }
+
+    /// 지난 주제의 제목을 정리 담당 모델에 물어 묶는다. 사용자가 누를 때만 부른다. 같은 `requestID`의 재전송은 같은 작업을 돌려받는다.
+    public func classifyTopics(projectID: String, revision: Int, requestID: String) async throws -> TopicGroupJob {
+        struct Body: Encodable { let revision: Int; let request_id: String }
+        struct Result: Decodable { let job: TopicGroupJob }
+        return try await core.sendJSON(
+            Result.self, method: "POST", path: "/projects/\(pathSegment(projectID))/topic-groups/classify",
+            body: Body(revision: revision, request_id: requestID)).job
+    }
+
+    /// 진행 중·새 글 주제, 고정한 주제, 최근 대화를 이 순서로 한 번에 읽는다. 서버가 주는 최대 개수(100)까지이고 고정한 주제는 늘 온다.
     public func priorityTopics(projectID: String) async throws -> [Topic] {
         struct List: Decodable { let items: [Topic] }
         return try await core.getJSON(List.self, path: "/recent-topics",

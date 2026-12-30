@@ -28,6 +28,7 @@ EVENT_TYPES = (
     "agent.status",
     "topic.updated",
     "message.activity",
+    "topic_groups.updated",
 )
 
 _ID_PATTERN = re.compile(r"^([0-9A-Za-z]+)-([0-9]+)$")

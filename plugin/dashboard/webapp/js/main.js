@@ -4,6 +4,7 @@ import { createAttach } from './attach.js';
 import { createCommands } from './commands.js';
 import { h } from './dom.js';
 import { createEventStream } from './events.js';
+import { createGroups } from './groups.js';
 import { createStarts } from './newtopic.js';
 import { createOutbox } from './outbox.js';
 import { createPush } from './push.js';
@@ -23,6 +24,7 @@ import { mountChat } from './views/chat.js';
 import { sheets as chatheadSheets } from './views/chathead.js';
 import { mountComposer } from './views/composer.js';
 import { mountDrawer } from './views/drawer.js';
+import { sheets as groupSheets } from './views/groups.js';
 import { mountHeader } from './views/header.js';
 import { mountLogin } from './views/login.js';
 import { sheets as menuSheets } from './views/menu.js';
@@ -40,7 +42,7 @@ import { createVoice } from './voice/call.js';
 import { xhrFetch } from './xhr.js';
 
 const SHEETS = {
-  ...notifySheets, ...topicSheets, ...newtopicSheets, ...chatheadSheets, ...settingSheets,
+  ...notifySheets, ...topicSheets, ...newtopicSheets, ...chatheadSheets, ...settingSheets, ...groupSheets,
   ...menuSheets, ...attachmentSheets, ...cardSheets, ...screenSheets, ...voiceSheets, ...passkeySheets,
 };
 
@@ -109,6 +111,7 @@ function createDeps() {
   session.onTopicGone((topicId) => attach.clear(topicId));
   const deps = {
     ...tools, outbox, attach, signing,
+    groups: createGroups(tools),
     starts: createStarts({ ...tools, attach }),
     settings: createSettings(tools),
     secure: createSecure(tools),

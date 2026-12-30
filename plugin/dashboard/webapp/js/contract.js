@@ -25,6 +25,10 @@ export const LIMITS = Object.freeze({
   recentTopics: 10,                  // 대화를 메모리에 남겨 두는 주제 수
   recents: 30,                       // 서랍의 최근 대화
   found: 100,                        // 서랍의 프로젝트 안 목록과 검색 결과. 서버의 TOPICS_LIMIT_MAX와 같다
+  fullRows: 300,                     // 묶음 화면에서 주제 전체를 가지는 수. 넘으면 그리고 찾는 데 쓰는 값만 남긴다
+  groupNameChars: 14,                // 서버의 TOPIC_GROUP_*(계약 3절)와 같은 값이다
+  groupMove: 200,
+  groupBatch: 20,
   signable: 20,                      // 푸시 승인 기록과 함께 기억하는 보낸 글. 넘으면 오래된 것부터 잊는다
 });
 
@@ -42,6 +46,7 @@ export const TIMING = Object.freeze({
   reconnectMs: Object.freeze([1000, 2000, 4000, 8000, 16000, 30000]),
   resendWindowMs: 23 * 60 * 60 * 1000, // 서버의 client_message_id 보관은 24시간
   startRetryMs: 60 * 60 * 1000,      // 새 주제의 결과를 모를 때 같은 요청을 다시 보낼 수 있는 시간
+  groupsMs: 300,                     // 연달아 온 묶음 변경을 이만큼 모아 한 번 읽는다
   listsMs: 1000,                     // 새 글을 이만큼 모아 최근 대화나 새 글 목록을 한 번 읽는다
 });
 
@@ -78,6 +83,7 @@ const CODE_TEXT = Object.freeze({
   already_resolved: '이미 처리됐어요.',
   no_recipient: '받을 직원이 없어요. @직원으로 지정하거나 프로젝트 담당을 정해 주세요.',
   topic_archived: '보관된 주제예요.',
+  revision_conflict: '그 사이 묶음이 바뀌었어요. 새 내용을 확인하고 다시 해 주세요.',
   topic_pin_limit: '프로젝트마다 주제를 3개까지 고정할 수 있어요.',
   not_a_member: '이 프로젝트에 없는 직원이에요.',
   expired_send: '보낸 지 오래돼 다시 보내지 않았어요. 대화에서 전달됐는지 확인해 주세요.',
@@ -112,7 +118,7 @@ export function errorText(error) {
  * @typedef {{id: string, name: string, kind: string, lead_profile: string|null, status: string, members: Member[]}} Project
  * @typedef {{id: string, project_id: string, title: string, flight_code: string, status: string, archived: boolean,
  *   default_recipient: {profile: string, reason: string}|null, pending_count: number, created_at: string, updated_at: string,
- *   last_message_at: string|null, origin: {kind: string}|null, pin_order?: number, secret?: true, offers?: PushRecord[],
+ *   last_message_at: string|null, origin: {kind: string}|null, pin_order?: number, group_id?: string|null, isPartial?: true, secret?: true, offers?: PushRecord[],
  *   sign_request?: {message_id: string, approval_id: string}}} Topic
  *   offers는 이 대화에 보여 준 유효한 푸시 승인 기록, sign_request는 그 글로 지시한 푸시가 서명을 기다린다는 뜻이다.
  * @typedef {{approval_id: string, kind: 'push', job_id: string, developer: string, flight: string|null, topic_id: string|null, title: string,
@@ -145,6 +151,12 @@ export function errorText(error) {
  * @typedef {{artifact_id: string, version: number, kind: string, content: string, file: {name: string, mime: string, size: number}|null,
  *   file_preview: {rows?: string[][], paragraphs?: string[]}|null}} ArtifactContent
  *
+ * @typedef {{id: string, name: string, color_key: string, position: number, count: number}} TopicGroup
+ * @typedef {{projectId: string, supported: boolean|null, revision: number, groups: TopicGroup[], ungrouped: number, eligible: number,
+ *   job: {request_id: string, state: 'running'|'done'|'stopped', total: number, processed: number, assigned: number, failed: number}|null,
+ *   rows: Topic[], after: string|null, complete: boolean, loading: boolean, error: ErrorInfo|null}} Grouping
+ *   supported는 묶음을 쓸 수 있는지(아직 모르면 null, 옛 서버와 금융은 false), rows는 순서 없는 줄, after는 읽다 만 쪽이다
+ *
  * @typedef {object} State
  * @property {'boot'|'login'|'ready'|'blocked'} phase
  * @property {null|'gate_off'|'plugin_off'|'network'|'server'} blockedReason
@@ -163,6 +175,7 @@ export function errorText(error) {
  *   모든 프로젝트의 최근 대화. 표시 순서는 서랍이 정한다. loaded는 한 번이라도 읽음이고, 다시 읽는 동안과 실패한 뒤에도 줄은 남는다
  * @property {{projectId: string|null, q: string, items: Topic[], truncated: boolean, loading: boolean, error: ErrorInfo|null}|null} found
  *   프로젝트 안 목록이나 검색 결과. 순서는 recents와 같다
+ * @property {Grouping|null} grouping     groups.js. 마지막으로 연 프로젝트의 묶음과 주제 전부
  * @property {{topicId: string|null, items: Message[], before: string|null, loading: boolean, loadingOlder: boolean, error: ErrorInfo|null}} chat
  * @property {{run: number, id: string, version: number, title: string, kind: string, content: ArtifactContent|null,
  *   error: ErrorInfo|null, saving: boolean, saveError: ErrorInfo|null}|null} artifact  열린 결과물. content와 error가 모두 null이면 읽는 중
@@ -221,7 +234,7 @@ export function initialState() {
     phase: 'boot', blockedReason: null, expired: false, logoutUnconfirmed: false, epoch: 0, user: null, stream: 'stopped',
     projects: [], head: { state: 'loading', profile: null, projectId: null }, photos: {}, projectId: null, topicId: null,
     topics: { items: [], after: null, loading: false, error: null, complete: false },
-    recents: { items: [], truncated: false, loaded: false, loading: false, error: null }, found: null,
+    recents: { items: [], truncated: false, loaded: false, loading: false, error: null }, found: null, grouping: null,
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
     artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, cardCreatedAt: {}, responding: {}, notices: {},
     sends: [], sentSeq: {}, drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {}, settingAnswers: {}, smsAnswers: {},

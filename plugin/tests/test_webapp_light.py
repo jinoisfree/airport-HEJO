@@ -32,6 +32,7 @@ from harness import PasskeyDevice, async_test, send, sha, wait_for
 from hejo_app import runtime as rt_mod
 from hejo_app.head.types import ShipTurn
 from hejo_app.runner import AppliedItem, ModelOption, ModelRef
+from hejo_app.topic_groups import assign_titled
 from studio.test_development_lead import Native, built, git, landed, origin, push_plugin
 from studio.test_device_consent import admin, install  # noqa: F401 (admin은 fixture)
 from test_head_dev_integration import attached
@@ -811,20 +812,111 @@ async def _drawer(s: Stage) -> None:
     await s.page.shows(css("topic-item"), "내일 할 일")
 
 
-@scene("drawer-project", "drawer-back", "drawer-new", "topic-item", within=DRAWER)
+# 이미 고른 탭과 거르기는 다시 눌러도 그대로다. 누르면 달라지는 것만 장면에 넣는다
+UNPICKED = ':not([aria-pressed="true"])'
+LIST = f"{DRAWER} button:not(.drawer-tab, .drawer-filter), {DRAWER} :is(.drawer-tab, .drawer-filter){UNPICKED}"
+
+
+@scene("drawer-project", "drawer-back", "drawer-new", "topic-item", "group-seek", "group-choose", "group-filter", within=LIST)
 async def _drawer_project(s: Stage) -> None:
     await pick_project(s.page, s.world.project_id)
 
 
-@scene("drawer-right", "drawer-new", "topic-item", within=DRAWER)
+async def grouped(s: Stage) -> None:
+    """헤드 프로젝트의 주제 넷 가운데 셋을 묶음에 하나씩 넣고 하나는 미분류로 둔다. 직원이 제목과 함께 고른 것과 같은 길이다."""
+    await some_topics(s)
+    with s.server.store.txn():
+        for n, row in enumerate(s.rows("SELECT id FROM topics WHERE project_id = ? ORDER BY flight_no DESC LIMIT 3", s.project)):
+            assign_titled(s.server.store, row["id"], f"G{n + 1}")
+
+
+@scene("groups", "group-tab", "group-more", "group-filter", within=f".drawer-inside :is(.drawer-tab, .drawer-filter){UNPICKED}, {css('group-more')}", before=grouped)
+async def _groups(s: Stage) -> None:
+    await pick_project(s.page, s.project)
+    await s.page.shows(css("group-tab"), "그림 작업")
+
+
+@scene("groups-tools", "topic-pin", "topic-move", within=".drawer-item:focus-within > .drawer-rowtools", before=grouped)
+async def _groups_tools(s: Stage) -> None:
+    """마우스를 쓰는 화면에서 줄에 올렸을 때의 도구. 손가락만 쓰는 화면에는 나오지 않는다."""
+    await _groups(s)
+    await s.page.evaluate("""(() => { for (const sheet of document.styleSheets) for (const rule of sheet.cssRules)
+        if (rule.media?.mediaText.includes('hover') && rule.cssText.includes('drawer-rowtools')) rule.media.mediaText = 'all'; })()""")
+    await s.page.evaluate("document.querySelector('.drawer-item [data-testid=topic-item]').focus()")
+
+
+@scene("groups-search", "group-search-close", within=css("group-search-close"), before=grouped)
+async def _groups_search(s: Stage) -> None:
+    await _groups(s)
+    await s.page.tap(css("group-seek"))
+    await s.page.shows(css("group-search"))
+
+
+@scene("groups-none", "drawer-note-action", within=css("drawer-note-action"), before=grouped)
+async def _groups_none(s: Stage) -> None:
+    await _groups_search(s)
+    await s.page.type(css("group-search"), "없는 말")
+
+
+@scene("groups-choose", "bulk-all", "bulk-pin", "bulk-move", "bulk-cancel", within=".drawer-bulk", before=grouped)
+async def _groups_choose(s: Stage) -> None:
+    await _groups(s)
+    await s.page.tap(css("group-choose"))
+    await s.page.tap(css("topic-item"))
+
+
+@scene("groups-menu", "group-menu-item", "group-edit", within=f"{SHEET} button{UNPICKED}", before=grouped)
+async def _groups_menu(s: Stage) -> None:
+    await _groups(s)
+    await s.page.tap(css("group-more"))
+    await s.page.shows(css("group-edit"))
+
+
+@scene("groups-unread", "group-reload", within=css("group-reload"), before=grouped)
+async def _groups_unread(s: Stage) -> None:
+    s.server.fail("GET", f"{API}/projects/{s.project}/topic-groups", 503, BUSY, times=99)
+    await pick_project(s.page, s.project)
+    await s.page.long_press(css("topic-item"))
+    await open_sheet(s.page, "topicmenu-move", "movetopics")
+
+
+@scene("groups-move", "move-target", "sheet-close", within=f"{SHEET} button{UNPICKED}", before=grouped)
+async def _groups_move(s: Stage) -> None:
+    await _groups_choose(s)
+    await open_sheet(s.page, "bulk-move", "movetopics")
+
+
+@scene("groups-edit", "group-up", "group-down", "group-rename", "group-add", "group-classify", "group-done", "sheet-close", within=SHEET, before=grouped)
+async def _groups_edit(s: Stage) -> None:
+    await _groups_menu(s)
+    await open_sheet(s.page, "group-edit", "editgroups")
+    await s.page.shows(css("group-line"), "일정 관리")
+
+
+@scene("groups-name", "group-back", "group-save", "sheet-close", within=SHEET, before=grouped)
+async def _groups_name(s: Stage) -> None:
+    await _groups_edit(s)
+    await s.page.tap(css("group-add"))
+    await s.page.type(css("group-name"), "다음 호 준비")
+
+
+@scene("groups-classify", "group-back", "classify-start", "sheet-close", within=SHEET, before=grouped)
+async def _groups_classify(s: Stage) -> None:
+    await _groups_edit(s)
+    await s.page.tap(css("group-classify"))
+    await s.page.shows(css("classify-facts"), "예상 요청")
+
+
+@scene("drawer-right", "drawer-new", "topic-item", within=LIST)
 async def _drawer_right(s: Stage) -> None:
+    await s.page.shows(TEXT, ANSWER)  # 열 대화를 고르기 전에 새 주제가 생기면 빈 그 주제가 열린다
     await s.env.ok(await s.env.post(f"/projects/{s.project}/topics", {"title": "내일 할 일"}), 201)
     await s.page.swipe(".chat-scroll", -200, 0)
     await s.page.shows(css("topic-item"), "내일 할 일")
     await s.page.until(lambda: s.page.evaluate("document.querySelector('.drawer-panel').getBoundingClientRect().right === innerWidth"), "오른쪽 서랍이 다 열림")
 
 
-@scene("drawer-empty", "drawer-back", "drawer-new", within=DRAWER, before=no_topic)
+@scene("drawer-empty", "drawer-back", "drawer-new", within=LIST, before=no_topic)
 async def _drawer_empty(s: Stage) -> None:
     await pick_project(s.page, s.project)
     await s.page.shows(css("drawer-empty"), "주제가 없어요")
@@ -941,6 +1033,14 @@ async def _newtopic_unknown(s: Stage) -> None:
 @scene("topicmenu", "chathead-copy", "chathead-shield", "topicmenu-pin", "topicmenu-rename", "topicmenu-archive", "topicmenu-delete", "sheet-close", within=SHEET)
 async def _topicmenu(s: Stage) -> None:
     await open_sheet(s.page, "chathead-menu", "topicmenu")
+
+
+@scene("topicmenu-row", "topicmenu-move", "topicmenu-choose", "sheet-close", within=SHEET, before=grouped)
+async def _topicmenu_row(s: Stage) -> None:
+    """서랍의 줄을 길게 눌러 연 메뉴."""
+    await _groups(s)
+    await s.page.long_press(css("topic-item"))
+    await s.page.shows(css("sheet", name="topicmenu"))
 
 
 @scene("rename", "rename-save", "sheet-close", within=SHEET)
@@ -1274,6 +1374,7 @@ NOT_BUTTONS = {
     "sheet", "sheet-grip", "confirm", "blocked", "artifact-view", "artifact-body", "artifact-save-error", "artifact-note", "login-form",
     "login-username", "login-password", "login-error", "stream-state", "topic-title",
     "drawer", "drawer-shade", "drawer-search", "drawer-empty", "drawer-stream", "drawer-user",
+    "group-shelf", "group-search", "group-line", "group-name", "group-error", "group-job", "move-error", "classify-facts",
     "topics-empty", "newtopic", "newtopic-input", "newtopic-recipient",
     "newtopic-notice", "newtopic-guide", "newtopic-place", "agent-reasoning", "office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
     "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
@@ -1535,7 +1636,8 @@ async def test_ac1_each_screen_fits_and_can_be_touched(browser, hermes_home, nam
                 return [label(el), Math.max(box.width, parseFloat(grown.width) || 0), Math.max(box.height, parseFloat(grown.height) || 0)];
             }).filter(([, width, height]) => width < 43.5 || height < 43.5);
         })()""" % json.dumps(SCENES[name].within))
-        assert small == []
+        if name != "groups-tools":  # 마우스로만 누르는 도구다. 손가락으로는 줄을 길게 눌러 같은 일을 한다
+            assert small == []
 
 
 @async_test

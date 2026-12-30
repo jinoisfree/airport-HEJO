@@ -224,6 +224,10 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     startTopic: (projectId, body) => plugin(`/projects/${seg(projectId)}/topics/start`, { method: 'POST', body, waitMs: TIMING.uploadMs }),
     renameTopic: (id, title) => plugin(`/topics/${seg(id)}`, { method: 'PATCH', body: { title } }),
     pinTopic: (id, pinned) => plugin(`/topics/${seg(id)}/pin`, { method: 'PUT', body: { pinned } }),
+    topicGroups: (projectId) => plugin(`/projects/${seg(projectId)}/topic-groups`),
+    /** `body`는 {revision, op, …}(계약 6절 **주제 묶음**). */
+    changeTopicGroups: (projectId, body) => plugin(`/projects/${seg(projectId)}/topic-groups`, { method: 'POST', body }),
+    classifyTopics: (projectId, body) => plugin(`/projects/${seg(projectId)}/topic-groups/classify`, { method: 'POST', body }),
     archiveTopic: (id) => plugin(`/topics/${seg(id)}/archive`, { method: 'POST', body: {} }),
     deleteTopic: (id) => plugin(`/topics/${seg(id)}`, { method: 'DELETE' }),
     uploadAttachment: (topicId, body) => plugin(`/topics/${seg(topicId)}/attachments`, { method: 'POST', body, waitMs: TIMING.uploadMs }),

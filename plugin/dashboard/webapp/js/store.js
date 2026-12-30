@@ -384,15 +384,18 @@ const descending = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 /** 마지막 글의 최근순 */
 export const byRecent = (a, b) => descending(a.last_message_at ?? a.created_at, b.last_message_at ?? b.created_at) || descending(a.created_at, b.created_at);
 
-/** 계약 6절 priority=true에서 위로 올리는 주제: 고정·진행 중·새 글 */
-export function isPriority(topic, unread) {
-  return topic.pin_order != null || topic.status !== 'DEPARTED' || Boolean(topic.waiting_on?.length)
-    || (topic.dev_link != null && topic.dev_link.status !== 'departed') || Boolean(unread[topic.id]);
-}
+/** 진행 중인 주제(계약 6절 filter=active). 개발 짝이 일하거나 위임을 기다리는 주제도 든다. */
+export const isActive = (topic) => topic.status !== 'DEPARTED' || Boolean(topic.waiting_on?.length)
+  || (topic.dev_link != null && topic.dev_link.status !== 'departed');
 
-/** 계약 6절 priority=true의 순서: 고정한 순서, 진행 중·새 글, 나머지. 뒤의 둘은 각각 최근순이다. */
-export const byPriority = (unread) => (a, b) => (a.pin_order ?? Number.MAX_SAFE_INTEGER) - (b.pin_order ?? Number.MAX_SAFE_INTEGER)
-  || Number(isPriority(b, unread)) - Number(isPriority(a, unread)) || byRecent(a, b);
+/** 계약 6절 priority=true의 자리: 0 진행 중·새 글('지금 볼 것'), 1 고정, 2 나머지. 위로 올라간 고정 주제는 0이다. */
+export const rankOf = (topic, unread) => (isActive(topic) || unread[topic.id] ? 0 : topic.pin_order != null ? 1 : 2);
+
+/** 계약 6절 priority=true의 순서. 고정은 고정한 순서이고 나머지 둘은 각각 최근순이다. */
+export const byPriority = (unread) => (a, b) => {
+  const rank = rankOf(a, unread);
+  return rank - rankOf(b, unread) || (rank === 1 ? a.pin_order - b.pin_order : 0) || byRecent(a, b);
+};
 
 /** 이벤트 하나를 줄에 반영한다. 목록에 없던 주제는 `canAdd(topic)`일 때만 넣는다. 바뀐 것이 없으면 받은 배열을 그대로 돌려준다. */
 function changeRows(items, { type, data }, canAdd, { isHidden = () => false, compare = byRecent } = {}) {
@@ -421,10 +424,12 @@ function applyRecentEvent(state, event) {
   const canAdd = (topic) => projects.some((item) => item.id === topic.project_id && item.kind !== 'finance');
   const items = changeRows(recents.items, event, canAdd, { isHidden: isQuietCustomer });
   if (items === recents.items) return state;
-  // 서버와 같이 고정한 주제만 한도를 넘어도 남긴다.
-  const limit = Math.max(LIMITS.recents, items.filter((topic) => topic.pin_order != null).length);
-  if (items.length <= limit) return { ...state, recents: { ...recents, items } };
-  const kept = new Set(items.toSorted(byPriority(state.unread)).slice(0, limit));
+  // 서버와 같이 고정한 주제는 한도를 넘어도 모두 남기고, 남는 자리에 진행 중·새 글부터 둔다.
+  const isPinned = (topic) => topic.pin_order != null;
+  const pins = items.filter(isPinned);
+  if (items.length <= Math.max(LIMITS.recents, pins.length)) return { ...state, recents: { ...recents, items } };
+  const others = items.filter((topic) => !isPinned(topic)).sort(byPriority(state.unread));
+  const kept = new Set([...pins, ...others.slice(0, Math.max(0, LIMITS.recents - pins.length))]);
   return { ...state, recents: { ...recents, items: items.filter((topic) => kept.has(topic)), truncated: true } };
 }
 
@@ -435,7 +440,40 @@ function applyFoundEvent(state, event) {
   return items === found.items ? state : { ...state, found: { ...found, items } };
 }
 
-const applyRowEvent = (state, event) => applyFoundEvent(applyRecentEvent(applyTopicEvent(state, event), event), event);
+/** 묶음 화면의 줄. 프로젝트의 보관하지 않은 주제 전부이며 차례는 표시할 때 정한다. */
+function applyGroupEvent(state, event) {
+  const { grouping } = state;
+  if (!grouping) return state;
+  const rows = changeRows(grouping.rows, event, (topic) => topic.project_id === grouping.projectId);
+  return rows === grouping.rows ? state : { ...state, grouping: { ...grouping, rows } };
+}
+
+const applyRowEvent = (state, event) => applyGroupEvent(applyFoundEvent(applyRecentEvent(applyTopicEvent(state, event), event), event), event);
+
+/** 묶음 화면의 줄에 읽은 쪽을 더하고(`replace`면 바꾸고) 요청 중에 온 이벤트를 다시 적용한다. */
+export function mergeGroupRows(state, items, events, { replace = false, ...values } = {}) {
+  const rows = new Map(replace ? [] : state.grouping.rows.map((topic) => [topic.id, topic]));
+  for (const topic of items) rows.set(topic.id, topic);
+  const kept = [...rows.values()];
+  const next = kept.length > LIMITS.fullRows ? kept.map(slimTopic) : kept;
+  return alignGroups(events.reduce(applyGroupEvent, { ...state, grouping: { ...state.grouping, ...values, rows: next } }));
+}
+
+/** 주제가 많으면 목록에 그리고 찾는 데 쓰는 값만 남긴다. 주제를 열 때는 `isPartial`을 보고 다시 읽는다. */
+const slimTopic = ({ id, project_id, title, flight_no, flight_code, status, archived, created_at, last_message_at, origin, pin_order, secret, waiting_on, dev_link, group_id }) => ({
+  id, project_id, title, flight_no, flight_code, status, archived, created_at, last_message_at, origin, isPartial: true,
+  ...(pin_order != null && { pin_order }), ...(secret && { secret }), ...(group_id !== undefined && { group_id }),
+  ...(waiting_on?.length && { waiting_on }), ...(dev_link && { dev_link: { status: dev_link.status } }),
+});
+
+/** 다른 목록의 줄이 가진 묶음을 방금 읽은 묶음 화면의 것에 맞춘다. */
+function alignGroups(state) {
+  const groups = new Map(state.grouping.rows.map((topic) => [topic.id, topic.group_id]));
+  const isOld = (topic) => groups.has(topic.id) && groups.get(topic.id) !== topic.group_id;
+  const align = (list) => (list?.items.some(isOld)
+    ? { ...list, items: list.items.map((topic) => (isOld(topic) ? { ...topic, group_id: groups.get(topic.id) } : topic)) } : list);
+  return { ...state, topics: align(state.topics), recents: align(state.recents), found: align(state.found) };
+}
 
 /** `GET /recent-topics` 응답으로 바꾸고 요청 중에 온 이벤트를 다시 적용한다. */
 export function mergeRecents(state, { items, truncated }, events) {
@@ -450,7 +488,9 @@ export function mergeFound(state, { items, truncated }, events) {
 /** 두 목록에서 `isGone(topic)`인 줄을 뺀다. */
 export function dropRows(state, isGone) {
   const left = (list) => list && { ...list, items: list.items.filter((topic) => !isGone(topic)) };
-  return { ...state, recents: left(state.recents), found: left(state.found) };
+  const { grouping } = state;
+  return { ...state, recents: left(state.recents), found: left(state.found),
+    grouping: grouping && { ...grouping, rows: grouping.rows.filter((topic) => !isGone(topic)) } };
 }
 
 function applyAgentStatus(state, { project_id: projectId, profile, status }) {

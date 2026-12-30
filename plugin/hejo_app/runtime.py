@@ -342,6 +342,7 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
                 sms=lambda: service.head_sms)
     head.worker.admin = service.admin
     head.worker.internal_conflicts = service.internal_conflicts
+    head.worker.groups = service.groups
     service.head_desk = HeadDesk(service, head)
     head.external.data.tell = service.head_desk.leave_note
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)

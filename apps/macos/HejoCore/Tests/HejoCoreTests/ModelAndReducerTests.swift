@@ -683,6 +683,25 @@ struct EventReducerTests {
         #expect(state.counts == TopicCounts(all: 1, active: 0, done: 1))
     }
 
+    @Test("주제: 다시 읽는 동안 옮긴 묶음은 그 전에 만든 응답이 되돌리지 않는다")
+    func moveDuringReloadSurvivesStaleResponse() async throws {
+        var old = topic("t1", 1, .departed)
+        old.membership = .group("before")
+        let gate = TestGate(), page = Page(items: [old], page: PageInfo(limit: 10, before: nil, after: nil))
+        let topics = PageLoader<Topic> { _ in
+            await gate.pass()
+            return page
+        }
+        let first = Task { await topics.loadInitial() }
+        await gate.waitUntilReached(1)
+        await topics.modifyLastingly(id: "t1") { $0.membership = .group("after") }
+        await gate.open()
+        await first.value
+        #expect(await topics.state.items.map(\.membership) == [.group("after")])
+        await topics.reload()
+        #expect(await topics.state.items.map(\.membership) == [.group("before")], "뒤에 새로 읽은 값은 서버의 것이다")
+    }
+
     @Test("주제: 다 읽지 않은 목록에서 개수가 움직이면 서버가 준 개수로 맞춘다")
     func partialListTakesServerCounts() async throws {
         let calls = TestCounter(), first = topic("t69", 69, .departed)

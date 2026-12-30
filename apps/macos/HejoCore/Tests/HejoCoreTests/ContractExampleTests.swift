@@ -733,6 +733,32 @@ private let baseCases: [String: ExampleCase] = [
     "topics-list-invalid-cursor.json": .plugin(.invalidCursor) {
         .model(try await $0.topics(projectID: "proj_example_4", limit: 3, after: "not_a_cursor"))
     },
+    // 주제 묶음(6절).
+    "topic-groups-get-ok.json": .plugin { .model(try await $0.topicGroups(projectID: "proj_example_1")) },
+    "topic-groups-get-not-found.json": .plugin(.notFound(.project)) { .model(try await $0.topicGroups(projectID: "proj_missing")) },
+    "topic-groups-create-ok.json": .plugin {
+        .model(try await $0.changeTopicGroups(projectID: "proj_example_1", revision: 2, .create(name: "이사 준비")))
+    },
+    "topic-groups-create-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.changeTopicGroups(projectID: "proj_example_1", revision: 2, .create(name: "앱개발")))
+    },
+    "topic-groups-move-ok.json": .plugin {
+        .model(try await $0.changeTopicGroups(
+            projectID: "proj_example_1", revision: 2, .move(topicIDs: ["topic_example_1"], groupID: "tgrp_example_2")))
+    },
+    "topic-groups-move-conflict.json": .plugin(.code(409, "revision_conflict")) {
+        .model(try await $0.changeTopicGroups(
+            projectID: "proj_example_1", revision: 1, .move(topicIDs: ["topic_example_1"], groupID: "tgrp_example_2")))
+    },
+    "topic-groups-classify-ok.json": .plugin {
+        .model(ClassifyReply(job: try await $0.classifyTopics(projectID: "proj_example_1", revision: 2, requestID: "req_example_1")))
+    },
+    "topic-groups-classify-busy.json": .plugin(.code(409, "conflict")) {
+        .model(ClassifyReply(job: try await $0.classifyTopics(projectID: "proj_example_1", revision: 3, requestID: "req_example_2")))
+    },
+    "topic-groups-classify-no-head.json": .plugin(.code(409, "head_not_assigned")) {
+        .model(ClassifyReply(job: try await $0.classifyTopics(projectID: "proj_example_1", revision: 2, requestID: "req_example_1")))
+    },
     "topics-create-ok.json": .plugin { .model(try await $0.createTopic(projectID: "proj_example_3", title: "첫 주제")) },
     // hejo-v1-2 주제와 첫 글 한 번에 만들기(T-03-01). 오류는 `TopicStartFailure.rejected`에 든 기존 분류 오류로 확인한다.
     "topics-start-ok.json": .plugin { client in
@@ -1963,7 +1989,7 @@ private let baseCases: [String: ExampleCase] = [
     "events-subscribe.json": .plugin {
         var received: [StreamedEvent] = []
         for try await event in try await $0.events(since: "a1b2-100") { received.append(event) }
-        #expect(received.count == 10, "events-subscribe: 스트림에서 10종이 모두 나와야 한다")
+        #expect(received.count == 11, "events-subscribe: 스트림에서 11종이 모두 나와야 한다")
         return .verified
     },
     "events-since-expired.json": .plugin(.cursorExpired(.retention)) {
@@ -2173,7 +2199,9 @@ let scheduleHermesExamples: Set<String> = [
     "cron-update-ok.json",
 ]
 
-/// 이벤트 10종 표 밖의 같은 이벤트 변형 예시(events.sse에는 들어가지 않는다).
+private struct ClassifyReply: Codable { let job: TopicGroupJob }
+
+/// 이벤트 11종 표 밖의 같은 이벤트 변형 예시(events.sse에는 들어가지 않는다).
 let eventVariantExampleFiles: [(event: String, file: String)] = [
     ("topic.updated", "event-topic-updated-customer.json"),
     ("topic.updated", "event-topic-updated-dev.json"),
@@ -2187,7 +2215,7 @@ let eventVariantExampleFiles: [(event: String, file: String)] = [
     ("approval.requested", "event-approval-requested-origin.json"),
 ]
 
-/// 이벤트 10종의 계약 순서(11.2절 이벤트 표)와 단건 예시 파일.
+/// 이벤트 11종의 계약 순서(11.2절 이벤트 표)와 단건 예시 파일.
 let eventExampleFiles: [(event: String, file: String)] = [
     ("message.created", "event-message-created.json"),
     ("message.delta", "event-message-delta.json"),
@@ -2199,6 +2227,7 @@ let eventExampleFiles: [(event: String, file: String)] = [
     ("agent.status", "event-agent-status.json"),
     ("topic.updated", "event-topic-updated.json"),
     ("message.activity", "event-message-activity.json"),
+    ("topic_groups.updated", "event-topic-groups-updated.json"),
 ]
 
 // MARK: - 재생 엔진
@@ -2393,7 +2422,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 458개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 467개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2403,7 +2432,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 458)
+        #expect(checked == 467)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2422,15 +2451,15 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 487 + 이벤트 20 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 496 + 이벤트 21 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
             .union(devHubPluginExamples)
-        #expect(onDisk.count == 508)
-        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 20)
-        #expect(pluginCases.count == 458)
+        #expect(onDisk.count == 518)
+        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 21)
+        #expect(pluginCases.count == 467)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count
             + devHubPluginExamples.count == onDisk.count)
@@ -2464,7 +2493,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 135, "경로 표 행 수")
+        #expect(rows.count == 138, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {
@@ -2537,9 +2566,9 @@ struct ContractExampleTests {
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 
-    @Test("이벤트 예시 20개(표 10 + 변형 10)를 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
+    @Test("이벤트 예시 21개(표 11 + 변형 10)를 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
     func eventExamplesDecodeAndReencode() throws {
-        #expect(eventExampleFiles.count == 10)
+        #expect(eventExampleFiles.count == 11)
         #expect(eventVariantExampleFiles.count == 10)
         var checked = 0
         for (name, file) in eventExampleFiles + eventVariantExampleFiles {
@@ -2551,7 +2580,7 @@ struct ContractExampleTests {
             #expect(try encodedPayload(event) == example.object["data"], "\(file): 재인코드가 data와 다르다")
             checked += 1
         }
-        #expect(checked == 20)
+        #expect(checked == 21)
     }
 
     @Test("끼워 넣은 글: 전송 응답과 이벤트의 moved·client_message_id가 풀리고, 없으면 다시 내보낼 때 키가 없다")
@@ -2578,7 +2607,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("events.sse: 1·7·64바이트 조각과 한 번에 전체로 나눠 넣어도 10종이 같은 순서·같은 id로 나온다")
+    @Test("events.sse: 1·7·64바이트 조각과 한 번에 전체로 나눠 넣어도 11종이 같은 순서·같은 id로 나온다")
     func sseExampleIsChunkingIndependent() throws {
         let sse = try ExampleFiles.data("plugin", "events.sse")
         var events: [(event: String, id: String, data: JSONValue)] = []
@@ -2589,7 +2618,7 @@ struct ContractExampleTests {
         // 기대값은 파서와 독립으로 만든다: 빈 줄로 블록을 나누고 `data:` 줄 값을 `\n`으로 잇는다.
         let text = String(decoding: sse, as: UTF8.self)
         let blocks = text.components(separatedBy: "\n\n").filter { !$0.isEmpty }
-        #expect(blocks.count == 10)
+        #expect(blocks.count == 11)
         var expectedRawData: [String] = []
         for block in blocks {
             let lines = block.split(separator: "\n", omittingEmptySubsequences: false)
@@ -2606,7 +2635,7 @@ struct ContractExampleTests {
                 messages += parser.feed(sse.subdata(in: offset..<end))
                 offset = end
             }
-            #expect(messages.count == 10, "조각 \(chunkSize)바이트: 이벤트 수")
+            #expect(messages.count == 11, "조각 \(chunkSize)바이트: 이벤트 수")
             #expect(messages.map(\.event) == events.map { Optional($0.event) }, "조각 \(chunkSize)바이트: 순서")
             #expect(messages.map(\.id) == events.map { Optional($0.id) }, "조각 \(chunkSize)바이트: id")
             #expect(messages.map(\.data) == expectedRawData, "조각 \(chunkSize)바이트: 여러 줄 data는 \\n으로 이어 붙는다")
@@ -2619,7 +2648,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("events.sse를 PluginClient.events로 받으면 10종이 같은 순서·id로 타입 있는 이벤트가 된다")
+    @Test("events.sse를 PluginClient.events로 받으면 11종이 같은 순서·id로 타입 있는 이벤트가 된다")
     func eventsStreamThroughClient() async throws {
         let subscribe = try ExampleFiles.load("plugin", "events-subscribe.json")
         let server = MockServer()
@@ -2629,7 +2658,7 @@ struct ContractExampleTests {
         var received: [StreamedEvent] = []
         for try await event in try await client.events(since: "a1b2-100") { received.append(event) }
         #expect(received.map(\.event.name) == eventExampleFiles.map(\.event))
-        #expect(received.map(\.id) == (101...110).map { "a1b2-\($0)" })
+        #expect(received.map(\.id) == (101...111).map { "a1b2-\($0)" })
         #expect(server.requests.first?.header("Accept") == "text/event-stream")
         #expect(server.requests.first?.queryItems == ["since": "a1b2-100"])
     }
@@ -2648,6 +2677,7 @@ func encodedPayload(_ event: HejoEvent) throws -> JSONValue {
     case .agentStatus(let d): return try encodedJSON(d)
     case .topicUpdated(let d): return try encodedJSON(d)
     case .messageActivity(let d): return try encodedJSON(d)
+    case .topicGroupsUpdated(let d): return try encodedJSON(d)
     case .unknown(let name): throw HejoError.decoding("알 수 없는 이벤트 \(name)")
     }
 }

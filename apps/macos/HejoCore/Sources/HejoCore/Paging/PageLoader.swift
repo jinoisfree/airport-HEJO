@@ -443,6 +443,12 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         return false
     }
 
+    /// `modify`와 같다. 요청 중이면 고치기 전에 떠난 그 응답 위에도 다시 고친다.
+    public func modifyLastingly(id: Item.ID, _ body: @escaping @Sendable (inout Item) -> Void) {
+        modify(id: id, body)
+        afterRequest { $0.modify(id: id, body) }
+    }
+
     /// 목록의 맨 앞(표시 순서)에 넣는다. 위쪽에 아직 안 불러온 항목이 있으면 넣지 않고 `false`
     /// (스크롤해서 올라오면 서버에서 받는다). 이미 있으면 그 자리에서 바꾼다.
     @discardableResult

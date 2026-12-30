@@ -41,6 +41,10 @@ ADDED = {
     "schedule_jobs": {"signal", "due", "artifact_id"},
     "topics": {"secret", "pin_order"}, "messages": {"written_by", "preludes"}, "head_memory": {"zone"}, "studio_jobs": {"landed"},
     "secret_sessions": {"profile", "hermes_session_id", "deleted_at"},
+    "topic_groups": {"id", "project_id", "code", "name", "name_key", "color_key", "position"},
+    "topic_group_members": {"topic_id", "project_id", "group_id", "source"},
+    "topic_group_state": {"project_id", "revision", "request_id", "state", "total", "processed", "assigned", "failed"},
+    "topic_group_queue": {"topic_id", "project_id", "request_id", "title_digest"},
 }
 JOB = "state, completed, push_state, last_push, landed, approval, decisions, revision"
 GUIDE = "head_guide_sent_at, head_index_sent_at, head_recall, head_turn_no"

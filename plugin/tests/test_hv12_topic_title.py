@@ -17,7 +17,7 @@ from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import format_guide, topic_title
 from hejo_app.constants import TITLE_MARK_SCAN_MAX_CHARS
 from hejo_app.runner import HermesError
-from hejo_app.topic_title import GUIDE_TEXT, MARK_OPEN, pending_key, scan_mark, strip_mark
+from hejo_app.topic_title import GUIDE_TEXT_CODED as GUIDE_TEXT, MARK_OPEN, pending_key, scan_mark, strip_mark
 from test_stage10_resume import _customer_topic
 
 MARK = "[[주제: 메일 정리]]"

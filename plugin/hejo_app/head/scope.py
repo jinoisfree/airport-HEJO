@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from functools import cache
 from itertools import groupby
@@ -306,6 +306,17 @@ class Scope:
 
     def private_answers(self, topic_id: str, profile: str) -> bool:
         return self._mem.secret_topic(topic_id) or self._private_session(topic_id, profile, unknown=True)
+
+    def titles_ok(self, topic_ids: Iterable[str]) -> set[str]:
+        """제목을 정리 담당에게 보여도 되는 주제. 제목은 어느 글에서 왔는지 모르므로 모든 글이 관리 범위 안이고 개인 자료와 무관해야 한다.
+        글이 없거나 세션을 확인하지 못하면 뺀다."""
+        managed, seen, out = self._managed_fn(), set(), set()
+        for m in self._mem.title_sources(topic_ids):
+            seen.add(m.topic_id)
+            if not _from_managed(m, managed) or (
+                    m.author_kind == "agent" and self._private_session(m.topic_id, m.author_profile, unknown=True)):
+                out.add(m.topic_id)
+        return {t for t in seen - out if not self._mem.protected("topic." + t)}
 
     def _withheld_fn(self, links: DevLinks | None) -> Callable[[ConvMessage], str | None]:
         """글 하나를 팀장에게 줄 수 없는 이유(없으면 None)를 답하는 함수. 기억의 출처(`dev_zone`)와 팀장 대화의 글(`lead_texts`)이 이것
