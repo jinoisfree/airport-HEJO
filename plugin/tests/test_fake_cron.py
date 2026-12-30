@@ -200,7 +200,11 @@ def test_fake_detail_and_limited_repeat_survive_temporary_oneshot():
     once = cron.detail("mira", key)
     assert once.grace_minutes is None and once.completed == 1
     cron.resume("mira", key)
-    cron.edit("mira", key, {"schedule": draft.schedule, "grace_minutes": "10", "catch_up": False, "repeat": "3"})
+    with pytest.raises(HermesError, match="grace_minutes only applies to cron schedules"):
+        cron.edit("mira", key, {"schedule": draft.schedule, "grace_minutes": "10", "catch_up": False, "repeat": "3"})
+    assert cron.detail("mira", key) == once
+    cron.edit("mira", key, {"schedule": draft.schedule, "catch_up": False, "repeat": "3"})
+    cron.edit("mira", key, {"grace_minutes": "10"})
     restored = cron.detail("mira", key)
     assert (restored.completed, restored.repeat, restored.grace_minutes, restored.catch_up) == (1, 3, 10, False)
     for day in (2, 3):

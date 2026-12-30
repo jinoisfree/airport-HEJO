@@ -167,6 +167,9 @@ else:
     if name == "edit":
         if job is None:
             fail(f"Job not found: {args.job_id}")
+        if args.grace_minutes not in (None, "") and len(job["schedule"].split()) != 5:
+            fail("Failed to update job: grace_minutes only applies to cron schedules.")
+        job["schedule"] = args.schedule or job["schedule"]
         job["options"] = vars(args)
         job["name"] = args.name or job["name"]
         print(f"Updated job: {job['job_id']}\n  Name: {job['name']}\n  Schedule: {job['schedule']}\n  Skills: none")
@@ -411,6 +414,16 @@ def test_signal_never_overwrites_or_executes_untrusted_files(hermes, cron, tmp_p
     assert hermes.calls == [] and script.exists() == (case != "missing")
     if case == "different":
         assert script.read_text() == "비밀"
+
+
+@pytest.mark.parametrize("old", ["once at 2026-01-03 12:34", "every 60m"])
+def test_grace_is_checked_against_previous_schedule(hermes, cron, old):
+    hermes.save(jobs=[_row(schedule=old)])
+    with pytest.raises(HermesError):
+        cron.edit("mira", JOB, {"schedule": "0 8 * * *", "grace_minutes": 0})
+    cron.edit("mira", JOB, {"schedule": "0 8 * * *"})
+    cron.edit("mira", JOB, {"grace_minutes": 0})
+    assert hermes.state["jobs"][0]["options"]["grace_minutes"] == "0"
 
 
 def test_preserves_repeat_and_catch_up_when_reinstating_cron(hermes, cron):

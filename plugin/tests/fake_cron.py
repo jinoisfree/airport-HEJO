@@ -219,6 +219,8 @@ class FakeCron:
             if (signal or entry.draft.signal) and ({"name", "prompt", "grace_minutes"}.intersection(updates)
                                        or updates.get("catch_up", True) not in (True, "on")):
                 raise HermesUnsupported("신호의 내용이나 놓친 차례 설정은 바꿀 수 없습니다.")
+            if updates.get("grace_minutes") not in (None, "") and len(entry.job.schedule.split()) != 5:
+                raise HermesError("Failed to update job: grace_minutes only applies to cron schedules.")
             if "schedule" in updates:
                 self._check_active(entry.job)
                 if len(updates["schedule"].split()) != 5:

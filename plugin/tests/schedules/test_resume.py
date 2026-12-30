@@ -10,7 +10,7 @@ from fake_cron import FakeCron
 from harness import TestClock
 from hejo_app.clock import parse_ts
 from hejo_app.hermes_cron import CronConflict, CronDraft, CronJob, CronNotFound
-from hejo_app.runner import HermesUnavailable
+from hejo_app.runner import HermesError, HermesUnavailable
 from hejo_app.schedules.book import Book
 from hejo_app.store import Store
 
@@ -178,8 +178,9 @@ def test_resume_at_one_minute_boundary(desk, left, edits):
 
 
 @pytest.mark.parametrize("total,completed", [(1, 0), (7, 3), (None, 3)])
-def test_resume_restores_grace_time_zone_and_total_not_remaining_count(desk, total, completed):
-    draft = CronDraft("매일", "확인", "0 20 * * *", timezone="America/New_York", grace_minutes=45,
+@pytest.mark.parametrize("grace", [45, 0, None])
+def test_resume_restores_grace_time_zone_and_total_not_remaining_count(desk, total, completed, grace):
+    draft = CronDraft("매일", "확인", "0 20 * * *", timezone="America/New_York", grace_minutes=grace,
                       catch_up=False, repeat=total, completed=completed)
     job_id = desk.cron.create("mira", draft, "")
     desk.cron.resume("mira", job_id)
@@ -189,6 +190,51 @@ def test_resume_restores_grace_time_zone_and_total_not_remaining_count(desk, tot
     assert desk.cron.detail("mira", job_id) == draft
     current, = desk.cron.jobs("mira")
     assert (current.repeat, current.completed) == (total, completed)
+    assert desk.resume("mira", job_id) == current.next_run_at
+    assert desk.cron.names().count("edit") == (2 if grace is None else 3)
+    assert desk.cron.fire_due() == []
+    desk.clock.current = parse_ts(current.next_run_at)
+    assert desk.cron.fire_due() == [("mira", job_id)]
+    assert desk.cron.fire_due() == []
+
+
+@pytest.mark.parametrize("failure", ["interrupt", "reject", "ignored", "lost_reply"])
+def test_recovery_only_restores_missing_grace(desk, monkeypatch, failure):
+    draft = CronDraft("매일", "확인", "0 10 * * *", timezone="Asia/Seoul", grace_minutes=0,
+                      repeat=7, completed=3, catch_up=True)
+    job_id = desk.cron.create("mira", draft, "")
+    desk.cron.resume("mira", job_id)
+    desk.cron.pause("mira", job_id)
+    desk.clock.advance(3601)
+    edit = desk.cron.edit
+
+    def faulty(profile, key, changes, **kwargs):
+        if changes == {"grace_minutes": 0}:
+            if failure == "reject":
+                raise HermesError("거절")
+            if failure == "ignored":
+                return
+        edit(profile, key, changes, **kwargs)
+        if ((failure == "interrupt" and changes.get("schedule") == draft.schedule)
+                or (failure == "lost_reply" and changes == {"grace_minutes": 0})):
+            raise HermesUnavailable("끊김")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(desk.cron, "edit", faulty)
+        expected = {"reject": HermesError, "ignored": CronConflict}.get(failure, HermesUnavailable)
+        with pytest.raises(expected):
+            desk.resume("mira", job_id)
+    row = desk.book.get("mira", job_id)
+    assert row.draft["resume"]["original"]["grace_minutes"] == 0
+    assert desk.cron.jobs("mira")[0].next_run_at == "2026-01-02T01:00:00Z"
+    assert desk.cron.fire_due() == []
+    desk.cron.calls.clear()
+    desk.recover(row)
+    assert desk.cron.names().count("edit") == (0 if failure == "lost_reply" else 1)
+    assert "resume" not in desk.cron.names()
+    assert "resume" not in desk.book.get("mira", job_id).draft
+    assert desk.cron.detail("mira", job_id) == draft
+    assert desk.resume("mira", job_id) == "2026-01-02T01:00:00Z"
 
 
 @pytest.mark.parametrize("schedule", ["every 3h", "0 10 * * *", "0 10 * * 4"])
