@@ -760,18 +760,18 @@ final class TerminalModel {
 
     private func makeTopicGroups() -> TopicGroupDesk {
         let desk = TopicGroupDesk()
+        desk.loadedIDs = { [weak self] in
+            guard let self else { return [] }
+            return Set(listedTopics.map(\.id)).union(priorityRows.keys).union(arrivalTopics.keys)
+        }
         desk.onChange = { [weak self] moved in
-            guard let self else { return }
-            guard let moved else {
-                Task { await self.topicsLoader?.reload() }
-                return
-            }
+            guard let self, !moved.isEmpty else { return }
             for (id, membership) in moved {
                 arrivalTopics[id]?.membership = membership
                 priorityRows[id]?.membership = membership
                 if fallbackTopic?.id == id { fallbackTopic?.membership = membership }
-                Task { await self.topicsLoader?.modifyLastingly(id: id) { $0.membership = membership } }
             }
+            if let loader = topicsLoader { Task { await loader.updateMemberships(moved) } }
         }
         return desk
     }
@@ -4448,10 +4448,10 @@ extension TerminalModel: TopicDeletionObserver {
 private extension TopicCounts {
     mutating func subtract(_ topic: Topic) {
         guard !topic.archived else { return }
-        all = max(0, all - 1)
         // 서버의 개수와 같은 규칙으로 뺀다(반영 전인 짝이 있으면 ACTIVE에 세어져 있다).
         if TopicFilter.active.includes(topic) { active = max(0, active - 1) }
         else { done = max(0, done - 1) }
+        all = active + done
     }
 }
 

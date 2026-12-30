@@ -680,3 +680,24 @@ extension PageLoader where Item == Message {
         return placedDuringRequest.first { $0.id == id }
     }
 }
+
+extension PageLoader where Item == Topic {
+    /// 이미 읽은 쪽과 순서를 유지하고, 응답을 기다리는 동안 바뀐 제목·고정·대기 상태는 건드리지 않는다.
+    public func updateMemberships(_ values: [String: TopicMembership]) {
+        applyMemberships(values)
+        afterRequest { $0.applyMemberships(values) }
+    }
+
+    private func applyMemberships(_ values: [String: TopicMembership]) {
+        var changed = false
+        for section in segments.indices {
+            for index in segments[section].items.indices {
+                let topic = segments[section].items[index]
+                guard let membership = values[topic.id], membership != topic.membership else { continue }
+                segments[section].items[index].membership = membership
+                changed = true
+            }
+        }
+        if changed { refreshSnapshot() }
+    }
+}

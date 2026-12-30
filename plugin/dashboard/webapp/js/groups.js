@@ -159,7 +159,7 @@ export function createGroups({ api, store, session, timers, newId }) {
   /** 묶음을 바꾼다. 화면이 본 판이 최신일 때만 바뀌고, 그 사이 바뀌었으면 다시 읽어 사용자가 새 내용을 보고 다시 누르게 한다. */
   async function change(projectId, body) {
     const known = current(projectId);
-    if (!known?.supported) return { ok: false, error: { kind: 'conflict', code: 'revision_conflict' } };
+    if (!known?.supported) return { ok: false, error: { kind: 'invalid', code: 'groups_loading' } };
     const result = await session.request(() => api.changeTopicGroups(projectId, { revision: known.revision, ...body }));
     if (result.stale) return { ok: false, error: null };
     if (!result.ok) {
@@ -181,7 +181,7 @@ export function createGroups({ api, store, session, timers, newId }) {
   /** 지난 주제 분류를 시작한다. 결과를 모르면 같은 요청 번호로 다시 보내 두 번 돌지 않게 한다. */
   async function classify(projectId) {
     const known = current(projectId);
-    if (!known?.supported) return { ok: false, error: { kind: 'conflict', code: 'revision_conflict' } };
+    if (!known?.supported) return { ok: false, error: { kind: 'invalid', code: 'groups_loading' } };
     if (!requests.has(projectId)) requests.set(projectId, newId());
     const result = await session.request(() => api.classifyTopics(projectId, { revision: known.revision, request_id: requests.get(projectId) }));
     if (result.stale) return { ok: false, error: null };

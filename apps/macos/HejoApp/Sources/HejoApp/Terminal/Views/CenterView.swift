@@ -480,7 +480,6 @@ struct DeparturesBoard: View {
                     model: model, topic: topic, entry: model.waitingEntry(topic),
                     isSelected: bulk == nil ? topic.id == model.selectedTopicID : bulk!.isChecked(topic.id),
                     flights: flights, screenVisible: screenVisible, group: label,
-                    showsGroupName: TopicGroupMetrics.showsName(rowWidth: listSize.width - FlightPaths.overhang * 2 - (bulk == nil ? 0 : TopicGroupMetrics.checkWidth)),
                     isBright: rank < 2, taken: bulk == nil ? 0 : TopicGroupMetrics.checkWidth)
             }
         }
@@ -560,7 +559,6 @@ private struct FlyingDepartureRow: View {
     let flights: WaitingFlightStore
     let screenVisible: Bool
     var group: TopicGroupLabel?
-    var showsGroupName = true
     var isBright = false
     var taken: CGFloat = 0
     @Local private var inViewport = false
@@ -574,7 +572,7 @@ private struct FlyingDepartureRow: View {
             status: flight?.status ?? entry.status,
             crew: (flight?.profiles ?? entry.profiles).map { .init(profile: $0, name: model.artifactPersonName($0)) },
             playing: flight?.playing, visible: screenVisible && inViewport,
-            group: group, showsGroupName: showsGroupName, isBright: isBright, taken: taken
+            group: group, isBright: isBright, taken: taken
         )
         .onGeometryChange(for: Bool.self) { proxy in
             guard let viewport = proxy.bounds(of: .scrollView) else { return false }
@@ -600,9 +598,8 @@ struct DepartureRow: View {
     var crew: [WaitingCrew.Person] = []
     var playing: WaitingFlightPlaying?
     var visible = true
-    /// 묶음의 띠와 이름. 묶지 않는 주제이거나 옛 서버이면 없다.
+    /// 화면 읽기와 도움말에 쓸 묶음. 묶지 않는 주제이거나 옛 서버이면 없다.
     var group: TopicGroupLabel?
-    var showsGroupName = true
     /// 지금 볼 것과 고정은 끝난 일이어도 제목을 흐리지 않는다.
     var isBright = false
     /// 줄 앞의 고르기 표시가 차지한 너비.
@@ -640,12 +637,7 @@ struct DepartureRow: View {
                 .overlay(alignment: .trailing) { if topic.pinOrder != nil { TopicPinMark() } }
         } subject: {
             HStack(spacing: 6) {
-                // 편명과 제목 사이의 표시 자리. 다른 표시가 생기면 묶음 이름 앞에 넣는다.
-                if let group, showsGroupName {
-                    Text(group.name).font(.system(size: 11)).lineLimit(1).foregroundStyle(TopicTint.color(group.colorKey))
-                        .frame(width: TopicGroupMetrics.nameWidth, alignment: .leading)
-                        .padding(.trailing, TopicGroupMetrics.nameSpacing - 6)
-                }
+                // 편명 다음에 표시가 생기면 제목 바로 앞에 넣는다.
                 Text(topic.title).font(.system(size: 13)).lineLimit(1)
                     .foregroundStyle(past && !isBright ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
                 if !crew.isEmpty {
@@ -669,11 +661,6 @@ struct DepartureRow: View {
             if isSelected {
                 UnevenRoundedRectangle(bottomTrailingRadius: 2, topTrailingRadius: 2)
                     .fill(TerminalPalette.boardAmber).frame(width: 3).padding(.vertical, 10).offset(x: -12)
-            }
-        }
-        .overlay(alignment: .leading) {
-            if let group {
-                RoundedRectangle(cornerRadius: 1).fill(TopicTint.color(group.colorKey)).frame(width: 2).padding(.vertical, 9).offset(x: -3)
             }
         }
         .overlayPreferenceValue(WaitingCrewAnchor.self) { crewBounds in

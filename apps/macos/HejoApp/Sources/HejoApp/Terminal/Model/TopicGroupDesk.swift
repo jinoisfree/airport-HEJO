@@ -40,8 +40,9 @@ enum TopicTab: Hashable {
     /// 옮기기·편집·분류 요청이 오가는 중이다.
     private(set) var isBusy = false
 
-    /// 소속이 바뀌었다: 옮긴 주제(내가 옮김) 또는 `nil`(다른 곳에서 바뀌어 목록을 다시 읽어야 함).
-    @ObservationIgnored var onChange: (@MainActor ([String: TopicMembership]?) -> Void)?
+    /// 묶음 이벤트에는 바뀐 주제 번호가 없다. 일반 목록에서는 읽어 둔 주제까지의 소속만 확인한다.
+    @ObservationIgnored var loadedIDs: @MainActor () -> Set<String> = { [] }
+    @ObservationIgnored var onChange: (@MainActor ([String: TopicMembership]) -> Void)?
     @ObservationIgnored var gathering: Duration = .milliseconds(300)
     @ObservationIgnored private var plugin: PluginClient?
     /// 프로젝트나 연결이 바뀌면 앞의 응답을 버린다.
@@ -150,12 +151,49 @@ enum TopicTab: Hashable {
                 } while cursor != nil
                 if replaces { put(fresh) }
                 isComplete = true
+                sendMemberships(rows)
             } catch {
                 guard run == generation, mine == readRun else { return }
                 readFailure = Self.text(error)
             }
             isReading = false
             after = isComplete ? nil : after
+        }
+    }
+
+    private func sendMemberships(_ topics: [String: Topic]) {
+        let ids = loadedIDs()
+        onChange?(topics.filter { ids.contains($0.key) }.compactMapValues(\.membership))
+    }
+
+    /// 탭·찾기의 전체 목록을 따로 쌓지 않는다. 읽는 도중 탭을 열면 그 읽기의 결과를 쓴다.
+    private func refreshMemberships() {
+        if isComplete || isReading || !rows.isEmpty || isNarrowed {
+            readRows(again: true)
+            return
+        }
+        guard let plugin, let projectID else { return }
+        readRun += 1
+        let (run, mine) = (generation, readRun)
+        var remaining = loadedIDs()
+        guard !remaining.isEmpty else { return }
+        Task {
+            var cursor: String?
+            repeat {
+                do {
+                    let page = try await plugin.topics(projectID: projectID, limit: Self.pageSize, after: cursor, filter: .all)
+                    guard run == generation, mine == readRun else { return }
+                    var updates: [String: TopicMembership] = [:]
+                    for topic in page.items where remaining.remove(topic.id) != nil {
+                        updates[topic.id] = moved[topic.id]?.membership ?? topic.membership
+                    }
+                    onChange?(updates)
+                    cursor = page.page.after
+                } catch {
+                    if run == generation, mine == readRun { readFailure = Self.text(error) }
+                    return
+                }
+            } while cursor != nil && !remaining.isEmpty
         }
     }
 
@@ -269,8 +307,7 @@ enum TopicTab: Hashable {
             due = nil
             guard dueRevision > overview?.revision ?? -1 else { return }
             readGroups()
-            if isComplete { readRows(again: true) }
-            onChange?(nil)
+            refreshMemberships()
         }
     }
 

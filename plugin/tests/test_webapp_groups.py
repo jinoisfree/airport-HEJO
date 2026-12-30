@@ -31,6 +31,8 @@ async def desk(s: Room, *, count: int = 12, pins: int = 0, busy: bool = True) ->
     project = await s.add_project(DESK, "nova")
     ids = [await s.add_topic(project, f"{WORK[n % 6]} {n + 1}", n + 5) for n in range(count)]
     with s.server.store.txn():
+        if count == 200:
+            s.server.store.run("UPDATE topics SET flight_no = 1000 WHERE id = ?", (ids[4],))
         for n, topic in enumerate(ids):
             if n % 6 < 5:  # 직원이 제목과 함께 고른 것과 같은 길이다. 묶음은 처음 쓰일 때 생긴다
                 assign_titled(s.server.store, topic, f"G{n % 6 + 1}")
@@ -107,15 +109,16 @@ async def test_a_press_anywhere_on_a_row_opens_it_and_the_flight_code_of_four_di
     async with opened(browser, hermes_home, before=before) as s:
         page = s.page
         await enter(page)
-        assert any("HJ1000" in text for text in await page.texts(ROW + " .drawer-detail"))
+        assert any("HJ1000" in text for text in await page.texts(ROW + " .drawer-flight"))
         clear = await page.evaluate("""[...document.querySelectorAll('.drawer-item [data-testid=topic-item]')].every((row) => {
+            row.focus();
             const {left, right, top, height} = row.getBoundingClientRect();
             return [left + 6, (left + right) / 2, right - 6].every((x) => row.contains(document.elementFromPoint(x, top + height / 2)));
         })""")
         assert clear, "줄 위의 다른 것이 누름을 가로챈다"
         apart = await page.evaluate("""(() => { const row = document.querySelector('.drawer-pins [data-testid=topic-item]');
             const pin = row.querySelector('.drawer-pin').getBoundingClientRect();
-            return [...row.querySelectorAll('.drawer-name, .drawer-affil, .drawer-front, .drawer-back-text')].filter((el) => el.getClientRects().length).every((el) => {
+            return [...row.querySelectorAll('.drawer-name, .drawer-flight, .drawer-badge')].filter((el) => el.getClientRects().length).every((el) => {
                 const box = el.getBoundingClientRect(); return box.left >= pin.right || box.right <= pin.left || box.top >= pin.bottom || box.bottom <= pin.top; }); })()""")
         assert apart
         await page.tap(ROW, WORK[1])
@@ -160,7 +163,7 @@ async def test_moving_choosing_and_editing_change_the_list_at_once(browser, herm
         await page.shot("groups-move")
         await page.tap(css("move-target"), "자료 조사")
         await page.gone(SHEET)
-        await becomes(page, f"document.querySelector('.drawer-item .drawer-affil').textContent", "자료 조사", "옮긴 묶음")
+        await becomes(page, f"document.querySelector('.drawer-item [data-testid=topic-item]').getAttribute('aria-label').split(', ')[0]", "자료 조사", "옮긴 묶음")
         assert s.server.count("POST", GROUPS) == 1
 
         await page.tap(css("group-choose"))

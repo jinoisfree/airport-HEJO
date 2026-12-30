@@ -427,7 +427,7 @@ test('프로젝트를 누르면 그 안의 주제가 나오고 뒤로 가면 원
   assert.match(lab.scroll.textContent, /불러오는 중/);
   await lab.found({ items: [topic('x', 3, { project_id: 'web' }), topic('b', 8, { project_id: 'web' })] });
   assert.equal(lab.titles(), 'xb');
-  assert.equal(lab.row('x').textContent, '주제 x3분 전 · HJ-x');
+  assert.equal(lab.row('x').textContent, 'HJ-x주제 xDEPARTED');
   assert.equal(lab.scroll.scrollTop, 0);
   await lab.found({ items: [topic('y', 0, { project_id: 'web' }), topic('b', 0, { project_id: 'web' }), topic('x', 3, { project_id: 'web' })] });
   assert.equal(lab.titles(), 'xb', '여기서도 순서를 지킨다');
@@ -1130,11 +1130,16 @@ test('묶음: 지금 볼 것, 고정, 나머지의 세 칸이고 위로 간 고�
   assert.deepEqual([lab.in('drawer-now'), lab.in('drawer-pins'), lab.in('drawer-rest')], ['b', 'ce', 'adfs'], '끝나면 고정 자리로 돌아간다');
 });
 
-test('묶음: 줄에 띠의 색과 이름이 있고, 묶지 않는 주제에는 둘 다 없다. 모르는 색도 그대로 전한다', async (t) => {
+test('묶음: 줄의 소속은 화면 읽기로만 안내한다', async (t) => {
   const lab = await inside(t);
-  const label = (id) => [...within(lab.row(id))].find((node) => node.classList.contains('drawer-affil'));
-  assert.deepEqual(['b', 'd', 'a'].map((id) => [label(id).textContent, lab.row(id).parentNode.dataset.tint]), [['그림 작업', 'clay'], ['앱 개발', 'violet'], ['미분류', 'none']]);
-  assert.deepEqual([label('s').hidden, lab.row('s').parentNode.dataset.tint], [true, undefined]);
+  for (const [id, group] of [['b', '그림 작업'], ['d', '앱 개발'], ['a', '미분류'], ['s', null]]) {
+    const row = lab.row(id);
+    assert.equal(row.parentNode.dataset.tint, undefined);
+    if (group) assert.equal(row.getAttribute('aria-label').split(', ')[0], group);
+    else assert.doesNotMatch(row.getAttribute('aria-label'), /그림 작업|앱 개발|미분류/);
+    assert.doesNotMatch(row.textContent, /그림 작업|앱 개발|미분류/);
+    assert.equal([...within(row)].some((node) => node.classList.contains('drawer-flight')), true);
+  }
 });
 
 test('묶음: 탭을 고르면 그 안에서 같은 순서로 보이고 개수도 그 안에서 센다. 열린 대화와 읽음은 그대로다', async (t) => {

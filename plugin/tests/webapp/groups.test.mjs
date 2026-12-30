@@ -1,6 +1,7 @@
 // 주제 묶음: 고르고 세는 규칙과, 읽기·옮기기·이벤트가 state.grouping과 다른 목록에 남기는 결과. store와 session은 진짜를 쓴다.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { errorText } from '../../dashboard/webapp/js/contract.js';
 import { ApiError } from '../../dashboard/webapp/js/api.js';
 import { UNGROUPED, createGroups, fitTabs, nameKey, nameProblem, pickTopics, tabsOf } from '../../dashboard/webapp/js/groups.js';
 import { createSession } from '../../dashboard/webapp/js/session.js';
@@ -294,4 +295,11 @@ test('지운 주제와 로그아웃: 줄에서 빠지고, 로그아웃하면 묶
   assert.deepEqual(lab.grouping.rows.map((item) => item.id), ['t1']);
   await lab.session.logout();
   assert.equal(lab.grouping, null);
+});
+
+test('묶음을 읽기 전 옮기면 읽는 중이라고 알린다', async () => {
+  const lab = await setup();
+  const result = await lab.groups.move('p1', ['t1'], 'g1');
+  assert.equal(errorText(result.error), '묶음을 읽고 있어요. 잠시 뒤 다시 해 주세요.');
+  assert.equal(lab.count('changeTopicGroups'), 0);
 });

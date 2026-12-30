@@ -83,6 +83,7 @@ const CODE_TEXT = Object.freeze({
   already_resolved: '이미 처리됐어요.',
   no_recipient: '받을 직원이 없어요. @직원으로 지정하거나 프로젝트 담당을 정해 주세요.',
   topic_archived: '보관된 주제예요.',
+  groups_loading: '묶음을 읽고 있어요. 잠시 뒤 다시 해 주세요.',
   revision_conflict: '그 사이 묶음이 바뀌었어요. 새 내용을 확인하고 다시 해 주세요.',
   topic_pin_limit: '프로젝트마다 주제를 3개까지 고정할 수 있어요.',
   not_a_member: '이 프로젝트에 없는 직원이에요.',

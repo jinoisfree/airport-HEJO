@@ -629,3 +629,41 @@ async def test_backup_copy_keeps_groups_and_restored_running_work_is_not_resent(
         await env.runtime.head.worker.stop()
         view = await groups(env, pid)
         assert view["groups"][0]["count"] == 1 and view["job"]["state"] == "stopped" and asked(env) == []
+
+
+@async_test
+async def test_titles_exclude_session_and_topic_protection_independently(hermes_home):
+    async with make_env(hermes_home) as env:
+        pid = await add_project(env)
+        await with_head(env)
+        good, session, topic = old_topics(env, pid, 3)
+        head = env.runtime.head
+        ids = [good, session, topic]
+        assert head.scope.titles_ok(ids) == set(ids)
+        for key in ("session." + head.mem.session_for(session, "mira").topic_session_id, "topic." + topic):
+            env.runtime.store.run("INSERT INTO meta(key,value) VALUES(?, '1')", ("recall." + key,))
+        assert head.scope.titles_ok(ids) == {good}
+
+
+@async_test
+async def test_group_titles_checked_again_immediately_before_submit(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        pid = await add_project(env)
+        await with_head(env)
+        tid, = old_topics(env, pid, 1)
+        await classify(env, pid)
+        worker = env.runtime.head.worker
+        start = worker._start_turn
+        attempts = []
+
+        def rename_before_submit(check):
+            attempts.append(tid)
+            env.runtime.store.run("UPDATE topics SET title = '새 제목' WHERE id = ?", (tid,))
+            start(check)
+
+        monkeypatch.setattr(worker, "_start_turn", rename_before_submit)
+        answer(env, "G1")
+        await worker.run_once()
+        assert attempts == [tid]
+        assert not asked(env)
+        assert tid not in members(env)

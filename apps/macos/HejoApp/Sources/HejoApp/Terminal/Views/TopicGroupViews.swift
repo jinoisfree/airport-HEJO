@@ -1,4 +1,4 @@
-// 주제 묶음의 화면: 안내판의 탭 줄·찾기 칸, 줄의 띠·이름·도구, 옮기기와 편집 창. 시안은 토픽 묶음 가-4 '한 목록에 묶음 표시'다.
+// 주제 묶음의 화면: 안내판의 탭 줄·찾기 칸, 줄 도구, 옮기기와 편집 창. 시안은 토픽 묶음 가-4 '한 목록에 묶음 표시'다.
 import HejoCore
 import SwiftUI
 
@@ -21,20 +21,11 @@ enum TopicTint {
 enum TopicGroupMetrics {
     static let shelfHeight: CGFloat = 32
     static let tabSpacing: CGFloat = 16
-    static let nameWidth: CGFloat = 48
-    static let nameSpacing: CGFloat = 7
-    /// 제목이 이만큼 남지 않으면 묶음 이름을 접고 띠만 남긴다. 이름은 도움말과 접근성 라벨에 그대로 있다.
-    static let titleMinimum: CGFloat = 120
     /// 여러 개 고르기의 표시(18)와 간격(6).
     static let checkWidth: CGFloat = 24
     static let nowTitleHeight: CGFloat = 20
     /// 고정한 줄이 차지하고도 목록에 남아야 하는 높이.
     static let listRemainder: CGFloat = 52
-
-    static func showsName(rowWidth: CGFloat) -> Bool {
-        let fixed = CenterMetrics.flightColumn + CenterMetrics.statusColumn + CenterMetrics.columnSpacing * 2 + CenterMetrics.boardRowPadding * 2
-        return rowWidth - fixed - nameWidth - nameSpacing >= titleMinimum
-    }
 }
 
 /// 필터 아래의 한 줄: 전체와 묶음 탭, 찾기, 넘친 탭과 묶음 편집.
@@ -169,28 +160,45 @@ struct TopicRowTools: ViewModifier {
     let canMove: Bool
     let pin: () -> Void
     let move: () -> Void
-    @Local private var isShown = false
+    // 도구가 포인터 아래에 나타나도, 그 자리에서 누르면 원래 줄이 받는다.
+    static func moved(from start: CGPoint, to end: CGPoint) -> Bool {
+        hypot(end.x - start.x, end.y - start.y) >= 4
+    }
+
+    @Local private var revealedAt: CGPoint?
+    @Local private var armed = false
     @Local private var wait: Task<Void, Never>?
 
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .trailing) {
-                if isShown, isEnabled {
+                if revealedAt != nil, isEnabled {
                     HStack(spacing: 1) {
                         tool(topic.pinOrder == nil ? "pin" : "pin.slash", topic.pinOrder == nil ? "고정" : "고정 해제", pin)
                         if canMove { tool("folder", TopicGroupText.moveTitle, move) }
                     }
                     .background(Color(hex: 0x1B2028), in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                    .allowsHitTesting(armed)
                     .padding(.trailing, CenterMetrics.statusColumn + CenterMetrics.columnSpacing + CenterMetrics.boardRowPadding)
                 }
             }
-            .onHover { inside in
-                wait?.cancel()
-                guard inside else { isShown = false; return }
-                wait = Task {
-                    try? await Task.sleep(for: Self.delay)
-                    if !Task.isCancelled { isShown = true }
+            .onContinuousHover { phase in
+                switch phase {
+                case .active:
+                    if let revealedAt {
+                        if !armed && Self.moved(from: revealedAt, to: NSEvent.mouseLocation) { armed = true }
+                    } else if wait == nil && isEnabled {
+                        wait = Task {
+                            try? await Task.sleep(for: Self.delay)
+                            if !Task.isCancelled { revealedAt = NSEvent.mouseLocation }
+                        }
+                    }
+                case .ended:
+                    wait?.cancel()
+                    wait = nil
+                    revealedAt = nil
+                    armed = false
                 }
             }
     }

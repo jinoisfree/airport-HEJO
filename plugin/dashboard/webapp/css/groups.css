@@ -53,14 +53,15 @@
 }
 
 .drawer-item { position: relative; }
-.drawer-item[data-tint]::after { content: ""; position: absolute; top: 9px; bottom: 9px; left: 0; width: 2px; border-radius: 1px; background: var(--tint); pointer-events: none; }
-/* 이름 칸의 폭이 같아 제목의 시작이 가지런하다 */
-.drawer-affil { flex: none; width: 48px; overflow: hidden; color: var(--tint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.drawer-belongs { color: var(--tint); }
-.drawer-belongs::after { content: " · "; color: var(--dim); }
-@container drawer (min-width: 341px) { .drawer-belongs { display: none; } }
-/* 좁으면 제목을 먼저 살리고 묶음 이름은 아랫줄로 간다 */
-@container drawer (max-width: 340px) { .drawer-affil { display: none; } .drawer-filter { padding: 0 5px; letter-spacing: 0; } }
+.drawer-number { display: flex; align-items: center; flex: none; width: 61px; gap: 3px; color: var(--dim); font: 12px monospace; }
+.drawer-item .drawer-row { gap: 5px; padding-inline: 5px; }
+.drawer-item .drawer-badge:not([data-tone]) { padding-inline: 2px; background: none; color: var(--dim); font: 11px monospace; }
+@container drawer (max-width: 340px) {
+  .drawer-filter { padding: 0 5px; letter-spacing: 0; }
+  .drawer-item .drawer-row { gap: 3px; padding-inline: 3px; }
+  .drawer-item .drawer-badge { padding-inline: 4px; }
+  .drawer-item .drawer-badge:not([data-tone]) { padding-inline: 0; }
+}
 .drawer-check { display: grid; flex: none; place-items: center; width: 18px; height: 18px; border: 1.5px solid var(--dim); border-radius: 50%; color: transparent; font-size: 11px; }
 .drawer-check-on { border-color: var(--ticket); background: var(--ticket); color: var(--bg); }
 

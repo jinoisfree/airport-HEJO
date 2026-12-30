@@ -167,6 +167,39 @@ import Testing
         #expect(!m.topicGroups.isBusy)
     }
 
+    @Test func deletingWhenTheActiveCountIsAlreadyZeroKeepsTotalsConsistent() async throws {
+        let h = await opened((0..<60).reversed().map { Self.topic($0, status: $0 == 55 ? "BOARDING" : "DEPARTED") })
+        defer { h.model.shutdown(); h.cleanup() }
+        let m = h.model
+        let connection = try #require(m.pluginClient?.connectionID)
+        try #require(await waitUntil { m.topics.items.contains { $0.id == "t55" } })
+        #expect(m.topics.counts == TopicCounts(all: 60, active: 0, done: 60))
+        m.topicWasDeleted(TopicDeletionNotice(connectionID: connection, topicID: "t55", jobID: nil))
+        try #require(await waitUntil { !m.topics.items.contains { $0.id == "t55" } })
+        let counts = try #require(m.topics.counts)
+        #expect(counts.all == counts.active + counts.done)
+    }
+
+    @Test func groupEventKeepsLoadedPagesAndOnlyUpdatesMembership() async throws {
+        let numbers = (0..<130).reversed()
+        let h = await opened(numbers.map { Self.topic($0) })
+        defer { h.model.shutdown(); h.cleanup() }
+        let m = h.model
+        try #require(await waitUntil { m.displayedTopics.count == 30 })
+        m.topicRowAppeared("t100")
+        try #require(await waitUntil { m.displayedTopics.count == 60 })
+        let before = m.displayedTopics
+        Self.serve(h.server, numbers.map { Self.topic($0, group: "\"g4\"", pin: $0 == 71 ? 1 : nil, title: "옛 제목") }, revision: 9)
+        h.server.emit("topic_groups.updated", id: "r9", data: #"{"project_id":"proj_a","revision":9}"#)
+        try #require(await waitUntil(timeout: .seconds(3)) { m.displayedTopics.first?.membership == .group("g4") })
+        #expect(m.displayedTopics.count == 60)
+        #expect(m.displayedTopics == before.map { row in
+            var updated = row
+            updated.membership = .group("g4")
+            return updated
+        })
+    }
+
     @Test func changesFromAnotherDeviceAreGatheredAndReadOnce() async throws {
         let h = await opened(six)
         defer { h.model.shutdown(); h.cleanup() }
@@ -247,7 +280,14 @@ import Testing
 
     // MARK: 화면
 
-    @Test func groupMarkKeepsTheRowSizeAndNarrowRowsKeepTheTitle() throws {
+    @Test func toolsDoNotCaptureThePointerThatRevealedThem() {
+        let point = CGPoint(x: 100, y: 20)
+        #expect(!TopicRowTools.moved(from: point, to: point))
+        #expect(!TopicRowTools.moved(from: point, to: CGPoint(x: 101, y: 21)))
+        #expect(TopicRowTools.moved(from: point, to: CGPoint(x: 105, y: 20)))
+    }
+
+    @Test func groupIsOnlyAnnouncedAndKeepsTheRowSize() throws {
         let topic = try JSONDecoder().decode(Topic.self, from: Data(Self.topic(1, pin: 1).utf8))
         let label = TopicGroupLabel(name: "앱 개발", colorKey: "violet")
         let plain = DepartureRow(topic: topic, isSelected: false, visible: false)
@@ -255,11 +295,11 @@ import Testing
         let size = CGSize(width: CenterMetrics.boardRowMinimum, height: 40)
         #expect(ViewProbe.reportedSize(of: marked, proposedWidth: size.width, height: 40) == size)
         #expect(marked.rowLabel == plain.rowLabel + ", 묶음 앱 개발")
-        #expect(!TopicGroupMetrics.showsName(rowWidth: CenterMetrics.boardRowMinimum) && TopicGroupMetrics.showsName(rowWidth: 420))
+        #expect(ViewProbe.reportedSize(of: marked, proposedWidth: 420, height: 40) == CGSize(width: 420, height: 40))
         // 고르기 표시가 붙어도 가장 좁은 안내판을 넘치지 않는다.
-        let taken = DepartureRow(topic: topic, isSelected: false, visible: false, group: label, showsGroupName: false, taken: TopicGroupMetrics.checkWidth)
+        let taken = DepartureRow(topic: topic, isSelected: false, visible: false, group: label, taken: TopicGroupMetrics.checkWidth)
         #expect(ViewProbe.reportedSize(of: taken, proposedWidth: 336, height: 40) == CGSize(width: 336, height: 40))
-        // 띠는 줄 왼쪽 밖에 있고, 네 자리 편명과 핀은 겹치지 않는다.
+        // 네 자리 편명과 핀은 겹치지 않는다.
         let number = ViewProbe.naturalWidth(of: Text(BoardText.flightText(flightNo: 1000)).font(.mono(12, .medium)))
         #expect(number + ViewProbe.naturalWidth(of: TopicPinMark()) <= CenterMetrics.flightColumn)
     }
@@ -287,9 +327,9 @@ import Testing
     }
 
     /// 실제 안내판을 창 없이 배치해 찍는다. `HEJO_GROUP_SHOTS`에 폴더를 주면 그림도 남긴다.
-    @Test(arguments: [0, 3]) func theBoardDrawsTwoHundredTopics(pins: Int) async throws {
+    @Test(arguments: [0, 3], [true, false]) func theBoardDrawsTwoHundredTopics(pins: Int, dark: Bool) async throws {
         let rows = (0..<200).reversed().map { no in
-            Self.topic(no, status: no == 150 ? "BOARDING" : no == 140 ? "HOLDING" : "DEPARTED", pin: (1...3).contains(no) && pins > 0 ? no : nil)
+            Self.topic(no == 199 ? 1000 : no, status: no == 150 ? "BOARDING" : no == 140 ? "HOLDING" : "DEPARTED", pin: (1...3).contains(no) && pins > 0 ? no : nil)
         }
         let h = await opened(rows) {
             $0.plugin("GET", "/recent-topics", .ok(#"{"items":[\#((rows.filter { $0.contains("pin_order") || !$0.contains("DEPARTED") }).joined(separator: ","))],"truncated":true}"#))
@@ -300,7 +340,7 @@ import Testing
         #expect(m.displayedTopics.filter { $0.pinOrder != nil }.map(\.id) == (pins > 0 ? ["t1", "t2", "t3"] : []))
         for width in [384.0, 520.0] {
             let view = DeparturesBoard(model: m).frame(width: width, height: 560)
-                .environment(\.palette, TerminalPalette.make(isDark: true)).environment(\.hejoReduceMotion, true)
+                .environment(\.palette, TerminalPalette.make(isDark: dark)).environment(\.hejoReduceMotion, true)
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: width, height: 560), styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -315,7 +355,7 @@ import Testing
                 host.cacheDisplay(in: host.bounds, to: image)
                 #expect(image.pixelsWide >= Int(width))
                 guard let folder = ProcessInfo.processInfo.environment["HEJO_GROUP_SHOTS"] else { return }
-                try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("mac-\(Int(width))-pins\(pins)-\(name).png"))
+                try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("mac-\(Int(width))-pins\(pins)-\(dark ? "dark" : "light")-\(name).png"))
             }
             try await shoot("all")
             let scroll = try #require(Self.scrollView(in: host))

@@ -184,11 +184,11 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
     if (store.get().drawer) ui.open('topicmenu', { topicId, from: node, ...(canChoose && isInside() && { choose: () => { ui.close(); startChoosing(topicId); } }) });
   }
 
-  /** `isGrouped`면 프로젝트 안의 줄이다. 묶음의 띠와 이름, 마우스를 올렸을 때의 도구, 고르기 표시가 더 있다. */
-  function createTopicRow(topicId, isGrouped) {
+  /** `isGrouped`면 프로젝트 안의 줄이다. 마우스를 올렸을 때의 도구, 고르기 표시가 더 있다. */
+  function createTopicRow(topicId, isGrouped, isFlat) {
+    const board = isGrouped && !isFlat;
     const check = h('span', { class: 'drawer-check', 'aria-hidden': 'true', hidden: true }, icon('check'));
-    const affiliation = h('span', { class: 'drawer-affil', hidden: true });
-    const belongs = h('span', { class: 'drawer-belongs', hidden: true });
+    const flight = h('span', { class: 'drawer-flight' });
     const dot = h('span', { class: 'drawer-dot', 'aria-hidden': 'true' });
     const pin = h('span', { class: 'drawer-pin', hidden: true }, icon('pin'));
     const title = h('span', { class: 'drawer-name' });
@@ -216,14 +216,17 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
           if (!isEating) openMenu(topicId, node, isGrouped);
         },
       },
-    // 핀과 제목 사이의 첫 칸(affiliation)이 제목 앞 표시의 자리다. 다른 표시가 생기면 그 옆에 넣는다.
-    }, check, dot, h('span', { class: 'drawer-text' }, h('span', { class: 'drawer-title' }, pin, affiliation, title, secret), h('span', { class: 'drawer-detail' }, belongs, front, back)), badge);
+    // 프로젝트에서는 편명 다음에 제목이 바로 온다. 표시가 생기면 두 칸 사이에 넣는다.
+    }, check, dot, board ? h('span', { class: 'drawer-number' }, flight, pin) : null,
+    h('span', { class: 'drawer-text' }, h('span', { class: 'drawer-title' }, board ? null : pin, title, secret),
+      board ? null : h('span', { class: 'drawer-detail' }, front, back)), badge);
     const pinTool = h('button', { class: 'drawer-rowtool press', type: 'button', testid: 'topic-pin', on: { click: () => setPins([topicId]) } }, icon('pin'));
     const moveTool = h('button', { class: 'drawer-rowtool press', type: 'button', testid: 'topic-move', title: '묶음 옮기기', 'aria-haspopup': 'dialog', on: { click: () => openMove([topicId]) } }, icon('folder'));
     const tools = h('div', { class: 'drawer-rowtools' }, pinTool, moveTool);
     const outer = isGrouped ? h('div', { class: 'drawer-item' }, node, tools) : node;
 
     return {
+      isFlat,
       node: outer,
       button: node,
       update(topic, { state, asked, time, names }) {
@@ -242,18 +245,14 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
         secret.hidden = !topic.secret;
         setText(front, details[0] ?? '');
         setText(back, details.length > 1 ? ` · ${details[1]}` : '');
-        setText(badge, mark?.text ?? '');
-        badge.hidden = !mark;
+        setText(badge, mark?.text ?? (board ? topic.status : ''));
+        badge.hidden = !board && !mark;
         if (mark) badge.dataset.tone = mark.tone;
+        else delete badge.dataset.tone;
         dot.classList.toggle('drawer-dot-on', isUnread || isAsked);
         if (isGrouped) {
           const isChosen = Boolean(chosen?.has(topicId));
-          for (const label of [affiliation, belongs]) {
-            label.hidden = !belong;
-            setText(label, belong?.name ?? '');
-          }
-          if (belong) outer.dataset.tint = belong.color ?? 'none';
-          else delete outer.dataset.tint;
+          setText(flight, topic.flight_code);
           check.hidden = !chosen;
           check.classList.toggle('drawer-check-on', isChosen);
           node.disabled = Boolean(chosen) && topic.group_id === undefined;
@@ -266,7 +265,7 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
           moveTool.hidden = !belong;
           tools.hidden = Boolean(query || chosen);
         }
-        node.setAttribute('aria-label', [belong?.name, name, isPinned && '고정됨', topic.secret && '시크릿', ...details, mark?.text, isUnread && '새 글'].filter(Boolean).join(', '));
+        node.setAttribute('aria-label', [belong?.name, name, isPinned && '고정됨', topic.secret && '시크릿', ...details, mark?.text ?? (board && topic.status), isUnread && '새 글'].filter(Boolean).join(', '));
         if (state.topicId === topicId) node.setAttribute('aria-current', 'true');
         else node.removeAttribute('aria-current');
       },
@@ -334,7 +333,7 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
         const pooled = pool === items ? known : new Set(pool.map((topic) => topic.id));
         for (const id of [...rows.keys()]) if (!pooled.has(id)) rows.delete(id);
         const nodeOf = (id) => {
-          if (!rows.has(id)) rows.set(id, createTopicRow(id, isGrouped));
+          if (rows.get(id)?.isFlat !== isFlat) rows.set(id, createTopicRow(id, isGrouped, isFlat));
           rows.get(id).update(known.get(id), context);
           return rows.get(id).node;
         };

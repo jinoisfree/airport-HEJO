@@ -811,7 +811,8 @@ async def test_ac3_2_inside_a_project_and_back_to_the_same_place(browser, hermes
         await page.tap(PROJECT, "회계 정리")
         await lists(page, "영수증 모으기", "분기 계획")
         assert await page.evaluate(top) == 0 and await page.count(PROJECT) == 0
-        assert (await page.texts(ROW + " .drawer-detail"))[0].startswith("5분 전 · ")  # 이 안에서는 프로젝트 이름 대신 편명을 보인다
+        assert (await page.texts(ROW + " .drawer-flight"))[0].startswith("HJ")
+        assert "5분 전" in await page.evaluate("document.querySelector('.drawer-item .drawer-row').getAttribute('aria-label')")
         await page.tap(css("drawer-back"))
         await lists(page, *SEEDED)
         assert await page.evaluate(top) == 330
