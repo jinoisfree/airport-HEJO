@@ -1,8 +1,7 @@
-.hub-entry, .hub-shell button {
+.hub-shell button {
   pointer-events:auto; color:#ffc53d; background:#302c22; border:0; border-radius:8px;
   padding:8px; font-size:13px; font-weight:650; cursor:pointer;
 }
-.hub-open .hub-entry { display:none }
 .hub-open { --bar:calc(48px + var(--safe-top)); --left:46%; background:#0b1421; }
 .hub-open #header { left:var(--left); top:var(--bar) }
 .hub-open #card { margin:var(--bar) 0 0 var(--left) }

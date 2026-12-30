@@ -139,11 +139,11 @@ function start() {
   const deps = createDeps();
   const { store, session, push, ui } = deps;
 
+  deps.devHub = mountDevHub(byId('room'), deps);
   bindLayers(app, byId, deps);
   mountNotice(byId('notice'), deps);
   const office = mountOffice(byId('office'), deps);
   mountHeader({ bar: byId('headbar'), tools: byId('headtools'), call: byId('callbutton') }, deps, { office });
-  mountDevHub(byId("room"), deps);
   mountCallButton(byId('callbutton'), deps);
   mountChat(byId('chat'), deps);
   mountApprovals(byId('approvals'), deps);

@@ -46,6 +46,8 @@ async def test_hub_on_phone(browser, hermes_home):
             return await _json(send, 200, dict(state="connected", questions=[card] if i < 3 else [], timeline=lines))
 
         room.server._route = fake
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.shows(".hub-entry", "개발실")
         await page.tap(".hub-entry")
         await page.shows(".hub-wall", "도서 검색")
         await page.until(lambda: page.evaluate("document.querySelector('.hub-tower canvas').getContext('2d').getImageData(120,160,1,1).data[3] > 0"), "관제탑 그림")

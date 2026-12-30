@@ -92,6 +92,10 @@ function mountMenu(body, arg, deps) {
     copyConversation(deps, topicId); // 결과는 header.js가 알린다.
     ui.close();
   }, { testid: 'chathead-copy' });
+  const hub = item('more', '개발실', () => {
+    ui.close();
+    deps.devHub.open();
+  }, { class: 'chathead-item press-row hub-entry' });
   const shield = item('shield-lock', '금고 및 잠금 요청', () => ui.open('shield', arg), { testid: 'chathead-shield' });
   // 다른 기기의 변경이 그려지기 직전에 눌러도 화면에서 고른 동작을 보낸다.
   let shouldPin;
@@ -109,6 +113,7 @@ function mountMenu(body, arg, deps) {
     const isOpen = topicId === state.topicId;
     copy.hidden = !isOpen;
     copy.disabled = isCopying;
+    hub.hidden = !isOpen || !deps.devHub?.available(state);
     shield.hidden = !isOpen || state.projectId !== state.head.projectId;
     // 보관된 주제는 삭제만 할 수 있다. 창이 열린 사이 사라진 주제는 아무것도 할 수 없다.
     rename.disabled = !topic || topic.archived;
@@ -124,7 +129,7 @@ function mountMenu(body, arg, deps) {
   }
 
   render();
-  body.append(info, copy, shield, pin, rename, keep, erase);
+  body.append(info, copy, shield, hub, pin, rename, keep, erase);
   const offs = [store.subscribe(render), watchCopy(render)];
   return () => { for (const off of offs) off(); };
 }

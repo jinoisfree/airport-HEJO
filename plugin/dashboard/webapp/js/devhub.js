@@ -34,20 +34,22 @@ export function mountDevHub(room, deps) {
   const { store } = deps;
   let hub;
   const close = () => { hub?.destroy(); hub = null; };
-  const entry = button('개발실', () => {
-    if (!hub) hub = openHub(room, deps, close);
-  });
-  entry.className = 'hub-entry';
-  room.querySelector('#headtools').prepend(entry);
+  function available(s) {
+    return s.phase === 'ready' && !s.expired && s.head.state === 'ready' && s.projectId === s.head.projectId;
+  }
   function sync() {
     const s = store.get();
-    entry.hidden = s.phase !== 'ready' || s.expired || s.head.state !== 'ready' || s.projectId !== s.head.projectId;
-    if (entry.hidden || hub && hub.epoch !== s.epoch) close();
+    if (hub && (!available(s) || hub.epoch !== s.epoch)) close();
     hub?.follow(s);
   }
   const unsubscribe = store.subscribe(sync);
-  sync();
-  return () => { unsubscribe(); close(); entry.remove(); };
+  return {
+    available,
+    open() {
+      if (!hub && available(store.get())) hub = openHub(room, deps, close);
+    },
+    destroy() { unsubscribe(); close(); },
+  };
 }
 
 function openHub(room, { store, api, newId }, close) {
