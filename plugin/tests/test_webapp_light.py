@@ -674,7 +674,7 @@ async def nothing(_: Stage) -> None:
 
 
 @scene("room", "header-open", "voice-call", "chathead-menu", "rate-good", "rate-neutral", "rate-bad", "message-copy", "composer-plus",
-       "setting-model", "setting-context", "composer-switch", voice=True, before=models)
+       "setting-model", "setting-context", voice=True, before=models)
 async def _room(s: Stage) -> None:
     await s.page.shows(TEXT, ANSWER)
 
@@ -1301,6 +1301,7 @@ NOT_BUTTONS = {
     "newtopic-notice", "newtopic-guide", "newtopic-place", "agent-reasoning", "office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
     "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
     "message-avatar", "message-read", "message-voice", "message-deep", "message-activity", "message-cleared", "rate-error",
+    "composer-switch",  # 화면 읽기에만 있다. test_webapp_composer_switch.py가 누른다
     "composer-input", "composer-notice", "outbox-item", "attach-input", "attach-item", "attach-error", "photo-view", "photo-error",
     "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
     "question-answer", "pending-notice", "secure-card", "secure-input", "secure-picture", "secure-notice", "screen-view", "screen-canvas",
@@ -1512,8 +1513,7 @@ async def test_ac1_the_last_message_stays_above_a_growing_composer(browser, herm
     """대화는 입력창 뒤까지 이어지지만 마지막 글은 언제나 그 위에서 끝난다."""
     async with stage(browser, hermes_home, before=long_chat) as s:
         last = "[...document.querySelectorAll('[data-testid=\"message\"]')].at(-1).getBoundingClientRect().bottom"
-        # 직원이 한 명이면 카드 밖에 전환 단추의 줄이 있다. 마지막 글은 그 단추에도 가리지 않는다.
-        top = "document.querySelector('.composer-float').getBoundingClientRect().top"
+        top = "document.querySelector('.composer-card').getBoundingClientRect().top"
         await s.page.shows(TEXT, "80번 글.")
 
         async def above() -> bool:
@@ -1587,7 +1587,7 @@ const find = (within) => {
   return [...new Set(all)].filter((el) => {
     const box = el.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && el.checkVisibility({visibilityProperty: true, opacityProperty: true})
-      && !el.matches(':disabled, [aria-disabled="true"]') && !el.closest('[inert]');
+      && !el.matches(':disabled, [aria-disabled="true"]') && !el.closest('[inert]') && !el.matches('.sr-only');  // 화면 읽기에만 있는 단추는 손가락으로 누르지 않는다
   });
 };
 """
@@ -3530,7 +3530,7 @@ async def test_ac10_the_model_name_gives_way_before_the_level(browser, hermes_ho
                 await s.page.type(INPUT, "이것도")
                 await s.page.shows(SEND)
                 await s.page.shows(STOP)
-            await s.page.shows(".composer-chat-people .composer-mobile" if many else ".composer-float .composer-mobile")
+            await s.page.shows(".composer-compact:not(.composer-solo)" if many else ".composer-compact.composer-solo")
             await s.page.shows(css("setting-model"), LONG["id"])
             await s.page.shows(css("setting-model"), "Extra High")
             found = await s.page.evaluate(f"""(() => {{

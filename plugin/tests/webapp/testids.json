@@ -422,9 +422,7 @@
  },
  "composer-switch": {
   "branch": "CMP",
-  "data": [
-   "next"
-  ]
+  "data": []
  },
  "composer-send": {
   "branch": "CMP",
