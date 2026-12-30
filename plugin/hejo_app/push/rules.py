@@ -1,6 +1,6 @@
 """아이폰 알림의 종류와 문구. 원본은 맥 앱의 `NotificationPolicy.swift`와 `SilentReply.swift`이고 `test_push.py`가 둘을 읽어 대조한다.
 
-고객 채널의 카드만 맥 앱에 없는 규칙이다(계약 6절). 웹앱의 `push.js`와 같은 사례 표로 시험한다."""
+고객 카드와 고르기 카드의 아이폰 알림은 웹앱의 `push.js`와 같이 판정한다(계약 6절)."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ class Notice:
     topic_id: str | None
     pending_id: str | None = None  # 허락·질문이면 보내기 직전에 아직 대기 중인지 본다
     card_id: str | None = None  # 답을 기다리는 고객 카드의 글이면 보내기 직전에 아직 주제의 마지막 글인지 본다
+    choice_message_id: str | None = None  # 이 글에 유효한 고르기 대기가 하나라도 있어야 보낸다
 
     @property
     def ttl(self) -> int:
@@ -53,7 +54,8 @@ class Notice:
 
 def silent(message: dict[str, Any]) -> bool:
     """맥이 말풍선도 알림도 만들지 않는 답. 실패한 답과 카드가 붙은 답은 숨기지 않는다."""
-    if message["state"] == "failed" or message["author_kind"] != "agent" or message["card"] is not None or message.get("sms_cards"):
+    if (message["state"] == "failed" or message["author_kind"] != "agent" or message["card"] is not None
+            or message.get("sms_cards") or message.get("choice_cards")):
         return False
     text = message["text"]
     return len(text.encode("utf-8", "replace")) <= SILENT_MAX_BYTES and text.strip(_BLANK).lower() in SILENT_MARKERS
@@ -112,16 +114,24 @@ def notice(event_type: str, data: dict[str, Any], topic_title: str | None = None
         answer_topic = (pending.get("origin") or {}).get("topic_id") or pending["topic_id"]
         return Notice(f"{kind}:{pending['id']}", kind, f"{pending['profile']} · {TITLES[kind]}", pending["flight_code"],
                       answer_topic, pending["id"])
+    if event_type not in ("message.created", "message.completed"):
+        return None
+    message = data["message"]
+    schedule = message.get("schedule")
+    if message.get("choice_cards"):
+        # 예약은 생성 때, 대화는 완료 때만. 같은 글의 일반 알림이나 카드 내용은 내보내지 않는다.
+        if (event_type != ("message.created" if schedule else "message.completed")
+                or message.get("author_kind") != "agent" or message.get("state") != "completed"
+                or not any(card.get("state") == "waiting" for card in _children(message, "choice_cards"))):
+            return None
+        profile = message.get("author_profile") or (schedule or {}).get("profile") or data["delivery"]["recipient_profile"]
+        return Notice(f"choice:{message['id']}", "question", f"{profile} · {TITLES['question']}", OPEN_BODY,
+                      data["topic_id"], choice_message_id=message["id"])
     if event_type == "message.created":
-        message = data["message"]
-        schedule = message.get("schedule")
         if schedule is None:
             return _card_notice(message, data["topic_id"], topic_title)
         kind = "completed" if schedule["ok"] else "failed"
         return Notice(f"schedule:{message['id']}", kind, f"{schedule['profile']} · {SCHEDULE_TITLES[kind]}", OPEN_BODY, data["topic_id"])
-    if event_type != "message.completed":
-        return None
-    message = data["message"]
     kind = message["state"]
     if kind not in ("completed", "failed") or silent(message):
         return None

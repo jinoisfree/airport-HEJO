@@ -934,6 +934,23 @@
   "branch": "SMS",
   "data": []
  },
+ "choice-card": {
+  "branch": "WEB",
+  "data": [
+   "cardId",
+   "state"
+  ]
+ },
+ "choice-state": {
+  "branch": "WEB",
+  "data": []
+ },
+ "choice-option": {
+  "branch": "WEB",
+  "data": [
+   "optionId"
+  ]
+ },
  "drawer-passkey": {
   "branch": "WEB",
   "data": []

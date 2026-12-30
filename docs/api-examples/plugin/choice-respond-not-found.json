@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/choice-cards/chc_example_1/respond",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "option_id": "new_memo"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "not_found",
+      "message": "고르기 카드를 찾을 수 없습니다."
+    }
+  }
+}

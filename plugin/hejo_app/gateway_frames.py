@@ -113,7 +113,7 @@ class FrameTranslator:
             name = str(payload.get("name") or "tool")
             key = str(payload.get("tool_id") or f"anon:{name}")
             if kind == "tool.start":
-                private = name in ("hejo_device", "hejo_vault_request", "hejo_vault_wait", "hejo_secure_input", "hejo_browser")
+                private = name in ("hejo_choice", "hejo_device", "hejo_vault_request", "hejo_vault_wait", "hejo_secure_input", "hejo_browser")
                 if name in ("computer_use", "terminal", "tool_call") and payload.get("context"):
                     from .head.mac_motion import contains_input
                     private = contains_input(name, payload.get("args"))

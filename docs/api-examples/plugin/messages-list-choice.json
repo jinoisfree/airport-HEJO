@@ -1,0 +1,103 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_41/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "id": "msg_example_70",
+        "topic_id": "topic_example_41",
+        "seq": 1,
+        "author_kind": "agent",
+        "author_profile": "atlas",
+        "delivery_id": null,
+        "text": "선택할 항목이 있어요. 버튼이 보이지 않으면 최신 앱이나 웹앱에서 확인하세요.",
+        "state": "completed",
+        "recipients": null,
+        "cleared": false,
+        "error": null,
+        "created_at": "2026-01-01T00:00:00Z",
+        "completed_at": "2026-01-01T00:00:00Z",
+        "activities": [],
+        "activities_truncated": false,
+        "card": null,
+        "schedule": {
+          "profile": "atlas",
+          "job_id": "a1b2c3d4e5f6",
+          "name": "선택 알림",
+          "ok": true
+        },
+        "choice_cards": [
+          {
+            "id": "chc_example_1",
+            "question": "이번 메일을 어떻게 정리할까요?",
+            "summary": "메일 17 · 연결 3",
+            "options": [
+              {
+                "id": "new_both",
+                "label": "노션+메모에 새로 만들기"
+              },
+              {
+                "id": "new_memo",
+                "label": "메모에 새로 만들기"
+              },
+              {
+                "id": "update_both",
+                "label": "노션+메모 업데이트"
+              },
+              {
+                "id": "update_memo",
+                "label": "메모만 업데이트"
+              },
+              {
+                "id": "close",
+                "label": "이번 메일 종결"
+              }
+            ],
+            "state": "waiting",
+            "selected_id": null,
+            "created_at": "2026-01-01T00:00:00Z",
+            "expires_at": "2026-01-02T00:00:00Z",
+            "resolved_at": null
+          },
+          {
+            "id": "chc_example_2",
+            "question": "이번 메일을 어떻게 정리할까요?",
+            "summary": "메일 18 · 연결 4",
+            "options": [
+              {
+                "id": "new_both",
+                "label": "노션+메모에 새로 만들기"
+              },
+              {
+                "id": "new_memo",
+                "label": "메모에 새로 만들기"
+              },
+              {
+                "id": "close",
+                "label": "이번 메일 종결"
+              }
+            ],
+            "state": "waiting",
+            "selected_id": null,
+            "created_at": "2026-01-01T00:00:00Z",
+            "expires_at": "2026-01-02T00:00:00Z",
+            "resolved_at": null
+          }
+        ]
+      }
+    ],
+    "page": {
+      "limit": 30,
+      "before": null,
+      "after": null,
+      "bytes_capped": false
+    }
+  }
+}

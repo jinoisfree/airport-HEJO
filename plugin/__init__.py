@@ -4,7 +4,7 @@
 에이전트 쪽(Hermes 플러그인 로더가 이 파일의 `register(ctx)`를 부를 때)에는 공용 서식 스킬을 등록한다(10단계 추가 7):
 `ctx.register_skill("format", …)` → 직원은 `skill_view('hejo_app:format')`으로 읽는다. 개발실 도구(hejo_studio·hejo_devroom)와
 금융 총괄 도구(hejo_finance), 헤드 도구(hejo_head), 헤드 보안 입력·격리 탐색 도구(hejo_secure_input·hejo_browser), 기기 도구(hejo_device),
-금고 잠금 요청 도구(hejo_vault_request)는
+직원 고르기 도구(hejo_choice), 금고 잠금 요청 도구(hejo_vault_request)는
 공개 문맥이 지원될 때만 등록한다.
 스킬은 플러그인 폴더 안에 그대로 두고 `~/.hermes/skills`로 복사하지 않는다.
 """
@@ -29,6 +29,7 @@ RELAYED_TOOLS = (
     ("finance_tool", "금융 총괄"),
     ("head.tool", "헤드"),
     ("device_tool", "기기"),
+    ("choice_tool", "고르기"),
 )
 FORMAT_SKILL_DESCRIPTION = (
     "HEJO 채팅 답의 서식 규칙(제목·강조·코드·목록·인용·체크·표·색·안내 상자·멘션)과 쓰는 때. "

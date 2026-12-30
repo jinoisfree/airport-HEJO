@@ -572,3 +572,23 @@ test('맡긴 대화가 보관되거나 지워지면 대기는 남고 직원 주�
   // 직원 주제가 지워지면 대기도 없다.
   assert.deepEqual(answers(removeTopic(state, 'b')), ['other']);
 });
+
+test('고르기 카드의 응답·만료는 목록의 순서·고정·마지막 글의 때와 새 글 표시를 바꾸지 않는다', () => {
+  const card = (state) => ({ id: 'chc_example_1', question: '어디에 둘까요?', options: [], state, selected_id: null });
+  const answer = message(1, { topic_id: 'topic_1', choice_cards: [card('waiting')] });
+  const rows = [row(3, 30), row(1, 20, { setting_waiting: true, pin_order: 1 }), row(2, 10)];
+  const state = {
+    ...listed(rows), projectId: 'p1', topicId: 'topic_1', unread: { topic_2: { projectId: 'p1' } },
+    topics: { ...initialState().topics, items: [rows[0], rows[2], rows[1]] }, found: { projectId: 'p1', q: '', items: rows },
+    chat: { ...initialState().chat, topicId: 'topic_1', items: [answer] },
+  };
+  const closed = apply(state, { type: 'choice.changed', data: { topic_id: 'topic_1', card: card('expired') } });
+  assert.equal(closed.chat.items[0].choice_cards[0].state, 'expired');
+  for (const key of ['topics', 'recents', 'found', 'unread']) assert.equal(closed[key], state[key], key);
+  // 서버의 만료 알림은 대기 표시만 바뀐 주제를 싣는다.
+  const { setting_waiting: _waiting, ...quiet } = rows[1];
+  const expired = apply(closed, updated(quiet));
+  for (const key of ['recents', 'found']) assert.deepEqual(nos(expired[key]), nos(state[key]), key);
+  assert.deepEqual([expired.recents.items[1].pin_order, expired.recents.items[1].last_message_at], [1, at(20)]);
+  assert.equal(expired.unread, state.unread);
+});

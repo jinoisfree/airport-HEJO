@@ -148,6 +148,7 @@ extension TerminalModel {
         guard let project = head ? headProject : projects.items.first(where: { $0.id == topic.projectID }) else { return nil }
         return ScheduleTopicChoice(
             id: topic.id, projectID: topic.projectID, flightCode: topic.flightCode, title: topic.title,
-            projectName: head ? "관제실" : project.name, isHead: head, members: project.members.map(\.profile))
+            projectName: head ? "관제실" : project.name, isHead: head, members: project.members.map(\.profile),
+            acceptsCards: project.kind == .general && !topic.archived && !topic.secret && topic.origin == nil)
     }
 }

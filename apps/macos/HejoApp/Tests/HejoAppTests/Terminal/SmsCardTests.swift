@@ -309,3 +309,19 @@ struct SmsCardTests {
         #expect(reads(h) == before + 2)
     }
 }
+
+extension SmsCardTests {
+    @Test("늦은 문자 응답은 먼저 받은 고정을 지우지 않는다")
+    func lateCardAnswerPreservesPin() async throws {
+        let state = SmsServer([card()])
+        let h = await harness(state)
+        defer { h.cleanup() }
+        let message = try answer(h.model)
+        let offered = try #require(message.smsCards?.first)
+        h.server.plugin("POST", Self.cardPath) { _ in state.finish(.denied) }
+        try await h.checkLateCardAnswer(path: Self.cardPath) {
+            await h.model.answerSmsCard(offered, in: message, action: .deny)
+        }
+        #expect(shown(h.model) == [.denied])
+    }
+}

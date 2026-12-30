@@ -10,7 +10,7 @@ import logging
 from dataclasses import asdict, replace
 from typing import Any
 
-from .. import finance_lead
+from .. import choice_cards, finance_lead
 from ..errors import ApiError
 from ..finance_store import state_for
 from ..head.types import Refused
@@ -40,13 +40,13 @@ class Transfer:
             raise Refused("직원을 바꿀 수 없습니다. 두 직원의 관리 범위를 확인하세요.")
         return scope.head()
 
-    def _topic(self, profile: str, topic_id: str | None, signal: str | None) -> None:
+    def _topic(self, profile: str, topic_id: str | None, signal: str | None, choice_only: bool) -> None:
         if not topic_id:
             if signal:
                 raise Refused("금융 예약을 받을 금융 주제를 정해 주세요.")
             return
         try:
-            check_topic(self.service, topic_id, profile, finance=signal == "finance")
+            check_topic(self.service, topic_id, profile, finance=signal == "finance", choice_only=choice_only)
             if signal == "finance":
                 with state_for(self.maker.store, read_only=True) as state:
                     lead = finance_lead.current(state)[0]
@@ -114,9 +114,9 @@ class Transfer:
 
     def _begin(self, key: str, profile: str, job_id: str, target: str, topic_id: str | None, head: str) -> Row:
         draft = self.preflight(profile, job_id, target)
-        self._topic(target, topic_id, draft.signal)
         with self.maker.store.txn():
             old = self.book.get(profile, job_id) or self.book.put(profile, job_id, {"name": draft.name})
+            self._topic(target, topic_id, draft.signal, old.choice_only)
             saved = old.draft or {}
             if old.signal != draft.signal or any(saved.get(k) for k in ("transfer", "transferring_to", "tell")):
                 raise CronConflict(job_id)
@@ -129,7 +129,7 @@ class Transfer:
                             approved_topic_id=topic_id, consumed_at=saved.get("consumed_at"))
             self.book.patch(old.key, transferring_to=key)
             return self.book.begin(key, profile=target, owner=old.owner, name=draft.name, draft=data,
-                                   topic_id=topic_id, signal=old.signal, due=old.due)
+                                   topic_id=topic_id, signal=old.signal, due=old.due, choice_only=old.choice_only)
 
     def recover(self) -> None:
         for item in self.book.transfers():
@@ -188,15 +188,15 @@ class Transfer:
         with self.maker.store.txn():
             if old:
                 self.book.patch(old.key, transferring_to=None)
-            self.book.drop(row.key)
+            self.maker._drop_link(row.key)
 
     def _check(self, row: Row, old: Row | None) -> None:
         """외부 호출 중 바뀔 수 있는 주제·자격·안내를 원본을 멈추기 직전에도 확인한다."""
         state = row.draft["transfer"]
         if self._allowed(state["profile"], row.profile) != state["head"] or row.topic_id != state["topic"]:
             raise CronConflict(state["job_id"])
-        self._topic(row.profile, row.topic_id, row.signal)
-        if old and ((old.draft or {}).get("transferring_to") != row.key or old.draft.get("tell")
+        self._topic(row.profile, row.topic_id, row.signal, row.choice_only)
+        if old and (old.choice_only != row.choice_only or (old.draft or {}).get("transferring_to") != row.key or old.draft.get("tell")
                     or self.book.by_key(old.key) != old):
             raise CronConflict(state["job_id"])
 
@@ -251,6 +251,9 @@ class Transfer:
                              pause_note=old.pause_note, paused_at=old.paused_at)
         with self.maker.store.txn():
             self.book.patch(row.key, transfer=None)
+            if old and old.choice_only:
+                self.maker.note_closed_choices(choice_cards.hand_over(
+                    self.maker.store, (old.profile, old.job_id), (row.profile, row.job_id)))
             if old:
                 old = self.book.patch(old.key, transfer={"stage": "drain", "target_key": row.key}, transferring_to=None)
         if old:
@@ -266,4 +269,4 @@ class Transfer:
                                     for run in linked_runs(self.cron, old)):
                 return
         self.maker._delete(old.profile, old.job_id)
-        self.book.drop(old.key)
+        self.maker._drop_link(old.key)

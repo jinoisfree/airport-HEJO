@@ -207,6 +207,7 @@ CALLS = {
     "hejo_finance": {"command": {"action": "snapshot"}},
     "hejo_head": {"command": {"action": "index"}},
     "hejo_device": {"op": "command", "payload": {"name": "date"}},
+    "hejo_choice": {"action": "current"},
 }
 
 
@@ -242,7 +243,8 @@ async def test_missing_body_is_answered_by_every_tool(hermes_home):
     gateway = Gateway(hermes_home)
     try:
         told = {"ok": False, "error": RelayError(False, "").message}
-        expected = {"hejo_studio": {"status": 503}, "hejo_device": {"ok": False, "error": "unavailable"}}
+        expected = {"hejo_studio": {"status": 503}, "hejo_device": {"ok": False, "error": "unavailable"},
+                    "hejo_choice": {"error": "unavailable"}}
         for name, args in CALLS.items():
             assert await gateway.call("sess_1", tool=name, args=args) == expected.get(name, told)
         assert await gateway.call("sess_1", tool="hejo_vault_request", args={"manager": "bitwarden"}) == {"ok": False}

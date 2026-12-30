@@ -60,11 +60,23 @@ struct ScheduleLinkExampleTests {
             profile: "atlas", jobID: "d1b2c3d4e5f6", name: "아티팩트 새로 만들기", destination: .topic,
             topicID: "topic_example_1", signal: .artifact, artifactID: "art_example_1")
         #expect(try await replay("schedules-list-ok.json") { try await $0.links() }
-            == ScheduleLinks(schedules: [unread, check, finance, artifact], moving: 0))
+            == ScheduleLinks(schedules: [unread, check, finance, artifact], moving: 0, choiceSupported: true))
         #expect(try await replay("schedules-put-ok.json") {
             try await $0.setLink(
                 profile: "atlas", jobID: jobID, changes: ScheduleLinkChanges(name: "아침 뉴스 정리", topicID: "topic_example_1"))
         } == news)
+    }
+
+    @Test("대화를 지정하면서 고르기 카드 전용 연결을 켠다")
+    func choiceOnly() async throws {
+        let changes = ScheduleLinkChanges(name: "선택 알림", topicID: "topic_example_1", choiceOnly: true)
+        let link = try await replay("choice-schedule-put.json") {
+            try await $0.setLink(profile: "atlas", jobID: jobID, changes: changes)
+        }
+        #expect(link == ScheduleLink(
+            profile: "atlas", jobID: jobID, name: "선택 알림", destination: .topic, topicID: "topic_example_1", choiceOnly: true))
+        let example = try ExampleFiles.load("plugin", "choice-schedule-put.json")
+        #expect(try encodedJSON(link) == example.response)
     }
 
     @Test("0.8.19 해독기는 새 목록의 신호 두 줄도 읽고 금융 연결의 실제 주제는 알 수 없다")

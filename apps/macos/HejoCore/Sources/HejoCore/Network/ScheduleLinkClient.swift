@@ -15,14 +15,13 @@ public struct ScheduleLinkClient: ScheduleLinkService {
     // MARK: 대화 연결
 
     public func links() async throws -> ScheduleLinks {
-        struct Reply: Decodable { let schedules: [Lenient<ScheduleLink>]; let moving: Int }
-        let reply = try await core.getJSON(Reply.self, path: "/schedules")
-        return ScheduleLinks(schedules: reply.schedules.compactMap(\.value), moving: reply.moving)
+        try await core.getJSON(ScheduleLinks.self, path: "/schedules")
     }
 
     public func setLink(profile: String, jobID: String, changes: ScheduleLinkChanges) async throws -> ScheduleLink {
         var body: [String: JSONValue] = [:]
         if let name = changes.name { body["name"] = .string(name) }
+        if let choiceOnly = changes.choiceOnly { body["choice_only"] = .bool(choiceOnly) }
         for (key, change) in [
             ("topic_id", changes.topicID), ("pause_note", changes.pauseNote), ("paused_at", changes.pausedAt),
             ("seen_execution_id", changes.seenExecutionID),

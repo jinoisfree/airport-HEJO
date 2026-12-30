@@ -258,6 +258,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     undoSetting: (id) => plugin(`/head/setting-changes/${seg(id)}`, { method: 'POST', body: { action: 'undo' }, waitMs: TIMING.settingMs }),
     /** `action`은 'send'나 'deny'다. 실제 문자가 나가므로 결과를 몰라도 다시 보내지 않는다. */
     answerSmsCard: (id, action) => plugin(`/head/sms-cards/${seg(id)}`, { method: 'POST', body: { action }, waitMs: TIMING.smsMs }),
+    answerChoiceCard: (topicId, id, optionId) => plugin(`/topics/${seg(topicId)}/choice-cards/${seg(id)}/respond`, { method: 'POST', body: { option_id: optionId } }),
 
     /** 서명에 쓸 한 번짜리 번호와 등록된 기기. 번호는 60초 뒤 무효다. */
     studioConsent: () => plugin('/studio/consent', { method: 'POST', body: {} }),
