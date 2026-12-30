@@ -102,8 +102,9 @@ async def test_two_hundred_topics_fit_every_width_in_both_themes(browser, hermes
         assert await page.evaluate("document.querySelector('.drawer-pins').scrollHeight") >= 50 * pins
 
 
+@pytest.mark.parametrize("mouse", (False, True), ids=("touch", "mouse"))
 @async_test
-async def test_a_press_anywhere_on_a_row_opens_it_and_the_flight_code_of_four_digits_stays_clear_of_the_pin(browser, hermes_home):
+async def test_a_press_anywhere_on_a_row_opens_it_and_the_flight_code_of_four_digits_stays_clear_of_the_pin(browser, hermes_home, mouse):
     async def before(s: Room) -> None:
         await desk(s, count=8, pins=1, busy=False)
         s.server.store.run("UPDATE topics SET flight_no = 1000 WHERE pin_order IS NOT NULL")
@@ -112,8 +113,12 @@ async def test_a_press_anywhere_on_a_row_opens_it_and_the_flight_code_of_four_di
         page = s.page
         await enter(page)
         assert any("HJ1000" in text for text in await page.texts(ROW + " .drawer-flight"))
+        if mouse:
+            await page.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
+        assert await page.evaluate("matchMedia('(hover: hover) and (pointer: fine)').matches") is mouse
         clear = await page.evaluate("""[...document.querySelectorAll('.drawer-item [data-testid=topic-item]')].every((row) => {
             row.focus();
+            if (document.activeElement !== row) return false;
             const {left, right, top, height} = row.getBoundingClientRect();
             return [left + 6, (left + right) / 2, right - 6].every((x) => row.contains(document.elementFromPoint(x, top + height / 2)));
         })""")
@@ -123,7 +128,16 @@ async def test_a_press_anywhere_on_a_row_opens_it_and_the_flight_code_of_four_di
             return [...row.querySelectorAll('.drawer-name, .drawer-flight, .drawer-badge')].filter((el) => el.getClientRects().length).every((el) => {
                 const box = el.getBoundingClientRect(); return box.left >= pin.right || box.right <= pin.left || box.top >= pin.bottom || box.bottom <= pin.top; }); })()""")
         assert apart
-        await page.tap(ROW, WORK[1])
+        if mouse:
+            await page.evaluate(f"""[...document.querySelectorAll('{ROW}')].find(
+                el => el.getClientRects().length && el.textContent.includes('{WORK[1]}')).focus()""")
+            await frames(page)
+            assert await page.evaluate("!!document.querySelector('.drawer-item:focus-within .drawer-rowtools')?.getClientRects().length")
+            x, y = await page._point(ROW, WORK[1])
+            for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+                await page.call("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1})
+        else:
+            await page.tap(ROW, WORK[1])
         await page.shows(css("topic-title"), WORK[1])
 
 
