@@ -28,7 +28,7 @@ import pytest
 
 from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait, example
-from harness import PasskeyDevice, async_test, send, sha, wait_for
+from harness import PasskeyDevice, async_test, new_topic, send, sha, wait_for
 from hejo_app import runtime as rt_mod
 from hejo_app.head.types import ShipTurn
 from hejo_app.runner import AppliedItem, ModelOption, ModelRef
@@ -3508,6 +3508,42 @@ async def test_ac10_the_level_is_never_cut_on_the_narrowest_screen(browser, herm
         print("칩", level, found)
         assert found["left"] >= 0 and found["right"] >= 0 and found["ring"] >= 0, found
         assert found["cut"] <= 0 and found["page"] <= 0, found
+
+
+@pytest.mark.parametrize("many", [False, True], ids=["one", "many"])
+@pytest.mark.parametrize("width", [320, 390])
+@async_test
+async def test_ac10_the_model_name_gives_way_before_the_level(browser, hermes_home, width, many):
+    """가장 긴 수준에서도 이름만 줄어든다. 직원이 한 명이든 여럿이든, 쉴 때와 보내기·정지가 함께 있을 때 모두 그렇다."""
+    async def before(s: Stage) -> None:
+        if many:  # 관제실에는 직원을 더할 수 없어 다른 프로젝트를 만든다
+            s.project, s.topic = await new_topic(s.env, (HEAD, "mira"), HEAD, title="함께 하는 일")
+        await ready("xhigh", model=LONG)(s)
+
+    async with stage(browser, hermes_home, before=before, width=width) as s:
+        if many:
+            await open_drawer(s.page)
+            await s.page.tap(css("topic-item"), "함께 하는 일")
+        for busy in (False, True):
+            if busy:
+                await answering(s)
+                await s.page.type(INPUT, "이것도")
+                await s.page.shows(SEND)
+                await s.page.shows(STOP)
+            await s.page.shows(".composer-chat-people .composer-mobile" if many else ".composer-float .composer-mobile")
+            await s.page.shows(css("setting-model"), LONG["id"])
+            await s.page.shows(css("setting-model"), "Extra High")
+            found = await s.page.evaluate(f"""(() => {{
+                const chip = document.querySelector('{css("setting-model")}');
+                const [name, level] = ['.setting-label', '.setting-level'].map((part) => chip.querySelector(part));
+                const [a, b, room, ring] = [name, level, chip, document.querySelector('{css("setting-context")}')].map((el) => el.getBoundingClientRect());
+                return {{name: a.width, shortened: name.scrollWidth > name.clientWidth, cut: level.scrollWidth - level.clientWidth,
+                    gap: b.left - a.right, right: room.right - b.right, ring: ring.left - room.right}};
+            }})()""")
+            print("이름", width, many, busy, found)
+            await s.page.shot(f"level-{width}-{'many' if many else 'one'}-{'busy' if busy else 'idle'}")
+            assert found["shortened"] and found["name"] >= 28, found  # 이름의 앞 글자와 줄임표는 남는다
+            assert found["cut"] <= 0 and min(found["gap"], found["right"], found["ring"]) >= 0, found
 
 
 @async_test

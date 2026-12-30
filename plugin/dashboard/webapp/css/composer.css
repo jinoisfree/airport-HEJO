@@ -167,13 +167,11 @@
 .composer-solo .setting-context::after { left: 50%; }
 .composer-solo .setting-chip { max-width: calc(100% - var(--tap)); min-width: var(--tap); padding-inline: 3px; }
 .composer-compact .composer-settings { container: composer-settings / inline-size; }
+/* 좁으면 장식(그림, 꺾쇠)을 먼저 빼고 모델 이름을 줄인다. 추론 수준은 숨기지 않는다 */
 @container composer-settings (max-width: 176px) {
   .setting-chip > :first-child { display: none; }
 }
 @container composer-settings (max-width: 150px) {
-  .setting-chip .setting-level { display: none; }
-}
-@container composer-settings (max-width: 119px) {
   .setting-chip > [data-icon="chevron-down"] { display: none; }
 }
 
