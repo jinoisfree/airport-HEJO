@@ -83,10 +83,13 @@ struct HubWall: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Paseo").font(.caption.monospaced().bold())
                     Divider()
-                    Text(hub.lastUpdate(item)).font(.caption).lineLimit(3)
+                    Text(hub.lastUpdate(item)).font(.caption).lineLimit(5)
                         .padding(7).frame(maxWidth: .infinity, alignment: .leading)
                         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-                    Spacer()
+                    if let page = hub.details.page(item), !page.questions.isEmpty, let line = page.timeline.last {
+                        Text(line.text).font(.caption).lineLimit(3).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
                     Text("최근 갱신").font(.caption2).foregroundStyle(.secondary)
                     Text(item.localTime).font(.caption2.monospaced()).lineLimit(1).minimumScaleFactor(0.6)
                 }
@@ -94,7 +97,11 @@ struct HubWall: View {
                 .background(Color(white: 0.12))
                 VStack(alignment: .leading, spacing: 6) {
                     Text(hub.gate(item) + "  " + item.name).lineLimit(1).bold()
-                    Text(item.statusLine).lineLimit(1)
+                    if let request = hub.details.page(item)?.questions.first {
+                        let lines = request.preview.split(separator: "\n")
+                        Text(String(lines.dropFirst(request.kind == "question" ? 0 : 1).first ?? lines.first ?? ""))
+                            .lineLimit(1)
+                    } else { Text(item.statusLine).lineLimit(1) }
                 }.padding(10).foregroundStyle(waiting ? amber : .white)
             }
             .foregroundStyle(.white)

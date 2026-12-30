@@ -80,7 +80,7 @@ extension DevHubTests {
             server.plugin("POST", "/studio/jobs") { request in
                 guard request.json["command"] == .string("hub_detail") else { return .ok(list) }
                 let id = request.json["agent_id"]
-                let tool = #"{"id":"one","kind":"tool","title":"사진 목록 확인","detail":"명령: ls -l samples\n파일: samples/gallery.json\n설명: 사진 이름을 확인합니다.","blocked":"","masked":false,"fingerprint":"demo1","questions":[],"actions":[{"id":"reject","label":"거절","behavior":"deny"},{"id":"accept","label":"허용","behavior":"allow"}]}"#
+                let tool = #"{"id":"one","kind":"tool","title":"사진 목록 확인","detail":"{\"name\":\"Bash\",\"input\":{\"command\":\"ls -l samples\"},\"description\":\"사진 이름을 확인합니다.\"}","blocked":"","masked":false,"fingerprint":"demo1","questions":[],"actions":[{"id":"reject","label":"거절","behavior":"deny"},{"id":"accept","label":"허용","behavior":"allow"}]}"#
                 let question = #"{"id":"two","kind":"question","title":"표시 순서","detail":"","blocked":"","masked":false,"fingerprint":"demo2","questions":[{"header":"순서","question":"어떤 순서로 보여 드릴까요?","multi_select":false,"options":[{"label":"최신순"},{"label":"이름순"}]}],"actions":[]}"#
                 let card = id == .string("agent_0") ? tool : (id == .string("agent_1") || id == .string("agent_2")) ? question : ""
                 let reply = card.isEmpty ? "검색 결과를 정리하고 있어요. 빠진 항목이 있는지 확인할게요." : "작업을 이어가기 전에 확인할 내용이 있어요."

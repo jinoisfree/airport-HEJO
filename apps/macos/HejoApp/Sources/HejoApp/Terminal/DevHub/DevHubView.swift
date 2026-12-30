@@ -62,7 +62,7 @@ struct DevHubView: View {
         .onChange(of: requests, initial: true) { _, _ in follow(requests) }
         .onChange(of: held) { _, _ in follow(requests) }
         .onChange(of: flip.state.blocksInput) { _, _ in follow(requests) }
-        .task(id: watching && back ? hub.current : nil) {
+        .task(id: watching && back ? hub.current.map { hub.details.key($0) } : nil) {
             if watching, back, let item = hub.current { await hub.details.read(item, client: client) }
         }
         .task(id: watching) {
@@ -78,51 +78,91 @@ struct DevHubView: View {
 private struct HubConversation: View {
     @Bindable var hub: DevHub
     let client: PluginClient
+    @Environment(\.palette) private var palette
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             if let item = hub.current {
-                Text("개발실  /  \(hub.gate(item))   \(item.name)").font(.headline)
-                Text(item.statusLine).foregroundStyle(.secondary)
-                if let note = hub.details.notices[item.id] { Text(note).foregroundStyle(.orange) }
+                ticket(item)
+                if let note = hub.details.notices[item.id], hub.details.page(item)?.questions.contains(where: { hub.details.result($0) != nil }) != true { Text(note).foregroundStyle(.orange) }
                 if item.state == "waiting" && hub.details.unsupported {
                     Text("요청 내용이 제공되지 않아 여기서 허락하거나 질문에 답할 수 없어요. 추가 지시는 결정으로 처리되지 않아요.")
                         .foregroundStyle(.orange)
                 }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let page = hub.details.page(item) {
+                            ForEach(page.timeline.indices, id: \.self) { i in
+                                let line = page.timeline[i]
+                                let mine = line.kind == "user_message"
+                                bubble(line.text, mine: mine, label: (mine ? "나" : item.name) +
+                                       (line.masked ? " · 일부 가림" : "") + (line.truncated ? " · 일부 생략" : ""))
+                            }
+                            ForEach(page.questions, id: \.fingerprint) { request in
+                                HubRequestView(request: request, item: item, details: hub.details, client: client)
+                            }
+                        }
+                        ForEach(Array(hub.messages.enumerated()), id: \.offset) { _, line in
+                            bubble(line, mine: true, label: "이 화면에서 보낸 지시와 접수 결과")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.defaultScrollAnchor(.bottom).id(item.id)
+                .task(id: hub.details.placement) { await hub.details.placed() }
+                composer(item).id(item.id)
             } else { Text("목록에서 이 개발을 찾을 수 없어요.") }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let item = hub.current, let page = hub.details.page(item) {
-                        if page.state == "disconnected" { Text("개발 대화 연결 끊김") }
-                        ForEach(page.timeline.indices, id: \.self) { i in
-                            let line = page.timeline[i]
-                            Text((line.kind == "user_message" ? "나" : item.name) +
-                                 (line.masked ? " · 일부 가림" : "") + (line.truncated ? " · 일부 생략" : ""))
-                                .font(.caption.bold()).foregroundStyle(.secondary)
-                            Text(line.text).textSelection(.enabled).padding(10)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                    }
-                    if !hub.messages.isEmpty { Text("이 화면에서 보낸 지시와 접수 결과").foregroundStyle(.secondary) }
-                    if let item = hub.current, let page = hub.details.page(item) {
-                        ForEach(page.questions) { request in
-                            HubRequestView(request: request, item: item, details: hub.details, client: client)
-                                .id(request.fingerprint)
-                        }
-                    }
-                    Text("일반 지시는 허락이나 질문 답변으로 처리되지 않아요.").foregroundStyle(.secondary)
-                    ForEach(Array(hub.messages.enumerated()), id: \.offset) { _, line in
-                        Text(line).textSelection(.enabled).padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.defaultScrollAnchor(.bottom)
-            if let item = hub.current { Text("받는 곳   \(hub.gate(item)) · \(item.name)").bold() }
-            HStack {
-                TextField("추가 지시", text: $hub.draft, axis: .vertical)
-                    .lineLimit(1...6).textFieldStyle(.roundedBorder).id(hub.selected).disabled(hub.sending)
-                Button(hub.sending ? "보내는 중" : "보내기") {
-                    _ = hub.send(client)
-                }.disabled(!hub.canSend)
+        }
+        .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(palette.cardInk)
+        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func ticket(_ item: HubItem) -> some View {
+        let inset = BoardingPassMetrics.gateWidth - BoardingPassMetrics.punchDiameter / 2
+        return HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("개발실  ·  " + item.statusLine).font(.caption.monospaced().bold())
+                Text(item.name).font(.headline).lineLimit(1)
             }
-        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, BoardingPassMetrics.bodyHorizontalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(palette.ticketInk)
+            BoardingPassStub(gateCode: hub.gate(item))
+        }
+        .frame(height: BoardingPassMetrics.ticketHeight)
+        .background(palette.ticket)
+        .clipShape(RoundedRectangle(cornerRadius: BoardingPassMetrics.cornerRadius))
+        .overlay(alignment: .topTrailing) { BoardingPassPunch().offset(x: -inset, y: -BoardingPassMetrics.punchDiameter / 2) }
+        .overlay(alignment: .bottomTrailing) { BoardingPassPunch().offset(x: -inset, y: BoardingPassMetrics.punchDiameter / 2) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(hub.gate(item)) · \(item.name) · \(item.statusLine)")
+    }
+
+    private func bubble(_ text: String, mine: Bool, label: String) -> some View {
+        HStack {
+            if mine { Spacer(minLength: 36) }
+            VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+                Text(label).font(.caption.bold()).foregroundStyle(palette.cardSubtle)
+                Text(text).textSelection(.enabled).padding(10)
+                    .foregroundStyle(mine ? palette.userBubbleInk : palette.cardInk)
+                    .background(mine ? palette.userBubble : palette.agentBubble, in: RoundedRectangle(cornerRadius: 12))
+            }
+            if !mine { Spacer(minLength: 36) }
+        }
+    }
+
+    private func composer(_ item: HubItem) -> some View {
+        let bindings = ComposerBindings(
+            text: $hub.draft, placeholder: "추가 지시", running: false, canSend: hub.canSend,
+            model: "", reasoning: "", permission: "", disabledReason: "",
+            send: { if hub.selected == item.id { _ = hub.send(client) } }, stop: {})
+        var editor = bindings.basicEditor
+        editor.isEditable = !hub.sending
+        return SharedComposer(bindings: bindings, editor: editor, side: .chat, showsModelControls: false,
+                              contextHelp: "", sendHelp: "추가 지시 보내기") {
+            Text("받는 곳  \(hub.gate(item)) · \(item.name)").bold().lineLimit(1)
+        } attachment: {
+            Text(hub.sending ? "보내는 중" : "일반 지시는 허락이나 질문 답변으로 처리되지 않아요.")
+                .font(.caption).foregroundStyle(.secondary)
+        } context: { EmptyView() }
     }
 }

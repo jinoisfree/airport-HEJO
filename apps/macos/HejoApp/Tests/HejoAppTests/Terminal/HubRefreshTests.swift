@@ -1,0 +1,108 @@
+import Foundation
+import HejoCore
+import Testing
+@testable import HejoApp
+
+@MainActor struct HubRefreshTests {
+    private func item(_ stamp: String = "t") throws -> HubItem {
+        let json = #"{"server_id":"demo","agent_id":"a","state":"waiting","name":"개발","permissions":2,"questions":0,"updated_at":"\#(stamp)"}"#
+        return try JSONDecoder().decode(HubItem.self, from: Data(json.utf8))
+    }
+
+    private func page(_ detail: String = #"{"name":"Bash","input":{"command":"date"}}"#) throws -> String {
+        let questions = ["first", "next"].map { id -> [String: Any] in
+            ["id": id, "fingerprint": id, "kind": "tool", "title": "도구", "detail": detail,
+             "masked": false, "blocked": "", "questions": [],
+             "actions": [["id": "accept", "label": "허용", "behavior": "allow"]]]
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["state":"connected", "questions":questions, "timeline":[]])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    @Test func refreshKeepsPageAndClearsOnlyReadError() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let details = HubDetails(), a = try item(), b = try item("new")
+        h.server.plugin("POST", "/studio/jobs", .error(503, code: "hermes_unavailable"))
+        await details.read(a, client: client)
+        #expect(details.notices[a.id] != nil)
+        h.server.plugin("POST", "/studio/jobs", .ok(try page()))
+        await details.read(a, client: client)
+        #expect(details.notices[a.id] == nil)
+        #expect(details.page(b)?.questions.count == 2)
+        h.server.plugin("POST", "/studio/jobs", .ok(#"{"state":"disconnected","questions":[],"timeline":[]}"#))
+        await details.read(b, client: client)
+        h.server.plugin("POST", "/studio/jobs", .ok(try page()))
+        await details.read(b, client: client)
+        #expect(details.page(b)?.state == "connected")
+        #expect(h.server.sent("POST", "/studio/jobs").count == 4)
+    }
+
+    @Test func nextApprovalCannotReceiveSecondClick() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let details = HubDetails(), a = try item()
+        h.server.plugin("POST", "/studio/jobs", .ok(try page()))
+        await details.read(a, client: client)
+        let cards = try #require(details.page(a)?.questions)
+        h.server.plugin("POST", "/studio/jobs") { request in
+            if request.json["command"] == .string("hub_answer") { return .ok(#"{"state":"accepted"}"#) }
+            return .ok(#"{"state":"connected","questions":[],"timeline":[]}"#)
+        }
+        details.answer(cards[1], item: a, client: client, action: "accept")
+        #expect(details.busy(cards[0]))
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(details.result(cards[1])?.contains("전달했어요") == true)
+        #expect(details.page(a)?.questions.count == 2)
+        details.answer(cards[0], item: a, client: client, action: "accept")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(h.server.sent("POST", "/studio/jobs").filter { $0.json["command"] == .string("hub_answer") }.count == 1)
+        try #require(await waitUntil { details.placement != nil })
+        details.pressing = { true }
+        let unlock = Task { await details.placed() }
+        try await Task.sleep(for: .milliseconds(1100))
+        #expect(details.busy(cards[0]))
+        details.pressing = { false }
+        await unlock.value
+        #expect(!details.busy(cards[0]))
+        #expect(details.busy(cards[1]))
+    }
+
+    @Test func monitorShowsActionInsteadOfJSON() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let hub = DevHub(), a = try item()
+        let plain = try JSONDecoder().decode(HubDetail.self, from: Data(try page().utf8))
+        let card = try #require(plain.questions.first)
+        #expect(HubPermission(card).body == "Bash\n명령  date")
+        for (detail, expected) in [
+            (#"{"name":"Bash","input":{"command":"date\npwd"}}"#, "Bash\ndate\npwd"),
+            (#"{"name":"Edit","input":{"file_path":"sample.txt"}}"#, "Edit\nsample.txt"),
+            (#"{"name":"WebFetch","input":{"url":"https://example.com"}}"#, "WebFetch\nhttps://example.com"),
+            (#"{"name":"Codex","detail":{"path":"example.swift"}}"#, "Codex\nexample.swift"),
+            (#"{"name":"Bash","input":{"command":"a\u202eb"}}"#, "Bash\na⟦U+202E⟧b"),
+            ("원문", "도구\n원문")
+        ] {
+            h.server.plugin("POST", "/studio/jobs", .ok(try page(detail)))
+            await hub.details.read(a, client: client, force: true)
+            #expect(hub.lastUpdate(a) == expected)
+        }
+    }
+}
+
+extension HubRefreshTests {
+    @Test func unsupportedListIsNotAnOutage() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        h.server.plugin("POST", "/studio/jobs", .error(422, code: "invalid_value"))
+        let hub = DevHub()
+        let task = Task { await hub.watch { try await client.hubList() } }
+        defer { task.cancel() }
+        #expect(await waitUntil { hub.notice != "연결 확인 중" })
+        #expect(hub.notice.contains("지원"))
+    }
+}

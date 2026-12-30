@@ -7,6 +7,7 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
     let editor: ComposerTextView
     var side: ComposerSide? = nil
     var allowsQueuedSend = false
+    var showsModelControls = true
     var pickers: ComposerPickerSession? = nil
     var notice: String? = nil
     let contextHelp: String
@@ -34,7 +35,9 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
             if isLight { nextTurnNotice }
             HStack(spacing: 6) {
                 attachment()
-                if isLight {
+                if !showsModelControls {
+                    EmptyView()
+                } else if isLight {
                     // 첨부·사용량·보내기·정지를 배치하고 남은 실제 폭에만 맞춘다.
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) { pickerChips }.fixedSize()
@@ -61,7 +64,7 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
                     nextTurnNotice
                 }
                 Spacer(minLength: 0)
-                contextButton
+                if showsModelControls { contextButton }
                 sendOrStop
             }
         }

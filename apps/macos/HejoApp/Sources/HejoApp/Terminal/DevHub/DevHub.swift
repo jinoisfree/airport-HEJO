@@ -33,7 +33,7 @@ extension HubItem {
         if let page = details.page(item) {
             if page.state != "connected" { return "연결 끊김" }
             if let request = page.questions.first {
-                return request.questions.first?.question ?? request.title + "\n" + request.detail
+                return request.preview
             }
             if let line = page.timeline.last { return line.text }
         }
@@ -61,6 +61,7 @@ extension HubItem {
             for i in items.indices { items[i].state = "disconnected" }
             return
         }
+        details.listed(page.items)
         let previous = Set(waiting.map(\.id))
         let sorted = page.items.sorted { $0.state == "waiting" && $1.state != "waiting" }
         let now = Set(sorted.filter { $0.state == "waiting" }.map(\.id))
@@ -77,6 +78,10 @@ extension HubItem {
             catch HejoError.forbidden {
                 apply(nil)
                 notice = "관리자 로그인과 연결 설정을 확인하세요"
+                return
+            } catch HejoError.invalidRequest, HejoError.invalidValue, HejoError.notFound {
+                apply(nil)
+                notice = "서버의 개발실 지원 여부와 버전을 확인하세요"
                 return
             } catch { page = nil }
             guard !Task.isCancelled else { return }
