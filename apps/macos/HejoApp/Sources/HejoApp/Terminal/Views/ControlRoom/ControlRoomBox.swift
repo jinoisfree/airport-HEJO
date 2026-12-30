@@ -1,6 +1,6 @@
 // 첫 화면 GATES 열 맨 위의 관제실 칸(펫이 일하는 장면). 작업 head-control-room, 시안 hejo-chat-office-v6-1.html(높이 138, 위쪽만 자름).
 // 동작 결정·타임라인·시선은 `OfficePlayback`(순수 값), 그림은 `OfficeAtlas`가 맡는다. 이 뷰는 그리기와 누름만 한다.
-// 다시 그리기(작업 449b53df 11.2절): 시계(`TimelineView`)는 장면(`ControlRoomLiveScene`) 안에만 있다. 칸의 틀(단추·메뉴·도움말·
+// 다시 그리기(작업 449b53df 11.2절): 시계는 장면(`ControlRoomLiveScene`) 안에만 있다. 칸의 틀(단추·메뉴·도움말·
 // 접근성·테두리·표시 칩·안내 글)은 시계 밖에 있어, 장면이 올려 주는 논리 동작(`motion`)이나 모델 값이 바뀔 때만 다시 만들어진다.
 // 장면 안의 펫 그림과 낮밤 효과는 `OfficeScenery`가 입력이 같으면 다시 만들지 않는다.
 import AppKit
@@ -152,32 +152,32 @@ private struct ControlRoomLiveScene: View {
     @EffectiveReduceMotion private var reduceMotion
     @Environment(\.officeRenderProbe) private var probe
     @Environment(\.officeSceneClock) private var clock
+    @Local private var visible = false
 
     var body: some View {
         GeometryReader { proxy in
             // 좁은 라이트에서는 그림 양옆을 잘라 높이를 채운다. 시선도 자르기 전의 실제 그림 폭으로 계산한다.
             let width = collapsible ? max(proxy.size.width, proxy.size.height * OfficeLayout.aspectRatio) : proxy.size.width
-            let interval = reduceMotion ? ControlRoomBox.reducedFrameInterval : ControlRoomBox.frameInterval
-            TimelineView(.animation(minimumInterval: interval)) { tick in
-                let frame = tracker.frame(signals: PetSignals(model.petSnapshot), reduceMotion: reduceMotion)
-                let _ = probe?.record(.tick)
-                ZStack(alignment: .bottom) {
-                    if let layers = ControlRoomBox.sceneryLayers(for: frame, atlas: OfficeAtlas.shared) {
-                        // 폭에 맞춰 늘리고 아래쪽에 붙인다. 칸보다 높은 만큼 위쪽(하늘)만 잘린다.
-                        // 채도·투명도·흐림은 앞 층까지 포함한 장면 전체에 건다.
-                        OfficeScenery(image: layers.image, pose: frame.picture, date: clock.date(tick.date),
-                                      reduced: reduceMotion, visibleHeight: proxy.size.height,
-                                      foreground: layers.foreground)
-                            .frame(width: width, height: OfficeLayout.imageHeight(forWidth: width))
-                            .saturation(isAssigned ? 1 : 0.2)
-                            .opacity(isAssigned ? 1 : 0.45)
-                            .blur(radius: isAssigned ? 0 : 1.5)
-                    }
-                }
-                .frame(width: width, height: proxy.size.height, alignment: .bottom)
-                .onChange(of: frame.motion, initial: true) { _, motion in onMotion(motion) }
+            let reduced = reduceMotion
+            let interval = reduced ? ControlRoomBox.reducedFrameInterval : ControlRoomBox.frameInterval
+            let signals = PetSignals(model.petSnapshot)
+            let height = proxy.size.height
+            SceneCanvas(running: visible, interval: interval) { layer, date, size, scale in
+                let frame = tracker.frame(signals: signals, reduceMotion: reduced)
+                probe?.record(.tick)
+                tracker.report(frame.motion, to: onMotion)
+                guard let layers = ControlRoomBox.sceneryLayers(for: frame, atlas: OfficeAtlas.shared) else { return }
+                let scenery = OfficeScenery(image: layers.image, pose: frame.picture, date: clock.date(date),
+                                            reduced: reduced, visibleHeight: height, foreground: layers.foreground)
+                tracker.paint(scenery, on: layer, size: size, scale: scale, probe: probe)
             }
+            .frame(width: width, height: OfficeLayout.imageHeight(forWidth: width))
+            .saturation(isAssigned ? 1 : 0.2)
+            .opacity(isAssigned ? 1 : 0.45)
+            .blur(radius: isAssigned ? 0 : 1.5)
+            .frame(width: width, height: height, alignment: .bottom)
             .background(ControlRoomScreenRectReader(tracker: tracker))
+            .background(WindowVisibilityReader { visible = $0 })
             .frame(width: proxy.size.width)
             .clipped()
         }
@@ -189,6 +189,43 @@ private struct ControlRoomLiveScene: View {
 final class ControlRoomTracker {
     weak var view: NSView?
     private var playback = OfficePlayback()
+
+    private var lastMotion: OfficeMotion?
+    private var picture: OfficeSceneryPicture?
+    private var effects: OfficeSceneryEffects?
+    private var foreground: NSImage?
+    private let overlay = CALayer()
+
+    func report(_ motion: OfficeMotion, to onMotion: @escaping (OfficeMotion) -> Void) {
+        guard lastMotion != motion else { return }
+        lastMotion = motion
+        DispatchQueue.main.async { onMotion(motion) }
+    }
+
+    /// 바탕 컷과 낮밤 효과는 서로 다른 때에 바뀐다. 각 층의 마지막 한 장만 보관한다.
+    func paint(_ scenery: OfficeScenery, on layer: CALayer, size: CGSize, scale: CGFloat, probe: OfficeRenderProbe?) {
+        let resize = overlay.superlayer !== layer || overlay.bounds.size != size || overlay.contentsScale != scale
+        if resize {
+            if overlay.superlayer !== layer {
+                overlay.removeFromSuperlayer()
+                layer.addSublayer(overlay)
+            }
+            overlay.frame = CGRect(origin: .zero, size: size)
+            overlay.contentsScale = scale
+        }
+        let nextPicture = scenery.picture
+        if resize || picture != nextPicture {
+            picture = nextPicture
+            layer.contents = SceneCanvas.image(nextPicture.environment(\.officeRenderProbe, probe), size: size, scale: scale)
+        }
+        let nextEffects = scenery.effects
+        if resize || effects != nextEffects || foreground !== scenery.foreground {
+            effects = nextEffects
+            foreground = scenery.foreground
+            overlay.contents = SceneCanvas.image(scenery.overlay(nextEffects).environment(\.officeRenderProbe, probe),
+                                                 size: size, scale: scale)
+        }
+    }
 
     /// 칸의 화면 좌표 사각형(y 위로 +). 창에 아직 붙지 않았으면 `nil`.
     var screenRect: CGRect? {

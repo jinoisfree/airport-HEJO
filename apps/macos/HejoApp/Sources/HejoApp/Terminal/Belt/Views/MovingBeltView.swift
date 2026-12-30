@@ -12,6 +12,7 @@ struct MovingBeltView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Local private var ownRuntime = BeltRuntime()
     @Local private var zoomed = false
+    @Local private var progress = 0.0
     @Local private var windowVisible = false
     @Local private var onScreen = false
 
@@ -30,12 +31,26 @@ struct MovingBeltView: View {
         let mode = mode
         let projectID = model.selectedProjectID
         let tokens = model.beltUsage.todayTokens
+        let target = zoomed
+        let movingWidth = mode == .running && progress != (target ? 1 : 0)
+        let colors = BeltPalette(ink: palette.ink, background: palette.background, isDark: colorScheme == .dark)
         GeometryReader { proxy in
-            TimelineView(.animation(minimumInterval: nil, paused: mode != .running)) { timeline in
-                let key = runtime.key(at: timeline.date, projectID: projectID, tokens: tokens)
-                let frame = runtime.frame(
-                    at: timeline.date, key: key, columnWidth: proxy.size.width, height: proxy.size.height, zoomed: zoomed, mode: mode)
-                surface(frame, height: proxy.size.height)
+            let size = proxy.size
+            let next: (Date) -> BeltRuntime.Frame = { date in
+                let key = runtime.key(at: date, projectID: projectID, tokens: tokens)
+                return runtime.frame(at: date, key: key, columnWidth: size.width, height: size.height, zoomed: target, mode: mode)
+            }
+            // 폭·그림자·누름 영역이 변하는 확대 전환 동안만 배치를 갱신한다.
+            TimelineView(.animation(paused: !movingWidth)) { _ in
+                let frame = next(Date())
+                surface(frame, height: size.height) {
+                    if mode == .running && !movingWidth {
+                        SceneCanvas { date, _ in Self.canvas(next(date), colors: colors) }
+                    } else {
+                        Self.canvas(frame, colors: colors)
+                    }
+                }
+                .onChange(of: frame.zoom, initial: true) { _, zoom in progress = zoom }
             }
         }
         .padding(.top, Self.topInset)
@@ -45,17 +60,20 @@ struct MovingBeltView: View {
         .onChange(of: model.selectedProjectID) { _, _ in zoomed = false }
     }
 
-    private func surface(_ frame: BeltRuntime.Frame, height: CGFloat) -> some View {
-        let beltPalette = BeltPalette(ink: palette.ink, background: palette.background, isDark: colorScheme == .dark)
+    private static func canvas(_ frame: BeltRuntime.Frame, colors: BeltPalette) -> Canvas<EmptyView> {
+        Canvas { context, size in
+            BeltPainter.draw(scene: frame.scene, in: &context, size: size, scale: frame.scale, palette: colors)
+        }
+    }
+
+    private func surface(_ frame: BeltRuntime.Frame, height: CGFloat, @ViewBuilder people: () -> some View) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14)
         let fade = height * Self.fadeFraction
         return ZStack(alignment: .topLeading) {
             // 커지면 가운데 영역 위에 뜨므로 아래가 비치지 않게 바탕을 채운다.
             Rectangle().fill(palette.background.opacity(frame.zoom))
             Rectangle().fill(palette.ink.opacity(0.04))
-            Canvas { context, size in
-                BeltPainter.draw(scene: frame.scene, in: &context, size: size, scale: frame.scale, palette: beltPalette)
-            }
+            people()
             LinearGradient(colors: [palette.background, palette.background.opacity(0)], startPoint: .top, endPoint: .bottom)
                 .frame(height: fade)
             LinearGradient(colors: [palette.background.opacity(0), palette.background], startPoint: .top, endPoint: .bottom)

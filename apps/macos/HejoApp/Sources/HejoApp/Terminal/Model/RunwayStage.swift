@@ -132,6 +132,7 @@ final class RunwayStage {
             cancelRest = nil
             director.wake()
         } else {
+            lastFrame = nil
             scheduleRest()
         }
     }

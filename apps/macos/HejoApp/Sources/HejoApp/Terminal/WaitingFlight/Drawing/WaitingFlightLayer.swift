@@ -10,6 +10,7 @@ struct WaitingFlightLayer: View {
     var visible = true
 
     @EffectiveReduceMotion private var reduceMotion
+    @Local private var mounted = false
     @Local private var cache = FlightPathCache()
 
     init(playing: WaitingFlightPlaying?, anchorX: CGFloat? = nil, visible: Bool = true) {
@@ -19,27 +20,32 @@ struct WaitingFlightLayer: View {
     }
 
     /// 초당 최대 30번 그린다.
-    static var schedule: AnimationTimelineSchedule { .animation(minimumInterval: 1.0 / 30) }
+    static let interval = 1.0 / 30
+    static var schedule: AnimationTimelineSchedule { .animation(minimumInterval: interval) }
 
     var body: some View {
         Group {
             if let playing, visible {
-                if reduceMotion {
+                if reduceMotion || !mounted {
+                    // 창에 붙기 전이나 정지 화면을 그릴 때도 첫 컷을 보여 준다.
                     canvas(playing, now: playing.startedAt)
                 } else {
-                    TimelineView(Self.schedule) { timeline in
-                        canvas(playing, now: timeline.date.timeIntervalSinceReferenceDate)
+                    SceneCanvas(interval: Self.interval) { date, _ in
+                        canvas(playing, now: date.timeIntervalSinceReferenceDate)
                     }
                 }
             } else {
                 Color.clear
             }
         }
+        .padding(-FlightPaths.overhang)
+        .onAppear { mounted = true }
+        .onDisappear { mounted = false }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    private func canvas(_ playing: WaitingFlightPlaying, now: TimeInterval) -> some View {
+    private func canvas(_ playing: WaitingFlightPlaying, now: TimeInterval) -> Canvas<EmptyView> {
         let beyond = FlightPaths.overhang
         return Canvas { context, size in
             var row = context
@@ -48,7 +54,6 @@ struct WaitingFlightLayer: View {
                 playing, now: now, anchorX: anchorX, reduceMotion: reduceMotion, cache: cache,
                 size: CGSize(width: size.width - 2 * beyond, height: size.height - 2 * beyond), in: row)
         }
-        .padding(-beyond)
     }
 
     static func draw(

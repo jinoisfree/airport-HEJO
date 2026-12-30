@@ -372,7 +372,18 @@ final class TerminalModel {
     @ObservationIgnored let avatars = AgentAvatarStore()
     /// 말풍선의 보낸 사진(지금 연결의 서버에서만 읽고 줄인 그림을 메모리에만 둔다). 연결이 바뀌면 모두 버린다.
     @ObservationIgnored let attachmentPhotos = AttachmentPhotoStore()
-    private(set) var composer = ComposerState()
+    private(set) var composer = ComposerState() {
+        didSet {
+            // 새 목록, 주제 설정, 직원 기본값은 서로 다른 시점에 도착할 수 있다.
+            // 실패 안내나 문맥 사용량만 바뀌면 같은 구역과 표시 이름을 재사용한다.
+            let current = composer.selection.model
+            if composer.models != oldValue.models || current != composerModelCatalog?.current {
+                composerModelCatalog = composer.models.map { ModelCatalog(list: $0, current: current) }
+            }
+        }
+    }
+    /// 입력창 칩·선택 창·단축키가 함께 읽는 현재 목록. 연결과 입력 대상이 초기화되면 함께 비운다.
+    private(set) var composerModelCatalog: ModelCatalog?
     /// 작업(전송·응답·생성) 실패 안내. 다음 작업을 시작하면 지운다.
     private(set) var notice: String?
     /// 떠 있는 카드가 화면을 막는가. 연결이 끊긴 동안에는 카드를 그리지 않고 쓰던 글만 남긴다.
@@ -3129,13 +3140,6 @@ final class TerminalModel {
     }
 
     // MARK: 칩 단축키(I6)
-
-    /// 입력창이 보여 줄 모델 목록(두 제공자만, 최신·이전 구역). 현재 모델은 설정의 값, 없으면 목록의 `current`.
-    /// 모델 목록을 아직 읽지 못했으면 `nil`.
-    var composerModelCatalog: ModelCatalog? {
-        guard let list = composer.models else { return nil }
-        return ModelCatalog(list: list, current: composer.selection.model)
-    }
 
     /// ⌘/: 다음 최신 모델. 보이는 최신 모델이 둘 미만이면 아무것도 하지 않는다(`PUT` 없음).
     func cycleModel() async {

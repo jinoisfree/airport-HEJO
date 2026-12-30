@@ -120,6 +120,11 @@ final class MockHejoServer: HTTPTransport, @unchecked Sendable {
     // MARK: 이벤트
 
     /// 열려 있는 이벤트 스트림으로 이벤트 하나를 보낸다.
+    func endEventStream() {
+        let sink = lock.withLock { eventSink }
+        sink?.finish()
+    }
+
     func emit(_ name: String, id: String, data: String) {
         let sink = lock.withLock { eventSink }
         sink?.yield(Data("id: \(id)\nevent: \(name)\ndata: \(data)\n\n".utf8))

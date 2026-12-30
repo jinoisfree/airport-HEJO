@@ -169,4 +169,116 @@ import Testing
         try await Task.sleep(for: .seconds(1))
         try await measure("board") { try await scroll(window, fromBottom: false) }
     }
+
+    /// heap은 이 시험 프로세스만 읽는다. 전체 클래스 목록은 저장하지 않는다.
+    private func sources() throws -> Int {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/heap")
+        process.arguments = ["-q", String(getpid())]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
+        let line = try #require(lines.first { $0.contains("dispatch_source_t") })
+        return try #require(Int(line.split(separator: " ")[0]))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HEJO_IDLE"] != nil))
+    func idleWindow() async throws {
+        let mode = ProcessInfo.processInfo.environment["HEJO_IDLE"]
+        let h = await TerminalHarness.make { ControlRoomScene.install($0) }
+        defer { h.model.shutdown(); h.cleanup() }
+        try await startAppLoop()
+        defer { stopAppLoop() }
+        let window = RowInteraction.show(Color.clear, size: CGSize(width: 1280, height: 800))
+        defer { RowInteraction.close(window) }
+        window.level = .floating
+        window.orderFrontRegardless()
+        let office = OfficeRenderProbe()
+        let belt = BeltRuntime()
+        let palette = TerminalPalette.make(isDark: true)
+        if mode == "probe" {
+            for name in ["blank", "belt", "runway", "office", "periodic", "gate", "explicit", "sleep", "pet", "reconnect"] {
+                switch name {
+                case "belt": put(MovingBeltView(model: h.model, runtime: belt).frame(width: 28).environment(\.palette, palette), in: window)
+                case "runway": put(RunwaySceneView(stage: h.model.runway).frame(height: 100), in: window)
+                case "office": put(ControlRoomBox(model: h.model).frame(width: 216).environment(\.palette, palette), in: window)
+                case "periodic": put(TimelineView(.periodic(from: .now, by: 1)) { Text($0.date.description) }, in: window)
+                case "gate": put(TimelineView(GateClock.running) { Text($0.date.description) }, in: window)
+                case "sleep": put(Color.clear.task { while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) } }, in: window)
+                case "explicit":
+                    let dates = (0...400).map { Date.now.addingTimeInterval(Double($0) / 20) }
+                    put(TimelineView(.explicit(dates)) { Text($0.date.description) }, in: window)
+                case "pet":
+                    let pet = PetView(atlas: sharedPetAtlas)
+                    pet.placement = PetPlacement(globalSprite: CGRect(x: 10, y: 20, width: 192, height: 208),
+                                                 globalBubble: CGRect(x: 0, y: 240, width: 231, height: 56))
+                    window.contentView = pet
+                default: put(Color.clear, in: window)
+                }
+                try await Task.sleep(for: .seconds(2))
+                let before = try sources()
+                try await measure(name) {
+                    for _ in 0..<10 {
+                        if name == "reconnect", h.model.eventStream == .live { h.server.endEventStream() }
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                }
+                print("HEAP \(name) \(before) -> \(try sources())")
+            }
+            return
+        }
+        put(TerminalRootView(model: h.model).environment(\.officeRenderProbe, office), in: window)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .seconds(3))
+        func beltRuntime(_ view: NSView?) -> BeltRuntime? {
+            if let control = view as? BeltControlView { return control.runtime }
+            for child in view?.subviews ?? [] {
+                if let runtime = beltRuntime(child) { return runtime }
+            }
+            return nil
+        }
+        let runtime = try #require(beltRuntime(window.contentView))
+        for scene in ["front", "inactive", "hidden"] {
+            if scene == "inactive" { NSApp.deactivate() }
+            if scene == "hidden" { window.orderOut(nil) }
+            try await Task.sleep(for: .seconds(1))
+            let ticks = office.count(.tick)
+            let steps = h.model.runway.stepCount
+            let people = runtime.steppedFrames
+            let start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+            try await measure(scene) { try await Task.sleep(for: .seconds(5)) }
+            let cpu = (clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - start) / 1_000_000
+            print("IDLE \(scene) cpuMS=\(cpu) active=\(NSApp.isActive) shown=\(window.occlusionState.contains(.visible)) ticks=\(office.count(.tick) - ticks)")
+            print("MOTION \(scene) runway=\(h.model.runway.stepCount - steps) belt=\(runtime.steppedFrames - people)")
+            if scene == "hidden" {
+                #expect(office.count(.tick) == ticks)
+                #expect(h.model.runway.stepCount == steps)
+                #expect(runtime.steppedFrames == people)
+            } else {
+                #expect(window.occlusionState.contains(.visible))
+                #expect(office.count(.tick) > ticks)
+                #expect(h.model.runway.stepCount > steps)
+                #expect(runtime.steppedFrames > people)
+            }
+        }
+        let resumed = (office.count(.tick), h.model.runway.stepCount, runtime.steppedFrames)
+        window.orderFrontRegardless()
+        try await Task.sleep(for: .seconds(3))
+        #expect(office.count(.tick) > resumed.0)
+        #expect(h.model.runway.stepCount > resumed.1)
+        #expect(runtime.steppedFrames > resumed.2)
+        let initial = try sources()
+        print("HEAP initial \(initial)")
+        for step in 1...(mode == "long" ? 6 : 1) {
+            try await measure("soak") { try await Task.sleep(for: .seconds(mode == "long" ? 301 : 15)) }
+            let current = try sources()
+            print("HEAP \(step) \(current)")
+            #expect(current <= initial + 8)
+        }
+    }
 }
