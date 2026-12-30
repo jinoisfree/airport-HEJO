@@ -152,7 +152,7 @@ private enum AgentSection: String, CaseIterable {
     case basic = "기본 설정"
     case library = "공유 라이브러리"
     case accounts = "계정 연결"
-    case development = "AI 개발실"
+    case development = "개발팀장"
 }
 
 /// 직원 설정과 금융 창이 고용 모델을 공유하므로 요청한 창에서만 시트를 연다.
@@ -206,7 +206,7 @@ struct AgentsTabView: View {
             VStack(spacing: 0) {
                 if compact {
                     StudioTabs(name: "작업 화면", identifier: "settings.agents.pane", items: [false, true],
-                               title: { $0 ? "AI 개발실" : SettingsTab.agents.menuTitle },
+                               title: { $0 ? "개발팀장" : SettingsTab.agents.menuTitle },
                                selection: Binding(get: { showingDevelopment }, set: { value in
                                    showingDevelopment = value
                                    navigation.target = nil
@@ -214,7 +214,7 @@ struct AgentsTabView: View {
                         .padding(12)
                 }
                 if !compact {
-                    // 에이전트 관리 / AI 개발실 주제 / 채팅의 3분할. 두 경계는 각각 따로 움직인다.
+                    // 에이전트 관리 / 개발팀장 주제 / 채팅의 3분할. 두 경계는 각각 따로 움직인다.
                     StudioWorkspace(model: model, client: SettingsStudioSessionClient(model: model),
                                     push: SettingsPushReviewClient(model: model),
                                     runner: StudioDevelopmentHost.runner(for: model), hire: hire) { management }

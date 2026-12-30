@@ -42,7 +42,7 @@ final class StudioSystemAttentionNotifier: StudioAttentionNotifier {
         guard let dispatcher = dispatcher() else { return }
         let item = NotificationNotice(id: "studio-attention-\(notice.jobID)-\(notice.attention)-\(UUID().uuidString)",
                                       kind: notice.attention == "question" ? .question : .approval,
-                                      title: "AI 개발실 · " + notice.label, body: notice.title, topicID: nil)
+                                      title: "개발팀장 · " + notice.label, body: notice.title, topicID: nil)
         Task { await dispatcher.deliver(item) }
     }
 }

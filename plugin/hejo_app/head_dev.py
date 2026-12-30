@@ -25,7 +25,7 @@ class HeadDev:
     def _jobs(self):
         jobs = getattr(self.service, "studio_jobs", None)
         if jobs is None:
-            raise ApiError(503, "studio_unavailable", "AI 개발실이 준비되지 않았습니다.")
+            raise ApiError(503, "studio_unavailable", "개발팀장이 준비되지 않았습니다.")
         return jobs
 
     def _flight(self, topic_id: Any) -> str | None:

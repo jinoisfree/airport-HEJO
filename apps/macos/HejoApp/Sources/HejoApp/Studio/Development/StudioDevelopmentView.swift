@@ -22,9 +22,9 @@ struct StudioDevelopmentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("AI 개발실", systemImage: "sparkles").font(.headline)
+            Label("개발팀장", systemImage: "sparkles").font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text("개발 작업은 AI 개발실 작업 화면에서 주제별로 진행해요.")
+            Text("개발팀장과 주제별로 개발 작업을 진행해요.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
