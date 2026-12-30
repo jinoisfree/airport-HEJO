@@ -212,7 +212,7 @@ IDS = {"session_id": "sess_1", "tool_call_id": "call_1", "turn_id": "turn_1"}
 
 def test_registers_closing_hooks_beside_the_guard(hooks):
     registered = hooks()
-    assert set(registered) == {"pre_tool_call", "post_tool_call", "pre_api_request", "pre_llm_call", "on_session_end", "agent_loop_stopped"}
+    assert set(registered) == {"pre_tool_call", "transform_tool_result", "post_tool_call", "pre_api_request", "pre_llm_call", "on_session_end", "agent_loop_stopped"}
 
 
 def test_browser_tool_opens_until_post_tool_call(hooks):

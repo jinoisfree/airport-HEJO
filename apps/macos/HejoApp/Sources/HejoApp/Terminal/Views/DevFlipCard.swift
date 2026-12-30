@@ -63,7 +63,7 @@ struct DevFlipCard<Content: View>: View {
     @Environment(\.palette) private var palette
     @Local private var angle = 0.0
 
-    /// `onWindowVisible`: 창이 가려지거나 다시 보일 때, `onSheet`: 창에 시트가 붙거나 떨어질 때 불린다(`active`인 동안만).
+    /// 일반 채팅에서도 미니 모니터가 창 가림과 시트 표시 여부를 관측한다.
     init(flip: DevFlipModel, active: Bool, onWindowVisible: @escaping (Bool) -> Void = { _ in },
          onSheet: @escaping (Bool) -> Void = { _ in }, @ViewBuilder content: () -> Content) {
         self.flip = flip
@@ -86,9 +86,7 @@ struct DevFlipCard<Content: View>: View {
             .background { face(shape.fill(palette.cardBackground)) }
             .overlay { face(shape.strokeBorder(palette.cardBorder, lineWidth: 1)) }
             .background {
-                if active {
-                    DevFlipAnchor(flip: flip, focusRequest: flip.focusRequest, onWindowVisible: onWindowVisible, onSheet: onSheet)
-                }
+                DevFlipAnchor(flip: flip, focusRequest: flip.focusRequest, onWindowVisible: onWindowVisible, onSheet: onSheet)
             }
             .onChange(of: flip.state.turn) { _, turn in
                 if flip.state.phase == .firstHalf { rotate(turn: turn) } else { stop() }

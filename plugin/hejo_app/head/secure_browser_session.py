@@ -32,6 +32,8 @@ class SecureBrowserSessions:
 
     def blocks_preview(self, profile, topic_id):
         with self._lock:
+            if profile is None:  # 주 화면 전체
+                return self._stopped or any(tab.timer is None for tab in self._tabs.values())
             return any(key[0] == profile and key[2] == topic_id for key in self._tabs)
 
     def _expire(self, key, tab):

@@ -66,7 +66,7 @@ def test_plugin_yaml_is_valid_and_named_hejo_app():
           "hejo_vault_request", "hejo_vault_wait"]
     assert plugin_toolsets() == set(data["provides_tools"]) - {"hejo_vault_wait", "hejo_browser"}
     assert data["provides_hooks"] == [
-        "pre_tool_call", "post_tool_call", "pre_api_request", "pre_llm_call", "on_session_end", "agent_loop_stopped",
+        "pre_tool_call", "transform_tool_result", "post_tool_call", "pre_api_request", "pre_llm_call", "on_session_end", "agent_loop_stopped",
         "post_compaction", "on_skill_lifecycle"]
 
 

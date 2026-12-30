@@ -39,6 +39,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from http.cookies import SimpleCookie
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
@@ -936,6 +937,9 @@ class WebappServer:
                 return await _json(send_, 503, {"error": {"code": "hermes_unavailable", "message": "시험용 장애"}})
             if await self.secure.answer(scope, body, send_):
                 return
+            if user := self.sessions.get(token):  # Hermes의 로그인 미들웨어가 붙이는 값
+                scope = {**scope, "state": {"session": SimpleNamespace(
+                    provider="basic", user_id=user.user_id, expires_at=int(time.time()) + 3600)}}
             return await self.env.app(scope, receive, send_)
         if await self.voice.answer(scope, body, send_):
             return

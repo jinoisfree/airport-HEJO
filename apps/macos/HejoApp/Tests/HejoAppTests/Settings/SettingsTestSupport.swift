@@ -200,6 +200,23 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     var hireTemplateState = ""
     var ratingFeedbackState = true
     var ratingFeedbackFailure: SettingsAPIError?
+    var macPreviewState = true
+    var macPreviewFailure: SettingsAPIError?
+
+    func macPreviewEnabled() async throws -> Bool {
+        log("get /head/mac-preview")
+        if let macPreviewFailure { throw macPreviewFailure }
+        return lock.withLock { macPreviewState }
+    }
+
+    func setMacPreviewEnabled(_ enabled: Bool) async throws -> Bool {
+        log("set /head/mac-preview \(enabled)")
+        if let macPreviewFailure { throw macPreviewFailure }
+        return lock.withLock {
+            macPreviewState = enabled
+            return macPreviewState
+        }
+    }
 
     func ratingFeedback() async throws -> Bool {
         log("GET /ratings/feedback")

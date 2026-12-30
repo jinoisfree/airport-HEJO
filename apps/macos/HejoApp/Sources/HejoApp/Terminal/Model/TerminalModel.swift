@@ -236,12 +236,18 @@ final class TerminalModel {
             }
             if case .connected = phase { return }
             browserHistory.clear()
+            macMonitor.clear()
         }
     }
     /// 로그인해야 이어진다. 로그인을 시도하는 동안에도 참이라 로그인 창이 사라졌다 나타나지 않는다.
     private(set) var needsLogin = false
     private(set) var authProviders: [AuthProvider] = []
-    private(set) var eventStream: EventStreamStatus = .idle { didSet { if eventStream != oldValue { syncArtifactConnection() } } }
+    private(set) var eventStream: EventStreamStatus = .idle {
+        didSet {
+            if eventStream != oldValue { syncArtifactConnection() }
+            if eventStream != .live { macMonitor.clear() }
+        }
+    }
     /// 아티팩트 화면의 상태와 보기 방식. 메뉴를 오가도 남고 연결이 바뀌면 비운다(`ArtifactDesk.swift`).
     let artifacts = ArtifactLibrary(host: nil)
     /// 예약 화면의 상태. 메뉴 배지에도 쓰므로 연결되면 바로 읽기 시작한다.
@@ -309,6 +315,22 @@ final class TerminalModel {
     @ObservationIgnored private var pendingFailureNotice: String?
     private(set) var selectedProjectID: String? { didSet { if oldValue != selectedProjectID { syncSecureInputs() } } }
     let browserHistory = BrowserPreviewHistory()
+    let macMonitor = MacPreviewMonitor()
+
+    func turnOffMacPreview(using client: PluginClient) {
+        guard client.connectionID == macMonitor.target?.connection else { return }
+        let target = macMonitor.target
+        macMonitor.turnOff()
+        Task { [weak self] in
+            let stopped = try? await client.setMacPreviewEnabled(false)
+            guard let self, self.pluginClient?.connectionID == client.connectionID else { return }
+            if stopped == false {
+                self.macMonitor.confirmOff(for: target)
+            } else {
+                self.notice = "이 답의 화면을 닫았지만 서버에서 끄지 못했어요. 관제실 설정을 확인해 주세요."
+            }
+        }
+    }
     /// 값이 바뀌면 입력칸에 커서를 넣는다.
     private(set) var composerFocusRevision = 0
     @ObservationIgnored private var browserNoteTracker = SubmissionTracker()
@@ -319,6 +341,7 @@ final class TerminalModel {
             guard selectedTopicID != oldValue else { return }
             replyBubbles = ReplyBubbles()
             browserScrollTarget = nil
+            macMonitor.clear()
             browserHistory.select(topicID: selectedTopicID)
             syncSecureInputs()
             syncTickets()
@@ -411,6 +434,7 @@ final class TerminalModel {
             if oldValue?.profile != head?.profile || oldValue?.revision != head?.revision ||
                 oldValue?.projectID != head?.projectID {
                 browserHistory.clear()
+                macMonitor.clear()
             }
             syncSecureInputs()
             syncBrowserHistory()
@@ -617,6 +641,7 @@ final class TerminalModel {
             guard let self else { return }
             if protected {
                 self.resetVaultApproval()
+                self.macMonitor.stopReading()
             } else if let plugin = self.pluginClient, let head = self.head {
                 self.startVaultPolling(plugin, head)
             }
@@ -1046,6 +1071,7 @@ final class TerminalModel {
         topicLookups.removeAll()
         awaitingTopic.removeAll()
         browserHistory.clear()
+        macMonitor.clear()
         deletedTopics.removeAll()
         refreshingProjects.removeAll()
         refreshAgain.removeAll()

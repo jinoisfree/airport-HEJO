@@ -229,6 +229,7 @@ class GatewayRunner:
     vault_requests = None
     vault_relay = None
     secure_input_listener = None
+    mac_preview = None
 
     # -- 턴 토큰 측정(계약 2절) ------------------------------------------------------------------------------------
     def _start_from_create(self, stored: str, snapshot: dict[str, Any]) -> None:
@@ -393,6 +394,7 @@ class GatewayRunner:
         replay_end = object()
         secure_turn = None
         listener = self.secure_input_listener
+        preview = self.mac_preview
 
         def unconfirmed():
             message = "연결이 끊겨 직원의 업무 결과를 확인할 수 없습니다. 금고 처리 결과는 헤드에서 확인하세요."
@@ -428,6 +430,8 @@ class GatewayRunner:
             disconnected.set()  # 재시작도 끊김이다: 금고 중계처럼 끊기지 않은 연결이 있어야 하는 것은 쓰지 않는다
         try:
             state, snapshot = await self.pool.wait(join())
+            if secure_turn is not None and preview is not None:
+                preview.attach(request.delivery_id, profile, stored, secure_turn)
             if snapshot is not None:
                 self._start_from_resume(stored, snapshot)
                 await self.pool.wait(self._ensure_verbose(profile, stored, state))
@@ -557,6 +561,8 @@ class GatewayRunner:
             own.heard = False
             if secure_turn is not None:
                 secure_turn.close()
+                if preview is not None:
+                    preview.detach(request.delivery_id, secure_turn)
             if token is not None:
                 self.studio.unbind(token)
             if unmeasured:

@@ -229,15 +229,19 @@ final class BrowserFramePipeline {
 
     /// 원본 크기 그대로 푼다(축소본을 만들지 않는다). 그림 1장, 가로·세로 각 8192 이하만 받는다.
     nonisolated static func decodeImage(_ data: Data) -> CGImage? {
+        decodeImage(data, limit: maxPixelSide)
+    }
+
+    nonisolated static func decodeImage(_ data: Data, limit: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) == 1,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
               let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-              width > 0, height > 0, width <= maxPixelSide, height <= maxPixelSide else { return nil }
+              width > 0, height > 0, width <= limit, height <= limit else { return nil }
         let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
         guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary),
-              image.width <= maxPixelSide, image.height <= maxPixelSide else { return nil }
+              image.width <= limit, image.height <= limit else { return nil }
         return image
     }
 }

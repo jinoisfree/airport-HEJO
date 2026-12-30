@@ -171,6 +171,9 @@ class Runtime:
         if self.tool_listener is not None:
             await asyncio.to_thread(self.tool_listener.close)
             self.tool_listener = None
+        self.service.mac_preview.shutdown()
+        if getattr(self.runner, "mac_preview", None) is self.service.mac_preview:
+            self.runner.mac_preview = None
         await asyncio.to_thread(self.service.secure_browser_sessions.shutdown)
         await asyncio.to_thread(self.service.secure_screens.shutdown)
         if self.secure_listener is not None:
@@ -250,7 +253,11 @@ def build_runtime(
     from .head.secure_input import SecureInputs
     from .head.secure_screen_protocol import SecureScreens
     from .head.secure_browser_session import SecureBrowserSessions
+    from .head.mac_preview import MacPreview
 
+    service.mac_preview = MacPreview(service)
+    if hasattr(runner, "mac_preview"):
+        runner.mac_preview = service.mac_preview
     service.secure_browser_sessions = SecureBrowserSessions()
     service.secure_screens = SecureScreens()
     service.secure_inputs = SecureInputs()  # 75차 보안 입력 요청(메모리만)
@@ -860,6 +867,20 @@ def _relay_head(profile: str, session_id: str, args: Any) -> str:
 def _relay_guard(profile: str, session_id: str, tool_name: Any) -> str:
     """통로로 온 도구 관문의 물음. 물음이 왔다는 것이 그 프로필의 훅이 도구가 도는 곳에서 동작한다는 증거다."""
     mark_guard(profile)
+    if isinstance(tool_name, dict):
+        from .head.mac_guard import UNVERIFIED
+
+        with _lock:
+            current = _current
+        verdict = None
+        if tool_name.get("phase") != "after":
+            verdict = tool_guard(profile, session_id, tool_name.get("name"))
+        if not verdict and current is not None:
+            try:
+                verdict = current.service.mac_preview.hook(profile, session_id, tool_name)
+            except Exception:
+                verdict = UNVERIFIED
+        return json.dumps(verdict, ensure_ascii=False)
     return json.dumps(tool_guard(profile, session_id, tool_name), ensure_ascii=False)
 
 

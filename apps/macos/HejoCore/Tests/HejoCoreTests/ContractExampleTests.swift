@@ -344,6 +344,22 @@ private let baseCases: [String: ExampleCase] = [
         _ = try await $0.core.sendJSON([String: Bool].self, method: "POST", path: "/device", body: ["action": "close"])
         return .verified
     },
+    "mac-preview-get.json": .plugin { .model(["enabled": try await $0.macPreviewEnabled()]) },
+    "mac-preview-set.json": .plugin { .model(["enabled": try await $0.setMacPreviewEnabled(false)]) },
+    "mac-preview-shield.json": .plugin {
+        .model(["manual": try await $0.setMacPreviewShield(
+            topicID: "topic_example_1", deliveryID: "dlv_example_31", enabled: false)])
+    },
+    "mac-preview-idle.json": .plugin {
+        let result = try await $0.macPreview(topicID: "topic_example_1", deliveryID: "dlv_example_31")
+        #expect(result.state == .idle && result.frame == nil && result.pointer == nil)
+        return .verified
+    },
+    "mac-preview-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.sendJSON([String: Bool].self, method: "POST", path: "/head/mac-preview",
+                                       body: ["action": "set", "enabled": "false"])
+        return .verified
+    },
     "browser-preview-stream.json": .plugin {
         let events = try await $0.browserPreviewEvents(topicID: "topic_example_1", deliveryID: "dlv_example_31")
         var count = 0
@@ -2393,7 +2409,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 458개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 463개로 PluginClient·SkillHubClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -2403,7 +2419,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 458)
+        #expect(checked == 463)
     }
 
     @Test("hermes/ 예시 30개를 HermesClient·PluginClient·SkillHubClient로 재생")
@@ -2422,15 +2438,15 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 487 + 이벤트 20 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 492 + 이벤트 20 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
             .union(devHubPluginExamples)
-        #expect(onDisk.count == 508)
+        #expect(onDisk.count == 513)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 20)
-        #expect(pluginCases.count == 458)
+        #expect(pluginCases.count == 463)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count
             + devHubPluginExamples.count == onDisk.count)
@@ -2464,7 +2480,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 135, "경로 표 행 수")
+        #expect(rows.count == 136, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases + schedulePluginExamples {

@@ -181,6 +181,12 @@ class VaultRequests:
             return head, (row["id"], row["joined_at"], row["membership"], row["binding"]), epoch
         return None
 
+    def blocks_desktop(self):
+        with self._lock:
+            return (any(req.live() for req in self._pending.values())
+                    or any(req.live() for req in self._consents.values())
+                    or bool(self._payment_responses))
+
     def _prune(self, registry):
         for key, req in list(self._pending.items()):
             if not req.live() or req.registry != registry:

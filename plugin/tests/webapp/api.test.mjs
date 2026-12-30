@@ -49,6 +49,53 @@ test('originBase는 출처와 프록시 하위 경로를 돌려준다', () => {
   assert.equal(originBase('http://127.0.0.1:8080/js/api.js'), 'http://127.0.0.1:8080');
 });
 
+test('서버 맥 미니 모니터는 로그인한 같은 출처에 쿼리 없는 단건 요청만 보낸다', async () => {
+  for (const name of ['get', 'set', 'idle', 'shield']) {
+    const item = example('plugin/mac-preview-' + name);
+    const { api, calls } = fakeApi(new Response(JSON.stringify(item.response), { headers: item.response_headers }));
+    assert.deepEqual(await api.macPreview(item.request.body), item.response);
+    const [call] = calls;
+    assert.equal(calls.length, 1);
+    assert.equal(call.url, BASE + '/api/plugins/hejo_app/head/mac-preview');
+    assert.equal(call.method, 'POST');
+    assert.equal(call.mode, 'same-origin');
+    assert.equal(call.credentials, 'same-origin');
+    assert.equal(call.cache, 'no-store');
+    assert.equal(call.redirect, 'error');
+    assert.equal(call.headers['Content-Type'], 'application/json');
+    assert.deepEqual(call.json, item.request.body);
+  }
+});
+
+test('미니 모니터는 저장 금지 응답만 받고 만료와 취소를 구별한다', async () => {
+  const { api } = fakeApi(reply(200, { enabled: true }), reply(401, {}));
+  assert.equal((await failure(api.macPreview({ action: 'get' }))).code, 'bad_response');
+  assert.equal((await failure(api.macPreview({ action: 'get' }))).kind, 'unauthorized');
+  const controller = new AbortController();
+  const pending = createApi({
+    base: BASE, fetch: (_, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+  }).macPreview({ action: 'read', topic_id: 't', delivery_id: 'd' }, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+});
+
+test('미니 모니터는 두 초 동안 응답이 없으면 읽기를 취소하고 시간 초과로 알린다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let active;
+  const api = createApi({
+    base: BASE, fetch: (_, { signal }) => new Promise((_, reject) => {
+      active = signal;
+      signal.addEventListener('abort', () => reject(signal.reason));
+    }),
+  });
+  const reading = failure(api.macPreview({ action: 'read', topic_id: 't', delivery_id: 'd' }));
+  t.mock.timers.tick(1999);
+  assert.equal(active.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(active.aborted, true);
+  assert.deepEqual(await reading, { kind: 'network', status: 0, code: 'timeout' });
+});
+
 test('각 호출의 방법과 주소', async () => {
   const P = `${BASE}/api/plugins/hejo_app`;
   const cases = [

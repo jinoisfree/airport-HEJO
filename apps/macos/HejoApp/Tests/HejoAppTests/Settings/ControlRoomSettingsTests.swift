@@ -17,6 +17,24 @@ import Testing
         return (api, confirmation, model)
     }
 
+    @Test func macPreviewSettingUsesServerAndFailsClosed() async {
+        let (api, _, model) = fixture()
+        await model.updateMacPreview()
+        #expect(model.macPreviewEnabled == true)
+        await model.updateMacPreview(false)
+        let reopened = ControlRoomSettingsModel(api: api, confirmation: MockConfirmation())
+        await reopened.updateMacPreview()
+        #expect(reopened.macPreviewEnabled == false)
+        api.macPreviewFailure = .failed(message: "저장 실패")
+        await reopened.updateMacPreview(true)
+        #expect(reopened.macPreviewEnabled == nil && reopened.macPreviewMessage != nil)
+        #expect(!reopened.macPreviewBusy)
+        #expect(api.requests(containing: "/head/mac-preview") == [
+            "get /head/mac-preview", "set /head/mac-preview false", "get /head/mac-preview", "set /head/mac-preview true"
+        ])
+        #expect(SettingsSearch.results(for: "미니 모니터").first == .macPreview)
+    }
+
     @Test func ratingFeedbackIsGlobalAndUsesTheServerValue() async {
         let (api, _, model) = fixture()
         await model.loadRatingFeedback()
