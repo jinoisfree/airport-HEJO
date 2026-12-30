@@ -62,6 +62,9 @@ struct WindowVisibilityReader: NSViewRepresentable {
         private var observers: [any NSObjectProtocol] = []
         private var reported: Bool?
 
+        // 창의 가림 상태만 관찰한다. 배경에 놓여도 앞쪽 단추의 누름과 끌기를 가로채지 않는다.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
         /// 창에서 빠질 때(`window == nil`)도 불리므로 여기서 관찰을 정리한다.
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
