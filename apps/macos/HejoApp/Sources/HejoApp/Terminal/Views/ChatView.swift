@@ -1158,6 +1158,8 @@ struct MessageList: View {
         repeat {
             try? await Task.sleep(for: MessageScrollPolicy.settleCorrectionDelay)
             guard !Task.isCancelled, model.selectedTopicID == topic.id else { return }
+            // 첫 정착이 끝나기 전에 이미 올렸다면 마지막 내리기를 예약하지 않는다.
+            if destination == .latest, scrollReading.follow.leftOpeningBottom { break }
             // 그 사이 사용자가 떠났으면 여기서 그만둔다.
             evaluatePinned()
             // 그만둔 직후에는 task 취소가 아직 닿지 않았을 수 있다. 요청이 꺼졌으면 여기서 끝낸다.
@@ -1194,8 +1196,8 @@ struct MessageList: View {
             }
         } while continues || MessageScrollPolicy.shouldRetrySettle(attempt: attempt, bottomVisible: viewport.bottom)
         if settledTopicID != topic.id {
+            if destination == .latest { scrollReading.follow.isAway = scrollReading.follow.leftOpeningBottom }
             scrollReading.follow.start()
-            if destination == .latest { scrollReading.follow.isAway = false }
         }
         settledTopicID = topic.id
         latestRequested = false
@@ -1242,6 +1244,9 @@ struct MessageList: View {
         let reading = scrollReading
         DispatchQueue.main.async {
             guard settledTopicID != topic.id else { return reading.follow.scrollToBottom() }
+            // 예약과 실행 사이의 직접 이동도 첫 정착이 덮어쓰지 않는다.
+            guard !reading.follow.leftOpeningBottom else { return }
+            reading.follow.observeOpeningBottom()
             // 배치 전 거리로 이미 끝에 닿은 목록에 목표를 남기면 다음 수동 스크롤이 되돌아간다.
             guard !reading.follow.atBottom || !viewport.bottom else { return }
             guard MessageScrollPolicy.needsScrollToBottom(
@@ -1314,6 +1319,9 @@ struct MessageList: View {
         }
         reading.top = sample.top
         reading.distance = sample.distance
+        if settledTopicID != topic.id, sample.distance <= MessageScrollPolicy.bottomTolerance {
+            reading.follow.observeOpeningBottom()
+        }
         if OwnMessageScroll.followsHeightChange(previous: reading.height, current: sample.height, pinnedToBottom: pinnedToBottom) {
             reading.sizeChanged = true
             reading.height = sample.height

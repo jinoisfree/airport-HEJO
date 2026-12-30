@@ -6,6 +6,27 @@ import Testing
 @testable import HejoApp
 
 @Suite(.serialized, .oneWindow) @MainActor struct ListFollowTests {
+    @Test func leavingBeforeFirstSettleCancelsTheLastMove() {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 480))
+        let document = NSView(frame: NSRect(x: 0, y: 0, width: 500, height: 5000))
+        let anchor = NSView()
+        document.addSubview(anchor)
+        scroll.documentView = document
+        let follow = ListFollow()
+        follow.anchor = anchor
+        let clip = scroll.contentView
+        let end = document.frame.height - clip.bounds.height - ListFollow.bottomPadding
+        clip.scroll(to: NSPoint(x: 0, y: end))
+        follow.observeOpeningBottom()
+        #expect(!follow.leftOpeningBottom)
+        clip.scroll(to: NSPoint(x: 0, y: end - 1500))
+        #expect(follow.leftOpeningBottom)
+        follow.isAway = follow.leftOpeningBottom
+        follow.start()
+        follow.scrollToBottom()
+        #expect(abs(clip.bounds.minY - (end - 1500)) <= 1)
+    }
+
     /// 창보다 긴 진행 중 답. 위로 400pt 올려도 그 행이 보이는 영역에 걸쳐 있어 커진 높이가 바로 반영된다.
     private static let opening = (1...7).map { "\($0)번째 문단 " + text(280) }.joined(separator: "\n\n")
 

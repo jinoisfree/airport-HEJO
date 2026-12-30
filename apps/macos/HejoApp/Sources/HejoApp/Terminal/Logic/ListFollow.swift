@@ -57,8 +57,25 @@ import SwiftUI
         scroll.reflectScrolledClipView(clip)
     }
 
+    /// 첫 정착 중에는 목록의 높이 추정도 좌표를 바꾼다. 실제로 끝에 닿은 배치에서
+    /// 문서와 화면의 크기가 그대로인데 위로 이동했을 때만 사용자가 떠난 것으로 본다.
+    private var openingBottom: (bounds: CGRect, height: CGFloat)?
+
+    func observeOpeningBottom() {
+        guard let clip = anchor?.enclosingScrollView?.contentView, let document = clip.documentView,
+              distance <= MessageScrollPolicy.bottomTolerance else { return }
+        openingBottom = (clip.bounds, document.frame.height)
+    }
+
+    var leftOpeningBottom: Bool {
+        guard let bottom = openingBottom, let clip = anchor?.enclosingScrollView?.contentView,
+              clip.bounds.size == bottom.bounds.size, clip.documentView?.frame.height == bottom.height else { return false }
+        return clip.bounds.minY < bottom.bounds.minY && distance > MessageScrollPolicy.bottomTolerance
+    }
+
     /// 처음 여는 정착이 끝난 뒤 부른다. 정착하는 동안에는 목록이 높이를 어림하며 스스로 위아래로 움직인다.
     func start() {
+        openingBottom = nil
         guard let clip = anchor?.enclosingScrollView?.contentView else { return }
         top = clip.bounds.minY
         if let scroll = anchor?.enclosingScrollView {
