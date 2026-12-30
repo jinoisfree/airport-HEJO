@@ -67,3 +67,12 @@
 }
 .hub-screen b { background:#2b2d33; padding:8px; border-radius:6px; white-space:pre-wrap; overflow:hidden; font-weight:500 }
 .hub-wall button[data-state=running] { filter:drop-shadow(0 0 2px #1fff9222) }
+.hub-log { position:relative }
+.hub-request { min-width:0; padding:12px; border:1px solid #ffc53d88; border-radius:12px; margin:16px 0; color:white }
+.hub-request legend,.hub-request summary { color:#ffc53d; padding:5px; cursor:pointer }
+.hub-request pre { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; background:#16181c; padding:9px; border-radius:8px }
+.hub-request input { width:100%; font-size:16px; background:#30333a; color:white; border:0; padding:10px; border-radius:9px }
+.hub-request button { margin:6px 6px 6px 0 }
+.hub-request small { display:block }
+.hub-summary > div:last-child { min-width:0 }
+.hub-summary p { line-height:1.5 }

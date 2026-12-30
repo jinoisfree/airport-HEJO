@@ -3,6 +3,7 @@ import HejoCore
 
 struct HubWall: View {
     let hub: DevHub
+    let client: PluginClient
     let active: Bool
     let selected: String?
     let close: () -> Void
@@ -33,9 +34,10 @@ struct HubWall: View {
                     }
                     VStack(alignment: .leading, spacing: 12) {
                         Text("개발 \(hub.items.count)편").font(.title2.bold())
-                        let done = hub.items.filter { $0.state == "finished" }.count
-                        let offline = hub.items.filter { $0.state == "disconnected" }.count
-                        Text("진행 \(running)   완료 \(done)   끊김 \(offline)").foregroundStyle(.secondary)
+                        let done = hub.counts["finished", default: 0]
+                        let offline = hub.counts["disconnected", default: 0]
+                        let errors = hub.counts["error", default: 0]
+                        Text("진행 \(running)   완료 \(done)   끊김 \(offline)   오류 \(errors)").foregroundStyle(.secondary)
                         HStack {
                             Label("내 답 \(hub.waiting.count)", systemImage: "bell")
                             ForEach(hub.waiting.prefix(3)) { item in
@@ -56,10 +58,10 @@ struct HubWall: View {
                     ScrollView {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 16) {
                             ForEach(hub.items) { item in
-                                monitor(item).frame(height: max(160, (geo.size.height-30)/2)).id(item.id)
+                                monitor(item).frame(height: max(160, (geo.size.height-16)/2)).id(item.id)
                             }
-                        }.padding(6)
-                    }
+                        }
+                    }.padding(.horizontal, -6).contentMargins(.horizontal, 6, for: .scrollContent)
                 }
             }
         }
@@ -86,7 +88,7 @@ struct HubWall: View {
                         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
                     Spacer()
                     Text("최근 갱신").font(.caption2).foregroundStyle(.secondary)
-                    Text(item.updated_at).font(.caption2.monospaced()).lineLimit(1).minimumScaleFactor(0.6)
+                    Text(item.localTime).font(.caption2.monospaced()).lineLimit(1).minimumScaleFactor(0.6)
                 }
                 .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .background(Color(white: 0.12))
@@ -107,5 +109,6 @@ struct HubWall: View {
                 }
             }
         }.buttonStyle(.plain)
+        .modifier(HubDetailReader(item: item, active: active, details: hub.details, client: client))
     }
 }

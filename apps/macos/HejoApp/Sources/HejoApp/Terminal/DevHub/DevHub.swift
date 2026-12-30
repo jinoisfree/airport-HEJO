@@ -16,6 +16,9 @@ extension HubItem {
 }
 
 @MainActor @Observable final class DevHub {
+    let details = HubDetails()
+    let flip = DevFlipModel()
+    var counts: [String:Int] { Dictionary(grouping: items, by: \.state).mapValues(\.count) }
     var items: [HubItem] = []
     var selected: String?
     var current: HubItem? { items.first { $0.id == selected } }
@@ -27,6 +30,13 @@ extension HubItem {
     private var history: [String: [String]] = [:]
     private var pending: Set<String> = []
     func lastUpdate(_ item: HubItem) -> String {
+        if let page = details.page(item) {
+            if page.state != "connected" { return "연결 끊김" }
+            if let request = page.questions.first {
+                return request.questions.first?.question ?? request.title + "\n" + request.detail
+            }
+            if let line = page.timeline.last { return line.text }
+        }
         if let last = history[item.id]?.last { return last }
         if item.state == "waiting" { return "요청 내용은 제공되지 않아요" }
         return item.statusLine

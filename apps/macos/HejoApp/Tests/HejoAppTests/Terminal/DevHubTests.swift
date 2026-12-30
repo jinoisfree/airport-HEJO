@@ -76,7 +76,16 @@ extension DevHubTests {
         NSApplication.shared.finishLaunching()
         let h = await TerminalHarness.make { server in
             ControlRoomScene.install(server)
-            server.plugin("POST", "/studio/jobs", .ok(Self.page))
+            let list = Self.page
+            server.plugin("POST", "/studio/jobs") { request in
+                guard request.json["command"] == .string("hub_detail") else { return .ok(list) }
+                let id = request.json["agent_id"]
+                let tool = #"{"id":"one","kind":"tool","title":"사진 목록 확인","detail":"명령: ls -l samples\n파일: samples/gallery.json\n설명: 사진 이름을 확인합니다.","blocked":"","masked":false,"fingerprint":"demo1","questions":[],"actions":[{"id":"reject","label":"거절","behavior":"deny"},{"id":"accept","label":"허용","behavior":"allow"}]}"#
+                let question = #"{"id":"two","kind":"question","title":"표시 순서","detail":"","blocked":"","masked":false,"fingerprint":"demo2","questions":[{"header":"순서","question":"어떤 순서로 보여 드릴까요?","multi_select":false,"options":[{"label":"최신순"},{"label":"이름순"}]}],"actions":[]}"#
+                let card = id == .string("agent_0") ? tool : (id == .string("agent_1") || id == .string("agent_2")) ? question : ""
+                let reply = card.isEmpty ? "검색 결과를 정리하고 있어요. 빠진 항목이 있는지 확인할게요." : "작업을 이어가기 전에 확인할 내용이 있어요."
+                return .ok(#"{"state":"connected","questions":[\#(card)],"timeline":[{"kind":"user_message","text":"목록을 정리해 줘.","masked":false,"truncated":false},{"kind":"assistant_message","text":"\#(reply)","masked":false,"truncated":false}]}"#)
+            }
             let topic = ControlRoomScene.topicID
             server.plugin("GET", "/topics/\(topic)/agents/default/settings", .ok(Fixture.settings(topic: topic, profile: "default")))
             server.plugin("GET", "/topics/\(topic)/agents/default/context", .ok(Fixture.context(topic: topic, profile: "default")))
@@ -106,23 +115,33 @@ extension DevHubTests {
             let percent = 100 * Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - cpu) / 1e9 / Date().timeIntervalSince(start)
             print("HUB CPU",name,percent,window.occlusionState.contains(.visible))
         }
-        mount(DevHubView(model:h.model,client:client,close:{}).background(Color(red:0.04,green:0.08,blue:0.13)))
+        let hub = DevHub()
+        mount(DevHubView(model:h.model,client:client,close:{},hub:hub).background(Color(red:0.04,green:0.08,blue:0.13)))
         try await measure("open")
         #expect(!h.server.sent("POST","/studio/jobs").isEmpty)
-        for width in [1687,1280] {
-            window.setContentSize(NSSize(width:width,height:880))
-            try await Task.sleep(for:.seconds(1))
+        func capture(_ name: String) async throws {
+            try await Task.sleep(for: .seconds(1))
             let shot = Process()
             shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            shot.arguments = ["-x", "-o", "-l", String(window.windowNumber), dir + "/window\(width).png"]
+            shot.arguments = ["-x", "-o", "-l", String(window.windowNumber), dir + "/" + name + ".png"]
             try shot.run()
             shot.waitUntilExit()
-            print("HUB window capture", width, shot.terminationStatus)
-            let view = try #require(window.contentView)
-            let rep = try #require(view.bitmapImageRepForCachingDisplay(in:view.bounds))
-            view.cacheDisplay(in:view.bounds,to:rep)
-            try rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:dir + "/mac\(width).png"))
+            #expect(shot.terminationStatus == 0)
         }
+        try #require(hub.items.count == 14)
+        for width in [1687,1280] {
+            window.setContentSize(NSSize(width:width,height:880))
+            if hub.flip.state.side == .dev { hub.flip.flip(reduceMotion: true, clearFocus: {}) }
+            try await capture("wall-\(width)")
+            for (index, name) in [(0,"permission"), (1,"question"), (3,"chat")] {
+                hub.selected = hub.items[index].id
+                if hub.flip.state.side == .tower { hub.flip.flip(reduceMotion: false, clearFocus: {}) }
+                try await capture("\(name)-\(width)")
+            }
+        }
+        let reads = h.server.sent("POST","/studio/jobs").filter { $0.json["command"] == .string("hub_detail") }
+        print("HUB detail reads", reads.count)
+        #expect((6...9).contains(reads.count))
         window.setContentSize(NSSize(width:1687,height:880))
         window.isCovered = true
         let hidden = h.server.sent("POST","/studio/jobs").count
@@ -136,5 +155,23 @@ extension DevHubTests {
         try await measure("closed")
         try await Task.sleep(for:.seconds(1))
         #expect(h.server.sent("POST","/studio/jobs").count == before)
+    }
+}
+
+extension DevHubTests {
+    @Test func summaryAndDetailBudget() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let hub = DevHub()
+        let client = try #require(h.model.pluginClient)
+        hub.apply(try JSONDecoder().decode(HubList.self, from: Data(Self.page.replacingOccurrences(of: "finished", with: "error").utf8)))
+        #expect(hub.counts.values.reduce(0,+) == 14)
+        #expect(hub.counts["error"] == 4)
+        #expect(!hub.items[0].localTime.contains("T11:"))
+        h.server.plugin("POST", "/studio/jobs", .ok(#"{"state":"connected","questions":[],"timeline":[]}"#))
+        for _ in 0..<2 {
+            for item in hub.items.prefix(6) { await hub.details.read(item, client: client) }
+        }
+        #expect(h.server.sent("POST", "/studio/jobs").count == 6)
     }
 }

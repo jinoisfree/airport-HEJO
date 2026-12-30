@@ -1,3 +1,4 @@
+import { createHubDetails } from './hubdetail.js';
 import { draftKey, countChars } from './newtopic.js';
 import { h, shortTime } from './dom.js';
 import { isAnswerableIn } from './store.js';
@@ -8,6 +9,12 @@ const waiting = item => item.state === 'waiting';
 const status = item => waiting(item) ? '허락 ' + item.permissions + ' · 질문 ' + item.questions :
   ({ running:'작동 중', finished:'끝남', error:'오류', disconnected:'끊김' })[item.state] || '상태 미확인';
 const button = (text, click) => h('button', { type:'button', text, on:{ click } });
+
+export function totals(items) {
+  const counts = {waiting:0,running:0,finished:0,disconnected:0,error:0};
+  for (const item of items) counts[item.state]++;
+  return counts;
+}
 
 export function monitors(page, old) {
   if (page?.state !== 'connected' || !Array.isArray(page.items)) {
@@ -72,9 +79,20 @@ function openHub(room, { store, api, newId }, close) {
   const gates = new Map(), drafts = new Map(), history = new Map(), pending = new Set();
   const current = () => items.find(item => key(item) === selected);
   const gate = item => gates.get(key(item));
+  const details = createHubDetails(api,newId,id => {
+    const el = [...wall.children].find(node => node.dataset.key === id);
+    const item = items.find(x => key(x) === id);
+    if (item && el && details.preview(item)) el.querySelector('b').textContent = details.preview(item);
+    if (dev && selected === id) { renderChat(); follow(store.get()); }
+  });
   const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) entry.target.classList.toggle('in-view', entry.isIntersecting);
-  }, { root:wall });
+    for (const entry of entries) {
+      entry.target.classList.toggle('in-view', entry.isIntersecting);
+      if (entry.intersectionRatio >= 0.1 && !document.hidden && entry.target.isConnected) {
+        details.read(items.find(item => key(item) === entry.target.dataset.key));
+      }
+    }
+  }, { root:wall, threshold:[0,0.1] });
   const phone = matchMedia('(max-width: 760px)');
   function show(talk) {
     room.classList.toggle('hub-talk', talk);
@@ -96,7 +114,7 @@ function openHub(room, { store, api, newId }, close) {
     const asked = new Set(s.pending.filter(p => isAnswerableIn(p,s.topicId)).map(p => p.id));
     for (const p of s.secure.items) if (p.topic_id === s.topicId) asked.add(p.id);
     flip.textContent = dev ? (asked.size ? '헤드 · 내 답 ' + asked.size : '헤드') : '개발로';
-    if (s.sheet || s.confirm || s.artifact || (dev ? input.value : s.drafts[s.topicId]?.text || s.drafts[draftKey(s.projectId)]?.text)) return;
+    if (s.sheet || s.confirm || s.artifact || (dev ? input.value || details.editing(current()) : s.drafts[s.topicId]?.text || s.drafts[draftKey(s.projectId)]?.text)) return;
     if (dev && [...asked].some(id => !seen.has(id))) {
       returning = true;
       turn(false);
@@ -116,12 +134,13 @@ function openHub(room, { store, api, newId }, close) {
     const text = drafts.get(selected) || '';
     if (input.value !== text) input.value = text;
     recipient.textContent = item ? '받는 곳  ' + gate(item) + ' · ' + item.name : '목록에서 찾을 수 없는 개발';
-    info.textContent = item ? status(item) + (waiting(item) ?
-      ' · 요청 내용이 없어 허락이나 질문 답변을 처리할 수 없어요. 추가 지시는 결정이 아니에요.' : '') : '연결 끊김';
+    info.textContent = item ? status(item) + ' · 일반 지시는 허락이나 질문 답변이 아니에요.' : '연결 끊김';
+    details.read(item);
     input.disabled = pending.has(selected);
     send.disabled = input.disabled || !instruction(item,text,'check');
-    log.replaceChildren('이 화면에서 보낸 지시와 접수 결과', ...(history.get(selected) || []).map(text => h('p',{ text })));
-    log.scrollTop = log.scrollHeight;
+    log.replaceChildren(...details.render(item), ...(history.get(selected) || []).map(text => h('p',{ text })));
+    const first = log.querySelector('fieldset');
+    log.scrollTop = first ? Math.min(first.offsetTop,log.scrollHeight-log.clientHeight) : log.scrollHeight;
   }
   input.oninput = () => {
     drafts.set(selected, input.value);
@@ -167,6 +186,7 @@ function openHub(room, { store, api, newId }, close) {
   }
   function draw() {
     observer.disconnect();
+    details.retain(items);
     wall.replaceChildren(...items.map(item => {
       const id = key(item);
       if (!gates.has(id)) gates.set(id, 'G' + (gates.size + 1));
@@ -180,20 +200,21 @@ function openHub(room, { store, api, newId }, close) {
       });
       el.dataset.key = id;
       el.dataset.state = item.state;
-      el.append(h('span', { class:'hub-screen' }, 'Paseo', h('b',{text:history.get(id)?.at(-1) || (waiting(item) ? '요청 내용은 제공되지 않아요' : status(item))}),
+      el.append(h('span', { class:'hub-screen' }, 'Paseo', h('b',{text:details.preview(item) || history.get(id)?.at(-1) || (waiting(item) ? '요청 내용은 제공되지 않아요' : status(item))}),
         h('small',{text:'최근 갱신  ' + shortTime(item.updated_at)})),
         h('strong',{text:gate(item) + '  ' + item.name}), h('span',{text:status(item)}));
       observer.observe(el);
       return el;
     }));
     const asks = items.filter(waiting);
-    const total = state => items.filter(item => item.state === state).length;
+    const counts = totals(items);
+    const total = state => counts[state];
     const running = total('running');
     tower.setSignals({ asked:false, awaitingReply:!!asks.length, working:!!running });
     label.textContent = 'TWR  ' + (asks.length ? '답 기다리는 중' : running ? '작업 중' : '쉬는 중');
     list.textContent = '관제실 · ' + items.length + '편';
     count.textContent = '개발 ' + items.length + '편';
-    summary.replaceChildren(count, h('p',{text:'진행 ' + running + '　완료 ' + total('finished') + '　끊김 ' + total('disconnected')}),
+    summary.replaceChildren(count, h('p',{text:'진행 ' + running + '　완료 ' + total('finished') + '　끊김 ' + total('disconnected') + '　오류 ' + total('error')}),
       '내 답 ' + asks.length, ...asks.slice(0,3).map(item => button(gate(item), () => reveal(item))));
     notices();
     renderChat();
@@ -227,6 +248,7 @@ function openHub(room, { store, api, newId }, close) {
     clearTimeout(timer);
     request?.abort();
     observer.disconnect();
+    details.destroy();
     tower.destroy();
     document.removeEventListener('visibilitychange',poll);
     phone.removeEventListener('change',resize);

@@ -17,3 +17,41 @@ test('일반 글은 고른 서버와 개발에만 전송', () => {
   });
   assert.equal(instruction({...item, state:'disconnected'},'글','id'), null);
 });
+
+test('오류를 포함한 전체 편수와 표시 상태의 합이 같다', async () => {
+  const { totals } = await import('../../dashboard/webapp/js/devhub.js');
+  const items = ['waiting','running','running','finished','disconnected','error'].map(state => ({state}));
+  assert.deepEqual(totals(items), {waiting:1,running:2,finished:1,disconnected:1,error:1});
+});
+
+test('같은 목록은 상세를 한 번만 읽고 바뀐 개발만 다시 읽는다', async () => {
+  const { createHubDetails } = await import('../../dashboard/webapp/js/hubdetail.js');
+  const calls = [];
+  const details = createHubDetails({async devHub(body) {
+    calls.push(body.agent_id);
+    return {state:'connected', questions:[], timeline:[{text:'최근 답변'}]};
+  }}, () => 'id', () => {});
+  const items = Array.from({length:14}, (_,i) => ({server_id:'s', agent_id:String(i),state:'running',updated_at:'a'}));
+  for (let i = 0; i < 2; i++) {
+    details.retain(items);
+    await Promise.all(items.slice(0,6).map(item => details.read(item)));
+  }
+  assert.equal(details.preview(items[0]),'최근 답변');
+  items[2].updated_at = 'b';
+  details.retain(items);
+  await Promise.all(items.slice(0,6).map(item => details.read(item)));
+  assert.deepEqual(calls,['0','1','2','3','4','5','2']);
+  details.destroy();
+});
+
+test('이전 서버는 상세만 중단하고 일반 지시는 유지한다', async () => {
+  const { createHubDetails } = await import('../../dashboard/webapp/js/hubdetail.js');
+  let count = 0;
+  const details = createHubDetails({async devHub() { count++; throw {status:422}; }}, () => 'id', () => {});
+  const item = {server_id:'s',agent_id:'a',state:'waiting'};
+  await details.read(item);
+  await details.read({...item,agent_id:'b'});
+  assert.equal(count,1);
+  assert.equal(instruction(item,'계속','id').command,'hub_message');
+  details.destroy();
+});
