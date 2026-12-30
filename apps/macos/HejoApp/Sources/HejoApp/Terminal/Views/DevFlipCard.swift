@@ -14,6 +14,9 @@ final class DevFlipModel {
     /// 사용자가 카드 밖의 글 칸(프로젝트 찾기 등)에 쓰고 있는가. 카드가 창에 올라가면 `DevFlipAnchorView`가 잇는다.
     @ObservationIgnored fileprivate(set) var typingElsewhere: () -> Bool = { false }
 
+    // 조합 중인 글이 아직 초안 모델에 반영되지 않은 순간도 지킨다.
+    @ObservationIgnored fileprivate(set) var composingInCard: () -> Bool = { false }
+
     /// `paired`가 `nil`이면 고른 주제의 내용이 아직 없다(`DevFlipState.sync`).
     func sync(topicID: String?, paired: Bool?) {
         var next = state
@@ -33,7 +36,7 @@ final class DevFlipModel {
     /// 사용자가 누른 것이 아니므로 카드 밖에서 쓰던 글 칸의 초점은 빼앗지 않는다.
     func follow(requests: Set<String>, held: Bool, reduceMotion: Bool, clearFocus: () -> Void) {
         var next = state
-        let turned = next.follow(requests: requests, held: held, reduceMotion: reduceMotion)
+        let turned = next.follow(requests: requests, held: held || composingInCard(), reduceMotion: reduceMotion)
         if turned, !typingElsewhere() { clearFocus() }
         if next != state { state = next }
         if turned, !state.blocksInput { focusRequest += 1 }
@@ -143,6 +146,11 @@ private struct DevFlipAnchor: NSViewRepresentable {
         view.setAccessibilityElement(false)
         view.focusRequest = focusRequest
         view.flip = flip
+        flip.composingInCard = { [weak view] in
+            guard let view, let text = view.window?.firstResponder as? NSTextView,
+                  !view.typingElsewhere else { return false }
+            return text.hasMarkedText()
+        }
         flip.typingElsewhere = { [weak view] in view?.typingElsewhere ?? false }
         return view
     }

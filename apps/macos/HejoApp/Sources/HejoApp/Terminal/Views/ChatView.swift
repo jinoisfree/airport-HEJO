@@ -38,6 +38,11 @@ struct ChatView: View {
                         flip.flip(reduceMotion: reduceMotion) { model.navigation.clearFocus() }
                     }
                     if side == .dev, let session, let link = devLink {
+                        let waiting = frontRequests(topic, light: light).count
+                        if waiting > 0 {
+                            Label("헤드 · 내 답 대기 \(waiting)", systemImage: "bell")
+                                .font(.caption.bold()).foregroundStyle(.orange)
+                        }
                         // 머리 카드 우클릭 명령의 안내는 그 바로 아래에 둔다(입력창과 최근 기록을 밀지 않는다).
                         if let notice = model.notice {
                             noticeLine(notice).padding(.top, 6)
@@ -172,7 +177,9 @@ struct ChatView: View {
         }
         guard session != nil else { return DevFlipScope(topicID: nil, paired: false, side: side, resting: resting) }
         // 가려졌거나 카드·시트가 떠 있으면 풀린 뒤에 뒤집는다. 금고 결정은 보내는 동안 목록에서 먼저 빠지므로 끝날 때까지 돌아가지 않는다.
-        let held = !enabled || model.overlay != nil || sheetOpen || (model.isHeadSelected && model.vaultApproval.busy)
+        let writing = side == .dev ? session?.workspace.text.isEmpty == false :
+            !model.draft.text.isEmpty || model.topicStart?.hasContent == true
+        let held = writing || !enabled || model.overlay != nil || sheetOpen || (model.isHeadSelected && model.vaultApproval.busy)
         return DevFlipScope(
             topicID: topic.id, paired: true, requests: frontRequests(topic, light: light), held: held, side: side, resting: resting)
     }

@@ -368,6 +368,24 @@ private struct FlipHost: View {
         (window.firstResponder as? ComposerNSTextView)?.accessibilityIdentifier()
     }
 
+    @Test func markedKoreanHoldsAutomaticTurn() async throws {
+        let flip = DevFlipModel()
+        flip.sync(topicID: "topic_a", paired: true)
+        let window = show(flip)
+        defer { window.orderOut(nil); window.contentView = nil }
+        flip.flip(reduceMotion: true) {}
+        try #require(await waitUntil { focusedID(window) == "dev" })
+        let field = try #require(window.firstResponder as? ComposerNSTextView)
+        field.setMarkedText("ㅎ", selectedRange: NSRange(location: 1, length: 0),
+                            replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(field.hasMarkedText())
+        flip.follow(requests: ["pend"], held: false, reduceMotion: true) { Issue.record("조합 중 초점 해제") }
+        #expect(flip.state.side == .dev)
+        #expect(field.hasMarkedText())
+        flip.flip(reduceMotion: true) { window.makeFirstResponder(nil) }
+        #expect(flip.state.side == .tower)
+    }
+
     // AC-13: 뒤집기가 끝나면 보이는 쪽 입력창에 초점이 가고, 도는 내내 입력창은 하나뿐이다.
     @Test(arguments: [false, true]) func focusFollowsTheVisibleSide(reduceMotion: Bool) async throws {
         let flip = DevFlipModel()
@@ -684,17 +702,32 @@ private struct FlipHost: View {
 
     // MARK: 실제 창에서 뒤집기
 
-    // AC-26: 뒷면을 보는데 허락 요청이 오면 앞면이 나오고, 답하면 뒷면으로 돌아가며 쓰던 글과 초점이 이어진다.
+    @Test func draftHoldsRequestUntilManualTurn() async throws {
+        let chat = await PairedChat()
+        defer { chat.close() }
+        try #require(await chat.openDevSide(draft: "쓰다 만 글"))
+        chat.ask("pend_1")
+        try #require(await waitUntil { !chat.h.model.pendingForSelectedTopic.isEmpty })
+        try await Task.sleep(for: .milliseconds(500))
+        try #require(chat.side == .dev)
+        await chat.pressFlip()
+        try #require(await chat.wait(for: .tower))
+        await chat.pressFlip()
+        try #require(await chat.wait(for: .dev))
+        #expect(chat.session.workspace.text == "쓰다 만 글")
+    }
+
+    // 빈 입력창에서는 요청이 오면 앞면이 나오고 답하면 뒷면으로 돌아간다.
     @Test(arguments: [true, false]) func requestBringsTowerAndAnswerReturns(reduceMotion: Bool) async throws {
         let chat = await PairedChat(reduceMotion: reduceMotion)
         defer { chat.close() }
-        try #require(await chat.openDevSide(draft: "쓰다 만 글"))
+        try #require(await chat.openDevSide(draft: ""))
         chat.ask("pend_1")
         #expect(await chat.wait(for: .tower))
         #expect(chat.h.model.pendingForSelectedTopic.map(\.id) == ["pend_1"])
         chat.resolve("pend_1")
         #expect(await chat.wait(for: .dev))
-        #expect(chat.session.workspace.text == "쓰다 만 글")
+        #expect(chat.session.workspace.text == "")
         #expect(composers(chat.window.contentView).count == 1)
         #expect(await waitUntil { chat.window.firstResponder is ComposerNSTextView })
     }

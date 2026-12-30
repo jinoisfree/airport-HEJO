@@ -92,6 +92,17 @@ function openHub(room, { store, api, newId }, close) {
   let timer, request, dead = false, lastPage;
   const gates = new Map(), drafts = new Map(), history = new Map(), pending = new Set();
   const current = () => items.find(item => key(item) === selected);
+  // 첫 한글이 초안에 반영되기 전에도 현재 면과 입력기를 유지한다.
+  let composing = null, headLabel = '헤드';
+  function startComposition(event) { composing = event.target; }
+  function endComposition(event) {
+    if (composing !== event.target) return;
+    composing = null;
+    if (event.target === input && selected) drafts.set(selected, input.value);
+    queueMicrotask(() => { if (!dead) follow(store.get()); });
+  }
+  room.addEventListener('compositionstart', startComposition, true);
+  room.addEventListener('compositionend', endComposition, true);
   const gate = item => gates.get(key(item));
   const details = createHubDetails(api,newId,id => {
     const el = [...wall.children].find(node => node.dataset.key === id);
@@ -150,7 +161,9 @@ function openHub(room, { store, api, newId }, close) {
       }
     }
     for (const p of s.secure.items) if (p.topic_id === s.topicId) asked.add(p.id);
-    flip.textContent = dev ? (asked.size ? '헤드 · 내 답 ' + asked.size : '헤드') : '개발로';
+    headLabel = asked.size ? '헤드 · 내 답 ' + asked.size : '헤드';
+    flip.textContent = dev ? headLabel : '개발로';
+    if (composing && (dev ? back : card).contains(composing)) return;
     if (s.sheet || s.confirm || s.artifact || (dev ? input.value || details.editing(current()) : s.drafts[s.topicId]?.text || s.drafts[draftKey(s.projectId)]?.text)) return;
     if (dev && [...asked].some(id => !seen.has(id))) {
       returning = true;
@@ -165,12 +178,12 @@ function openHub(room, { store, api, newId }, close) {
   function renderChat() {
     const item = current();
     flip.hidden = !selected;
-    flip.textContent = dev ? '헤드' : '개발로';
+    flip.textContent = dev ? headLabel : '개발로';
     chat.textContent = dev ? '채팅 · ' + (item ? gate(item) : '끊김') : '채팅 · 헤드';
     for (const el of wall.children) el.setAttribute('aria-pressed', String(dev && el.dataset.key === selected));
     if (!dev) return;
     const text = drafts.get(selected) || '';
-    if (input.value !== text) input.value = text;
+    if (composing !== input && input.value !== text) input.value = text;
     if (field.dataset.text !== input.value) field.dataset.text = input.value;
     setText(place,item ? gate(item) : '');
     setText(recipient,item ? visible(item.name) : '목록에서 찾을 수 없는 개발');
@@ -340,6 +353,8 @@ function openHub(room, { store, api, newId }, close) {
   poll();
   return { epoch:store.get().epoch, follow, destroy() {
     dead = true;
+    room.removeEventListener('compositionstart', startComposition, true);
+    room.removeEventListener('compositionend', endComposition, true);
     clearTimeout(timer);
     request?.abort();
     observer.disconnect();

@@ -258,3 +258,53 @@ async def test_detail_recovery_and_hidden_poll(browser, hermes_home):
         })()""")
         await asyncio.sleep(8.2)
         assert len(calls) == before
+
+
+@pytest.mark.parametrize("composing", [True, False])
+@async_test
+async def test_draft_holds_head_request_until_manual_turn(browser, hermes_home, composing):
+    from fake_hermes import Approval
+    from test_webapp_drawer import HEAD
+
+    async with opened(browser, hermes_home, screen={"width": 390, "height": 852}, still=True) as room:
+        page, route = room.page, room.server._route
+        item = dict(server_id="demo", agent_id="a", name="사진 정리", state="running",
+                    permissions=0, questions=0, updated_at="2026-12-30T11:30:00Z")
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            if json.loads(body)["command"] == "hub_list":
+                return await _json(send, 200, dict(state="connected", items=[item]))
+            assert json.loads(body)["command"] == "hub_detail"
+            return await _json(send, 200, dict(state="connected", timeline=[], questions=[]))
+
+        room.server._route = fake
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.tap(".hub-wall button:first-child")
+        await page.shows(".hub-back strong", "사진 정리")
+        field = ".hub-back textarea"
+        if composing:
+            await page.evaluate("""(() => {
+              const t = document.querySelector('.hub-back textarea');
+              t.focus();
+              t.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true, data:'ㅎ'}));
+            })()""")
+        else:
+            await page.type(field, "한글 초안")
+        await room.waits(room.topic, HEAD, Approval(request_id="req_here"))
+        await page.shows(".hub-nav button:last-child", "내 답 1")
+        assert await page.evaluate("document.querySelector('#room').classList.contains('hub-dev')")
+        if composing:
+            await page.evaluate("""(() => {
+              const t = document.querySelector('.hub-back textarea');
+              t.value = '한글 초안';
+              t.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data:t.value}));
+              t.dispatchEvent(new Event('input', {bubbles:true}));
+            })()""")
+        await page.tap(".hub-nav button:last-child")
+        await page.shows('[data-testid="approval-card"]')
+        await page.tap(".hub-nav button:last-child")
+        await page.shows(".hub-back strong", "사진 정리")
+        assert await page.evaluate("document.querySelector('.hub-back textarea').value") == "한글 초안"
