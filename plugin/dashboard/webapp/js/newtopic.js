@@ -114,7 +114,7 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
     if (sheet?.name === 'newtopic' && sheet.arg?.projectId === projectId) ui.close();
   }
 
-  /** 전송을 마쳤거나 잠긴 요청을 취소한 경우에만 글·첨부·사본을 버린다. */
+  /** 빈 카드의 오류나 전송이 끝난 요청, 취소한 요청의 상태를 정리한다. */
   function discard(projectId) {
     runs.delete(projectId);
     closeCard(projectId);
@@ -194,7 +194,8 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
     },
 
     cancel(projectId) {
-      if (isEditable(store.get(), projectId)) closeCard(projectId);
+      const state = store.get();
+      if (isEditable(state, projectId) && hasContent(state, projectId)) closeCard(projectId);
       else discard(projectId);
     },
   };

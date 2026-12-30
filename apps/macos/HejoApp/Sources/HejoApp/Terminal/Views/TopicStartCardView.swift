@@ -111,7 +111,7 @@ struct TopicStartCardView: View {
 
     private func input(_ card: TopicStartCard, recipient: RecipientDisplay, mention: (query: MentionQuery, members: [Member])?) -> some View {
         let field = ComposerTextView(
-            text: card.text, isEditable: card.isEditable, keyContext: keyContext(card, mentionOpen: mention != nil),
+            text: card.text, owner: card.clientMessageID, isEditable: card.isEditable, keyContext: keyContext(card, mentionOpen: mention != nil),
             preferences: model.chatPreferences, caretRequest: caretRequest,
             textColor: NSColor(inline ? palette.composerInk : palette.cardInk), caretColor: inline ? .white : nil,
             maxLines: inline ? (light ? 6 : 5) : 8, expandsFromSingleLine: inline && light,
@@ -127,7 +127,10 @@ struct TopicStartCardView: View {
             onPasteURLs: { urls in if isCurrent(card) { model.submit(.attachURLsToTopicStart(urls)) } },
             accessibilityLabel: inline ? "New topic, 새 주제 첫 글, " + ComposerView.recipientAccessibilityLabel(recipient) : TopicStartText.inputLabel,
             accessibilityIdentifier: TopicStartText.inputIdentifier,
-            focusOnAppear: true)
+            focusOnAppear: true,
+            onEditorReady: { editor in
+                if !inline && isCurrent(card) { model.topicStartEditor = editor }
+            })
         return field
             .frame(minHeight: inline ? (light ? nil : ComposerTextView.minimumHeight) : 88, alignment: .top)
             .padding(.horizontal, inline ? 0 : 10).padding(.vertical, inline ? 0 : 6)

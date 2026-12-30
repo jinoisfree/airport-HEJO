@@ -379,11 +379,17 @@ final class TerminalModel {
     private(set) var notice: String?
     /// 떠 있는 카드가 화면을 막는가. 연결이 끊긴 동안에는 카드를 그리지 않고 쓰던 글만 남긴다.
     var isOverlayShown: Bool { overlay != nil && phase.isConnected }
+    @ObservationIgnored weak var topicStartEditor: ComposerTextView.Coordinator?
     var overlay: TerminalOverlay? {
         didSet {
             guard oldValue != overlay else { return }
             cancelRecallChat()
             if oldValue == .newTopic {
+                if let card = topicStart, card.isEditable,
+                   let text = topicStartEditor?.commitMarkedText(for: card.clientMessageID) {
+                    topicStart?.edit(text)
+                }
+                topicStartEditor = nil
                 // 작성 중인 카드는 Chat으로 전환할 때와 같은 자리에 접는다.
                 if let card = topicStart, card.isEditable, card.hasContent, card.projectID != nil { parkTopicStart() }
                 else { topicStart = nil }
@@ -2704,7 +2710,13 @@ final class TerminalModel {
 
     /// 전송 중이거나 결과가 불확실한 요청은 바깥을 눌러 취소하지 않는다.
     func tapOverlayBackground() {
-        if overlay == .newTopic, topicStart?.isEditable == false { return }
+        if overlay == .newTopic {
+            guard topicStart?.isEditable != false else { return }
+            switch recallChat?.phase {
+            case nil, .result, .failure: break
+            default: return
+            }
+        }
         overlay = nil
     }
 

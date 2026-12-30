@@ -111,6 +111,7 @@ final class FinanceDesk {
 
     /// 금융 창이 사라졌다: 연결을 떼고 일반 채팅을 들어가기 전 자리로 돌린다.
     func close() {
+        pendingReport = nil
         opened = false
         guard let terminal else { return }
         if terminal.financeWindow?.id == windowID {
@@ -202,14 +203,39 @@ final class FinanceDesk {
         terminal.overlay = .newTopic
     }
 
-    /// 금융 화면의 글을 금융 총괄에게 보낼 초안으로 넘긴다(보내지 않는다). 주제가 열려 있으면 그 입력창, 없으면 새 주제 질문창.
+    struct ReportDraft {
+        let text: String
+        let topicID: String?
+    }
+
+    var pendingReport: ReportDraft?
+
+    private var reportTopicID: String? {
+        guard let topic = terminal?.selectedTopic, !topic.archived else { return nil }
+        return topic.id
+    }
+
+    /// 보고서 질문은 보내지 않고 초안으로만 넣는다. 이전 첨부가 새 질문에 딸려 가지 않게 한다.
     func draft(_ text: String) {
         guard let terminal, chatReady, assigned else { return }
-        if let topic = terminal.selectedTopic, !topic.archived {
-            terminal.setDraftText(text)
+        let report = ReportDraft(text: text, topicID: reportTopicID)
+        let occupied = report.topicID == nil
+            ? terminal.hasNewTopicDraft || terminal.topicStart?.hasContent == true
+            : !terminal.draft.text.isEmpty || !terminal.draft.attachments.isEmpty
+        if occupied { pendingReport = report }
+        else { applyReport(report) }
+    }
+
+    func applyReport(_ report: ReportDraft) {
+        pendingReport = nil
+        guard let terminal, chatReady, assigned, report.topicID == reportTopicID else { return }
+        if report.topicID != nil {
+            for file in terminal.draft.attachments { terminal.removeAttachment(chipID: file.id) }
+            terminal.setDraftText(report.text)
         } else {
             terminal.overlay = .newTopic
-            terminal.setTopicStartText(text)
+            for file in terminal.topicStart?.attachments ?? [] { terminal.removeTopicStartAttachment(id: file.id) }
+            terminal.setTopicStartText(report.text)
         }
     }
 

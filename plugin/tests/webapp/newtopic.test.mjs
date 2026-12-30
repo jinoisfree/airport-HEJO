@@ -668,6 +668,17 @@ test('옛 서버가 secret을 모르면 업데이트를 알리고, 글을 두어
   assert.equal(other.notice(), '요청을 처리할 수 없어요.', '다른 칸의 거절은 업데이트 탓이 아니다');
 });
 
+test('거절된 글을 지우고 취소하면 다시 연 빈 카드에 오류가 없다', async () => {
+  const env = await openCard({ answer: () => { throw contractError(400, 'invalid_request'); } });
+  await env.write('질문');
+  await env.press('send');
+  assert.equal(env.notice(), '요청을 처리할 수 없어요.');
+  await env.write('');
+  await env.press('cancel');
+  env.open();
+  assert.deepEqual([env.get('input').value, env.notice()], ['', '']);
+});
+
 test('금융 공간의 새 주제 카드에는 시크릿 모드가 없다', async () => {
   const isHidden = async (project) => (await openCard({ project })).get('secret').parent.hidden;
   assert.deepEqual([await isHidden({ ...PROJECT, kind: 'finance' }), await isHidden({ ...PROJECT, kind: 'general' })], [true, false]);

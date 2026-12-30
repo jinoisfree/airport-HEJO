@@ -161,6 +161,15 @@ struct FinanceWorkspace: View {
         } chat: {
             FinanceLeadChat(desk: desk, terminal: terminal, hire: hire)
         }
+        .alert("쓰던 글을 보고서 질문으로 바꿀까요?", isPresented: Binding(
+            get: { desk.pendingReport != nil },
+            set: { if !$0 { desk.pendingReport = nil } }
+        ), presenting: desk.pendingReport) { report in
+            Button("취소", role: .cancel) {}
+            Button("바꾸기", role: .destructive) { desk.applyReport(report) }
+        } message: { _ in
+            Text("기존 글과 첨부를 지우고 보고서 질문을 넣어요. 바로 보내지는 않아요.")
+        }
         .onChange(of: desk.lead?.profile) {
             topicSearch = ""
             topicFilter = .all

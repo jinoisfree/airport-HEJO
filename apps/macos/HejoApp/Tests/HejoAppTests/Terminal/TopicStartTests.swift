@@ -519,6 +519,37 @@ final class TopicStartWindow {
         #expect(ComposerKeyPolicy.decide(ComposerKeyEvent(key: .returnKey, hasMarkedText: true), context: card) == .passThrough)
     }
 
+    @Test(arguments: ["취소", "바깥", "Esc"])
+    func closingCardCommitsMarkedKorean(_ way: String) async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let m = h.model
+        m.setDraftText("채팅")
+        let screen = await TopicStartWindow(m)
+        defer { screen.close() }
+        await openCard(m)
+        try #require(await waitUntil { screen.input != nil && screen.window.firstResponder === screen.input })
+        let input = try #require(screen.input)
+        input.insertText("메일 ", replacementRange: input.selectedRange())
+        input.setMarkedText("확", selectedRange: NSRange(location: 1, length: 0),
+                            replacementRange: NSRange(location: NSNotFound, length: 0))
+        await screen.settle()
+        try #require(input.hasMarkedText() && input.string == "메일 확")
+        switch way {
+        case "취소":
+            let cancel = try #require(RowInteraction.find(screen.window, identifier: "topicstart.cancel").first)
+            await RowInteraction.click(screen.window, cancel)
+        case "바깥": await m.perform(.tapOverlayBackground)
+        default: screen.key("\u{1b}", code: 53)
+        }
+        try #require(await waitUntil { m.overlay == nil })
+        await screen.settle()
+        await openCard(m)
+        await screen.settle()
+        #expect(m.topicStart?.text == "메일 확" && screen.input?.string == "메일 확")
+        #expect(m.draft.text == "채팅" && h.server.sent("POST", StartFixture.path).isEmpty)
+    }
+
     // T-03-07 [창]: 실제 창에서 입력칸에 Esc → 카드가 닫힌다. Enter는 보내기(한 번), 보내는 중의 Enter는 듣지 않는다.
     // 설정이 ⌘Enter면 Enter는 줄바꿈이고 ⌘Enter가 보낸다.
     @Test func t03_07_realWindowEscapeClosesAndSendKeyFollowsSettings() async throws {
