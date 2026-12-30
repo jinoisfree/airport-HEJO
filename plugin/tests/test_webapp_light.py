@@ -28,7 +28,7 @@ import pytest
 
 from fake_customers import card_board
 from fake_hermes import Approval, Complete, Delta, Gate, Question, ToolEnd, ToolStart, Wait, example
-from harness import PasskeyDevice, async_test, send, sha, wait_for
+from harness import PasskeyDevice, async_test, new_topic, send, sha, wait_for
 from hejo_app import runtime as rt_mod
 from hejo_app.head.types import ShipTurn
 from hejo_app.runner import AppliedItem, ModelOption, ModelRef
@@ -694,6 +694,29 @@ async def _plus(s: Stage) -> None:
 @scene("wide-plus", "composer-attach", "composer-recall", within=PLUS, width=700)
 async def _wide_plus(s: Stage) -> None:
     await _plus(s)
+
+
+FRESH_SIDE, CHAT_SIDE = (f'.composer-sides button[data-side="{side}"]' for side in ("new", "chat"))
+
+
+@scene("wide-chat-side", "@New topic, 새 주제 시작", within=FRESH_SIDE, width=700)
+async def _wide_chat_side(s: Stage) -> None:
+    """넓은 화면의 Chat 쪽. 고르지 않은 쪽의 단추가 입력창을 바꾼다."""
+    await s.page.shows(TEXT, ANSWER)
+
+
+@scene("wide-new-side", "@Chat, 현재 주제에 이어 쓰기", within=CHAT_SIDE, width=700)
+async def _wide_new_side(s: Stage) -> None:
+    """넓은 화면의 New topic 쪽."""
+    await _wide_chat_side(s)
+    await s.page.tap(FRESH_SIDE)
+    await s.page.shows('.composer[data-side="new"]')
+
+
+@scene("wide-new-people", "@받는 직원\nHermes", within=".composer-start .composer-pill", width=700)
+async def _wide_new_people(s: Stage) -> None:
+    """New topic 쪽의 받는 직원 줄. 직원을 고르는 목록이 열린다."""
+    await _wide_new_side(s)
 
 
 @scene("typed", "composer-send", within="#composer")
@@ -1489,7 +1512,8 @@ async def test_ac1_the_last_message_stays_above_a_growing_composer(browser, herm
     """대화는 입력창 뒤까지 이어지지만 마지막 글은 언제나 그 위에서 끝난다."""
     async with stage(browser, hermes_home, before=long_chat) as s:
         last = "[...document.querySelectorAll('[data-testid=\"message\"]')].at(-1).getBoundingClientRect().bottom"
-        top = "document.querySelector('.composer-card').getBoundingClientRect().top"
+        # 직원이 한 명이면 카드 밖에 전환 단추의 줄이 있다. 마지막 글은 그 단추에도 가리지 않는다.
+        top = "document.querySelector('.composer-float').getBoundingClientRect().top"
         await s.page.shows(TEXT, "80번 글.")
 
         async def above() -> bool:
@@ -1701,6 +1725,29 @@ async def test_ac2_every_button_does_something(browser, hermes_home, name):
             if problem := await (await watcher(s)).problem(within, number):
                 dead.append(f"{number} {button}: {problem}")
     assert dead == []
+
+
+@pytest.mark.parametrize("name,side,shown", [("wide-chat-side", "new", "New topic, 새 주제 첫 글"), ("wide-new-side", "chat", "메시지 입력")])
+@async_test
+async def test_ac2_the_wide_side_buttons_change_the_composer(browser, hermes_home, name, side, shown):
+    """화면이 달라지는 데 그치지 않고, 누른 쪽의 글 쓰는 칸이 나오고 그 단추가 골라진다."""
+    look = """(() => ({
+      side: document.querySelector('.composer').dataset.side,
+      picked: [...document.querySelectorAll('.composer-sides [aria-pressed="true"]')].map((el) => el.dataset.side),
+      inputs: [...document.querySelectorAll('.composer textarea')].filter((el) => el.checkVisibility()).map((el) => el.getAttribute('aria-label')),
+    }))()"""
+    async with on_scene(browser, hermes_home, name) as s:
+        before = await s.page.evaluate(look)
+        assert (before["side"], before["picked"], len(before["inputs"])) == ({"new": "chat", "chat": "new"}[side], [{"new": "chat", "chat": "new"}[side]], 1)
+        assert before["inputs"] != [shown]
+        # 보이는 높이는 28px이다. 위아래 여백을 눌러도 그 단추이고, 카드와 대화의 자리는 빼앗지 않는다
+        assert await s.page.evaluate("""((el) => {
+            const box = el.getBoundingClientRect(), x = box.x + box.width / 2, seen = el.parentElement.getBoundingClientRect();
+            return [seen.top - 9, seen.top - 6, seen.bottom + 6, seen.bottom + 9].map((y) => el.contains(document.elementFromPoint(x, y)));
+        })(document.querySelector(%s))""" % json.dumps(SCENES[name].within)) == [False, True, True, False]
+        assert await (await watcher(s)).problem(SCENES[name].within, 0) is None
+        await s.page.until(lambda: s.page.count(f'.composer[data-side="{side}"]'), "누른 쪽으로 바뀜")
+        assert await s.page.evaluate(look) == {"side": side, "picked": [side], "inputs": [shown]}
 
 
 @async_test
@@ -3461,6 +3508,42 @@ async def test_ac10_the_level_is_never_cut_on_the_narrowest_screen(browser, herm
         print("칩", level, found)
         assert found["left"] >= 0 and found["right"] >= 0 and found["ring"] >= 0, found
         assert found["cut"] <= 0 and found["page"] <= 0, found
+
+
+@pytest.mark.parametrize("many", [False, True], ids=["one", "many"])
+@pytest.mark.parametrize("width", [320, 390])
+@async_test
+async def test_ac10_the_model_name_gives_way_before_the_level(browser, hermes_home, width, many):
+    """가장 긴 수준에서도 이름만 줄어든다. 직원이 한 명이든 여럿이든, 쉴 때와 보내기·정지가 함께 있을 때 모두 그렇다."""
+    async def before(s: Stage) -> None:
+        if many:  # 관제실에는 직원을 더할 수 없어 다른 프로젝트를 만든다
+            s.project, s.topic = await new_topic(s.env, (HEAD, "mira"), HEAD, title="함께 하는 일")
+        await ready("xhigh", model=LONG)(s)
+
+    async with stage(browser, hermes_home, before=before, width=width) as s:
+        if many:
+            await open_drawer(s.page)
+            await s.page.tap(css("topic-item"), "함께 하는 일")
+        for busy in (False, True):
+            if busy:
+                await answering(s)
+                await s.page.type(INPUT, "이것도")
+                await s.page.shows(SEND)
+                await s.page.shows(STOP)
+            await s.page.shows(".composer-chat-people .composer-mobile" if many else ".composer-float .composer-mobile")
+            await s.page.shows(css("setting-model"), LONG["id"])
+            await s.page.shows(css("setting-model"), "Extra High")
+            found = await s.page.evaluate(f"""(() => {{
+                const chip = document.querySelector('{css("setting-model")}');
+                const [name, level] = ['.setting-label', '.setting-level'].map((part) => chip.querySelector(part));
+                const [a, b, room, ring] = [name, level, chip, document.querySelector('{css("setting-context")}')].map((el) => el.getBoundingClientRect());
+                return {{name: a.width, shortened: name.scrollWidth > name.clientWidth, cut: level.scrollWidth - level.clientWidth,
+                    gap: b.left - a.right, right: room.right - b.right, ring: ring.left - room.right}};
+            }})()""")
+            print("이름", width, many, busy, found)
+            await s.page.shot(f"level-{width}-{'many' if many else 'one'}-{'busy' if busy else 'idle'}")
+            assert found["shortened"] and found["name"] >= 28, found  # 이름의 앞 글자와 줄임표는 남는다
+            assert found["cut"] <= 0 and min(found["gap"], found["right"], found["ring"]) >= 0, found
 
 
 @async_test
