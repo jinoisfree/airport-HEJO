@@ -2,10 +2,13 @@
 .composer { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding: 0 12px max(8px, calc(var(--safe-bottom) - 8px)); }
 .composer-card { --side-height: 30px; --side-gap: 8px; }
 .composer-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(202px, calc(100% - 8px)); height: var(--side-height); margin: 0 0 var(--side-gap) 4px;
-  overflow: hidden; border: 1px solid var(--field-border); border-radius: 8px; background: var(--card); }
-.composer-sides button { padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--field-ink); font: 500 13px var(--font); }
-.composer-sides button:focus-visible { outline: 1px solid currentColor; outline-offset: -4px; }
-.composer-sides button[aria-pressed="true"] { background: var(--key); color: var(--key-ink); }
+  border: 1px solid var(--field-border); border-radius: 8px; background: var(--card); }
+/* 보이는 높이는 28px이고, 누르는 자리는 투명한 테두리로 위아래 여백까지 44px이다. 세로 모서리 값에는 그 테두리 8px이 들어 있다 */
+.composer-sides button:first-child { border-radius: 7px 0 0 7px / 15px 0 0 15px; }
+.composer-sides button:last-child { border-radius: 0 7px 7px 0 / 0 15px 15px 0; }
+.composer-sides button { margin: -8px 0; padding: 0; border: 0 solid transparent; border-width: 8px 0; background: transparent padding-box; color: var(--field-ink); font: 500 13px var(--font); }
+.composer-sides button:focus-visible { outline: 1px solid currentColor; outline-offset: -12px; }
+.composer-sides button[aria-pressed="true"] { background-color: var(--key); color: var(--key-ink); }
 .composer-chat-people, .composer-side-slot { display: contents; }
 .composer-start .newtopic-secret > [data-icon] { display: none; }
 .composer[data-side="new"] { --key: #fff; --key-ink: #0a0d12; --rim: #d4d6dc; --stroke: 1px; }

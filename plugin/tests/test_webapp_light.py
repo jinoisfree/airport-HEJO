@@ -696,6 +696,29 @@ async def _wide_plus(s: Stage) -> None:
     await _plus(s)
 
 
+FRESH_SIDE, CHAT_SIDE = (f'.composer-sides button[data-side="{side}"]' for side in ("new", "chat"))
+
+
+@scene("wide-chat-side", "@New topic, 새 주제 시작", within=FRESH_SIDE, width=700)
+async def _wide_chat_side(s: Stage) -> None:
+    """넓은 화면의 Chat 쪽. 고르지 않은 쪽의 단추가 입력창을 바꾼다."""
+    await s.page.shows(TEXT, ANSWER)
+
+
+@scene("wide-new-side", "@Chat, 현재 주제에 이어 쓰기", within=CHAT_SIDE, width=700)
+async def _wide_new_side(s: Stage) -> None:
+    """넓은 화면의 New topic 쪽."""
+    await _wide_chat_side(s)
+    await s.page.tap(FRESH_SIDE)
+    await s.page.shows('.composer[data-side="new"]')
+
+
+@scene("wide-new-people", "@받는 직원\nHermes", within=".composer-start .composer-pill", width=700)
+async def _wide_new_people(s: Stage) -> None:
+    """New topic 쪽의 받는 직원 줄. 직원을 고르는 목록이 열린다."""
+    await _wide_new_side(s)
+
+
 @scene("typed", "composer-send", within="#composer")
 async def _typed(s: Stage) -> None:
     await s.page.type(INPUT, "쓴 글")
@@ -1702,6 +1725,29 @@ async def test_ac2_every_button_does_something(browser, hermes_home, name):
             if problem := await (await watcher(s)).problem(within, number):
                 dead.append(f"{number} {button}: {problem}")
     assert dead == []
+
+
+@pytest.mark.parametrize("name,side,shown", [("wide-chat-side", "new", "New topic, 새 주제 첫 글"), ("wide-new-side", "chat", "메시지 입력")])
+@async_test
+async def test_ac2_the_wide_side_buttons_change_the_composer(browser, hermes_home, name, side, shown):
+    """화면이 달라지는 데 그치지 않고, 누른 쪽의 글 쓰는 칸이 나오고 그 단추가 골라진다."""
+    look = """(() => ({
+      side: document.querySelector('.composer').dataset.side,
+      picked: [...document.querySelectorAll('.composer-sides [aria-pressed="true"]')].map((el) => el.dataset.side),
+      inputs: [...document.querySelectorAll('.composer textarea')].filter((el) => el.checkVisibility()).map((el) => el.getAttribute('aria-label')),
+    }))()"""
+    async with on_scene(browser, hermes_home, name) as s:
+        before = await s.page.evaluate(look)
+        assert (before["side"], before["picked"], len(before["inputs"])) == ({"new": "chat", "chat": "new"}[side], [{"new": "chat", "chat": "new"}[side]], 1)
+        assert before["inputs"] != [shown]
+        # 보이는 높이는 28px이다. 위아래 여백을 눌러도 그 단추이고, 카드와 대화의 자리는 빼앗지 않는다
+        assert await s.page.evaluate("""((el) => {
+            const box = el.getBoundingClientRect(), x = box.x + box.width / 2, seen = el.parentElement.getBoundingClientRect();
+            return [seen.top - 9, seen.top - 6, seen.bottom + 6, seen.bottom + 9].map((y) => el.contains(document.elementFromPoint(x, y)));
+        })(document.querySelector(%s))""" % json.dumps(SCENES[name].within)) == [False, True, True, False]
+        assert await (await watcher(s)).problem(SCENES[name].within, 0) is None
+        await s.page.until(lambda: s.page.count(f'.composer[data-side="{side}"]'), "누른 쪽으로 바뀜")
+        assert await s.page.evaluate(look) == {"side": side, "picked": [side], "inputs": [shown]}
 
 
 @async_test
