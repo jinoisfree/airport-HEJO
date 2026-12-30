@@ -24,15 +24,19 @@ public struct PageLoaderConfiguration: Sendable, Equatable {
     public var pageSize: Int?
     public var prefetchDistance: Int
     public var maxRetainedItems: Int
+    /// 다 읽지 않은 주제 목록의 개수를 이벤트로 옮긴 뒤 서버의 개수를 다시 읽기까지 기다리는 시간. `nil`이면 읽지 않는다.
+    public var countSyncDelay: Duration?
 
     public init(
         pageSize: Int? = nil,
         prefetchDistance: Int = PageLoaderConfiguration.defaultPrefetchDistance,
-        maxRetainedItems: Int = PageLoaderConfiguration.defaultMaxRetainedItems
+        maxRetainedItems: Int = PageLoaderConfiguration.defaultMaxRetainedItems,
+        countSyncDelay: Duration? = nil
     ) {
         self.pageSize = pageSize
         self.prefetchDistance = max(0, prefetchDistance)
         self.maxRetainedItems = max(1, maxRetainedItems)
+        self.countSyncDelay = countSyncDelay
     }
 }
 
@@ -127,6 +131,11 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     /// 요청 중에 알게 된 번호와 넣거나 옮긴 글(메시지 목록만). 늦은 응답 위에 다시 반영한다.
     private var seqDuringRequest: [Item.ID: Int] = [:]
     private var placedDuringRequest: [Item] = []
+    /// 요청 중에 온 주제 이벤트. 늦은 응답 위에 다시 적용한다.
+    private var changesDuringRequest: [@Sendable (isolated PageLoader<Item>) -> Void] = []
+    private var countSync: Task<Void, Never>?
+    /// 개수를 고칠 때마다 오른다. 읽는 사이에 바뀐 개수를 옛 응답으로 덮지 않게 한다.
+    private var countRevision = 0
     private var observers: [UUID: AsyncStream<PageLoaderState<Item>>.Continuation] = [:]
 
     public init(configuration: PageLoaderConfiguration = PageLoaderConfiguration(), fetch: @escaping Fetch) {
@@ -256,6 +265,14 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         removedDuringRequest.removeAll()
         seqDuringRequest.removeAll()
         placedDuringRequest.removeAll()
+        changesDuringRequest.removeAll()
+    }
+
+    /// 응답을 반영한 뒤 발행까지 마치고, 요청 중에 온 이벤트를 받은 순서로 다시 적용한다.
+    private func replayChanges() {
+        let changes = changesDuringRequest
+        changesDuringRequest.removeAll()
+        for change in changes { change(self) }
     }
 
     private func load(direction: PageLoadDirection, request: PageRequest) async {
@@ -270,6 +287,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
             reconcile(&page, previousCounts: previousCounts)
             requestInFlight = false
             merge(page, direction: direction)
+            replayChanges()
         } catch is CancellationError {
             requestInFlight = false
             snapshot.phase = .idle
@@ -306,8 +324,9 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
             viewport = nil
             snapshot.generation += 1
             snapshot.hasLoadedInitialPage = true
-            if let counts = page.counts { snapshot.counts = counts }
+            if let counts = page.counts { setCounts(counts) }
             finishMerge()
+            replayChanges()
         } catch is CancellationError {
             requestInFlight = false
             snapshot.phase = .idle
@@ -329,7 +348,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         } else {
             segments.append(segment)
         }
-        if let counts = page.counts { snapshot.counts = counts }
+        if let counts = page.counts { setCounts(counts) }
         reapplyRequestChanges()
         evictIfNeeded(protecting: direction)
         finishMerge()
@@ -478,8 +497,44 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     public func updateCounts(_ body: @Sendable (inout TopicCounts) -> Void) {
         guard var counts = snapshot.counts else { return }
         body(&counts)
-        snapshot.counts = counts
+        setCounts(counts)
         publish()
+    }
+
+    private func setCounts(_ counts: TopicCounts) {
+        countRevision += 1
+        snapshot.counts = counts
+    }
+
+    /// 요청 중이면 그 응답을 반영한 뒤 `change`를 부른다. 요청 중이 아니면 아무것도 하지 않는다.
+    func afterRequest(_ change: @escaping @Sendable (isolated PageLoader<Item>) -> Void) {
+        if requestInFlight { changesDuringRequest.append(change) }
+    }
+
+    /// 조금 뒤 서버의 개수만 다시 읽는다. 이어지는 변경은 한 번으로 모은다. 실패하면 지금 개수를 둔다.
+    func syncCountsSoon() {
+        guard let delay = configuration.countSyncDelay, countSync == nil else { return }
+        countSync = Task { [weak self] in
+            var isCurrent = false
+            while !isCurrent, !Task.isCancelled {
+                try? await Task.sleep(for: delay)
+                guard let self else { return }
+                isCurrent = await self.syncCounts()
+            }
+        }
+    }
+
+    /// 읽는 사이에 개수가 또 바뀌었으면 거짓이다.
+    private func syncCounts() async -> Bool {
+        let revision = countRevision
+        let counts = try? await fetch(PageRequest(limit: 1)).counts
+        guard revision == countRevision, !requestInFlight else { return false }
+        countSync = nil
+        if let counts, counts != snapshot.counts {
+            snapshot.counts = counts
+            publish()
+        }
+        return true
     }
 
     /// 불러온 항목을 지운다. 불러온 항목이 아니면 `false`.
@@ -492,7 +547,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
                 let item = segments[s].items.remove(at: i)
                 if var counts = snapshot.counts {
                     adjustCounts(&counts, item)
-                    snapshot.counts = counts
+                    setCounts(counts)
                 }
                 refreshSnapshot()
                 return true

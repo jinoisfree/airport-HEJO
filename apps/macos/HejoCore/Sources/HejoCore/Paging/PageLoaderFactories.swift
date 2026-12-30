@@ -19,7 +19,8 @@ extension PageLoader where Item == Topic {
     /// 프로젝트의 주제 목록(편명 내림차순, 최신이 위). 스크롤을 내리면 `loadBelow`로 오래된 주제를 이어 받는다.
     public static func topics(
         client: PluginClient, projectID: String, filter: TopicFilter = .all, includeArchived: Bool = false,
-        configuration: PageLoaderConfiguration = PageLoaderConfiguration(pageSize: ContractConstants.topicsLimitDefault)
+        configuration: PageLoaderConfiguration = PageLoaderConfiguration(
+            pageSize: ContractConstants.topicsLimitDefault, countSyncDelay: .milliseconds(500))
     ) -> PageLoader<Topic> {
         PageLoader(configuration: configuration) { request in
             try await client.topics(

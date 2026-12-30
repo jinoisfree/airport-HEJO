@@ -49,38 +49,73 @@ extension PageLoader where Item == Topic {
     /// `topic.updated`를 이 프로젝트(`projectID`)의 주제 목록에 반영한다.
     /// 보관되었거나 이 목록의 필터에 맞지 않게 된 주제는 목록에서 빼고, 새 주제는 맨 위에 넣고, 있는 주제는 그 자리에서 바꾼다.
     /// `counts`(ALL/ACTIVE/DONE)도 맞춘다. 필터와 개수는 맡긴 일까지 본다(`TopicFilter.includes(_: Topic)`, 서버와 같은 규칙).
+    ///
+    /// 이벤트는 이미 받은 응답에 반영된 변경을 다시 알릴 수 있다(늦은 이벤트, 재생). 그래서 이벤트가 말하는 이전 상태보다 목록에 있던 줄을
+    /// 믿고, 다 읽은 목록이면 줄을 세고, 모르는 줄이라 확정할 수 없으면 서버의 개수를 다시 읽는다. 어느 경우에도 `all = active + done`이다.
     public func apply(_ event: HejoEvent, projectID: String, filter: TopicFilter = .all, includeArchived: Bool = false) {
         guard case .topicUpdated(let data) = event, data.topic.projectID == projectID else { return }
+        // 요청 중이면 그 응답이 이 변경보다 먼저 만들어졌을 수 있다. 응답을 반영한 뒤 다시 적용한다.
+        afterRequest { $0.reflect(data, filter: filter, includeArchived: includeArchived, again: true) }
+        reflect(data, filter: filter, includeArchived: includeArchived, again: false)
+    }
+
+    private func reflect(_ data: TopicUpdatedData, filter: TopicFilter, includeArchived: Bool, again: Bool) {
         let topic = data.topic
         let belongs = (includeArchived || !topic.archived) && filter.includes(topic)
-        // 이전에 ACTIVE였는가. status는 이벤트가 알려 주지만 맡긴 일의 이전 모습은 이벤트에 없어 목록에 있던 것으로 안다.
         let listed = state.items.first { $0.id == topic.id }
-        var earlier = listed ?? topic
-        earlier.status = data.previousStatus ?? topic.status
-        // 다 불러온 필터 목록에 없던 주제가 이 목록에 들게 됐으면 방금까지는 반대 칸이었다(DONE을 보는 중에 맡긴 일이 끝난 경우).
-        let arrived = listed == nil && filter != .all && belongs && state.hasLoadedInitialPage
-            && state.phase == .idle && !state.hasMoreAbove && !state.hasMoreBelow
-        let wasActive = arrived ? filter == .done : TopicFilter.active.includes(earlier)
+        let isComplete = state.hasLoadedInitialPage && state.phase == .idle && !state.hasMoreAbove && !state.hasMoreBelow
         if belongs {
-            insertAtStart(topic)
+            // 다시 적용할 때 받은 쪽에 없는 옛 주제는 아직 안 읽은 쪽의 것이다.
+            let isBelow = again && listed == nil && data.reason != .created && state.hasMoreBelow
+            if !isBelow { insertAtStart(topic) }
         } else {
             remove(id: topic.id)
         }
+        if isComplete, filter == .all, !includeArchived {
+            let rows = state.items, active = rows.count { TopicFilter.active.includes($0) }
+            updateCounts { $0 = TopicCounts(all: rows.count, active: active, done: rows.count - active) }
+            return
+        }
         // 개수는 보관되지 않은 주제만 센다. 이벤트 앞뒤로 세어지는 칸이고, 세지 않으면 `nil`이다.
         typealias Bucket = WritableKeyPath<TopicCounts, Int> & Sendable
-        func bucket(_ active: Bool) -> Bucket { active ? \.active : \.done }
-        let before: Bucket? = switch data.reason {
-        case .created, .unarchived: nil
-        case .archived: bucket(wasActive)
-        case .status, .responder, .renamed: topic.archived ? nil : bucket(wasActive)
+        func bucket(_ topic: Topic) -> Bucket? {
+            topic.archived ? nil : TopicFilter.active.includes(topic) ? \.active : \.done
         }
-        let after: Bucket? = topic.archived ? nil : bucket(TopicFilter.active.includes(topic))
-        guard before != after else { return }
-        updateCounts { counts in
-            if let before { counts[keyPath: before] = max(0, counts[keyPath: before] - 1) }
-            if let after { counts[keyPath: after] += 1 }
-            counts.all = max(0, counts.all + (after == nil ? 0 : 1) - (before == nil ? 0 : 1))
+        let after = bucket(topic)
+        let before: Bucket?
+        if let listed {
+            before = bucket(listed)
+        } else if again {
+            before = after  // 모르는 줄은 응답의 개수에 들어 있는지 알 수 없다. 옮기지 않고 서버에 묻는다
+        } else {
+            switch data.reason {
+            case .created, .unarchived:
+                before = nil
+            case .status where topic.archived, .responder where topic.archived, .renamed where topic.archived:
+                before = nil
+            case .archived, .status, .responder, .renamed:
+                if isComplete, filter != .all {
+                    before = filter == .done ? \.active : \.done  // 다 불러온 필터 목록에 없던 주제는 방금까지 반대 칸이었다
+                } else {
+                    var earlier = topic
+                    earlier.archived = false
+                    earlier.status = data.previousStatus ?? topic.status
+                    before = bucket(earlier)
+                }
+            }
         }
+        if before != after {
+            updateCounts { counts in
+                if let before {
+                    // 뺄 것이 없으면 이 변경은 받은 개수에 이미 들어 있다.
+                    guard counts[keyPath: before] > 0 else { return }
+                    counts[keyPath: before] -= 1
+                }
+                if let after { counts[keyPath: after] += 1 }
+                counts.all = counts.active + counts.done
+            }
+        }
+        if before != after || listed == nil { syncCountsSoon() }
     }
 }
 

@@ -617,6 +617,90 @@ struct EventReducerTests {
         #expect(state.counts == TopicCounts(all: 1, active: 1, done: 0))
     }
 
+    // MARK: 개수가 서버와 어긋나지 않는다(ALL = ACTIVE + DONE)
+
+    private func finished(_ id: String, _ no: Int) -> HejoEvent {
+        .topicUpdated(TopicUpdatedData(topic: topic(id, no, .departed), previousStatus: .boarding, reason: .status, takeoff: true))
+    }
+
+    @Test("주제: 응답에 이미 반영된 완료 이벤트가 늦게 오거나 두 번 와도 DONE이 ALL을 넘지 않는다")
+    func lateFinishIsNotCountedTwice() async {
+        let topics = await loader([topic("t69", 69, .departed)], after: "older", counts: TopicCounts(all: 69, active: 0, done: 69))
+        for id in ["t69", "t69", "t3", "t3"] {  // t3은 아직 읽지 않은 쪽의 주제다
+            await topics.apply(finished(id, 3), projectID: "proj_1")
+            #expect(await topics.state.counts == TopicCounts(all: 69, active: 0, done: 69))
+        }
+    }
+
+    @Test("주제: 같은 만들기·보관·보관 해제가 두 번 와도 한 번만 센다")
+    func repeatedLifecycleCountsOnce() async {
+        let topics = await loader([topic("t1", 1, .departed)], counts: TopicCounts(all: 1, active: 0, done: 1))
+        for _ in 0..<2 {
+            await topics.apply(.topicUpdated(TopicUpdatedData(topic: topic("t2", 2, .boarding), previousStatus: nil, reason: .created, takeoff: false)), projectID: "proj_1")
+            #expect(await topics.state.counts == TopicCounts(all: 2, active: 1, done: 1))
+        }
+        for _ in 0..<2 {
+            await topics.apply(updated(topic("t1", 1, .departed, archived: true), .archived), projectID: "proj_1")
+            #expect(await topics.state.counts == TopicCounts(all: 1, active: 1, done: 0))
+        }
+        for _ in 0..<2 {
+            await topics.apply(updated(topic("t1", 1, .departed), .unarchived), projectID: "proj_1")
+            #expect(await topics.state.counts == TopicCounts(all: 2, active: 1, done: 1))
+        }
+    }
+
+    @Test("주제: 둘째 쪽의 개수에 이미 반영된 완료 이벤트가 뒤에 와도 목록을 다 읽었으면 줄에서 센다")
+    func laterPageCountsAreNotShiftedAgain() async {
+        let first = topic("t2", 2, .boarding), second = topic("t1", 1, .departed)
+        let topics = PageLoader<Topic>(configuration: PageLoaderConfiguration(pageSize: 1)) { request in
+            request.after == nil
+                ? Page(items: [first], page: PageInfo(limit: 1, before: nil, after: "next"), counts: TopicCounts(all: 2, active: 1, done: 1))
+                : Page(items: [second], page: PageInfo(limit: 1, before: nil, after: nil), counts: TopicCounts(all: 2, active: 0, done: 2))
+        }
+        await topics.loadInitial()
+        await topics.loadBelow()
+        await topics.apply(finished("t2", 2), projectID: "proj_1")
+        #expect(await topics.state.counts == TopicCounts(all: 2, active: 0, done: 2))
+    }
+
+    @Test("주제: 다시 읽는 동안 온 완료 이벤트는 그 전에 만든 응답이 되돌리지 않는다")
+    func finishDuringReloadSurvivesStaleResponse() async throws {
+        let gate = TestGate(), running = topic("t1", 1, .boarding)
+        let topics = PageLoader<Topic> { _ in
+            await gate.pass()
+            return Page(items: [running], page: PageInfo(limit: 10, before: nil, after: nil), counts: TopicCounts(all: 1, active: 1, done: 0))
+        }
+        await gate.open()
+        await topics.loadInitial()
+        await gate.close()
+        let reload = Task { await topics.reload() }
+        await gate.waitUntilReached(2)
+        await topics.apply(finished("t1", 1), projectID: "proj_1")
+        await gate.open()
+        await reload.value
+        let state = await topics.state
+        #expect(state.items.map(\.status) == [.departed])
+        #expect(state.counts == TopicCounts(all: 1, active: 0, done: 1))
+    }
+
+    @Test("주제: 다 읽지 않은 목록에서 개수가 움직이면 서버가 준 개수로 맞춘다")
+    func partialListTakesServerCounts() async throws {
+        let calls = TestCounter(), first = topic("t69", 69, .departed)
+        let topics = PageLoader<Topic>(configuration: PageLoaderConfiguration(pageSize: 30, countSyncDelay: .zero)) { request in
+            let isCount = request.limit == 1
+            if isCount { await calls.add() }
+            return Page(items: [first], page: PageInfo(limit: request.limit ?? 30, before: nil, after: "older"),
+                        counts: isCount ? TopicCounts(all: 69, active: 2, done: 67) : TopicCounts(all: 69, active: 1, done: 68))
+        }
+        await topics.loadInitial()
+        await topics.apply(finished("t3", 3), projectID: "proj_1")
+        for _ in 0..<200 where await topics.state.counts?.active != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        let state = await topics.state
+        #expect(state.counts == TopicCounts(all: 69, active: 2, done: 67))
+        #expect(state.items.contains(first) && state.hasMoreBelow, "개수만 바꾸고 읽은 쪽은 그대로 둔다")
+        #expect(await calls.value == 1)
+    }
+
     @Test("프로젝트: agent.status가 그 직원의 상태를 바꾼다")
     func agentStatusUpdatesMember() async {
         let project = Project(
@@ -627,6 +711,30 @@ struct EventReducerTests {
         await projects.apply(.agentStatus(AgentStatusData(projectID: "proj_1", profile: "atlas", status: .standby, previous: .boarding, topicID: "topic_1")))
         #expect(await projects.state.items.first?.members.first?.status == .standby)
     }
+}
+
+/// 응답을 붙잡아 두는 문. 열려 있으면 바로 지나간다.
+private actor TestGate {
+    private var isOpen = false
+    private var reached = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func pass() async {
+        reached += 1
+        if !isOpen { await withCheckedContinuation { waiting.append($0) } }
+    }
+    func open() {
+        isOpen = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+    func close() { isOpen = false }
+    func waitUntilReached(_ count: Int) async { while reached < count { await Task.yield() } }
+}
+
+private actor TestCounter {
+    private(set) var value = 0
+    func add() { value += 1 }
 }
 
 /// 보호하는 계약: UI 코드 금지, 인증 정보는 키체인에만(로그·UserDefaults·파일 금지), 페이지 캐시는 메모리 전용(ARCHITECTURE 4절).
