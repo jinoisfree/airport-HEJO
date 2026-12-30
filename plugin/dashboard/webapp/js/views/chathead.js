@@ -92,7 +92,7 @@ function mountMenu(body, arg, deps) {
     copyConversation(deps, topicId); // 결과는 header.js가 알린다.
     ui.close();
   }, { testid: 'chathead-copy' });
-  const hub = item('more', '개발실', () => {
+  const hub = item('cpu', '개발실', () => {
     ui.close();
     deps.devHub.open();
   }, { class: 'chathead-item press-row hub-entry' });

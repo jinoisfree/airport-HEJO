@@ -1,4 +1,4 @@
-.hub-shell button {
+.hub-shell button:where(:not(.composer-send)) {
   pointer-events:auto; color:#ffc53d; background:#302c22; border:0; border-radius:8px;
   padding:8px; font-size:13px; font-weight:650; cursor:pointer;
 }
@@ -44,13 +44,19 @@
   animation:hub-lap 3.6s linear infinite paused; pointer-events:none }
 .hub-wall button[data-state=running].in-view::after { animation-play-state:running }
 .hub-wall button[data-state=running][aria-pressed=true]::after { inset:-7px; border-radius:16px }
-.hub-back { display:none; inset:var(--bar) 12px calc(12px + var(--safe-bottom,0px)) var(--left); padding:16px;
-  background:#1f2126; border-radius:16px; flex-direction:column; gap:12px; overflow-wrap:anywhere }
+.hub-back { display:none; inset:var(--bar) 12px calc(12px + var(--safe-bottom,0px)) var(--left); padding:12px 0 0;
+  background:var(--bg); color:var(--ink); border-radius:16px; flex-direction:column; gap:12px; overflow-wrap:anywhere }
 .hub-dev .hub-back { display:flex }
-.hub-back textarea,.hub-log p { padding:12px; border-radius:12px; color:white; background:#30333a; font-size:16px; white-space:pre-wrap }
-.hub-log { flex:1; min-height:0; overflow:auto; color:#adbdd3; font-size:13px }
-.hub-back button { background:#ffc53d; color:#211b10; min-height:42px }
-.hub-back button:disabled { opacity:.5 }
+.hub-ticket { display:flex; align-items:center; margin:0 12px; border:1px solid var(--track); border-radius:14px;
+  background:var(--card); color:var(--card-ink); padding:4px 0 4px 14px }
+.hub-ticket .header-line { position:static; min-width:0; flex:1; padding-right:10px }
+.hub-ticket .chathead-code { padding:13px 16px; border-left:1px dashed var(--track); font-size:17px }
+.hub-back .composer-row { justify-content:space-between; align-items:center; color:var(--field-dim); font-size:14px }
+.hub-log { flex:1; min-height:0; overflow:auto; padding:0 14px; font-size:13px }
+.hub-log .chatrow { margin:12px 0; white-space:pre-wrap }
+.hub-log button { background:#ffc53d; color:#211b10; min-height:42px }
+.hub-log button:disabled { opacity:.5 }
+.hub-purpose { white-space:pre-wrap; margin:8px 0; user-select:text }
 @media (max-width:760px) {
   .hub-open { --left:0px }
   .hub-open:not(.hub-talk) :is(#card,#header,.hub-back),.hub-talk .hub-board { display:none }
@@ -58,7 +64,9 @@
   .hub-wall { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
   .hub-back { left:12px }
   .hub-nav { gap:2px; left:4px; right:4px }
-  .hub-nav button { font-size:12px; padding:6px }
+  .hub-nav button { font-size:12px; padding:6px; min-width:0; overflow:hidden; text-overflow:ellipsis }
+  .hub-nav button:nth-child(2),.hub-nav button:nth-child(3) { color:#adbdd3; border-radius:0; border-bottom:2px solid transparent }
+  .hub-nav button[aria-current=page] { color:#ffc53d; border-color:currentColor }
   .hub-summary { gap:12px }
 }
 @media (prefers-reduced-motion:reduce) {
@@ -67,7 +75,7 @@
 .hub-screen b { background:#2b2d33; padding:8px; border-radius:6px; white-space:pre-wrap; overflow:hidden; font-weight:500 }
 .hub-wall button[data-state=running] { filter:drop-shadow(0 0 2px #1fff9222) }
 .hub-log { position:relative }
-.hub-request { min-width:0; padding:12px; border:1px solid #ffc53d88; border-radius:12px; margin:16px 0; color:white }
+.hub-request { min-width:0; padding:12px; border:1px solid #ffc53d88; border-radius:12px; margin:16px 0; color:white; background:#20242b }
 .hub-request legend,.hub-request summary { color:#ffc53d; padding:5px; cursor:pointer }
 .hub-request pre { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; background:#16181c; padding:9px; border-radius:8px }
 .hub-request input { width:100%; font-size:16px; background:#30333a; color:white; border:0; padding:10px; border-radius:9px }

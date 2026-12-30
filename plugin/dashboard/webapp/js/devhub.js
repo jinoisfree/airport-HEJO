@@ -1,7 +1,7 @@
 import { choiceCards, optionsFor } from './choicecards.js';
-import { createHubDetails } from './hubdetail.js';
+import { createHubDetails, visible, messageRow, refused } from './hubdetail.js';
 import { draftKey, countChars } from './newtopic.js';
-import { h, shortTime } from './dom.js';
+import { h, icon, setText, shortTime } from './dom.js';
 import { isAnswerableIn } from './store.js';
 import { createOfficePlayer } from './office/player.js';
 
@@ -61,12 +61,23 @@ function openHub(room, { store, api, newId }, close) {
   const board = h('section', { class:'hub-board' },
     h('div', { class:'hub-summary' }, h('div', { class:'hub-tower' }, canvas, label), summary),
     h('div', { class:'hub-line' }, '개발 모니터', alert), wall);
-  const input = h('textarea', { placeholder:'추가 지시', rows:3, 'aria-label':'추가 지시' });
-  const recipient = h('strong'), info = h('p'), log = h('div', { class:'hub-log', role:'log' });
-  const send = button('보내기', submit);
-  const back = h('section', { class:'hub-back' }, info, log, recipient, input, send);
+  const input = h('textarea', { class:'composer-input', placeholder:'추가 지시', rows:1, 'aria-label':'추가 지시' });
+  const recipient = h('strong',{class:'header-title'}), info = h('span',{class:'header-status'});
+  const place = h('span',{class:'chathead-code'});
+  const log = h('div', { class:'hub-log', role:'log' });
+  const send = h('button',{class:'composer-round composer-send press tap',type:'button','aria-label':'보내기',
+    on:{click:submit}},icon('send'));
+  const field = h('div',{class:'composer-field'},input);
+  const back = h('section', { class:'hub-back' },
+    h('div',{class:'hub-ticket'},h('div',{class:'header-line'},h('div',{class:'header-name'},recipient),info),place), log,
+    h('div',{class:'composer',data:{side:'chat'}},h('div',{class:'composer-card'},
+      h('div',{class:'composer-face'},field,h('div',{class:'composer-row'},
+        h('small',{text:'허락과 답변은 위 카드에서 해 주세요.'}),send)))));
   const list = button('관제실', () => show(false));
-  const chat = button('채팅 · 헤드', () => show(true));
+  const chat = button('채팅 · 헤드', () => {
+    show(true);
+    if (dev) renderChat();
+  });
   const flip = button('헤드', () => { returning = false; turn(!dev); });
   const nav = h('nav', { class:'hub-nav' }, button('‹ 개발실', close), list, chat, flip);
   const shell = h('div', { class:'hub-shell' }, nav, board, back);
@@ -85,12 +96,28 @@ function openHub(room, { store, api, newId }, close) {
   const details = createHubDetails(api,newId,id => {
     const el = [...wall.children].find(node => node.dataset.key === id);
     const item = items.find(x => key(x) === id);
-    if (item && el && details.preview(item)) el.querySelector('b').textContent = details.preview(item);
+    if (item && el) updatePreview(el,item);
     if (dev && selected === id) { renderChat(); follow(store.get()); }
   });
+  // 누르기 시작한 시점에 잠겨 있었다면 손을 뗄 때 생기는 클릭도 버린다.
+  let held = false;
+  log.addEventListener('pointerdown', () => { held = details.blocked(); }, true);
+  log.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (!event.target.closest('.hub-answer')) return;
+    held = event.repeat || details.blocked();
+    if (held) event.preventDefault();
+  }, true);
+  log.addEventListener('click', event => {
+    if (event.target.closest('.hub-answer') && (held || details.blocked())) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    held = false;
+  }, true);
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
-      entry.target.classList.toggle('in-view', entry.isIntersecting);
+      entry.target.classList.toggle('in-view', entry.intersectionRatio >= 0.1);
       if (entry.intersectionRatio >= 0.1 && !document.hidden && entry.target.isConnected) {
         details.read(items.find(item => key(item) === entry.target.dataset.key));
       }
@@ -99,6 +126,8 @@ function openHub(room, { store, api, newId }, close) {
   const phone = matchMedia('(max-width: 760px)');
   function show(talk) {
     room.classList.toggle('hub-talk', talk);
+    list.ariaCurrent = phone.matches && !talk ? 'page' : null;
+    chat.ariaCurrent = phone.matches && talk ? 'page' : null;
     const hidden = phone.matches && !talk;
     header.inert = card.inert = hidden || dev;
     tower.setActive(!document.hidden && !(phone.matches && talk));
@@ -132,6 +161,7 @@ function openHub(room, { store, api, newId }, close) {
     }
     seen = asked;
   }
+  let shown, version, messages;
   function renderChat() {
     const item = current();
     flip.hidden = !selected;
@@ -141,16 +171,45 @@ function openHub(room, { store, api, newId }, close) {
     if (!dev) return;
     const text = drafts.get(selected) || '';
     if (input.value !== text) input.value = text;
-    recipient.textContent = item ? '받는 곳  ' + gate(item) + ' · ' + item.name : '목록에서 찾을 수 없는 개발';
-    info.textContent = item ? status(item) + ' · 일반 지시는 허락이나 질문 답변이 아니에요.' : '연결 끊김';
-    details.read(item);
+    if (field.dataset.text !== input.value) field.dataset.text = input.value;
+    setText(place,item ? gate(item) : '');
+    setText(recipient,item ? visible(item.name) : '목록에서 찾을 수 없는 개발');
+    setText(info,item ? status(item) : '연결 끊김');
+    info.dataset.tone = item?.state === 'running' ? 'working' : item?.state || '';
+    if (!document.hidden && back.getClientRects().length) details.read(item);
     input.disabled = pending.has(selected);
     send.disabled = input.disabled || !instruction(item,text,'check');
-    log.replaceChildren(...details.render(item), ...(history.get(selected) || []).map(text => h('p',{ text })));
+    const next = details.version(item), sent = history.get(selected);
+    if (shown === selected && version === next && messages === sent) return;
+    if (shown === selected && item && item.state !== 'disconnected' && !next && version) return;
+    const initial = shown !== selected || version?.state !== 'connected';
+    const top = log.scrollTop;
+    const existing = new Map();
+    if (!initial) {
+      for (const box of log.querySelectorAll('.hub-request')) existing.set(box.dataset.fingerprint,box);
+    }
+    const rows = [...details.render(item,existing), ...(sent || []).map(text => messageRow(true,'나',text))];
+    // 같은 질문은 DOM에서 떼지 않아야 조합 중인 글과 펼침이 유지된다.
+    const keep = new Set(rows);
+    for (const child of [...log.childNodes]) if (!keep.has(child)) child.remove();
+    rows.forEach((row,i) => {
+      const here = log.childNodes[i];
+      if (row !== here) {
+        if (here) here.before(row);
+        else log.append(row);
+      }
+    });
     const first = log.querySelector('fieldset');
-    log.scrollTop = first ? Math.min(first.offsetTop,log.scrollHeight-log.clientHeight) : log.scrollHeight;
+    if (initial) log.scrollTop = first ? first.offsetTop : log.scrollHeight;
+    else if (messages !== sent && !first) log.scrollTop = log.scrollHeight;
+    else log.scrollTop = top;
+    if (first && (initial || next !== version)) details.guardPlacement();
+    shown = selected;
+    version = next;
+    messages = sent;
   }
   input.oninput = () => {
+    field.dataset.text = input.value;
     drafts.set(selected, input.value);
     send.disabled = !instruction(current(),input.value,'check');
     follow(store.get());
@@ -161,7 +220,7 @@ function openHub(room, { store, api, newId }, close) {
     pending.add(id);
     renderChat();
     let receipt;
-    try { receipt = await api.devHub(body); } catch { /* 응답이 없어도 재전송하지 않는다. */ }
+    try { receipt = await api.devHub(body); } catch (error) { if (refused(error)) receipt = {state:'rejected'}; }
     if (dead) return;
     pending.delete(id);
     const result = ({ accepted:'접수됨', rejected:'거절됨', disconnected:'끊김 · 보내지 않음' })[receipt?.state] ||
@@ -175,7 +234,9 @@ function openHub(room, { store, api, newId }, close) {
     const prior = receipt?.prior_unknown ? ' · 앞서 보낸 같은 글도 전달됐을 수 있어요' : '';
     history.set(id, [...(history.get(id) || []), body.text + '\n' + result + prior].slice(-30));
     const preview = [...wall.children].find(node => node.dataset.key === id)?.querySelector('b');
-    if (preview) preview.textContent = history.get(id).at(-1);
+    if (preview && !items.some(item => key(item) === id && waiting(item))) {
+      preview.textContent = visible(history.get(id).at(-1));
+    }
     renderChat();
     follow(store.get());
   }
@@ -192,30 +253,55 @@ function openHub(room, { store, api, newId }, close) {
       lastPage?.state === 'forbidden' ? '관리자 로그인과 연결 설정을 확인하세요' :
       lastPage?.state !== 'connected' ? '연결 끊김' : lastPage.skipped ? '읽지 못한 개발 ' + lastPage.skipped : '');
   }
+  function updatePreview(el,item) {
+    const text = details.preview(item) || visible(history.get(key(item))?.at(-1) || '');
+    setText(el.querySelector('b'),text || (waiting(item) ? '요청 내용은 제공되지 않아요' : status(item)));
+  }
+  let summaryKey;
   function draw() {
-    observer.disconnect();
     details.retain(items);
-    wall.replaceChildren(...items.map(item => {
+    const prior = new Map([...wall.children].map(node => [node.dataset.key,node]));
+    items.forEach((item,index) => {
       const id = key(item);
       if (!gates.has(id)) gates.set(id, 'G' + (gates.size + 1));
-      const el = button('', () => {
-        selected = id;
-        returning = false;
-        fresh.delete(id);
-        notices();
-        turn(true);
-        follow(store.get());
-      });
-      el.dataset.key = id;
+      let el = prior.get(id);
+      prior.delete(id);
+      if (!el) {
+        el = button('', () => {
+          selected = id;
+          returning = false;
+          fresh.delete(id);
+          notices();
+          turn(true);
+          follow(store.get());
+        });
+        el.dataset.key = id;
+        el.append(h('span', { class:'hub-screen' }, 'Paseo', h('b'), h('small')),h('strong'),h('span'));
+        observer.observe(el);
+      }
+      if (wall.children[index] !== el) wall.insertBefore(el,wall.children[index] || null);
       el.dataset.state = item.state;
-      el.append(h('span', { class:'hub-screen' }, 'Paseo', h('b',{text:details.preview(item) || history.get(id)?.at(-1) || (waiting(item) ? '요청 내용은 제공되지 않아요' : status(item))}),
-        h('small',{text:'최근 갱신  ' + shortTime(item.updated_at)})),
-        h('strong',{text:gate(item) + '  ' + item.name}), h('span',{text:status(item)}));
-      observer.observe(el);
-      return el;
-    }));
+      updatePreview(el,item);
+      setText(el.querySelector('small'),'최근 갱신  ' + shortTime(item.updated_at));
+      setText(el.querySelector('strong'),gate(item) + '  ' + visible(item.name));
+      setText(el.lastChild,status(item));
+    });
+    for (const node of prior.values()) {
+      observer.unobserve(node);
+      node.remove();
+    }
     const asks = items.filter(waiting);
     const counts = totals(items);
+    const nextSummary = JSON.stringify([counts,asks.slice(0,3).map(key)]);
+    if (summaryKey !== nextSummary) {
+      summaryKey = nextSummary;
+      updateSummary(counts,asks);
+    }
+    notices();
+    renderChat();
+    follow(store.get());
+  }
+  function updateSummary(counts,asks) {
     const total = state => counts[state];
     const running = total('running');
     tower.setSignals({ asked:false, awaitingReply:!!asks.length, working:!!running });
@@ -224,9 +310,6 @@ function openHub(room, { store, api, newId }, close) {
     count.textContent = '개발 ' + items.length + '편';
     summary.replaceChildren(count, h('p',{text:'진행 ' + running + '　완료 ' + total('finished') + '　끊김 ' + total('disconnected') + '　오류 ' + total('error')}),
       '내 답 ' + asks.length, ...asks.slice(0,3).map(item => button(gate(item), () => reveal(item))));
-    notices();
-    renderChat();
-    follow(store.get());
   }
   async function poll() {
     clearTimeout(timer);
@@ -236,7 +319,7 @@ function openHub(room, { store, api, newId }, close) {
     const controller = request = new AbortController();
     let page;
     try { page = await api.devHub({command:'hub_list'}, controller.signal); } catch (err) { page = err.status === 403 ? {state:'forbidden'} : null; }
-    if (controller.signal.aborted || dead) return;
+    if (controller.signal.aborted || dead || document.hidden) return;
     if (JSON.stringify(page) !== JSON.stringify(lastPage)) {
       const old = new Set(items.filter(waiting).map(key));
       items = monitors(page,items);
@@ -244,6 +327,10 @@ function openHub(room, { store, api, newId }, close) {
       lastPage = page;
       draw();
     }
+    for (const el of wall.querySelectorAll('.in-view')) {
+      if (el.getClientRects().length) details.read(items.find(item => key(item) === el.dataset.key));
+    }
+    if (dev && back.getClientRects().length) details.read(current());
     if (page?.state !== 'forbidden') timer = setTimeout(poll,8000);
   }
   flip.hidden = true;
