@@ -18,6 +18,18 @@ class TerminalPanel: NSPanel, SettingsEscapeHost {
     var onLeftMouseDown: (() -> Void)?
     /// 최소화 요청(⌘M)을 노란 단추와 같은 길로 보낸다. 없으면 AppKit 기본 동작이다.
     var onMinimize: (() -> Void)?
+    var onToggleFullScreen: (() -> Void)?
+
+    /// 이 패널에 온 ⌃⌘F만 받는다. 편집기와 다른 창의 단축키는 그대로 통과시킨다.
+    /// 두벌식에서는 F 키의 글자가 ㄹ이라 키 코드(3)로도 보고, 드보락처럼 자리가 다른 자판은 글자로 본다.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, event.modifierFlags.intersection([.command, .control, .option, .shift]) == [.command, .control],
+           event.keyCode == 3 || event.charactersIgnoringModifiers?.lowercased() == "f", let onToggleFullScreen {
+            if !event.isARepeat { onToggleFullScreen() }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
@@ -48,15 +60,19 @@ class TerminalPanel: NSPanel, SettingsEscapeHost {
         let pressed = escape
         escape = nil
         if let settingsEscape, settingsEscape.handle(pressed?.event, composing: pressed?.composing ?? false) { return }
+        // 입력기·편집기·설정을 거쳐 남은 Esc를 AppKit이 전체 화면 종료로 바꾸지 않게 한다.
+        if ownsSpace { return }
         super.cancelOperation(sender)
     }
 
     override var canBecomeKey: Bool { allowsKeyInput }
-    override var canBecomeMain: Bool { false }
+    private var ownsSpace: Bool { collectionBehavior.contains(.fullScreenPrimary) }
+    override var canBecomeMain: Bool { ownsSpace }
 
     /// AppKit이 창 자리를 화면에 맞출 때(보일 때·화면 구성 변경·사용자 이동) 창 전체를 그 화면의 보이는 영역(메뉴 막대·Dock 제외) 안에 둔다.
     /// 펫 붙이기와 같은 계산(`PetDockGeometry.contained`)이다. 영역보다 크면 영역 크기로 줄이되 최소 크기 아래로는 줄이지 않는다.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        guard !ownsSpace else { return frameRect }
         guard let visible = (screen ?? self.screen ?? NSScreen.main)?.visibleFrame else { return frameRect }
         return PetDockGeometry.contained(frameRect, minimum: sizeLimits.minimum, in: visible)
     }
@@ -220,6 +236,21 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     /// 창 단추(T6)가 프레임을 바꾸는 중(펫 붙이기가 이 크기를 사용자 크기로 저장하지 않게 한다, `PetTerminalHost`).
     private(set) var isWindowCommandResize = false
 
+    /// AppKit이 스타일을 바꾸기 전부터 복귀 알림이 끝날 때까지 프레임은 사용자 조작이 아니다.
+    private struct FullScreenSession {
+        enum Phase { case entering, active, exiting }
+        enum AfterExit { case hide, minimize, maximize }
+        let frame: CGRect
+        let mode: TerminalMode
+        var phase: Phase = .entering
+        var afterExit: AfterExit?
+    }
+    private var fullScreen: FullScreenSession?
+    /// 실제 Space 전환은 AppKit에 맡긴다. 창 시험에서는 알림의 순서와 실패를 직접 재현한다.
+    var requestFullScreenToggle: @MainActor (NSWindow) -> Void = { $0.toggleFullScreen(nil) }
+    /// 키 창으로 만드는 유일한 길. 시험 프로세스의 창은 화면 상황에 따라 키 창이 되지 못해, 시험은 요청한 횟수를 센다.
+    var requestKey: @MainActor (NSWindow) -> Void = { $0.makeKey() }
+
     /// - Parameters:
     ///   - dependencies: 연결을 얻는 방법(`TerminalDependencies(connector:)`).
     ///   - frame: 처음 위치·크기. 없으면 저장된 사용자 크기(없으면 기본 크기)로 주 화면 가운데.
@@ -249,7 +280,9 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             if let onCloseRequested = self.onCloseRequested { onCloseRequested() } else { self.hide() }
         }
-        // 창 최대화 ↔ 이전 크기(T6)·최소화(T7, ⌘M).
+        // 초록 단추(T6)·최소화(T7, ⌘M).
+        model.fullScreenHandler = { [weak self] in self?.toggleFullScreen() }
+        panel.onToggleFullScreen = model.fullScreenHandler
         model.maximizeHandler = { [weak self] in self?.toggleMaximize() }
         model.minimizeHandler = { [weak self] in self?.minimize() }
         panel.onMinimize = { [weak self] in self?.minimize() }
@@ -330,15 +363,20 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].allSatisfy { panel.standardWindowButton($0)?.isHidden ?? true }
     }
     var windowLevel: NSWindow.Level { panel.level }
-    /// 전체 화면 창(전체 화면 스타일이거나 화면 전체를 덮는다).
+    /// 펫 붙이기와 위치 저장은 전환 중에도 멈춘다. 화면을 덮는 일반 창에 대한 기존 판정도 유지한다.
     var isFullScreen: Bool {
-        panel.styleMask.contains(.fullScreen)
+        fullScreen != nil || panel.styleMask.contains(.fullScreen)
             || NSScreen.screens.contains { $0.frame.width <= panel.frame.width && $0.frame.height <= panel.frame.height && panel.frame.intersects($0.frame) }
     }
 
     /// 창을 앞에 보인다. 다른 앱의 포커스를 빼앗지 않는다(`makeKey`가 `true`일 때만 키 창으로 만든다).
     /// 닫혀 있을 때만 모드와 자리를 새로 정한다. 최소화됐거나 가려진 창은 그대로 앞에 온다.
     func show(makeKey: Bool = false) {
+        if fullScreen != nil {
+            fullScreen?.afterExit = nil
+            if fullScreen?.phase == .active { raise(makeKey: makeKey) }
+            return
+        }
         let prepared = preparedFrame
         let wasProgrammatic = isProgrammatic
         isProgrammatic = true
@@ -355,6 +393,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        if deferUntilWindowed(.hide) { return }
         model.presentation.onHide?()
         panel.orderOut(nil)
         refreshWindowState()
@@ -364,6 +403,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     /// 이 호출이 돌아온 직후에는 창이 아직 보이는 것으로 나온다. 상태는 `windowDidMiniaturize`에서 정한다.
     func minimize() {
         guard panel.isVisible, !panel.isMiniaturized else { return }
+        if deferUntilWindowed(.minimize) { return }
         model.presentation.cancelSwitch()
         panel.miniaturize(nil)
     }
@@ -400,7 +440,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         panel.orderFrontRegardless()
         lastFrame = panel.frame
         refreshLevel()
-        if makeKey { panel.makeKey() }
+        if makeKey { requestKey(panel) }
         placeAfterMinimize()
         raiseHoldEnd = raiseClock() + Self.raiseHold
         raiseCount += 1
@@ -448,6 +488,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     func setFrame(_ frame: CGRect, animate: Bool = false) {
+        guard fullScreen == nil else { return }
         // 우리가 쓰는 프레임은 사용자가 바꾼 크기가 아니다(화면에 맞추려 줄인 크기 포함). 저장하지 않는다.
         let wasProgrammatic = isProgrammatic
         isProgrammatic = true
@@ -458,9 +499,10 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         refreshLevel()
     }
 
-    /// 초록 단추(T6): 최대화돼 있으면 이전 크기로, 아니면 최대화한다.
+    /// Option + 초록 단추(T6): 최대화돼 있으면 이전 크기로, 아니면 최대화한다.
     /// 지금 프레임으로 판단한다. `preMaximizeFrame`은 최대화한 뒤 창을 끌어도 남아 있어 기준이 되지 못한다.
     func toggleMaximize() {
+        if deferUntilWindowed(.maximize) { return }
         if isMaximized { restoreUserSize() } else { maximize() }
     }
 
@@ -540,8 +582,9 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     private var expectedLevel: TerminalWindowLevel {
-        TerminalWindowPolicy.level(windowFrame: panel.frame, screens: Self.currentScreens(),
-                                   mode: model.presentation.mode, pinned: model.presentation.pinned)
+        guard fullScreen == nil else { return .normal }
+        return TerminalWindowPolicy.level(windowFrame: panel.frame, screens: Self.currentScreens(),
+                                          mode: model.presentation.mode, pinned: model.presentation.pinned)
     }
 
     /// isFloatingPanel 변경으로 AppKit이 높이를 바꿀 수 있으므로 level은 마지막에 쓴다.
@@ -575,6 +618,8 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
 
     private func switchPanel(to mode: TerminalMode) -> Bool {
         guard panel.isVisible else { return false }
+        // 같은 패널의 내용만 바꾼다. 새 모드의 창 위치는 Space에서 나올 때 적용한다.
+        if fullScreen != nil { return panel.contentView === root && root.window === panel && !root.isHidden }
         let previous = panel.frame, limits = panel.sizeLimits, beforeMaximize = preMaximizeFrame
         model.presentation.onRollback = { [weak self] in
             guard let self else { return }
@@ -603,6 +648,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
 
     private func updateScreens() {
         screens = Self.currentScreens()
+        if fullScreen != nil { updateFullScreenInset(); return }
         let mode = model.presentation.mode
         guard panel.isVisible, !model.presentation.switching,
               let layout = LightWindowLayout(mode: mode, saved: sizeSettings.terminalFrame(for: mode) ?? frame,
@@ -614,6 +660,102 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         apply(layout)
         preMaximizeFrame = previous
         onFrameChanged?(frame)
+    }
+
+    // MARK: macOS 전체 화면
+
+    private func toggleFullScreen() {
+        guard panel.isVisible, !panel.isMiniaturized, panel.attachedSheet == nil, !model.presentation.switching else { return }
+        switch fullScreen?.phase {
+        case nil: prepareFullScreen()
+        case .active: fullScreen?.phase = .exiting
+        case .entering, .exiting: return
+        }
+        requestFullScreenToggle(panel)
+    }
+
+    private func prepareFullScreen() {
+        guard fullScreen == nil else { return }
+        fullScreen = FullScreenSession(frame: panel.frame, mode: model.presentation.mode)
+        pendingMove = nil
+        refreshLevel()
+        panel.collectionBehavior = TerminalWindowPolicy.fullScreenBehavior
+        // 화면 아래의 Dock과 위의 메뉴 막대를 뺀 크기 제한은 일반 창에서만 쓴다.
+        panel.sizeLimits = (.zero, NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        updateFullScreenInset()
+    }
+
+    private func updateFullScreenInset() {
+        guard let screen = panel.screen ?? NSScreen.main else { return }
+        let inset = TerminalWindowPolicy.fullScreenTopInset(
+            frame: panel.frame, screen: screen.frame, safeTop: screen.safeAreaInsets.top,
+            menuHeight: NSApp.mainMenu?.menuBarHeight ?? 0)
+        if model.presentation.fullScreenTopInset != inset { model.presentation.fullScreenTopInset = inset }
+    }
+
+    /// AppKit이 Space를 만드는 도중에 창을 내리거나 다시 전환하면 복귀 알림이 유실될 수 있다.
+    private func deferUntilWindowed(_ action: FullScreenSession.AfterExit) -> Bool {
+        guard fullScreen != nil else { return false }
+        if fullScreen?.afterExit != .hide { fullScreen?.afterExit = action }
+        if fullScreen?.phase == .active { toggleFullScreen() }
+        return true
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { prepareFullScreen() }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        guard fullScreen?.phase == .entering else { return }
+        fullScreen?.phase = .active
+        hideStandardButtons()
+        updateFullScreenInset()
+        if fullScreen?.afterExit != nil {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, fullScreen?.phase == .active, fullScreen?.afterExit != nil else { return }
+                toggleFullScreen()
+            }
+        } else {
+            // 초록 단추만 눌러 들어오면 키 창이 아니어서 ⌃⌘F가 닿지 않는다. 자기 Space를 쓰는 동안이라 빼앗을 다른 앱의 포커스가 없다.
+            requestKey(panel)
+        }
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) { fullScreen?.phase = .exiting }
+    func windowDidExitFullScreen(_ notification: Notification) { restoreWindowedPanel() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { restoreWindowedPanel() }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        fullScreen?.phase = .active
+        fullScreen?.afterExit = nil
+        hideStandardButtons()
+        updateFullScreenInset()
+    }
+
+    private func restoreWindowedPanel() {
+        guard let session = fullScreen else { return }
+        panel.collectionBehavior = TerminalWindowPolicy.collectionBehavior
+        hideStandardButtons()
+        model.presentation.fullScreenTopInset = nil
+        let mode = model.presentation.mode
+        let previous = mode == session.mode ? preMaximizeFrame : nil
+        screens = Self.currentScreens()
+        let layout = LightWindowLayout(
+            mode: mode, saved: mode == session.mode ? session.frame : sizeSettings.terminalFrame(for: mode),
+            preferredScreen: panel.screen?.visibleFrame, screens: screens, fullSize: sizeSettings.terminalSize ?? Self.preferredSize)
+        fullScreen = nil
+        if let layout {
+            apply(layout)
+            preMaximizeFrame = previous
+        } else {
+            updateSizeLimits()
+            refreshLevel()
+        }
+        if session.afterExit != .hide { onFrameChanged?(panel.frame) }
+        switch session.afterExit {
+        case .hide: hide()
+        case .minimize: minimize()
+        case .maximize: toggleMaximize()
+        case nil: break
+        }
     }
 
     // MARK: NSWindowDelegate
@@ -648,6 +790,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     private func frameChanged() {
+        if fullScreen != nil { updateFullScreenInset(); return }
         guard !applyingLayout, panel.frame != lastFrame else { return }
         lastFrame = panel.frame
         updateSizeLimits()

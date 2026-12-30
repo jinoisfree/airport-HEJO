@@ -142,15 +142,18 @@ enum RepositoryFiles {
         #expect(h.server.requests.count == before)
     }
 
-    // T6: 최대화 ↔ 이전 크기 → 창 컨트롤러의 전환 동작을 정확히 한 번 부르고, 연결·선택·목록 상태는 그대로다. 서버 요청은 없다.
+    // T6: 초록 단추와 Option + 초록 단추는 각자 창 동작만 한 번 실행한다.
     @Test func t6_maximizeCallsMaximizeHandlerAndKeepsState() async {
         let h = await TerminalHarness.make()
         let m = h.model
-        var calls = 0
+        var calls = 0, fullScreenCalls = 0
         m.maximizeHandler = { calls += 1 }
+        m.fullScreenHandler = { fullScreenCalls += 1 }
         let before = h.server.requests.count
+        await m.perform(.toggleFullScreen)
+        #expect(fullScreenCalls == 1 && calls == 0)
         await m.perform(.maximizeTerminal)
-        #expect(calls == 1)
+        #expect(calls == 1 && fullScreenCalls == 1)
         #expect(m.phase.isConnected && m.selectedTopicID == "topic_a" && m.projects.items.count == 2)
         #expect(h.server.requests.count == before)
     }
