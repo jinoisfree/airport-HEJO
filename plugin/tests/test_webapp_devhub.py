@@ -310,8 +310,12 @@ async def test_draft_holds_head_request_until_manual_turn(browser, hermes_home, 
         assert await page.evaluate("document.querySelector('.hub-back textarea').value") == "한글 초안"
 
 
+@pytest.mark.parametrize("login", ["close", "same", "other"])
 @async_test
-async def test_reopen_keeps_instruction_and_only_same_question(browser, hermes_home):
+async def test_reopen_keeps_instruction_and_only_same_question(browser, hermes_home, login):
+    from test_webapp_browser import LOGIN, css, sign_in
+    from webapp_server import OWNER, OTHER
+
     async with opened(browser, hermes_home, screen={"width": 390, "height": 852}, still=True) as room:
         page, route = room.page, room.server._route
         item = dict(server_id="demo", agent_id="a", name="사진 정리", state="waiting",
@@ -329,7 +333,8 @@ async def test_reopen_keeps_instruction_and_only_same_question(browser, hermes_h
             return await _json(send, 200, dict(state="connected", timeline=[], questions=[card]))
 
         room.server._route = fake
-        for index, expected in enumerate(["", "최근 순", "", ""]):
+        same = login != "other"
+        for index, expected in enumerate(["", "최근 순" if same else "", "", ""]):
             if index == 2:
                 card["id"] = "two"
             if index == 3:
@@ -342,6 +347,63 @@ async def test_reopen_keeps_instruction_and_only_same_question(browser, hermes_h
                 await page.type(".hub-request input", "최근 순")
                 await page.type(".hub-back textarea", "그대로 남겨")
             else:
-                assert await page.evaluate("document.querySelector('.hub-back textarea').value") == "그대로 남겨"
+                assert await page.value(".hub-back textarea") == ("그대로 남겨" if same else "")
                 assert await page.evaluate("document.querySelector('.hub-request input').value") == expected
-            await page.tap(".hub-nav button:first-child")
+            if not index and login != "close":
+                room.server.expire_sessions()
+                room.server.cut_streams()
+                await page.shows(LOGIN)
+                await sign_in(page, OWNER if same else OTHER)
+                await page.shows(css("stream-state", state="live"))
+            else:
+                await page.tap(".hub-nav button:first-child")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("via_button", [True, False])
+@async_test
+async def test_head_draft_does_not_undo_manual_selection(browser, hermes_home, width, via_button):
+    from fake_hermes import Approval
+    from test_webapp_drawer import HEAD
+
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}, still=True) as room:
+        page, route = room.page, room.server._route
+        item = dict(server_id="demo", agent_id="a", name="사진 정리", state="running",
+                    permissions=0, questions=0, updated_at="2026-12-30T11:30:00Z")
+        reads = []
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            if json.loads(body)["command"] == "hub_list":
+                reads.append(True)
+                return await _json(send, 200, dict(state="connected", items=[item]))
+            assert json.loads(body)["command"] == "hub_detail"
+            return await _json(send, 200, dict(state="connected", timeline=[], questions=[]))
+
+        room.server._route = fake
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.shows(".hub-wall button")
+        if via_button:
+            await page.tap(".hub-wall button:first-child")
+            await page.tap(".hub-nav button:last-child")
+        elif width == 390:
+            await page.tap(".hub-nav button:nth-child(3)")
+        await page.type("#composer .composer-input", "헤드에게 쓰던 글")
+        await room.waits(room.topic, HEAD, Approval(request_id="req_here"))
+        await page.shows('[data-testid="approval-card"]')
+        if via_button:
+            await page.tap(".hub-nav button:last-child")
+        else:
+            if width == 390:
+                await page.tap(".hub-nav button:nth-child(2)")
+            await page.tap(".hub-wall button:first-child")
+        assert await page.evaluate("document.querySelector('#room').classList.contains('hub-dev')")
+        item["updated_at"] = "2026-12-30T11:31:00Z"
+        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        await page.until(lambda: page.evaluate("document.querySelector('.hub-wall small').textContent.includes(':31')"),
+                         "목록 갱신")
+        assert len(reads) >= 2
+        assert await page.evaluate("document.querySelector('#room').classList.contains('hub-dev')")
+        assert await page.evaluate("document.querySelector('#composer .composer-input').value") == "헤드에게 쓰던 글"

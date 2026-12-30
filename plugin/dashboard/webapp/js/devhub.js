@@ -41,7 +41,8 @@ export function mountDevHub(room, deps) {
   function sync() {
     const s = store.get();
     if (hub && (!available(s) || hub.epoch !== s.epoch)) close();
-    if (s.phase === 'login' || s.expired || work?.epoch !== s.epoch) work = null;
+    // 만료는 잠시 가린다. 로그아웃과 다른 사용자 로그인은 clearPrivate에서 epoch를 바꾼다.
+    if (s.phase === 'login' || work?.epoch !== s.epoch) work = null;
     hub?.follow(s);
   }
   const unsubscribe = store.subscribe(sync);
@@ -83,7 +84,7 @@ function openHub(room, { store, api, newId }, close, work) {
     show(true);
     if (dev) renderChat();
   });
-  const flip = button('헤드', () => { returning = false; turn(!dev); });
+  const flip = button('헤드', () => chooseSide(!dev));
   const nav = h('nav', { class:'hub-nav' }, button('‹ 개발실', close), list, chat, flip);
   const shell = h('div', { class:'hub-shell' }, nav, board, back);
   room.append(shell);
@@ -160,7 +161,12 @@ function openHub(room, { store, api, newId }, close, work) {
       (dev ? back : card).animate([{ transform:'rotateY(-90deg)' }, { transform:'rotateY(0)' }], { duration:260 });
     }
   }
-  function follow(s) {
+  function chooseSide(next) {
+    returning = false;
+    turn(next);
+    follow(store.get(), true);
+  }
+  function follow(s, manual = false) {
     const asked = new Set(s.pending.filter(p => isAnswerableIn(p,s.topicId)).map(p => p.id));
     if (s.chat.topicId === s.topicId) {
       for (const message of s.chat.items) {
@@ -170,6 +176,8 @@ function openHub(room, { store, api, newId }, close, work) {
     for (const p of s.secure.items) if (p.topic_id === s.topicId) asked.add(p.id);
     headLabel = asked.size ? '헤드 · 내 답 ' + asked.size : '헤드';
     flip.textContent = dev ? headLabel : '개발로';
+    // 앞면에서 보인 요청과 직접 면을 고른 시점의 요청은 다음 갱신 때 새 요청이 아니다.
+    if (!dev || manual) seen = asked;
     if (composing && (dev ? back : card).contains(composing)) return;
     if (s.sheet || s.confirm || s.artifact || (dev ? input.value || details.editing(current()) : s.drafts[s.topicId]?.text || s.drafts[draftKey(s.projectId)]?.text)) return;
     if (dev && [...asked].some(id => !seen.has(id))) {
@@ -289,11 +297,9 @@ function openHub(room, { store, api, newId }, close, work) {
       if (!el) {
         el = button('', () => {
           selected = id;
-          returning = false;
           fresh.delete(id);
           notices();
-          turn(true);
-          follow(store.get());
+          chooseSide(true);
         });
         el.dataset.key = id;
         el.append(h('span', { class:'hub-screen' }, 'Paseo', h('b'), h('small')),h('strong'),h('span'));

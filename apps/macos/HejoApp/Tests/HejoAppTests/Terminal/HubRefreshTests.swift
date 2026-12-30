@@ -142,3 +142,16 @@ extension HubRefreshTests {
         #expect(!h.model.hubWork.hasUnsentWork)
     }
 }
+
+extension HubRefreshTests {
+    @Test func heldHeadRequestDoesNotUndoManualTurn() {
+        let flip = DevFlipModel()
+        flip.sync(topicID: "hub", paired: true)
+        flip.follow(requests: ["first"], held: true, reduceMotion: true) {}
+        flip.flip(reduceMotion: true) {}
+        flip.follow(requests: ["first"], held: false, reduceMotion: true) {}
+        #expect(flip.state.side == .dev)
+        flip.follow(requests: ["first", "new"], held: false, reduceMotion: true) {}
+        #expect(flip.state.side == .tower)
+    }
+}
