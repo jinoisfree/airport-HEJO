@@ -1,9 +1,10 @@
-"""사용자 메시지부터 관리 답과 직원 턴, 옛 실행기까지(계약 1.12절). 실제 검색과 외부 발송은 하지 않는다."""
+"""사용자 메시지부터 관리 답과 직원 턴, 예약 신호와 옛 실행기의 자동 글까지(계약 1.12절). 실제 검색과 외부 발송은 하지 않는다."""
 import re
 
 import pytest
 
 from fake_hermes import Complete
+from finance_agent_util import assign, finance_session
 from harness import async_test, make_env, messages, new_topic, send
 
 OLD = "0123456789"
@@ -63,9 +64,9 @@ async def test_ordinary_sentences_go_to_the_staff(hermes_home, text):
         assert await ask(env, topic, text) == f"mira의 답: {text}"
 
 
-# -- 옛 실행기 ----------------------------------------------------------------------------------------------------------
+# -- 예약 신호 ----------------------------------------------------------------------------------------------------------
 @async_test
-async def test_artifact_refresh_is_not_moved_to_hermes(hermes_home):
+async def test_artifact_refresh_only_sends_a_signal_to_hermes(hermes_home):
     async with make_env(hermes_home) as env:
         _, topic = await new_topic(env)
         env.fake.script("mira", Complete('````hejo-artifact id="plan" type="document" title="일정"\n# 첫날\n````\n'))
@@ -73,10 +74,75 @@ async def test_artifact_refresh_is_not_moved_to_hermes(hermes_home):
         artifact = (await env.ok(await env.get("/artifacts")))["items"][0]
         path = f"/artifacts/{artifact['id']}"
         await env.ok(await env.request("PATCH", path, body={"daily": True}))
+        assert env.cron.calls == [] and (await env.ok(await env.get(path)))["artifact"]["daily"] is True
+        await env.ok(await env.request("PATCH", path, body={"daily": False}))
+        await env.runtime.service.schedules.tick()
+        assert env.cron.stored == {} and "create" not in env.cron.names()
+        assert (await env.ok(await env.get(path)))["artifact"]["daily"] is False
+        await env.ok(await env.request("PATCH", path, body={"daily": True}))
+        env.clock.advance(3600)
+        await env.runtime.service.schedules.tick()
+        job, = env.cron.jobs("mira")
+        assert job.next_run_at == "2026-01-01T23:00:00Z"  # 서울 다음 날 08:00
+        assert env.runtime.store.scalar("SELECT due FROM schedule_jobs WHERE signal='artifact'") == job.next_run_at
+        draft = env.cron.stored["mira", job.id].draft
+        assert (draft.name, draft.prompt, draft.workdir) == ("아티팩트 새로 만들기", "", None)
+        assert (await env.ok(await env.get(path)))["artifact"]["daily"] is True
+
+
+@async_test
+async def test_migrated_signal_keeps_web_guard_and_archived_topic_rules(hermes_home):
+    async with make_env(hermes_home) as env:
+        await assign(env, "mira")
+        topic, _ = await finance_session(env, "mira")
+        old_row(env, topic)
+    async with make_env(hermes_home, fake=env.fake, clock=env.clock) as restarted:
+        previous = len(restarted.fake.calls_of("run_turn"))
+        tick = restarted.runtime.service.schedules.tick
+        await tick()
+        job, = restarted.cron.jobs("mira")
+        assert job.name == "금융 예약"
+
+        async def turns():
+            restarted.cron.fire_due()
+            await restarted.runtime.service.tick_daily()
+            await tick()
+            await tick()  # 같은 날 두 번 실행하지 않는다
+            await restarted.idle()
+            return restarted.fake.calls_of("run_turn")[previous:]
+
+        restarted.clock.advance(3 * 86400 - 1)
+        assert not await turns()  # 지난 날짜는 건너뛴다
+        restarted.clock.advance(1)
+        calls = await turns()
+        assert len(calls) == 1 and calls[0]["profile"] == "mira"
+        assert calls[0]["text"] == f"[HEJO 매일 실행 {job.id}] 지난 일을 정리해 줘"
+        restarted.runtime.service.schedules.book.patch(f"daily:{OLD}", signal_prompt="뉴스를 검색해 줘")
+        restarted.clock.advance(86400)
+        assert len(await turns()) == 1
+        assert any("오늘 검색을 실행하지 못했습니다" in m["text"] for m in await messages(restarted, topic))
+        restarted.runtime.store.run("UPDATE topics SET archived=1 WHERE id=?", (topic,))
+        before = await messages(restarted, topic)
+        restarted.clock.advance(86400)
+        assert len(await turns()) == 1
+        assert await messages(restarted, topic) == before
+
+
+# -- 옛 실행기 ----------------------------------------------------------------------------------------------------------
+@async_test
+async def test_artifact_refresh_stays_with_the_old_runner_without_the_script(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, topic = await new_topic(env)
+        env.fake.script("mira", Complete('````hejo-artifact id="plan" type="document" title="일정"\n# 첫날\n````\n'))
+        await ask(env, topic, "일정 짜줘")
+        artifact = (await env.ok(await env.get("/artifacts")))["items"][0]
+        path = f"/artifacts/{artifact['id']}"
+        env.cron.no_script = {"mira"}
+        await env.ok(await env.request("PATCH", path, body={"daily": True}))
         env.clock.advance(3600)
         await env.runtime.service.schedules.tick()
         assert env.runtime.store.scalar("SELECT due FROM daily_jobs") == "2026-01-01T23:00:00Z"  # 서울 다음 날 08:00
-        assert env.cron.calls == [] and (await env.ok(await env.get(path)))["artifact"]["daily"] is True
+        assert env.cron.stored == {} and (await env.ok(await env.get(path)))["artifact"]["daily"] is True
 
 
 @async_test
@@ -109,7 +175,7 @@ async def test_old_runner_still_runs_rows_that_are_not_moved(hermes_home):
 
 @pytest.mark.parametrize("writer", ["user", "head", None])
 @async_test
-async def test_only_the_old_runner_can_write_a_daily_run(hermes_home, writer):
+async def test_only_the_system_can_write_a_daily_run(hermes_home, writer):
     """자동 실행의 머리말을 흉내 낸 글은 자동 실행으로 다루지 않는다."""
     async with make_env(hermes_home) as env:
         _, topic = await new_topic(env)

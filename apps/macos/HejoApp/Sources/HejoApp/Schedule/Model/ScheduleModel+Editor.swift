@@ -123,6 +123,10 @@ extension ScheduleModel {
 
     func save(_ draft: ScheduleDraft, paused: Bool) {
         guard let editor = state.editor, !editor.saving, let making = raw.making else { return }
+        if case .edit(let id) = editor.mode, raw.links[id]?.signal != nil || entry(id)?.source == .signal {
+            state.editor?.error = "예약을 바꾸려면 헤드에게 요청하세요."
+            return
+        }
         if let reason = refusal(draft, making, was: editor.initial.rule) {
             state.editor?.error = reason
             return

@@ -66,16 +66,25 @@ def check(path: Path) -> None:
 
 
 def settle(folder: Path) -> list[str]:
-    """새 서버로 켜기 전에 바꿀 셋을 한 번에 바꾸고, 목록에서 뺀 헤드 파일의 이름을 돌려준다."""
+    """새 서버로 켜기 전에 복원본을 한 번에 정리하고, 목록에서 뺀 헤드 파일의 이름을 돌려준다."""
     now = datetime.now(timezone.utc)
+    cutoff = now.strftime(STAMP)
     with closing(sqlite3.connect(folder / "hejo.db")) as db, db:
         # 앱이 들고 있던 이벤트 자리를 이 DB의 것으로 여기지 않게 한다.
         db.execute("UPDATE meta SET value = ? WHERE key = 'db_epoch'", (secrets.token_hex(4),))
         # 기한이 지난 매일 작업은 켜자마자 돈다. 백업한 뒤 이미 돌았을 수 있으므로 다음 차례로 넘긴다.
-        for job, due in db.execute("SELECT id, due FROM daily_jobs WHERE due <= ?", (now.strftime(STAMP),)).fetchall():
-            at = datetime.strptime(due, STAMP).replace(tzinfo=timezone.utc)
-            at += timedelta(days=(now - at).days + 1)
-            db.execute("UPDATE daily_jobs SET due = ? WHERE id = ?", (at.strftime(STAMP), job))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'daily_jobs'").fetchone():
+            for job, due in db.execute("SELECT id, due FROM daily_jobs WHERE due <= ?", (cutoff,)).fetchall():
+                at = datetime.strptime(due, STAMP).replace(tzinfo=timezone.utc)
+                at += timedelta(days=(now - at).days + 1)
+                db.execute("UPDATE daily_jobs SET due = ? WHERE id = ?", (at.strftime(STAMP), job))
+        # 신호의 반복 방식과 시간대는 서버가 안다. 복원 시각만 넘겨 첫 기동 때 그 뒤의 차례부터 받는다.
+        if "signal" in {row[1] for row in db.execute("PRAGMA table_info(schedule_jobs)")}:
+            if db.execute("SELECT 1 FROM schedule_jobs WHERE signal IS NOT NULL AND due <= ? "
+                          "AND json_type(draft) IS NOT 'object'", (cutoff,)).fetchone():
+                raise Stop("되살리지 못했어요. 백업에 있는 신호 예약의 내용이 손상됐어요.")
+            db.execute("UPDATE schedule_jobs SET draft = json_set(draft, '$.restored_at', ?) "
+                       "WHERE signal IS NOT NULL AND due <= ?", (cutoff, cutoff))
         lost = [(file_id, name) for file_id, name in db.execute("SELECT id, name FROM head_files ORDER BY seq")
                 if not (folder / "head_files" / file_id).is_file()]
         db.executemany("DELETE FROM head_files WHERE id = ?", [(file_id,) for file_id, _ in lost])

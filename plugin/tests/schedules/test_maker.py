@@ -1,4 +1,4 @@
-"""예약 만들기와 옮기기(handoff 4.5절, 7절 T7). 하루 실행 수는 옛 실행기의 글과 Hermes 대역의 실행을 합쳐 센다."""
+"""예약 만들기와 옮기기. 하루 실행 수는 옛 실행기의 글과 Hermes 대역의 실행을 합쳐 센다. 신호로 넘기기는 `test_take_over.py`가 본다."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ import pytest
 from harness import TestClock, async_test, make_env, new_topic
 from hejo_app.clock import format_ts, in_zone, parse_ts
 from hejo_app.constants import FINANCE_PROJECT_KIND
-from hejo_app.hermes_cron import CronDraft, CronNotFound
-from hejo_app.runner import HermesError, HermesUnavailable
+from hejo_app.finance_store import state_for
+from hejo_app.hermes_cron import CronConflict, CronDraft, CronNotFound, SignalScriptMissing
+from hejo_app.runner import HermesError, HermesUnavailable, HermesUnsupported
 from hejo_app.schedules.maker import Maker, MakeUnconfirmed, daily_draft
 
 OLD = "0123456789"
@@ -176,12 +177,7 @@ async def test_a_move_cut_anywhere_ends_with_one_job_and_one_run_a_day(hermes_ho
         w.restart()
         await w.live("2026-01-07T12:00:00", minutes=10)
         assert w.olds() == [] and w.job().enabled and w.book.by_key(f"daily:{OLD}").state == "ready"
-        runs = w.runs()
-        assert runs["01-06"] == runs["01-07"] == 1
-        if runs["01-05"] == 0:  # 옛 행을 넘긴 뒤 켜기 전에 꺼져 9시를 넘겼을 때만
-            assert off_minutes and [n.text for n in w.notices] == ["오늘 예약은 건너뛰었어요. 다음 실행은 2026-01-06 09:00 (한국)이에요."]
-        else:
-            assert runs["01-05"] == 1 and w.notices == []
+        assert w.runs() == {"01-05": 1, "01-06": 1, "01-07": 1} and w.notices == []
 
 
 @pytest.mark.parametrize("now", ["23:30:00", "23:55:00"])
@@ -351,7 +347,7 @@ async def test_turning_on_is_tried_again_at_the_next_check(hermes_home, error, a
 
 @pytest.mark.parametrize("last_after", [False, True])  # 마지막 실패에서 켜졌는데 답만 잃었어도 같다
 @async_test
-async def test_turning_on_too_late_is_told_once(hermes_home, last_after):
+async def test_turning_on_late_recovers_the_unrun_first_turn_once(hermes_home, last_after):
     async with world(hermes_home, "2026-01-05T08:30:00") as w:
         w.old("2026-01-05T09:00:00")
         w.cron.fail("resume", HermesUnavailable("x"), times=2)
@@ -361,10 +357,8 @@ async def test_turning_on_too_late_is_told_once(hermes_home, last_after):
         if last_after:
             w.cron.fail("resume", HermesUnavailable("x"), after=True)
             assert w.step() == []
-        [notice] = w.step()
-        assert (notice.topic_id, notice.profile) == (w.topic, "mira")
-        assert notice.text == "오늘 예약은 건너뛰었어요. 다음 실행은 2026-01-06 09:00 (한국)이에요."
-        assert w.step() == []
+        assert w.step() == [] and w.runs() == {"01-05": 1}
+        assert w.step() == [] and w.cron.names().count("run") == 1 and w.notices == []
 
 
 @async_test
@@ -539,17 +533,6 @@ async def test_a_create_that_outlives_hejo_does_not_become_two(hermes_home, movi
         job_id = real(*late[0])
         work()
         assert w.job().id == job_id and w.job().enabled and w.olds() == []
-
-
-@async_test
-async def test_a_finance_reservation_stays_with_the_old_runner(hermes_home):
-    """가계부 도구는 금융 주제의 세션에서만 된다(계약 1.9.1절)."""
-    async with world(hermes_home, "2026-01-05T07:00:00") as w:
-        w.store.run("UPDATE projects SET kind = ? WHERE id = (SELECT project_id FROM topics WHERE id = ?)", (FINANCE_PROJECT_KIND, w.topic))
-        w.old("2026-01-05T09:00:00")
-        assert w.maker.moving() == 0
-        await w.live("2026-01-06T12:00:00", minutes=10)
-        assert w.olds() == [OLD] and w.cron.calls == [] and w.runs() == {"01-05": 1, "01-06": 1}
 
 
 @async_test
@@ -844,3 +827,214 @@ async def test_a_failed_make_lets_the_waiting_one_try(hermes_home):
         with pytest.raises(CronNotFound):
             w.make()
         assert w.make().created
+
+
+def finance(w):
+    with state_for(w.store) as state:
+        state["finance_chat"] = {"profile": "mira", "revision": 1}
+    w.store.run("UPDATE projects SET kind = ? WHERE id = (SELECT project_id FROM topics WHERE id = ?)", (FINANCE_PROJECT_KIND, w.topic))
+    return replace(NEWS, signal="finance", name="실제 제목", prompt="실제 요청", workdir="비공개 폴더")
+
+
+@async_test
+async def test_make_can_continue_before_the_first_external_call(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        cut(w.book, "begin", after=True)
+        with pytest.raises(Cut):
+            w.make()
+        assert w.cron.calls == []
+        w.restart()
+        w.step()
+        assert w.cron.stored == {}  # 답하지 못한 요청이 뒤늦게 예약이 되지 않는다
+        assert w.make().created and w.job().enabled and w.cron.names().count("create") == 1
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+@async_test
+async def test_signal_create_and_recovery_never_send_the_work(hermes_home, interrupt):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        draft = finance(w)
+        key = "msg:신호:내용해시"
+        reasons = []
+        original = w.cron.create
+
+        def create(profile, command, reason):
+            reasons.append(reason)
+            return original(profile, command, reason)
+
+        w.cron.create = create
+        if interrupt:
+            cut(w.cron, "create", after=True)
+            with pytest.raises(Cut):
+                w.make(key, draft, owner="head", first=ts("2026-01-05T09:00:00"))
+            w.restart()
+            w.step()
+        made = w.make(key, draft, owner="head", first=ts("2026-01-05T09:00:00"))
+        assert made.created is not interrupt
+        row = w.book.by_key(key)
+        assert row.job_id == made.job_id and row.signal == "finance" and row.state == "ready"
+        assert row.due == ts("2026-01-05T09:00:00")
+        assert row.draft["signal_name"] == draft.name and row.draft["signal_prompt"] == draft.prompt
+        assert row.draft["name"] == row.name == "금융 예약" and row.draft["prompt"] == "" and row.draft["workdir"] is None
+        assert "signal" not in row.draft
+        [reason] = reasons
+        assert reason == "HEJO " + row.draft["request_id"] and key not in reason
+        command = w.cron.stored["mira", made.job_id].draft
+        assert command.signal == "finance" and command.name == "금융 예약" and command.prompt == "" and command.workdir is None
+        assert all(text not in repr((command, reason)) for text in (draft.name, draft.prompt, draft.workdir, w.topic))
+
+
+@async_test
+async def test_signal_never_falls_back_to_an_ordinary_job(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        draft = finance(w)
+        cut(w.book, "begin", after=True)
+        with pytest.raises(Cut):
+            w.make(draft=draft, first=ts("2026-01-05T09:00:00"))
+        w.store.run("UPDATE schedule_jobs SET signal = NULL WHERE key = ?", ("msg:1",))
+        w.step()
+        assert w.cron.stored == {} and w.book.by_key("msg:1").draft["signal_prompt"] == draft.prompt
+        with pytest.raises(CronConflict):
+            w.make()
+        assert w.cron.stored == {}
+
+
+@async_test
+async def test_missing_finance_signal_requires_two_complete_lists_and_retains_content(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        draft = finance(w)
+        made = w.make(draft=draft, owner="head", first=ts("2026-01-05T09:00:00"))
+        w.maker.check_signals("mira", [])
+        w.maker.check_signals("mira", w.cron.jobs("mira"))
+        w.cron.remove("mira", made.job_id)
+        w.maker.check_signals("mira", [])
+        w.maker.check_signals("atlas", [])
+        assert w.step() == [] and not w.book.by_key("msg:1").draft.get("missing")
+        w.maker.check_signals("mira", [])
+        [notice] = w.maker.step()
+        assert notice.text == "예약이 Hermes에서 사라져 실행이 멈췄어요." and notice.topic_id == w.topic
+        w.restart()
+        assert w.step() == [notice]
+        for _ in range(3):
+            w.clock.advance(600)
+            w.maker.check_signals("mira", [])
+            assert w.step() == []
+        row = w.book.by_key("msg:1")
+        assert row.draft["missing"] and row.draft["signal_prompt"] == draft.prompt and row.job_id == made.job_id
+        assert w.cron.names().count("create") == 1
+        w.maker.cancel(row)
+        assert w.book.by_key(row.key) is None
+
+
+@async_test
+async def test_cancel_signal_detaches_before_hermes_and_recovers_when_offline(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        draft = finance(w)
+        w.make(draft=draft, owner="head", first=ts("2026-01-05T09:00:00"))
+        w.cron.fail("remove", HermesUnavailable("끊김"))
+        with pytest.raises(HermesUnavailable):
+            w.maker.cancel(w.book.by_key("msg:1"))
+        row = w.book.by_key("msg:1")
+        assert w.book.orphan(row) and row.topic_id is None and row.due is None
+        assert draft.name not in repr(row) and draft.prompt not in repr(row)
+        w.restart()
+        assert w.step() == [] and w.cron.stored == {} and w.book.by_key(row.key) is None
+
+
+@pytest.mark.parametrize("refusal", ["script", "jobs", "create"])
+@async_test
+async def test_a_refused_finance_request_leaves_nothing_to_appear_later(hermes_home, refusal):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        draft = finance(w)
+        if refusal == "script":
+            w.cron.no_script = {"mira"}
+        else:
+            w.cron.fail(refusal, HermesUnsupported("지원하지 않음"))
+        with pytest.raises(SignalScriptMissing if refusal == "script" else HermesUnsupported):
+            w.make(draft=draft, owner="head", first=ts("2026-01-05T09:00:00"))
+        assert w.book.by_key("msg:1") is None and w.cron.stored == {}
+        w.cron.no_script = set()
+        await w.live("2026-01-06T12:00:00", minutes=10)
+        assert w.cron.stored == {} and w.runs() == {} and w.notices == []
+
+
+@async_test
+async def test_an_unconfirmed_finance_request_is_looked_up_but_never_made_again(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        draft = finance(w)
+        cut(w.cron, "create")
+        with pytest.raises(Cut):
+            w.make(draft=draft, owner="head", first=ts("2026-01-05T09:00:00"))
+        w.restart()
+        w.step()
+        assert w.book.by_key("msg:1").state == "making"
+        w.clock.advance(301)
+        w.step()
+        assert w.book.by_key("msg:1") is None and w.cron.stored == {}
+
+
+@async_test
+async def test_a_missing_signal_cannot_wait_on_an_unavailable_supplement(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        draft = finance(w)
+        made = w.make(draft=draft, owner="head", first=ts("2026-01-05T09:00:00"))
+        w.book.patch("msg:1", supplement=ts("2026-01-05T09:00:00"))
+        w.cron.remove("mira", made.job_id)
+        for _ in range(2):
+            w.maker.check_signals("mira", [])
+        row = w.book.by_key("msg:1")
+        assert row.draft.get("missing") and not row.draft.get("supplement")
+        assert [notice.text for notice in w.step()] == ["예약이 Hermes에서 사라져 실행이 멈췄어요."]
+
+
+@async_test
+async def test_change_holds_the_same_key_as_the_tick_and_refuses_transfers(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        made = w.make()
+        with w.maker.changing("mira", made.job_id):
+            with w.maker._hold("msg:1", wait=False) as free:
+                assert not free
+        w.book.patch("msg:1", transferring_to="staff:pending")
+        with pytest.raises(CronConflict):
+            with w.maker.changing("mira", made.job_id):
+                pytest.fail("이전 중인 예약을 동시에 고쳤습니다.")
+
+
+@pytest.mark.parametrize("once", [True, False])
+@async_test
+async def test_only_a_consumed_one_shot_can_disappear_silently(hermes_home, once):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        draft = finance(w)
+        first = ts("2026-01-05T09:00:00")
+        if once:
+            draft = replace(draft, schedule=first)
+        made = w.make(draft=draft, owner="head", first=first)
+        w.at("2026-01-05T09:05:00")
+        # 다음 시각을 잃은 반복 예약은 소비된 한 번짜리로 간주해서는 안 된다.
+        assert w.book.advance(w.book.by_key("msg:1"), consumed_at=first, next_due=None)
+        w.cron.remove("mira", made.job_id)
+        for _ in range(2):
+            w.maker.check_signals("mira", [])
+        row = w.book.by_key("msg:1")
+        if once:
+            assert row is None and not w.step()
+        else:
+            assert row is not None and row.draft["signal_prompt"] == draft.prompt
+            assert [n.text for n in w.step()] == ["예약이 Hermes에서 사라져 실행이 멈췄어요."]
+
+
+@async_test
+async def test_missing_signal_rechecks_the_id_and_destination_before_the_notice(hermes_home):
+    async with world(hermes_home, "2026-01-05T07:00:00") as w:
+        draft = finance(w)
+        w.make(draft=draft, owner="head", first=ts("2026-01-05T09:00:00"))
+        before = w.book.signals()
+        w.maker.check_signals("mira", [], before)
+        w.book.update("msg:1", job_id="after")
+        w.maker.check_signals("mira", [], before)
+        w.maker.check_signals("mira", [])
+        assert not w.book.by_key("msg:1").draft.get("missing")
+        w.store.run("UPDATE topics SET archived=1 WHERE id=?", (w.topic,))
+        w.maker.check_signals("mira", [])
+        row = w.book.by_key("msg:1")
+        assert row.draft["missing"] and row.draft["signal_name"] == draft.name and w.step() == []

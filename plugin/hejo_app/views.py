@@ -90,6 +90,8 @@ class Views:
             "activities_truncated": bool(row["activities_truncated"]),
             "card": json.loads(row["card"]) if row["card"] else None,
         }
+        if row["preludes"]:
+            message["preludes"] = json.loads(row["preludes"])
         if row["author_kind"] == "user" and row["attachment_ids"]:
             attachments = self._message_attachments(row["topic_id"], json.loads(row["attachment_ids"]))
             if attachments:

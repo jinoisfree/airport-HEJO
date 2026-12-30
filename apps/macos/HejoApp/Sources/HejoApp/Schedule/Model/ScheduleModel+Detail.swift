@@ -8,10 +8,11 @@ extension ScheduleModel {
         var detail = ScheduleDetailState(
             id: entry.id, name: entry.name, staff: entry.staff, source: entry.source, condition: entry.status.condition,
             caption: caption(entry), next: entry.next, alert: alert(entry),
-            ask: entry.job?.prompt ?? "이 아티팩트의 새 판을 만들어요.", when: when(entry), weekdays: ScheduleRule.weekdays(entry.rule))
+            ask: entry.source == .signal ? "예약을 바꾸거나 멈추려면 헤드에게 요청하세요." : entry.job?.prompt ?? "이 아티팩트의 새 판을 만들어요.",
+            when: when(entry), weekdays: ScheduleRule.weekdays(entry.rule))
         detail.places = places(entry)
-        detail.facts = entry.job.map(facts) ?? []
-        detail.pauseNote = pauseNote(entry)
+        detail.facts = entry.source == .signal ? [] : entry.job.map(facts) ?? []
+        detail.pauseNote = entry.source == .signal ? "" : pauseNote(entry)
         // 다시 읽는 동안에도 읽은 기록은 그대로 보인다.
         detail.runsPhase = items.isEmpty ? log?.phase ?? .idle : .ready
         detail.runs = Array(items.prefix(raw.runsShown))
@@ -20,19 +21,23 @@ extension ScheduleModel {
         detail.primary = primary(entry)
         detail.secondary = secondary(entry)
         detail.menu = menu(entry)
-        detail.pane = raw.pane
+        detail.pane = entry.isEditable ? raw.pane : nil
         detail.busy = isBusy(entry.id)
         detail.error = raw.detailError
         return detail
     }
 
-    func when(_ entry: ScheduleEntry) -> String { ScheduleRule.words(entry.rule, local: calendar.timeZone) }
+    func when(_ entry: ScheduleEntry) -> String {
+        if entry.source == .artifact, entry.rule.kind == nil { return "일정 확인 중" }
+        return ScheduleRule.words(entry.rule, local: calendar.timeZone)
+    }
 
     private func caption(_ entry: ScheduleEntry) -> String {
         switch entry.source {
         case .user: place(entry)
         case .agent: "직원이 스스로 만든 예약"
         case .artifact: "아티팩트 갱신"
+        case .signal: "보기 전용"
         case .hejoInternal: "HEJO 내부용"
         }
     }
@@ -45,14 +50,14 @@ extension ScheduleModel {
             let mark: ScheduleMark = status.condition == .broken ? .failed : entry.job?.lastFireError != nil ? .missed : .undelivered
             return .init(mark: mark, at: nil, detail: problem, canSkip: false)
         }
-        return .init(mark: mark, at: status.lastAt, detail: problem, canSkip: status.executionID != nil && mark != .needsAnswer)
+        return .init(mark: mark, at: status.lastAt, detail: problem, canSkip: entry.isEditable && status.executionID != nil && mark != .needsAnswer)
     }
 
     // MARK: 단추
 
     private func primary(_ entry: ScheduleEntry) -> ScheduleDetailState.Primary {
         guard let job = entry.job else { return .openArtifact }
-        if entry.source == .hejoInternal { return .none }
+        if !entry.isEditable { return .none }
         if let live = job.live { return raw.stopping[entry.id] == live.id ? .stopping : .stop }
         if raw.launches[entry.id] != nil { return .starting }
         if entry.status.last == .needsAnswer { return .answer }
@@ -63,7 +68,7 @@ extension ScheduleModel {
     private func secondary(_ entry: ScheduleEntry) -> ScheduleDetailState.Secondary {
         switch entry.source {
         case .artifact: .turnOffDaily
-        case .hejoInternal: .none
+        case .hejoInternal, .signal: .none
         case .user, .agent: entry.isFinished ? .reschedule : .edit
         }
     }
@@ -93,6 +98,7 @@ extension ScheduleModel {
     // MARK: 받을 곳
 
     func places(_ entry: ScheduleEntry) -> [SchedulePlace] {
+        if entry.source == .signal { return [.init(id: "signal", kind: .local, title: "헤드에게 확인하세요.")] }
         guard let job = entry.job else { return [.init(id: "artifact", kind: .artifact, title: "아티팩트 새 판으로 저장")] }
         var places: [SchedulePlace] = []
         if entry.link?.destination == .topic, let topic = entry.link?.topicID {
@@ -110,6 +116,7 @@ extension ScheduleModel {
 
     /// 목록과 안내판에 쓰는 짧은 이름.
     func place(_ entry: ScheduleEntry) -> String {
+        if entry.source == .signal { return "헤드에게 요청" }
         let places = places(entry)
         let first = switch places[0].kind {
         case .artifact: "아티팩트"
@@ -169,7 +176,7 @@ extension ScheduleModel {
 
     /// 새것부터. 도는 실행이 기록에 아직 없으면 맨 위에 더한다(`run`이 없다).
     private func runRecords(_ entry: ScheduleEntry) -> [(row: ScheduleRunRow, run: ScheduleRun?)] {
-        guard let job = entry.job else { return [] }
+        guard entry.source != .signal, let job = entry.job else { return [] }
         let received = entry.link?.destination == .topic
         var rows: [(row: ScheduleRunRow, run: ScheduleRun?)] = [], seen: Set<String> = []
         if let live = job.live, let at = live.startedAt ?? live.claimedAt,
@@ -267,7 +274,8 @@ extension ScheduleModel {
 
     /// `value`가 `nil`이면 지운다.
     func writeNote(_ key: String, _ value: String?) {
-        guard case .notes(let notes)? = raw.pane, notes.saving == nil, case .job(let profile, let jobID)? = state.selected else { return }
+        guard case .notes(let notes)? = raw.pane, notes.saving == nil, case .job(let profile, let jobID)? = state.selected,
+              state.selected.flatMap(entry)?.isEditable == true else { return }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return editNotes { $0.error = "메모의 이름을 적어 주세요." } }
         editNotes { $0.saving = key; $0.error = nil }

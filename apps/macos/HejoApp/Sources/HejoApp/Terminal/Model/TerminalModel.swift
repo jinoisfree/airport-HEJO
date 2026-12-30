@@ -317,12 +317,16 @@ final class TerminalModel {
     private(set) var selectedTopicID: String? {
         didSet {
             guard selectedTopicID != oldValue else { return }
+            replyBubbles = ReplyBubbles()
             browserScrollTarget = nil
             browserHistory.select(topicID: selectedTopicID)
             syncSecureInputs()
             syncTickets()
-            returnsToStart = false
-            if oldValue != nil, overlay == nil { parkTopicStart() }
+            if let oldValue, writingNewTopic {
+                startTopicIDs.insert(oldValue)
+                parkTopicStart()
+            }
+            startTopicIDs.formIntersection(returnTopicIDs)
         }
     }
     private(set) var topicFilter: TopicFilter = .all
@@ -356,8 +360,11 @@ final class TerminalModel {
             cancelRecallChat()
             // 기존 질문창의 명시적 취소는 폐기다. 다른 창을 열 때는 입력면의 초안만 접는다.
             if oldValue == .newTopic { topicStart = nil }
-            else if topicStart != nil { returnsToStart = true; parkTopicStart() }
-            if overlay == .newTopic { returnsToStart = false; openTopicStart() }
+            else if topicStart != nil {
+                if let selectedTopicID { startTopicIDs.insert(selectedTopicID) }
+                parkTopicStart()
+            }
+            if overlay == .newTopic { openTopicStart() }
             else { uncoverComposer() }
         }
     }
@@ -376,8 +383,15 @@ final class TerminalModel {
     /// 전송을 예약한 뒤 원래 면으로 돌아와도 그 전의 키 입력은 무효다.
     private(set) var composerGeneration = 0
     private var parkedStarts: [String: TopicStartCard] = [:]
-    /// 다른 창이나 화면이 입력창을 가려 New topic을 접었다. 가린 것이 사라지면 그 면으로 돌아간다.
-    @ObservationIgnored private var returnsToStart = false
+    /// New topic을 고른 채 가려졌거나 앱이 잠깐 떠난 주제. 그 주제가 다시 보이면 New topic으로 돌아간다.
+    @ObservationIgnored private var startTopicIDs: Set<String> = []
+    /// 앱이 잠깐 다른 대화를 보이는 동안 돌아오려고 적어 둔 주제(아티팩트·예약, 라이트 모드, 금융이나 끊긴 연결).
+    private var returnTopicIDs: Set<String> {
+        let general = selectedProjectID == nil || isFinanceSelected ? generalReturn : nil
+        // 관제실에서 라이트 모드로 갔으면 돌아와도 주제를 되돌리지 않는다.
+        let full = presentation.returnSelection.flatMap { $0.projectID == headProject?.id ? nil : $0 }
+        return Set([deskReturn?.topicID, full?.topicID, general?.topicID].compactMap { $0 })
+    }
     var hasParkedStart: Bool { parkedStarts.values.contains { $0.hasContent } }
     /// 앱의 시계(질문창 `다시 보내기` 기한 판정. 시험에서 바꾼다).
     @ObservationIgnored var now: @Sendable () -> Date = { Date() }
@@ -423,6 +437,8 @@ final class TerminalModel {
     private(set) var drafts: [String: TopicDraft] = [:]
     /// 서버가 받았다고 답하기 전의 내 글(주제별 보낸 순서). **메모리에만** 둔다.
     private(set) var outgoing = OutgoingMessages()
+    /// 메시지가 바뀔 때 그 행만 다시 그리므로 경계 자체는 목록이 관찰하지 않는다.
+    @ObservationIgnored private(set) var replyBubbles = ReplyBubbles()
     /// 채팅 목록이 그리는 줄: 서버 목록에 보내는 중인 내 글을 합친 것.
     var chatRows: [ChatRow] { selectedTopicID.map { outgoing.rows(topicID: $0, items: messages.items) } ?? [] }
     /// 내 글별 전달 상태(읽음 판정). **메모리에만** 둔다. 입력창 위 전달 줄(`drafts`의 `deliveries`)과 따로 든다.
@@ -991,7 +1007,7 @@ final class TerminalModel {
         drafts.removeAll()
         draftHeads.removeAll()
         topicStart = nil
-        returnsToStart = false
+        startTopicIDs.removeAll()
         parkedStarts.removeAll()
         dropSends()
         overlay = nil
@@ -1280,6 +1296,7 @@ final class TerminalModel {
         guard let clients else { return }
         if selectedProjectID == id, topicID == nil || topicID == selectedTopicID { return }
         let projectChanged = selectedProjectID != id
+        let starts = startTopicIDs.intersection(returnTopicIDs)
         if projectChanged { cancelRecallChat() }
         if projectChanged { crossFinanceBoundary(to: id) }
         selectedProjectID = id
@@ -1304,7 +1321,11 @@ final class TerminalModel {
                 lookupUnlistedProject(id)
             }
         }
-        if let topicID { selectTopic(topicID, known: known) }
+        if let topicID {
+            selectTopic(topicID, known: known)
+            if starts.contains(topicID) { startTopicIDs.insert(topicID) }
+            uncoverComposer()
+        }
     }
 
     // MARK: 금융 창(내장 금융 공간, V7.4)
@@ -1720,6 +1741,9 @@ final class TerminalModel {
                     break
                 }
                 guard let self, self.selectedTopicID == id else { break }
+                if self.messages.generation != state.generation || self.messages.items.first?.id != state.items.first?.id {
+                    self.replyBubbles.keepListed(state.items)
+                }
                 self.messages = ListState(state)
                 self.pruneOutgoing()
                 self.syncBrowserHistory()
@@ -2238,6 +2262,7 @@ final class TerminalModel {
     }
 
     private func openTopicStart() {
+        if let selectedTopicID { startTopicIDs.remove(selectedTopicID) }
         topicStart = selectedProjectID.flatMap { parkedStarts.removeValue(forKey: $0) }
             ?? TopicStartCard(clientMessageID: makeClientMessageID(), projectID: selectedProjectID,
                               head: isHeadSelected ? head?.profile : nil)
@@ -2261,15 +2286,14 @@ final class TerminalModel {
 
     /// 다른 화면이 입력창을 가렸다. 고른 면은 기억하고 접어 두어, 늦은 응답이 그 화면을 가로채지 않게 한다.
     func coverComposer() {
-        guard writingNewTopic, recallChat == nil else { return }
-        returnsToStart = true
+        guard writingNewTopic, recallChat == nil, let selectedTopicID else { return }
+        startTopicIDs.insert(selectedTopicID)
         parkTopicStart()
     }
 
     /// 가린 창이나 화면이 사라졌다. 가려지기 전에 New topic이었으면 그 면으로 돌아간다.
     func uncoverComposer() {
-        guard returnsToStart, overlay == nil, offersComposerSwitch else { return }
-        returnsToStart = false
+        guard let selectedTopicID, startTopicIDs.contains(selectedTopicID) else { return }
         switchComposer(toNew: true)
     }
 
@@ -3730,6 +3754,7 @@ final class TerminalModel {
                     if !Task.isCancelled { observers.removeValue(forKey: "unread")?.cancel() }
                 }
                 if reconnecting {
+                    replyBubbles.reconnected()
                     voiceCall.eventsRestarted()
                     // 헤드 읽기가 늦거나 실패해도 이벤트는 바로 읽는다.
                     Task { [weak self] in await self?.refreshHead() }
@@ -3956,8 +3981,20 @@ final class TerminalModel {
             }
         case .messageDelta, .messageActivity:
             if case .messageActivity(let data) = event { tickets.apply(data) }
-            if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
+            if let topicID = selectedTopicID, let loader = messagesLoader {
+                if case .messageDelta(let delta) = event, delta.topicID == topicID {
+                    replyBubbles.received(delta)
+                } else if case .messageActivity(let data) = event, data.topicID == topicID,
+                          replyBubbles.needsText(data), selectedTopic?.isCustomer == false,
+                          // 화면은 여러 이벤트를 모아 그릴 수 있다. 바로 앞 조각까지 반영한 로더에서 읽는다.
+                          let before = await loader.state.items.first(where: { $0.id == data.messageID }),
+                          loader === messagesLoader {
+                    replyBubbles.record(data, before: before)
+                }
+                await loader.apply(event, topicID: topicID)
+            }
         case .messageCompleted(let data):
+            if data.topicID == selectedTopicID { replyBubbles.completed(data.message) }
             tickets.seed(data.message)
             // 카드 없이 바로 바꾼 서버 설정은 이 이벤트로만 알 수 있다.
             reloadAfterSettings(data.message.settingChanges ?? [])

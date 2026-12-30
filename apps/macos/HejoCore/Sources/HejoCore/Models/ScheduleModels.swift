@@ -296,6 +296,7 @@ public protocol ScheduleService: Sendable {
 
 /// 예약과 HEJO 대화의 연결 정보.
 public struct ScheduleLink: Sendable, Equatable, Codable {
+    public enum Signal: String, Sendable, Codable { case finance, artifact }
     public enum Destination: String, Sendable, Codable {
         case topic, none
         /// 받을 대화가 지워졌다.
@@ -311,10 +312,13 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
     public var seenExecutionID: String?
     /// 결과를 30분 넘게 읽지 못했으면 처음 못 읽은 시각. 아니면 응답에 키가 없다.
     public var unreadSince: String?
+    public var signal: Signal?
+    public var artifactID: String?
 
     public init(
         profile: String, jobID: String, name: String, destination: Destination = .none, topicID: String? = nil,
-        pauseNote: String? = nil, pausedAt: String? = nil, seenExecutionID: String? = nil, unreadSince: String? = nil
+        pauseNote: String? = nil, pausedAt: String? = nil, seenExecutionID: String? = nil, unreadSince: String? = nil,
+        signal: Signal? = nil, artifactID: String? = nil
     ) {
         self.profile = profile
         self.jobID = jobID
@@ -325,6 +329,8 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
         self.pausedAt = pausedAt
         self.seenExecutionID = seenExecutionID
         self.unreadSince = unreadSince
+        self.signal = signal
+        self.artifactID = artifactID
     }
 
     enum CodingKeys: String, CodingKey {
@@ -335,6 +341,8 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
         case pausedAt = "paused_at"
         case seenExecutionID = "seen_execution_id"
         case unreadSince = "unread_since"
+        case signal
+        case artifactID = "artifact_id"
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -348,12 +356,14 @@ public struct ScheduleLink: Sendable, Equatable, Codable {
         try c.encode(pausedAt, forKey: .pausedAt)
         try c.encode(seenExecutionID, forKey: .seenExecutionID)
         try c.encodeIfPresent(unreadSince, forKey: .unreadSince)
+        try c.encodeIfPresent(signal, forKey: .signal)
+        try c.encodeIfPresent(artifactID, forKey: .artifactID)
     }
 }
 
 public struct ScheduleLinks: Sendable, Equatable, Codable {
     public var schedules: [ScheduleLink]
-    /// 아직 Hermes로 옮기지 못한 매일 예약의 수.
+    /// 아직 Hermes로 옮기지 못한 매일 예약의 수. 신호로 넘어갈 금융·아티팩트 예약은 세지 않는다.
     public var moving: Int
 
     public init(schedules: [ScheduleLink] = [], moving: Int = 0) {
@@ -456,7 +466,7 @@ public struct ScheduleIncident: Sendable, Equatable, Codable, Identifiable {
     }
 }
 
-/// 플러그인의 예약 경로 8개. `ScheduleLinkClient`가 구현한다. 옛 플러그인이면 `HejoError.isUnsupportedByServer`가 참인 404다.
+/// 플러그인의 예약 경로 9개. `ScheduleLinkClient`가 구현한다. 옛 플러그인이면 `HejoError.isUnsupportedByServer`가 참인 404다.
 public protocol ScheduleLinkService: Sendable {
     func links() async throws -> ScheduleLinks
     @discardableResult
@@ -466,6 +476,8 @@ public protocol ScheduleLinkService: Sendable {
     func setNote(profile: String, jobID: String, key: String, value: String?) async throws -> [ScheduleNote]
     /// 이유를 적어 중지한다. 돌고 있는 실행이 없으면 거짓.
     func cancel(profile: String, jobID: String, reason: String) async throws -> Bool
+    /// 멈춘 예약을 켜고 다음 실행 시각을 받는다.
+    func resume(profile: String, jobID: String) async throws -> Date
     /// 끝난 한 번짜리를 새 시각으로 되살린다. 다음 실행 시각을 돌려준다.
     func rearm(profile: String, jobID: String, at: Date) async throws -> Date?
     func incidents(profile: String) async throws -> [ScheduleIncident]

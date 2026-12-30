@@ -110,7 +110,7 @@ extension ArtifactLibrary {
             let detail = try await server.updateArtifact(id: id, title: nil, daily: on)
             return {
                 $0.adoptWritten(detail)
-                $0.tell(on ? "매일 오전 8시에 새로 만들어요" : "매일 새로 만들기를 껐어요")
+                $0.tell(on ? "매일 새로 만들기를 켰어요. 예약 화면에서 일정을 확인하세요." : "매일 새로 만들기를 껐어요")
             }
         }
     }

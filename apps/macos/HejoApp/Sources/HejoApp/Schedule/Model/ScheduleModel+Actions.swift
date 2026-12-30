@@ -77,14 +77,30 @@ extension ScheduleModel {
 
     // MARK: 켜고 끄기
 
+    /// 켜기는 플러그인이 다음 차례를 정한다. 답이 유실돼도 쓰기를 반복하지 않고 Hermes 목록으로 확인한다.
+    func changeActivation(_ profile: String, _ jobID: String, on: Bool) async throws -> ScheduleJob {
+        try await confirmed(profile, jobID, { $0.enabled == on }) { service in
+            if !on { return try await service.pause(profile: profile, jobID: jobID) }
+            guard let links else { throw ScheduleNotice.offline }
+            do {
+                _ = try await stay(await links.resume(profile: profile, jobID: jobID))
+            } catch let error as HejoError where error.isUnsupportedByServer {
+                // 0.8.19 플러그인에는 이 경로가 없다. 그 판의 앱처럼 Hermes에서 바로 켠다.
+                return try await service.resume(profile: profile, jobID: jobID)
+            }
+            guard let job = try await reread(profile).first(where: { $0.id == jobID }), job.enabled else {
+                throw ScheduleNotice("예약이 켜졌는지 확인하지 못했어요. 예약 목록을 확인해 주세요.")
+            }
+            return job
+        }
+    }
+
     func setOn(_ id: ScheduleID, _ on: Bool) {
         if case .artifact = id { return on ? () : turnOffDaily(id) }
         guard let entry = entry(id), entry.isEditable, let job = entry.job, job.enabled != on, !isBusy(id) else { return }
         guard !entry.isFinished else { return fail(id, ScheduleNotice("이미 끝난 예약이에요. ‘다시 예약’에서 시각을 정해 주세요.")) }
         change(id, turning: on) { [self] in
-            let changed = try await confirmed(job.profile, job.id, { $0.enabled == on }) {
-                on ? try await $0.resume(profile: job.profile, jobID: job.id) : try await $0.pause(profile: job.profile, jobID: job.id)
-            }
+            let changed = try await changeActivation(job.profile, job.id, on: on)
             adopt(changed)
             if on, entry.link?.pauseNote != nil {
                 // 메모를 지우지 못해도 켜진 것은 그대로다. 옛 메모는 멈춘 시각이 달라 보이지 않는다.
@@ -129,7 +145,8 @@ extension ScheduleModel {
 
     /// 요청의 답은 실행이 끝나야 올 수도 있다. 시작과 끝은 목록의 실행으로 판정한다.
     private func launch(_ id: ScheduleID) {
-        guard case .job(let profile, let jobID) = id, let job = entry(id)?.job, job.live == nil, raw.launches[id] == nil else { return }
+        guard case .job(let profile, let jobID) = id, let entry = entry(id), entry.isEditable,
+              let job = entry.job, job.live == nil, raw.launches[id] == nil else { return }
         guard let service else { return fail(id, ScheduleNotice.offline) }
         raw.launches[id] = ScheduleLaunch(before: Self.stamp(job))
         raw.detailError = nil
@@ -205,7 +222,8 @@ extension ScheduleModel {
 
     /// 중지는 요청이다. 같은 실행이 `cancelled`로 끝난 것을 목록에서 봐야 멈춘 것이다.
     func stop(_ id: ScheduleID, reason: String) {
-        guard case .job(let profile, let jobID) = id, let live = entry(id)?.job?.live, raw.stopping[id] == nil else { return }
+        guard case .job(let profile, let jobID) = id, let entry = entry(id), entry.isEditable,
+              let live = entry.job?.live, raw.stopping[id] == nil else { return }
         guard let service else { return fail(id, ScheduleNotice.offline) }
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines), links = links
         raw.stopping[id] = live.id
@@ -290,7 +308,7 @@ extension ScheduleModel {
                 var changed = try await stay(await online().update(
                     profile: job.profile, jobID: job.id, changes: [.schedule: schedule ?? .null, .graceMinutes: .null]))
                 if !changed.enabled {
-                    changed = try await confirmed(job.profile, job.id, \.enabled) { try await $0.resume(profile: job.profile, jobID: job.id) }
+                    changed = try await changeActivation(job.profile, job.id, on: true)
                 }
                 adopt(changed)
             }
@@ -307,7 +325,7 @@ extension ScheduleModel {
 
     /// 그 실행 하나만 확인할 일에서 뺀다. 다음 실패는 다시 나온다.
     func skip(_ id: ScheduleID) {
-        guard let entry = entry(id), let job = entry.job, let run = entry.status.executionID else { return }
+        guard let entry = entry(id), entry.isEditable, let job = entry.job, let run = entry.status.executionID else { return }
         change(id) { [self] in
             try await putLink(job.profile, job.id, .init(name: job.name, seenExecutionID: .some(run)))
         }

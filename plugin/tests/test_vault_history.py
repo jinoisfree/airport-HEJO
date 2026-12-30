@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -84,11 +85,38 @@ async def test_retention_without_approval_traffic(hermes_home):
         service = env.runtime.service
         service.store.vault_record("old", "atlas", "lock", "approved", "succeeded")
         env.clock.advance(30 * 86400 - 1)
-        await service.tick_daily()
+        env.runtime.engine._maintain()
         assert service.store.scalar("SELECT COUNT(*) FROM vault_audit") == 1
         env.clock.advance(1)
-        await service.tick_daily()
+        env.runtime.engine._maintain()
         assert service.store.scalar("SELECT COUNT(*) FROM vault_audit") == 0
+
+
+@pytest.mark.parametrize("failed", ["tick_daily", "expire_vault_history", "purge"])
+@async_test
+async def test_cleanup_runs_independently_and_stops_with_the_engine(hermes_home, monkeypatch, failed):
+    async with make_env(hermes_home) as env:
+        engine = env.runtime.engine
+        calls = []
+
+        async def runner():
+            run("tick_daily")
+
+        def run(name):
+            calls.append(name)
+            if name == failed:
+                raise RuntimeError("정리 중단")
+
+        monkeypatch.setattr(engine.store, "expire_vault_history", lambda: run("expire_vault_history"))
+        monkeypatch.setattr(engine.artifacts, "purge", lambda: run("purge"))
+        engine.tick_daily = runner
+        engine.start_daily()
+        task = engine.daily_task
+        engine.start_daily()
+        await asyncio.sleep(0)
+        assert calls == ["tick_daily", "expire_vault_history", "purge"]
+        assert engine.daily_task is task and not task.done()
+    assert task.done() and engine.daily_task is None
 
 
 def test_scope_retention_and_atomic_claim(tmp_path):

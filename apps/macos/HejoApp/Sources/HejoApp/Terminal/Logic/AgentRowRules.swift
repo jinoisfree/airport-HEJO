@@ -14,7 +14,7 @@ enum AgentRowRules {
     /// 직원 메시지의 글 말풍선을 그릴지. 답 글이 오기 전(streaming이고 보일 글이 빈) 동안만 그리지 않는다.
     /// 끝난·실패한·중단된 답은 글이 비어도 그린다(상태 글이 말풍선 안에 보인다).
     static func showsTextBubble(for message: Message) -> Bool {
-        !(message.state == .streaming && CustomerCardRules.fallbackText(for: message).isEmpty)
+        message.preludes?.isEmpty == false || !(message.state == .streaming && CustomerCardRules.fallbackText(for: message).isEmpty)
     }
 
     /// 머리줄에 답 복사 아이콘을 보일지. 직원 답이고 본문 글이 공백·줄바꿈만이 아닐 때만 보인다(상태·평가 가능 여부와 무관).

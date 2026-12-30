@@ -953,7 +953,8 @@ struct MessageList: View {
         StableRow(key: key) {
             MessageRow(
                 message: key.message, members: key.members, gate: key.gate, model: model, cardButtons: key.cardButtons,
-                isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram, isSecret: topic.secret,
+                isCustomer: topic.isCustomer, isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram,
+                isSecret: topic.secret,
                 entrance: entrance, reveal: reveal, rowID: key.id, isLocal: key.row.isLocal)
                 .modifier(ReplyVisibility(model: model, message: key.message))
                 .modifier(PushTargetVisibility(model: model, message: key.message))
@@ -1392,6 +1393,7 @@ struct MessageRow: View {
     let model: TerminalModel
     /// 이 메시지가 마지막 카드일 때 카드 아래 보일 `next` 버튼 글자(아니면 빈 배열).
     var cardButtons: [String] = []
+    var isCustomer = false
     var isInstagram = false
     /// 시크릿 대화의 답은 평가를 받지 않는다.
     var isSecret = false
@@ -1560,20 +1562,31 @@ struct MessageRow: View {
         case .completed: .completed
         case .failed, .cancelled: .stopped
         }
-        return AnswerRevealContext(id: message.id, phase: phase, tracker: reveal) {
+        return AnswerRevealContext(id: message.id, phase: phase, tracker: reveal, sourceLength: message.text.utf8.count) {
             revealFinished = true
             reveal.onFinished?()
         }
     }
 
     private var textBubble: some View {
-        let stateLine = AgentRowRules.stateLine(for: message)   // 실패·중단 안내는 고정 문구라 그냥 Text로 그린다
+        let texts = isCustomer
+            ? [CustomerCardRules.fallbackText(for: message)] : model.replyBubbles.texts(for: message)
+        return AnswerBubbles(texts: texts, isStreaming: message.state == .streaming, artifacts: message.artifacts ?? [], reveal: revealContext) {
+            visible, first, last in
+            bubble(visible, source: texts.last ?? "", first: first, last: last)
+        }
+        .bubbleEntrance(id: rowID ?? message.id, mine: false, tracker: entrance)
+    }
+
+    private func bubble(_ visible: [AnswerRevealParts.Visible]?, source: String, first: Bool, last: Bool) -> some View {
+        let stateLine = last ? AgentRowRules.stateLine(for: message) : nil
         return VStack(alignment: .leading, spacing: 4) {
             // 직원 답(·카드를 그릴 수 없을 때의 markdown)은 서식으로 그린다. 글자 선택은 `FormattedMessageText`가 켠다.
             // 스트리밍 표시(▍)는 글에 붙이면 열린 서식·표를 깨므로 두지 않는다(진행 상태는 작업 줄 H4가 보여 준다).
             MessageBodyText(
-                source: CustomerCardRules.fallbackText(for: message), isStreaming: message.state == .streaming,
-                scheme: nil, members: model.crew, model: model, artifacts: message.artifacts ?? [], reveal: revealContext)
+                source: source, isStreaming: message.state == .streaming,
+                scheme: nil, members: model.crew, model: model, artifacts: message.artifacts ?? [], visible: visible,
+                reveal: visible == nil ? revealContext : nil)
             if let line = stateLine { Text(line).font(.system(size: 11)).foregroundStyle(stateColor) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -1584,7 +1597,7 @@ struct MessageRow: View {
             UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 14)
                 .strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
         .overlay(alignment: .topTrailing) {
-            if message.cleared {
+            if first && message.cleared {
                 ClearedStamp(gate: gate, dateText: TerminalFormat.stampDate(iso: message.completedAt ?? message.createdAt))
                     .offset(x: 26, y: -34)
             }
@@ -1601,7 +1614,6 @@ struct MessageRow: View {
             }
         }
         .bubbleWidth(.bubble, probe: probe)
-        .bubbleEntrance(id: rowID ?? message.id, mine: false, tracker: entrance)
     }
 
     /// 설정 창 '메시지 버튼 표시'(S16)를 입힌, 이 메시지 아래 보일 버튼(다시 시도만. 복사 버튼은 10단계에서 없앴다).

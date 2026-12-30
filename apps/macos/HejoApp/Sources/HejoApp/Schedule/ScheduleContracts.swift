@@ -35,6 +35,8 @@ enum ScheduleSource: Equatable {
     case agent
     /// 아티팩트의 `매일 새로 만들기`. 끄기만 된다.
     case artifact
+    /// 금융 또는 연결 정보를 확인하지 못한 예약 신호. 보기만 된다.
+    case signal
     /// HEJO가 쓰는 예약(`hejo-recall…`). 바꾸거나 지울 수 없다.
     case hejoInternal
 }
