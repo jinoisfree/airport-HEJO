@@ -60,6 +60,11 @@ struct DevFlipState: Equatable, Sendable {
         self.paired = paired ?? false
     }
 
+    // 입력 때문에 보류한 앞면 요청도 직접 다른 개발을 고른 순간에는 이미 본 요청이다.
+    mutating func markSeen(_ requests: Set<String>) {
+        seen = requests
+    }
+
     /// 사용자의 뒤집기 요청. '동작 줄이기'면 회전 없이 바로 바꾼다. 받아들이지 않은 요청은 거짓이다.
     @discardableResult
     mutating func flip(reduceMotion: Bool) -> Bool {

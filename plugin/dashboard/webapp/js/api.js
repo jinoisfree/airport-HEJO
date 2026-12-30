@@ -265,6 +265,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     answerChoiceCard: (topicId, id, optionId) => plugin(`/topics/${seg(topicId)}/choice-cards/${seg(id)}/respond`, { method: 'POST', body: { option_id: optionId } }),
 
     /** 서명에 쓸 한 번짜리 번호와 등록된 기기. 번호는 60초 뒤 무효다. */
+    devHub: (body, signal) => plugin("/studio/jobs", { method: "POST", body, signal, redirect: "error", mode: "same-origin" }),
     studioConsent: () => plugin('/studio/consent', { method: 'POST', body: {} }),
     /** 서명한 푸시를 실행한다. 실제로 푸시되므로 결과를 몰라도 다시 보내지 않는다. */
     approvePush: (body) => plugin('/studio/approvals', { method: 'POST', body, waitMs: TIMING.approvalMs }),

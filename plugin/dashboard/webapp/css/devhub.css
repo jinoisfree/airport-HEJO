@@ -1,0 +1,85 @@
+.hub-shell button:where(:not(.composer-send)) {
+  pointer-events:auto; color:#ffc53d; background:#302c22; border:0; border-radius:8px;
+  padding:8px; font-size:13px; font-weight:650; cursor:pointer;
+}
+.hub-open { --bar:calc(48px + var(--safe-top)); --left:46%; background:#0b1421; }
+.hub-open #header { left:var(--left); top:var(--bar) }
+.hub-open #card { margin:var(--bar) 0 0 var(--left) }
+.hub-dev :is(#card,#header) { visibility:hidden }
+.hub-shell { position:absolute; inset:0; color:#e3ecfa; pointer-events:none }
+.hub-nav,.hub-board,.hub-back { position:absolute; pointer-events:auto }
+.hub-nav { inset:var(--safe-top) 12px auto; display:flex; align-items:center; height:48px; gap:8px }
+.hub-nav button { background:transparent; white-space:nowrap }
+.hub-nav button:first-child { margin-right:auto; color:white }
+.hub-board { inset:var(--bar) calc(100% - var(--left)) var(--safe-bottom,0px) 0; display:grid;
+  grid-template-rows:auto auto minmax(0,1fr); gap:14px; padding:12px 16px 0;
+  background-image:linear-gradient(#8caad209 1px,transparent 1px),linear-gradient(90deg,#8caad209 1px,transparent 1px); background-size:32px 32px }
+.hub-summary,.hub-line { display:flex; align-items:center; gap:16px; font-size:13px }
+.hub-summary { color:#ffc53d }
+.hub-summary strong { font-size:18px; color:white }
+.hub-summary p { color:#adbdd3; font-size:12px; margin:10px 0 }
+.hub-summary button { margin-left:5px; padding:6px }
+.hub-tower { position:relative; width:42%; max-width:216px; aspect-ratio:216/138; overflow:hidden; border-radius:12px; border:1px solid #ffc53d }
+.hub-tower canvas { position:absolute; width:100%; bottom:0; left:0 }
+.hub-tower span { position:absolute; top:5px; left:5px; border-radius:6px; background:#0c1421ca; color:white; padding:3px; font-size:10px }
+.hub-line { justify-content:space-between; font-weight:bold; min-height:28px }
+.hub-wall { display:grid; gap:14px; grid-template-columns:repeat(3,minmax(0,1fr)); grid-auto-rows:max(165px,calc(50% - 9px));
+  padding:6px; overflow:auto; align-content:start; overscroll-behavior:contain; overflow-anchor:none }
+.hub-wall button { display:flex; flex-direction:column; position:relative; min-height:0; border-radius:12px; padding:0;
+  text-align:left; background:#142236; color:#b5c6de; border:1px solid #8caad240 }
+.hub-wall button[data-state=waiting] { color:#ffc53d; border-color:#f2b01e99; background:#302c22 }
+.hub-wall button[data-state=disconnected] { border:1px dashed #8caad280 }
+.hub-wall button[aria-pressed=true] { border:2px solid #ffc53d }
+.hub-wall button > strong,.hub-wall button > span:not(.hub-screen) {
+  margin:0 10px 9px; max-width:calc(100% - 20px); white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.hub-screen { display:flex; flex:1; min-height:0; flex-direction:column; align-self:stretch; gap:8px; margin-bottom:10px;
+  background:#1e2024; border-radius:11px 11px 0 0; padding:10px; font-size:11px; color:#ccd2dc; overflow:hidden; overflow-wrap:anywhere }
+.hub-screen small { margin-top:auto }
+@property --hub-angle { syntax:"<angle>"; inherits:false; initial-value:0deg }
+@keyframes hub-lap { to { --hub-angle:360deg } }
+.hub-wall button[data-state=running]::after {
+  content:""; position:absolute; inset:-1px; padding:3px; border-radius:12px;
+  background:conic-gradient(from var(--hub-angle),transparent 40%,#1fff92);
+  mask:linear-gradient(black 0 0) content-box,linear-gradient(black 0 0); mask-composite:exclude;
+  animation:hub-lap 3.6s linear infinite paused; pointer-events:none }
+.hub-wall button[data-state=running].in-view::after { animation-play-state:running }
+.hub-wall button[data-state=running][aria-pressed=true]::after { inset:-7px; border-radius:16px }
+.hub-back { display:none; inset:var(--bar) 12px calc(12px + var(--safe-bottom,0px)) var(--left); padding:12px 0 0;
+  background:var(--bg); color:var(--ink); border-radius:16px; flex-direction:column; gap:12px; overflow-wrap:anywhere }
+.hub-dev .hub-back { display:flex }
+.hub-ticket { display:flex; align-items:center; margin:0 12px; border:1px solid var(--track); border-radius:14px;
+  background:var(--card); color:var(--card-ink); padding:4px 0 4px 14px }
+.hub-ticket .header-line { position:static; min-width:0; flex:1; padding-right:10px }
+.hub-ticket .chathead-code { padding:13px 16px; border-left:1px dashed var(--track); font-size:17px }
+.hub-back .composer-row { justify-content:space-between; align-items:center; color:var(--field-dim); font-size:14px }
+.hub-log { flex:1; min-height:0; overflow:auto; padding:0 14px; font-size:13px }
+.hub-log .chatrow { margin:12px 0; white-space:pre-wrap }
+.hub-log button { background:#ffc53d; color:#211b10; min-height:42px }
+.hub-log button:disabled { opacity:.5 }
+.hub-purpose { white-space:pre-wrap; margin:8px 0; user-select:text }
+@media (max-width:760px) {
+  .hub-open { --left:0px }
+  .hub-open:not(.hub-talk) :is(#card,#header,.hub-back),.hub-talk .hub-board { display:none }
+  .hub-board { right:0; padding:10px; gap:10px }
+  .hub-wall { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+  .hub-back { left:12px }
+  .hub-nav { gap:2px; left:4px; right:4px }
+  .hub-nav button { font-size:12px; padding:6px; min-width:0; overflow:hidden; text-overflow:ellipsis }
+  .hub-nav button:nth-child(2),.hub-nav button:nth-child(3) { color:#adbdd3; border-radius:0; border-bottom:2px solid transparent }
+  .hub-nav button[aria-current=page] { color:#ffc53d; border-color:currentColor }
+  .hub-summary { gap:12px }
+}
+@media (prefers-reduced-motion:reduce) {
+  .hub-wall button[data-state=running]::after { animation:none; background:#1fff92 }
+}
+.hub-screen b { background:#2b2d33; padding:8px; border-radius:6px; white-space:pre-wrap; overflow:hidden; font-weight:500 }
+.hub-wall button[data-state=running] { filter:drop-shadow(0 0 2px #1fff9222) }
+.hub-log { position:relative }
+.hub-request { min-width:0; padding:12px; border:1px solid #ffc53d88; border-radius:12px; margin:16px 0; color:white; background:#20242b }
+.hub-request legend,.hub-request summary { color:#ffc53d; padding:5px; cursor:pointer }
+.hub-request pre { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; background:#16181c; padding:9px; border-radius:8px }
+.hub-request input { width:100%; font-size:16px; background:#30333a; color:white; border:0; padding:10px; border-radius:9px }
+.hub-request button { margin:6px 6px 6px 0 }
+.hub-request small { display:block }
+.hub-summary > div:last-child { min-width:0 }
+.hub-summary p { line-height:1.5 }

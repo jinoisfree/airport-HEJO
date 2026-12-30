@@ -1,0 +1,52 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "hub_detail",
+      "server_id": "srv_example_1",
+      "agent_id": "22222222-2222-4222-8222-222222222222"
+    }
+  },
+  "status": 200,
+  "response": {
+    "state": "connected",
+    "questions": [
+      {
+        "id": "ask1",
+        "kind": "tool",
+        "title": "명령 실행",
+        "detail": "{\n  \"name\": \"Bash\",\n  \"title\": \"명령 실행\",\n  \"input\": {\n    \"command\": \"date\"\n  }\n}",
+        "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "masked": false,
+        "blocked": "",
+        "questions": [],
+        "actions": [
+          {
+            "id": "reject",
+            "label": "거절",
+            "behavior": "deny"
+          },
+          {
+            "id": "accept",
+            "label": "허용",
+            "behavior": "allow"
+          }
+        ]
+      }
+    ],
+    "timeline": [
+      {
+        "kind": "assistant_message",
+        "text": "시각을 확인합니다.",
+        "masked": false,
+        "truncated": false
+      }
+    ]
+  }
+}

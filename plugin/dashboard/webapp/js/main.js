@@ -1,3 +1,4 @@
+import { mountDevHub } from "./devhub.js";
 // 조립만 한다: 통신 → 상태 → 동작 → 화면. 화면 규칙은 views/, 동기화 규칙은 session.js가 가진다.
 import { createApi, originBase } from './api.js';
 import { createAttach } from './attach.js';
@@ -141,6 +142,7 @@ function start() {
   const deps = createDeps();
   const { store, session, push, ui } = deps;
 
+  deps.devHub = mountDevHub(byId('room'), deps);
   bindLayers(app, byId, deps);
   mountNotice(byId('notice'), deps);
   const office = mountOffice(byId('office'), deps);

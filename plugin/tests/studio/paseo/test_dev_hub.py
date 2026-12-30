@@ -60,7 +60,7 @@ async def test_only_pinned_login_can_list_or_send(hermes_home, monkeypatch, daem
 
         path = MOUNT_PREFIX + "/studio/jobs"
         cookie = {"cookie": "hermes_session_at=example"}
-        for body in (LIST, message(agent)):
+        for body in (LIST, message(agent), detail(agent), answer(agent)):
             verified, session = session, None
             assert (await env.client.post(path, json=body, headers=cookie)).status_code == 403
             session = verified
@@ -93,7 +93,7 @@ def test_internal_callers_and_permission_inputs_are_denied(jobs, daemon, owner):
     agent = daemon.add_agent()
     for author in ("head", "system", "user"):
         caller = Caller("local", frozenset({"dev"}), written_by=author)
-        for body in (LIST, message(agent)):
+        for body in (LIST, message(agent), detail(agent), answer(agent)):
             with pytest.raises(ApiError) as exc:
                 service.command(caller, body)
             assert exc.value.status == 403
@@ -154,10 +154,12 @@ def test_exclude_studio_workspace_and_legacy_session_even_for_direct_send(jobs, 
     ok = daemon.add_agent(title="독립")
     assert [item["agent_id"] for item in service.command(owner, LIST)["items"]] == [ok]
     for agent in others:
-        with pytest.raises(ApiError) as exc:
-            service.command(owner, message(agent))
-        assert exc.value.status == 404
+        for body in (message(agent), detail(agent), answer(agent)):
+            with pytest.raises(ApiError) as exc:
+                service.command(owner, body)
+            assert exc.value.status == 404
     assert not daemon.of_type(SEND)
+    assert not daemon.of_type("fetch_agent_timeline_request") and not daemon.permission_responses
 
 
 def test_more_than_one_page_and_invalid_cursor(jobs, daemon, owner):
@@ -378,7 +380,7 @@ def test_a_code_defect_is_not_a_disconnection(jobs, daemon, owner, monkeypatch):
     agent = daemon.add_agent()
     monkeypatch.setattr(hub, "summary", lambda *_: None.missing)
     service = jobs()
-    for body in (LIST, message(agent)):
+    for body in (LIST, message(agent), detail(agent), answer(agent)):
         with pytest.raises(AttributeError):
             service.command(owner, body)
     assert not daemon.of_type(SEND)
@@ -425,3 +427,180 @@ async def test_existing_commands_keep_their_error_trace_and_body_rules(hermes_ho
         assert response.json() == {"command": "lead"} and response.headers["cache-control"] == "no-store"
         response = await env.client.post(path, content='{"command":"lead","command":"hub_list"}', headers=headers)
         assert response.status_code == 400 and response.headers["cache-control"] == "no-store"
+
+
+def detail(agent):
+    return dict(command="hub_detail", server_id="srv-fake", agent_id=agent)
+
+
+def answer(agent, fingerprint="0"*64, **changes):
+    return {**detail(agent), "command": "hub_answer", "question_id": "ask1", "fingerprint": fingerprint,
+            "request_id": "reply1", "action_id": "accept", **changes}
+
+
+def test_hub_changed_and_already_answered(jobs, daemon, owner):
+    service = jobs()
+    agent = daemon.add_agent()
+    perm = {"kind": "tool", "id": "ask1", "name": "Shell", "input": {"command": "date"}}
+    daemon.add_permission(agent, perm)
+    daemon.timelines[agent] = [{"seqStart": 1, "item": {"type": "assistant_message", "text": "시작"}},
+                               {"seqStart": 2, "item": {"type": "reasoning", "text": "hidden"}}]
+    page = service.command(owner, detail(agent))
+    assert page["timeline"][0]["text"] == "시작" and "hidden" not in str(page)
+    card = page["questions"][0]
+    assert "date" in card["detail"] and not card["blocked"]
+    body = answer(agent, card["fingerprint"])
+    perm["input"]["command"] = "pwd"
+    assert service.command(owner, body)["state"] == "changed"
+    daemon.agents[agent]["pendingPermissions"].clear()
+    assert service.command(owner, body)["state"] == "resolved"
+    assert not daemon.permission_responses
+
+
+@pytest.mark.parametrize("input_data", [{}, {"command": "x"*17000}, {"command": "token=hidden"},
+                                        {"command": "date", "token": "hidden"}, {"command": "date", "truncated": True}])
+def test_hub_incomplete(jobs, daemon, owner, input_data):
+    service = jobs()
+    agent = daemon.add_agent()
+    daemon.add_permission(agent, dict(kind="tool", id="ask1", input=input_data))
+    card = service.command(owner, detail(agent))["questions"][0]
+    assert card["blocked"] and "hidden" not in str(card)
+    with pytest.raises(ApiError) as exc:
+        service.command(owner, answer(agent, card["fingerprint"]))
+    assert exc.value.status == 422 and not daemon.permission_responses
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_hub_answer_once(jobs, daemon, owner, silent, tmp_path):
+    service = jobs()
+    agent = daemon.add_agent()
+    daemon.add_permission(agent, {"kind": "question", "id": "ask1", "input": {"questions": [
+        {"header": "기간", "question": "언제?", "options": [{"label": "오늘"}]}]}})
+    card = service.command(owner, detail(agent))["questions"][0]
+    body = answer(agent, card["fingerprint"], answers={"언제?": "오늘"})
+    del body["action_id"]
+    daemon.silent_permission_resolved = silent
+    service.connector = PaseoConnector(home=tmp_path, endpoint=daemon.endpoint, timeout=0.5)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: service.command(owner, body)["state"], range(2)))
+    assert set(results) <= {"accepted", "unknown", "resolved"}
+    assert len(daemon.permission_responses) == 1
+    assert daemon.permission_responses[0]["response"]["updatedInput"]["answers"]["기간"] == "오늘"
+    assert jobs().command(owner, body)["state"] == ("unknown" if silent else "accepted")
+    assert len(daemon.permission_responses) == 1
+
+
+def test_hub_private_or_unavailable(jobs, daemon, owner):
+    service = jobs()
+    agent = daemon.add_agent(subagent=True)
+    for body in (detail(agent), answer(agent)):
+        with pytest.raises(ApiError) as exc:
+            service.command(owner, body)
+        assert exc.value.status == 404
+    assert not daemon.of_type("fetch_agent_timeline_request")
+    normal = daemon.add_agent()
+    daemon.reject_hello = True
+    assert service.command(owner, detail(normal))["state"] == "disconnected"
+    assert service.command(owner, answer(normal))["state"] == "disconnected"
+
+
+def test_hub_tool_answer_and_replay(jobs, daemon, owner):
+    service = jobs()
+    agent = daemon.add_agent()
+    daemon.add_permission(agent, dict(id="ask1", kind="tool", input={"command": "date"}))
+    page = service.command(owner, detail(agent))
+    body = answer(agent, page["questions"][0]["fingerprint"])
+    before = len(daemon.hellos)
+    assert service.command(owner, body) == {"state": "accepted"}
+    assert len(daemon.hellos) == before + 1
+    assert daemon.permission_responses[0]["response"] == {"behavior": "allow", "selectedActionId": "accept"}
+    assert jobs().command(owner, dict(body, request_id="reply2")) == {"state": "resolved"}
+    assert len(daemon.permission_responses) == 1
+    with sqlite3.connect(service.db_path) as db:
+        row = db.execute("SELECT * FROM studio_hub_messages").fetchone()
+        assert "date" not in str(row) and "ask1" not in str(row)
+
+
+_FILE = "/Workspace/ExampleProject2/packages/development/plugin/tests/test_example.py"
+_CALL = "permission-call_" + "aB3xY9" * 4
+
+
+@pytest.mark.parametrize("fields", [
+    dict(name="Edit", input={"file_path": _FILE, "old_string": "a", "new_string": "b"}),
+    dict(name="Bash", input={"command": "cat " + _FILE}),
+    dict(name="WebFetch", input={"url": "https://example.com", "prompt": "요약"}),
+    dict(name="mcp__example__search", input={"query": "날씨"}),
+    dict(name="CodexFileChange", title="Apply file changes: " + _FILE,
+         detail={"type": "edit", "filePath": _FILE, "unifiedDiff": "+hello"}),
+])
+def test_hub_visible_tool(jobs, daemon, owner, fields):
+    service = jobs()
+    agent = daemon.add_agent()
+    daemon.add_permission(agent, dict(id="ask1", kind="tool", **fields))
+    card = service.command(owner, detail(agent))["questions"][0]
+    assert not card["blocked"] and not card["masked"]
+    assert json.loads(card["detail"]) == fields
+    assert service.command(owner, answer(agent, card["fingerprint"]))["state"] == "accepted"
+    assert daemon.permission_responses[0]["response"]["behavior"] == "allow"
+
+
+@pytest.mark.parametrize("action", ["accept", "reject"])
+def test_hub_request_id_roundtrip(jobs, daemon, owner, action):
+    service = jobs()
+    agent = daemon.add_agent()
+    daemon.add_permission(agent, dict(id=_CALL, kind="tool", input={"command": "date"}))
+    card = service.command(owner, detail(agent))["questions"][0]
+    assert card["id"] == _CALL and not card["masked"]
+    body = answer(agent, card["fingerprint"], question_id=card["id"], action_id=action)
+    assert service.command(owner, body)["state"] == "accepted"
+    sent, = daemon.permission_responses
+    assert (sent["agentId"], sent["requestId"]) == (agent, _CALL)
+
+
+@pytest.mark.parametrize("fields,secret", [
+    ({}, None), (dict(detail={"type": "unknown", "input": {"reason": None}}), None),
+    (dict(input={"query": " "}), None),
+    (dict(detail={"filePath": _FILE, "truncated": True}), None),
+    (dict(input={"command": "date"}, detail={"truncated": True}), None),
+    (dict(input={"url": "https://example.com/path?token=hidden"}), "hidden"),
+    (dict(input={"url": "https://example.com/path?token=/api/hidden"}), "hidden"),
+    (dict(input={"command": "Bearer /api/plugins/example/hidden"}), "hidden"),
+    (dict(input={"command": "cat /tmp/file " + "Ghijkl123_" * 4}), "Ghijkl123"),
+    (dict(name="CodexBash", input={"command": None, "cwd": "/example"}), None),
+    (dict(detail={"filePath": "/api/plugins/example/" + "aB3+" * 7 + "cD4eF5=="}), "aB3+"),
+    (dict(input={"path": "/Workspace/ExampleProject2/" + "aB3xY9/" * 6}), "aB3xY9"),
+])
+def test_hub_reject_only(jobs, daemon, owner, fields, secret):
+    service = jobs()
+    agent = daemon.add_agent()
+    daemon.add_permission(agent, dict(id="ask1", kind="tool", **fields))
+    card = service.command(owner, detail(agent))["questions"][0]
+    assert card["blocked"]
+    if secret:
+        assert card["masked"] and secret not in str(card)
+    body = answer(agent, card["fingerprint"])
+    with pytest.raises(ApiError) as exc:
+        service.command(owner, body)
+    assert exc.value.status == 422 and not daemon.permission_responses
+    assert service.command(owner, dict(body, action_id="reject"))["state"] == "accepted"
+    assert daemon.permission_responses[0]["response"]["behavior"] == "deny"
+
+
+def test_hub_unrecognized_plan_is_not_a_tool(jobs, daemon, owner):
+    service = jobs()
+    agent = daemon.add_agent()
+    daemon.add_permission(agent, dict(id="ask1", kind="plan", input={"summary": "요약만 있음"}))
+    card = service.command(owner, detail(agent))["questions"][0]
+    assert card["blocked"]
+
+
+def test_hub_changed_file_detail(jobs, daemon, owner):
+    service = jobs()
+    agent = daemon.add_agent()
+    change = {"type": "edit", "filePath": _FILE, "unifiedDiff": "+first"}
+    daemon.add_permission(agent, dict(id="ask1", kind="tool", name="CodexFileChange", detail=change))
+    card = service.command(owner, detail(agent))["questions"][0]
+    assert not card["blocked"]
+    change["unifiedDiff"] = "+second"
+    assert service.command(owner, answer(agent, card["fingerprint"]))["state"] == "changed"
+    assert not daemon.permission_responses

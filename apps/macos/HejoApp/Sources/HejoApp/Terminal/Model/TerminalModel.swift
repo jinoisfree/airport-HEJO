@@ -479,6 +479,7 @@ final class TerminalModel {
     /// 고정한 프로젝트 ID(고정한 순서, 최대 3개). 이 Mac의 UserDefaults(`hejo.terminal.pinnedProjects`)에 남는다.
     private(set) var pinnedProjectIDs: [String] = []
     /// 주제별 입력창 상태(초안·첨부 칩·전달 상태). **메모리에만** 둔다: 디스크·UserDefaults·로그에 쓰지 않는다.
+    private(set) var hubWork = HubWork()
     private(set) var drafts: [String: TopicDraft] = [:]
     /// 서버가 받았다고 답하기 전의 내 글(주제별 보낸 순서). **메모리에만** 둔다.
     private(set) var outgoing = OutgoingMessages()
@@ -1149,6 +1150,7 @@ final class TerminalModel {
             for studio in TopicDeletionNotice.studios where studio.dbEpoch == workEpoch { studio.dropWork() }
         }
         presentation.resetSession()
+        hubWork = HubWork()
         drafts.removeAll()
         draftHeads.removeAll()
         topicStart = nil

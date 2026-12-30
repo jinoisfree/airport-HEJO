@@ -40,7 +40,7 @@ async function remove({ session, ui }, topic) {
     : 'Hermes·Paseo 원본과 작업 폴더는 그대로 남습니다.';
   const agreed = await ui.confirm({
     title: '이 주제를 삭제할까요?',
-    body: `${nameLine(topic)}\n\n이 주제의 HEJO 대화와 첨부 파일, 연결된 AI 개발실 작업 기록을 영구 삭제합니다. 삭제 후에는 복구할 수 없습니다.`
+    body: `${nameLine(topic)}\n\n이 주제의 HEJO 대화와 첨부 파일, 연결된 개발팀장 작업 기록을 영구 삭제합니다. 삭제 후에는 복구할 수 없습니다.`
       + `\n\n${rest}\n\n고정한 아티팩트는 남아요.`,
     action: '삭제',
     danger: true,
@@ -92,6 +92,10 @@ function mountMenu(body, arg, deps) {
     copyConversation(deps, topicId); // 결과는 header.js가 알린다.
     ui.close();
   }, { testid: 'chathead-copy' });
+  const hub = item('cpu', '개발실', () => {
+    ui.close();
+    deps.devHub.open();
+  }, { class: 'chathead-item press-row hub-entry' });
   const shield = item('shield-lock', '금고 및 잠금 요청', () => ui.open('shield', arg), { testid: 'chathead-shield' });
   // 다른 기기의 변경이 그려지기 직전에 눌러도 화면에서 고른 동작을 보낸다.
   let shouldPin;
@@ -115,6 +119,7 @@ function mountMenu(body, arg, deps) {
     const isOpen = topicId === state.topicId;
     copy.hidden = !isOpen;
     copy.disabled = isCopying;
+    hub.hidden = !isOpen || !deps.devHub?.available(state);
     shield.hidden = !isOpen || state.projectId !== state.head.projectId;
     // 보관된 주제는 삭제만 할 수 있다. 창이 열린 사이 사라진 주제는 아무것도 할 수 없다.
     rename.disabled = !topic || topic.archived;
@@ -137,7 +142,7 @@ function mountMenu(body, arg, deps) {
   }
 
   render();
-  body.append(info, copy, shield, pin, move, several, rename, keep, erase);
+  body.append(info, copy, shield, hub, pin, move, several, rename, keep, erase);
   const offs = [store.subscribe(render), watchCopy(render)];
   return () => { for (const off of offs) off(); };
 }

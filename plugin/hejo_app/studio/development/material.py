@@ -208,6 +208,14 @@ def _is_card(m: re.Match) -> bool:
     return digits[0] in "23456" and total % 10 == 0 and re.search(r"[A-Za-z0-9_]", around) is None
 
 
+_PERMISSION = "permission"
+
+
+def mask_permission(text: str) -> str:
+    """허락 내용은 경로만 구별한다. 문서의 칸 이름·커밋 예외는 적용하지 않는다."""
+    return _shield(text, _PERMISSION)[0] if "/" in text else screen.mask(text)
+
+
 def _shield(text: str, rule: str, known: Iterable[str] = (), places: re.Pattern | None = None) -> tuple[str, list[int]]:
     """가린 글과 가린 자리들(가린 글에서 `[가림]`이 시작하는 곳). 줄 수는 바뀌지 않는다.
 
@@ -273,7 +281,7 @@ def _shield(text: str, rule: str, known: Iterable[str] = (), places: re.Pattern 
             return screen._ACCOUNT.sub(screen._account_sub, name).replace(screen.MASK, hole)
 
         def named(found: str) -> bool:
-            return ("/" in found or "_" in found) and _wordy(found)
+            return ("/" in found or (rule != _PERMISSION and "_" in found)) and _wordy(found)
 
         def masked(piece: str) -> str:
             # 무작위 값은 먼저 통째로 가린다. `mask`는 그 안의 숫자 묶음을 먼저 지워 앞뒤 조각을 남길 수 있다.
@@ -285,13 +293,19 @@ def _shield(text: str, rule: str, known: Iterable[str] = (), places: re.Pattern 
 
         known, kept = frozenset(known), re.compile(rf"{stand}(\d{{6,}})x{{12}}")
         runs = re.compile(rf"{kept.pattern}|(?:(?!{kept.pattern})[A-Za-z0-9+/=])+")    # 커밋과 UUID의 대역에서 끊는다
-        text = _UUID.sub(lambda m: keep(m.group(0)), screen._PREFIXED_TOKEN.sub(hole, text))
-        text = screen._HEX.sub(lambda m: m.group(0) if m.group(0) in known else hole, text)
-        out, at = [], 0
-        for m in _KEEP.finditer(text):
-            out += [masked(text[at:m.start()]), m.group(0) if m.group("commit") else path(m.group(0))]
-            at = m.end()
-        out.append(masked(text[at:]))
+        if rule == _PERMISSION:
+            # /api와 /studio도 값의 일부일 수 있어 앞의 토큰 이름과 떼지 않는다.
+            text = screen._PREFIXED_TOKEN.sub(hole, text)
+            text = screen._HEX.sub(hole, text)
+            out = [masked(text)]
+        else:
+            text = _UUID.sub(lambda m: keep(m.group(0)), screen._PREFIXED_TOKEN.sub(hole, text))
+            text = screen._HEX.sub(lambda m: m.group(0) if m.group(0) in known else hole, text)
+            out, at = [], 0
+            for m in _KEEP.finditer(text):
+                out += [masked(text[at:m.start()]), m.group(0) if m.group("commit") else path(m.group(0))]
+                at = m.end()
+            out.append(masked(text[at:]))
         text = kept.sub(restore, "".join(out)).replace(screen.MASK, hole).replace(literal, screen.MASK)
     parts, holes, at = text.split(hole), [], 0
     for part in parts[:-1]:

@@ -1419,6 +1419,68 @@ class JobService:
             for workspace, item in rows if workspace not in workspaces and item["agent_id"] not in sessions],
             **({"skipped": len(broken)} if broken else {})}
 
+    @staticmethod
+    def _hub_table(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS studio_hub_messages (
+            message_id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL)""")
+
+    def _hub_check(self, agent, workspace):
+        with self._reader() as db:
+            sessions, workspaces = self._hub_exclusions(db)
+            require(agent not in sessions and workspace not in workspaces, 404)
+
+    def _cmd_hub_detail(self, caller, body):
+        authorize(caller, None, "hub_detail", body, {})
+        agent = body["agent_id"]
+        try:
+            return self.connector.hub_detail(body["server_id"], agent, partial(self._hub_check, agent))
+        except PaseoUnavailable as exc:
+            require(exc.code != "not_found", 404)
+            return dict(state="disconnected", questions=[], timeline=[])
+
+    def _cmd_hub_answer(self, caller, body):
+        authorize(caller, None, "hub_answer", body, {})
+        server, agent = body["server_id"], body["agent_id"]
+        key = self._message_id(caller.server_id, "hub_answer", server, agent, body["question_id"])
+        digest = _sha(body)
+        reserved = False
+
+        def recorded(db):
+            row = db.execute("SELECT digest,state FROM studio_hub_messages WHERE message_id=?", (key,)).fetchone()
+            if row is None:
+                return None
+            if row["digest"] == digest or row["state"] == "unknown":
+                return row["state"]
+            return "resolved" if row["state"] == "accepted" else row["state"]
+
+        def reserve(workspace):
+            nonlocal reserved
+            with self._txn() as db:
+                sessions, workspaces = self._hub_exclusions(db)
+                require(agent not in sessions and workspace not in workspaces, 404)
+                prior = recorded(db)
+                if prior:
+                    return prior
+                db.execute("INSERT INTO studio_hub_messages VALUES (?,?,'unknown')", (key, digest))
+            reserved = True
+            return None
+
+        with self._txn() as db:
+            self._hub_table(db)
+            prior = recorded(db)
+        try:
+            state = self.connector.hub_answer(server, agent, body, partial(self._hub_check, agent), reserve)
+        except PaseoUnavailable as exc:
+            require(reserved or exc.code != "not_found", 404)
+            state = "unknown" if reserved else "disconnected"
+        if prior:
+            return dict(state=prior)
+        require(state != "invalid")
+        if reserved and state != "unknown":
+            with self._txn() as db:
+                db.execute("UPDATE studio_hub_messages SET state=? WHERE message_id=?", (state, key))
+        return dict(state=state)
+
     def _cmd_hub_message(self, caller, body):
         authorize(caller, None, "hub_message", body, {})
         server, agent, text = body["server_id"], body["agent_id"], body["text"]
@@ -1435,8 +1497,7 @@ class JobService:
             return row and row["state"], before is not None and before["state"] == "unknown"
 
         with self._txn() as db:                    # 표는 처음 보낼 때 만든다. 쓰지 않는 설치의 DB는 그대로다
-            db.execute("""CREATE TABLE IF NOT EXISTS studio_hub_messages (
-                message_id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL)""")
+            self._hub_table(db)
             state, prior_unknown = recorded(db)
         reserved = False
 

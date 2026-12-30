@@ -43,6 +43,16 @@ struct DevRoomWindowTests {
         DevRoomWindowView(link: link, leadName: "개발팀장", workspace: workspace, onOpen: onOpen)
     }
 
+    @Test("개발팀장 기록과 대화를 개발실 관제 화면과 구분한다")
+    func leadTitleAndMessages() {
+        #expect(DevRoomWindow.leadTitle("개발팀장") == "개발팀장")
+        #expect(DevRoomWindow.leadTitle("미라") == "개발팀장 미라")
+        #expect(DevRoomWindow.loadingText.contains("개발팀장"))
+        #expect(DevRoomWindow.failedText.contains("개발팀장"))
+        #expect(DevRoomBackView.openingText.contains("개발팀장"))
+        #expect(DevRoomBackView.noSettingsText.contains("개발팀장"))
+    }
+
     // MARK: 상수와 띠 문구
 
     @Test("크기 상수가 시안과 같다")

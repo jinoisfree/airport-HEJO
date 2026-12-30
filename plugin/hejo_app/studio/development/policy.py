@@ -15,7 +15,7 @@ from ..paseo.policy import is_agent_id
 from ..service import NAME, matches
 
 TARGETS = PUSH_TARGETS
-HUB_COMMANDS = ("hub_list", "hub_message")
+HUB_COMMANDS = ("hub_list", "hub_message", "hub_detail", "hub_answer")
 COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
             "complete", "reopen", "prepare_push", "access", "approve_scope", "seed", "caller", "apply",
             "flow", "flow_options", "question", "lead", "lead_set", "proposal",
@@ -64,6 +64,9 @@ FLOW_COMMANDS = ("flow", "flow_options", "question")
 _CONTROL = {"command", "request_id", "job_id", "revision"}
 # 명령별로 받을 수 있는 필드. 그 밖의 필드(경로, 세션, 토큰, 승인 여부 등)는 모두 422다.
 _FIELDS = {
+    "hub_detail": ({"command", "server_id", "agent_id"}, set()),
+    "hub_answer": ({"command", "request_id", "server_id", "agent_id", "question_id", "fingerprint"},
+                   {"answers", "action_id"}),
     "hub_list": ({"command"}, set()),
     "hub_message": ({"command", "request_id", "server_id", "agent_id", "text"}, set()),
     "create": ({"command", "request_id", "developer", "beneficiary", "target", "title", "prompt"},
@@ -253,8 +256,11 @@ def check_shape(command: str, body: dict) -> None:
     for key in ("request_id", "job_id", "approval_id", "message_id"):
         if key in body:
             require(matches(body[key], IDENTIFIER))
-    if command == "hub_message":
+    if command in ("hub_message", "hub_detail", "hub_answer"):
         require(matches(body["server_id"], IDENTIFIER) and is_agent_id(body["agent_id"]))
+    if command == "hub_answer":
+        require(matches(body["fingerprint"], r"[0-9a-f]{64}"))
+    if command == "hub_message":
         require(matches(body["text"], r"[^\ud800-\udfff]*"))
     for key in ("developer", "beneficiary", "profile"):
         if key in body:
@@ -306,7 +312,7 @@ def check_shape(command: str, body: dict) -> None:
     if command == "flow_options":
         require(body["what"] in FLOW_OPTIONS)
         require("provider" not in body or (body["what"] == "models" and body["provider"] in PROVIDERS))
-    if command == "question":
+    if command in ("question", "hub_answer"):
         require(matches(body["question_id"], _TOOL_USE))
         require(("answers" in body) != ("action_id" in body))
         if "action_id" in body:

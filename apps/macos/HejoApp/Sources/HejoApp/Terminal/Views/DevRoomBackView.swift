@@ -1,15 +1,15 @@
 import HejoCore
 import SwiftUI
 
-/// 헤드 채팅 카드의 뒷면 내용: AI 개발실 채팅을 그대로 넣는다. 카드 바탕과 머리 카드는 부르는 쪽이 그린다.
+/// 헤드 채팅 카드의 뒷면 내용: 개발팀장과의 대화를 그대로 넣는다. 카드 바탕과 머리 카드는 부르는 쪽이 그린다.
 struct DevRoomBackView: View {
     let session: HeadDevSession
     let link: DevLink
     let model: TerminalModel
     @Environment(\.palette) private var palette
 
-    static let openingText = "개발실 채팅을 여는 중이에요."
-    static let noSettingsText = "서버 설정을 확인할 수 없어 개발실 채팅을 열지 못했어요."
+    static let openingText = "개발팀장과의 대화를 여는 중이에요."
+    static let noSettingsText = "서버 설정을 확인할 수 없어 개발팀장과의 대화를 열지 못했어요."
 
     init(session: HeadDevSession, link: DevLink, model: TerminalModel) {
         self.session = session

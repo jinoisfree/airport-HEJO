@@ -495,12 +495,14 @@ class PaseoConnector:
         return agent if isinstance(agent, dict) else None
 
     @staticmethod
-    def _parent_entries(conn: _Connection, session: str, limit: int) -> list[dict]:
+    def _parent_entries(conn: _Connection, session: str, limit: int, *, strict: bool = False) -> list[dict]:
         p = conn.request({"type": "fetch_agent_timeline_request", "agentId": session, "direction": "tail",
                           "limit": limit}, "fetch_agent_timeline_response")
         if p.get("error"):
             raise PaseoUnavailable("timeline lookup failed", code="not_found")
         entries = p.get("entries")
+        if strict and (p.get("agentId") != session or not isinstance(entries, list) or len(entries) > limit):
+            raise hub.Unreadable("timeline")
         return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
 
     @staticmethod
@@ -686,6 +688,80 @@ class PaseoConnector:
                 page["cursor"] = cursor
         return self._hub(run)
 
+    @staticmethod
+    def _hub_target(conn, server, session):
+        if hub.server(conn.server_info, PROTOCOL_VERSION) != server:
+            raise PaseoUnavailable("wrong host", code="not_found")
+        p = conn.request({"type": "fetch_agent_request", "agentId": session}, "fetch_agent_response")
+        if p.get("error") or "agent" not in p:
+            raise hub.Unreadable("agent lookup")
+        row = hub.summary(server, p["agent"]) if p["agent"] is not None else None
+        if row is None:
+            raise PaseoUnavailable("agent not found", code="not_found")
+        workspace, item = row
+        if item["agent_id"] != session:
+            raise hub.Unreadable("another agent")
+        if item["state"] == "disconnected":
+            raise PaseoUnavailable("agent is closed")
+        agent = p["agent"]
+        permissions = agent["pendingPermissions"]
+        if len({entry["id"] for entry in permissions}) != len(permissions):
+            raise hub.Unreadable("duplicate permission")
+        return workspace, agent
+
+    def hub_detail(self, server, session, check):
+        def run(conn):
+            workspace, agent = self._hub_target(conn, server, session)
+            check(workspace)
+            cards = [hub.card(server, session, perm, parsed)
+                     for perm, parsed in zip(agent["pendingPermissions"], pending_of(agent), strict=True)]
+            timeline = []
+            for entry in self._parent_entries(conn, session, 40, strict=True):
+                item = entry.get("item")
+                if isinstance(item, dict) and item.get("type") in ("user_message", "assistant_message"):
+                    actor = "user" if item["type"] == "user_message" else "parent"
+                    message = hub.message(timeline_item(item, 0, actor, full=True))
+                    if message:
+                        timeline.append(message)
+            check(workspace)
+            return dict(state="connected", questions=cards, timeline=timeline)
+        return self._hub(run)
+
+    def hub_answer(self, server, session, body, check, reserve):
+        def run(conn):
+            workspace, agent = self._hub_target(conn, server, session)
+            check(workspace)
+            question_id = body["question_id"]
+            perm = next((p for p in agent["pendingPermissions"] if p["id"] == question_id), None)
+            if perm is None:
+                return "resolved"
+            parsed = pending_of({"pendingPermissions": [perm]})[0]
+            card = hub.card(server, session, perm, parsed)
+            if card["fingerprint"] != body["fingerprint"]:
+                return "changed"
+            action = body.get("action_id")
+            if action and not any(a["id"] == action for a in card["actions"]):
+                return "invalid"
+            try:
+                response = permission_response(perm, answers=body.get("answers"), action_id=action)
+            except ValueError:
+                return "invalid"
+            if response["behavior"] == "allow" and card["blocked"]:
+                return "invalid"
+            prior = reserve(workspace)
+            if prior:
+                return prior
+            try:
+                self._respond(conn, session, question_id, response)
+            except PaseoUnavailable as exc:
+                if exc.code == "not_found":
+                    return "resolved"
+                if exc.code == "rejected":
+                    return "rejected"
+                raise
+            return "accepted"
+        return self._hub(run)
+
     def hub_send(self, server: str, session: str, text: str, *, message_id: str,
                  reserve: Callable[[str | None], bool]) -> None:
         """인사·대상 재조회·한 번의 전송에 같은 접속을 쓴다. 공유 읽기의 재시도를 타지 않는다.
@@ -695,19 +771,7 @@ class PaseoConnector:
         _check_agent_id(session)
 
         def run(conn: _Connection):
-            if hub.server(conn.server_info, PROTOCOL_VERSION) != server:
-                raise PaseoUnavailable("wrong host", code="not_found")
-            p = conn.request({"type": "fetch_agent_request", "agentId": session}, "fetch_agent_response")
-            if p.get("error") or "agent" not in p:
-                raise hub.Unreadable("agent lookup")
-            row = hub.summary(server, p["agent"]) if p["agent"] is not None else None
-            if row is None:
-                raise PaseoUnavailable("agent not found", code="not_found")
-            workspace, item = row
-            if item["agent_id"] != session:
-                raise hub.Unreadable("another agent")
-            if item["state"] == "disconnected":
-                raise PaseoUnavailable("agent is closed")
+            workspace, _ = self._hub_target(conn, server, session)
             if reserve(workspace):
                 self._send_message(conn, session, text, message_id, strict=True)
         self._hub(run)
@@ -1237,6 +1301,19 @@ class PaseoConnector:
             return pending_of(agent) if agent is not None else []
         return self._read(run)
 
+    @staticmethod
+    def _respond(conn, session, question_id, response):
+        try:
+            conn.request({"type": "agent_permission_response", "agentId": session, "response": response},
+                         "agent_permission_resolved", request_id=question_id,
+                         match=lambda p: p.get("agentId") == session)
+        except PaseoUnavailable as exc:
+            if exc.code == "rejected" and "No pending permission" in str(exc.detail or ""):
+                raise PaseoUnavailable("request is not pending", code="not_found") from None
+            if exc.code == "rejected":
+                raise PaseoUnavailable("answer rejected", code="rejected") from None
+            raise
+
     def answer_question(self, session: str, question_id: str, *, answers: dict[str, str] | None = None,
                         action_id: str | None = None) -> None:
         """대기 중인 요청 하나에 답한다. answers(질문 문장 → 고른 label, kind question)와 action_id 중 정확히 하나.
@@ -1258,14 +1335,8 @@ class PaseoConnector:
                 raise PaseoUnavailable("request is not pending", code="not_found")
             response = permission_response(perm, answers=answers, action_id=action_id)
             try:
-                conn.request({"type": "agent_permission_response", "agentId": session, "response": response},
-                             "agent_permission_resolved", request_id=question_id,
-                             match=lambda p: p.get("agentId") == session)
+                self._respond(conn, session, question_id, response)
             except PaseoUnavailable as exc:
-                if exc.code == "rejected" and "No pending permission" in str(exc.detail or ""):
-                    raise PaseoUnavailable("request is not pending", code="not_found") from None
-                if exc.code == "rejected":
-                    raise PaseoUnavailable("answer rejected", code="rejected") from None
                 if exc.code != "timeout":
                     raise
                 # 해결 알림을 못 받았으면 새 연결로 대기 목록을 다시 본다.

@@ -9,8 +9,8 @@ enum DevRoomWindow {
     static let rowLimit = 20
 
     static let help = "눌러서 개발 화면으로 뒤집기"
-    static let loadingText = "개발실 기록을 불러오는 중이에요."
-    static let failedText = "개발실 기록을 불러오지 못했어요."
+    static let loadingText = "개발팀장 작업 기록을 불러오는 중이에요."
+    static let failedText = "개발팀장 작업 기록을 불러오지 못했어요."
     static let emptyText = "아직 표시할 진행 기록이 없어요."
     static let unknownHold = "개발이 멈췄습니다. 개발 화면에서 확인하세요."
 
@@ -39,6 +39,10 @@ enum DevRoomWindow {
         }
         if let hold = link.hold { return holdText[hold] ?? unknownHold }
         return link.status == .delayed ? unknownHold : nil
+    }
+
+    static func leadTitle(_ name: String) -> String {
+        name.isEmpty || name == "개발팀장" ? "개발팀장" : "개발팀장 \(name)"
     }
 
     /// 버튼 하나로 읽히는 이름.
@@ -124,7 +128,7 @@ struct DevRoomWindowView: View {
                         Circle().fill(statusColor.opacity(0.15)).frame(width: 12, height: 12)
                     }
                 }
-            Text(verbatim: "개발팀장 \(leadName) · \(link.flight) \(link.title)")
+            Text(verbatim: "\(DevRoomWindow.leadTitle(leadName)) · \(link.flight) \(link.title)")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(palette.cardInk)
                 .truncationMode(.tail)

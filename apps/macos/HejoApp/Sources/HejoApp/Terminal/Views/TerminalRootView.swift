@@ -7,6 +7,7 @@ struct TerminalRootView: View {
     @Bindable var model: TerminalModel
     @Environment(\.colorScheme) private var colorScheme
     @Local private var finance: TerminalFinanceSheet?
+    @Local private var hubOpen = false
     @Local private var showConnectionNotice = false
 
     var body: some View {
@@ -41,6 +42,7 @@ struct TerminalRootView: View {
         .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·비행기·반짝임에 전달
         .foregroundStyle(palette.ink)
         .padding(.top, topInset ?? 0)
+        .onChange(of: model.isHeadSelected) { _, head in if !head { hubOpen = false } }
         .background(topInset == nil ? Color.clear : palette.background)
         .clipShape(RoundedRectangle(cornerRadius: topInset == nil ? 12 : 0))
         .overlay {
@@ -184,7 +186,16 @@ struct TerminalRootView: View {
         }
     }
 
-    private func chat(windowWidth: CGFloat) -> some View {
+    @ViewBuilder private func chat(windowWidth: CGFloat) -> some View {
+        if hubOpen, model.isHeadSelected, !model.isHeadSpaceReadOnly, let client = model.pluginClient {
+            DevHubView(model: model, client: client) { hubOpen = false }
+                .id(client.connectionID)
+        } else {
+            regularChat(windowWidth: windowWidth)
+        }
+    }
+
+    private func regularChat(windowWidth: CGFloat) -> some View {
         let columns = model.columns(windowWidth: windowWidth)
         return HStack(alignment: .top, spacing: 0) {
             VStack(spacing: 16) {
@@ -192,7 +203,7 @@ struct TerminalRootView: View {
                     GatesView(model: model).frame(width: TerminalColumnLayout.gatesWidth)
                     // 무빙워크는 커지면 가운데 영역 위로 겹쳐 뜨므로 그 위에 그린다.
                     MovingBeltView(model: model).frame(width: TerminalColumnLayout.movingWalkWidth).zIndex(1)
-                    CenterView(model: model).frame(width: columns.center)
+                    CenterView(model: model, openHub: { hubOpen = true }).frame(width: columns.center)
                 }
                 RunwayView(model: model).frame(width: columns.runway, height: RunwayLayout.height)
             }

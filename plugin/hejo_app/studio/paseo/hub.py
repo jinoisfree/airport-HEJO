@@ -4,10 +4,12 @@ Paseo의 판 번호는 보지 않는다. 여기서 쓰는 응답의 모양만 �
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import datetime
 
-from ...head.screen import mask
+from ...head.screen import MASK, mask
 from ..consent import IDENTIFIER
 from .policy import is_agent_id
 
@@ -83,3 +85,108 @@ def summary(server_id: str, agent: dict) -> tuple[str | None, dict] | None:
         "permissions": len(pending) - questions, "questions": questions, "updated_at": updated,
         "web_path": f"/h/{server_id}/agent/{agent_id}",
     }
+
+
+_TRUNCATION = ("truncated", "isTruncated", "inputTruncated")
+
+
+def _has_content(value) -> bool:
+    """도구마다 입력 이름이 다르다. 설명용 형식이나 빈 값만으로는 허락하지 않는다."""
+    if isinstance(value, dict):
+        return any(_has_content(v) for k, v in value.items() if k not in ("type", "cwd") and k not in _TRUNCATION)
+    if isinstance(value, list):
+        return any(map(_has_content, value))
+    return bool(value.strip()) if isinstance(value, str) else value is not None
+
+
+def _readable(perm: dict, field: str) -> bool:
+    raw = perm.get(field)
+    if perm["kind"] != "tool":
+        # 계획·모드 등은 기존에 확인할 수 있던 입력만 허용한다.
+        return field == "input" and isinstance(raw, dict) and any(
+            isinstance(raw.get(k), str) and raw[k].strip()
+            for k in ("command", "cmd", "path", "file", "file_path", "filePath", "plan", "script", "patch", "content"))
+    if field == "detail" and isinstance(raw, dict) and raw.get("type") == "unknown":
+        # Codex가 변경 내용을 찾지 못하면 사유만 담긴 대역을 보낸다.
+        return False
+    return isinstance(raw, (dict, str)) and _has_content(raw)
+
+
+def card(server: str, session: str, perm: dict, parsed: dict) -> dict:
+    """같은 원본으로 표시와 전송 직전 검사를 한다. 잘린 값으로는 허락하지 않는다."""
+
+    # development.flow가 이 연결부를 불러오므로 카드 생성 시점에 가져온다.
+    from ..development.material import mask_permission
+
+    source = json.dumps([server, session, perm], sort_keys=True, ensure_ascii=False, allow_nan=False)
+    _need(not re.search(r"[\ud800-\udfff]", source), "permission encoding")
+    fingerprint = hashlib.sha256(source.encode()).hexdigest()
+    masked = False
+    clipped = False
+
+    def clean(value):
+        nonlocal masked, clipped
+        if isinstance(value, str):
+            shown = mask_permission(value)
+            masked |= shown != value
+            return shown
+        if isinstance(value, list):
+            return [clean(x) for x in value]
+        if isinstance(value, dict):
+            out = {}
+            for k, v in value.items():
+                if k in _TRUNCATION and v:
+                    clipped = True
+                if mask(k + "=value") != k + "=value":
+                    masked = True
+                    out[clean(k)] = MASK
+                else:
+                    out[clean(k)] = clean(v)
+            return out
+        return value
+
+    field = "input" if perm.get("input") is not None else "detail"
+    fields = {k: perm[k] for k in ("name", "title", "description", field) if k in perm}
+    detail = json.dumps(clean(fields), ensure_ascii=False, indent=2)
+    shown = {k: clean(parsed[k]) for k in ("title", "questions", "actions")}
+    shown.update(id=parsed["id"], kind=parsed["kind"])
+    questions = shown["questions"]
+    actions = shown["actions"]
+    reason = ""
+    raw_actions = perm.get("actions")
+    if any(obj.get(k) for obj in (perm, perm.get("detail"), perm.get("metadata"))
+           if isinstance(obj, dict) for k in _TRUNCATION):
+        clipped = True
+    if clipped or len(detail) > 16384:
+        reason = "내용이 잘려 확인할 수 없어요."
+    elif perm["kind"] == "question":
+        keys = {}
+        for q in questions:
+            for key in (q["question"], q["header"]):
+                if not key.strip() or keys.setdefault(key, q["question"]) != q["question"]:
+                    reason = "질문을 구분할 수 없어요."
+        if not questions or len({q["question"] for q in questions}) != len(questions):
+            reason = "질문 내용을 읽을 수 없어요."
+    elif not _readable(perm, field):
+        reason = "실행할 내용을 확인할 수 없어요."
+    if perm["kind"] != "question" and raw_actions and (not isinstance(raw_actions, list) or len(actions) != len(raw_actions)
+                          or any(not isinstance(a.get("label"), str) or not a["label"].strip()
+                                 or a["label"] != b["label"] for a, b in zip(raw_actions, actions))):
+        reason = "선택지 내용을 확인할 수 없어요."
+        actions.clear()
+    if len({a["id"] for a in actions}) != len(actions):
+        actions.clear()
+        reason = "선택지를 구분할 수 없어요."
+    if masked:
+        reason = "비밀 값 모양을 가려 전체 내용을 확인할 수 없어요."
+    if len(detail) > 16384:
+        shown["questions"] = []
+    return dict(shown, detail=detail[:16384], fingerprint=fingerprint, masked=masked, blocked=reason)
+
+
+def message(row: dict) -> dict | None:
+    text = row["text"]
+    if row["kind"] not in ("user_message", "assistant_message") or not text:
+        return None
+    shown = mask(text)
+    return dict(kind=row["kind"], text=shown[:16384], masked=shown != text, truncated=len(shown) > 16384)
