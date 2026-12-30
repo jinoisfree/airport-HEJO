@@ -11,6 +11,7 @@ from fake_hermes import Complete, Gate, Wait
 from finance_agent_util import assign, ledger
 from harness import async_test, make_env, wait_for
 from hejo_app.runtime import dispatch_finance
+from hejo_app.head.finance_schedule import NO_LEAD
 from hejo_app.head.types import MemoryOp, MemorySource, Refused
 
 from .test_acceptance_delegation import HEAD, ask_head, crash, delegations, reopen, reports, settle, stage, tool, turns
@@ -375,3 +376,48 @@ async def test_management_revoked_before_target_message_is_written(hermes_home):
             head.connector.schedule(flags, desk, "schedule_add", **args)
         assert not delegations(env)
         assert not head.mem.messages(head.mem.topics(project)[0].id)
+
+
+@pytest.mark.parametrize("lead", ["atlas", ""])
+@async_test
+async def test_after_the_lead_changes_the_head_can_only_pause_or_remove(hermes_home, lead):
+    """총괄이 바뀌었거나 없으면 헤드가 위임 없이 멈추고 지운다. 켜기·고치기·지금 실행은 예약을 건드리지 않고 거절한다."""
+    async with office(hermes_home, real_desk=True) as (env, desk, flags, project, args):
+        asked = tool(turns(env, HEAD)[-1]["session"], action="schedule_add", when="0 12 * * *",
+                     **{k: args[k] for k in ("name", "prompt", "finance")})
+        assert asked["ok"], asked
+        made = apply(env, await target_session(env))
+        assert made["ok"], made
+        job = made["rows"][0]["job_id"]
+        desk.gate.open()
+        desk.origin_gate.open()
+        await env.idle()
+        await assign(env, lead)
+        book, sent = env.runtime.service.schedules.book, len(delegations(env))
+        _, session, gate = await ask_head(env, flags.topic_id, "그 금융 예약을 정리해 줘")
+
+        def ask(action, **extra):
+            return tool(session, action=action, profile="nova", job_id=job, **extra)
+
+        def refused(action, **extra):
+            before, entry = book.get("nova", job), env.cron.stored["nova", job]
+            result = ask(action, **extra)
+            assert not result["ok"] and NO_LEAD in str(result), result
+            assert book.get("nova", job) == before and env.cron.stored["nova", job] == entry
+
+        others = [("schedule_change", {"name": "새 이름"}), ("schedule_change", {"when": "0 10 * * *"}), ("schedule_run", {})]
+        try:
+            assert env.cron.stored["nova", job].job.enabled
+            for action, extra in others:  # 아직 멈추기 전
+                refused(action, **extra)
+            paused = ask("schedule_pause")
+            assert paused["ok"] and paused["rows"][0]["state"] == "paused", paused
+            assert not env.cron.stored["nova", job].job.enabled
+            for action, extra in [("schedule_resume", {}), *others]:
+                refused(action, **extra)
+            removed = ask("schedule_remove")
+            assert removed["ok"] and removed["rows"][0]["status"] == "removed", removed
+            assert ("nova", job) not in env.cron.stored and book.get("nova", job) is None
+            assert len(delegations(env)) == sent
+        finally:
+            gate.open()
