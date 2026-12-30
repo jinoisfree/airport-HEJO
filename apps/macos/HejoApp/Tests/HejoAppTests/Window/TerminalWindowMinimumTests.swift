@@ -41,6 +41,35 @@ import Testing
 }
 
 @Suite(.serialized, .oneWindow) @MainActor struct TerminalWindowMinimumTests {
+    @Test func t6_failedFullScreenEntryRestoresPinnedPanelAndDoesNotSaveAnimation() throws {
+        let visible = try #require(MinimumRig.visible)
+        let rig = MinimumRig(frame: MinimumRig.startFrame(in: visible))
+        defer { rig.cleanUp() }
+        let controller = rig.controller, panel = controller.panel
+        let saved = CGRect(x: visible.minX + 12, y: visible.minY + 8, width: 410, height: 625)
+        rig.settings.setTerminalFrame(saved, for: .light)
+        controller.show()
+        try #require(controller.model.switchTerminalMode())
+        controller.model.toggleLightPin()
+        let before = panel.frame, limits = panel.sizeLimits, level = panel.level
+        panel.delegate?.windowWillEnterFullScreen?(Notification(name: NSWindow.willEnterFullScreenNotification, object: panel))
+        #expect(controller.isFullScreen)
+        #expect(panel.collectionBehavior.contains(.fullScreenPrimary))
+        #expect(!panel.collectionBehavior.contains(.fullScreenAuxiliary))
+        #expect(!panel.collectionBehavior.contains(.canJoinAllSpaces))
+        #expect(panel.level == .normal && !panel.isFloatingPanel)
+        panel.setFrame(visible, display: false)
+        controller.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: panel))
+        panel.delegate?.windowDidFailToEnterFullScreen?(panel)
+        #expect(!controller.isFullScreen)
+        #expect(panel.frame == before)
+        #expect(panel.sizeLimits == limits)
+        #expect(panel.level == level && panel.isFloatingPanel)
+        #expect(panel.collectionBehavior == TerminalWindowPolicy.collectionBehavior)
+        #expect(controller.standardButtonsHidden && controller.hasInvisibleTitlebar)
+        #expect(rig.settings.terminalFrame(for: .light) == saved)
+    }
+
     @Test func lightSwitchAndPinPreservePanelFocusAndBothUserFrames() throws {
         let visible = try #require(MinimumRig.visible)
         let rig = MinimumRig(frame: MinimumRig.startFrame(in: visible))
@@ -241,7 +270,7 @@ import Testing
         #expect(rig.controller.frame == exact)
     }
 
-    // T6: 최대화(초록 점) → 창이 그 화면의 보이는 영역 전체가 되고, 사용자 저장 크기(`terminalSize`)는 그대로다.
+    // T6: Option + 초록 점 → 창이 그 화면의 보이는 영역 전체가 되고, 사용자 저장 크기(`terminalSize`)는 그대로다.
     @Test func t6_maximizeFillsVisibleFrameAndKeepsSavedSize() async throws {
         let visible = try #require(MinimumRig.visible)
         let minimum = MinimumRig.minimum
@@ -266,7 +295,7 @@ import Testing
         #expect(rig.settings.terminalSize == saved)
     }
 
-    // T6: 초록 점을 두 번 → 사용자 저장 크기와 최대화 전 왼쪽 위 모서리로 돌아가고, 기억한 프레임은 비운다.
+    // T6: Option + 초록 점을 두 번 → 사용자 저장 크기와 최대화 전 왼쪽 위 모서리로 돌아가고, 기억한 프레임은 비운다.
     @Test func t6_secondPressReturnsToSavedSizeAtPreMaximizeTopLeft() async throws {
         let visible = try #require(MinimumRig.visible)
         let minimum = MinimumRig.minimum

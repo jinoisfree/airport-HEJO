@@ -11,13 +11,15 @@ struct TerminalRootView: View {
 
     var body: some View {
         let palette = TerminalPalette.make(isDark: colorScheme == .dark)
+        let topInset = model.presentation.fullScreenTopInset
         Group {
             if model.presentation.mode == .light {
                 LightTerminalView(model: model)
             } else {
                 fullTerminal
                     .frame(minWidth: TerminalWindowPolicy.minimumContentSize().width,
-                           minHeight: TerminalWindowPolicy.minimumContentSize().height)
+                           minHeight: topInset == nil ? TerminalWindowPolicy.minimumContentSize().height : 0,
+                           alignment: .topLeading)
                     .background { BrowserPreviewWindowSlot(model: model) }
             }
         }
@@ -38,8 +40,12 @@ struct TerminalRootView: View {
         .transformEnvironment(\.agentPhotoStore) { if let photos = model.agentPhotos { $0 = photos } }
         .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·비행기·반짝임에 전달
         .foregroundStyle(palette.ink)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
+        .padding(.top, topInset ?? 0)
+        .background(topInset == nil ? Color.clear : palette.background)
+        .clipShape(RoundedRectangle(cornerRadius: topInset == nil ? 12 : 0))
+        .overlay {
+            if topInset == nil { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black.opacity(0.08), lineWidth: 1) }
+        }
     }
 
     /// 지금 보이는 메뉴 항목. 금융 창은 채팅 상태에서만 뜬다.
@@ -236,11 +242,13 @@ struct TopBarView: View {
     let model: TerminalModel
     var showingFinance = false
     var openFinance: (() -> Void)? = nil
+    /// 지금 눌린 보조 키. 시험은 실제 키보드에 기대지 않게 바꾼다.
+    var modifierFlags: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
     @Environment(\.palette) private var palette
 
     var body: some View {
         HStack(spacing: 16) {
-            // 빨강(닫기 T2)·노랑(최소화 T7)·초록(최대화 ↔ 이전 크기 T6). macOS 신호등과 같은 순서이고 원끼리 8pt다.
+            // 빨강(닫기 T2)·노랑(최소화 T7)·초록(전체 화면 T6). 두 모드가 같은 신호등을 쓴다.
             HStack(spacing: 8) {
                 Button { model.submit(.closeTerminal) } label: {
                     Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12)
@@ -256,12 +264,16 @@ struct TopBarView: View {
                 .help("창 최소화")
                 .accessibilityLabel("창 최소화")
 
-                Button { model.submit(.maximizeTerminal) } label: {
+                Button {
+                    // submit이 비동기로 실행되기 전에 누른 순간의 보조 키를 읽는다.
+                    model.submit(modifierFlags().contains(.option) ? .maximizeTerminal : .toggleFullScreen)
+                } label: {
                     Circle().fill(Color(hex: 0x28C840)).frame(width: 12, height: 12)
                 }
                 .buttonStyle(.hejo)
-                .help("창 최대화·이전 크기")
-                .accessibilityLabel("창 최대화·이전 크기")
+                .help("전체 화면 전환 (⌃⌘F) · Option을 누르면 가득 채우기 또는 이전 크기")
+                .accessibilityLabel(model.presentation.fullScreenTopInset == nil ? "전체 화면 시작" : "전체 화면 종료")
+                .accessibilityHint("Option을 누른 채 클릭하면 가득 채우기와 이전 크기를 전환합니다.")
             }
 
             HStack(spacing: 0) {
