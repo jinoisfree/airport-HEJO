@@ -60,17 +60,16 @@ struct WorkLine: View {
     @EffectiveReduceMotion private var reduceMotion
     @Local private var expanded = true
     @Local private var appeared = Date.now
+    /// 창이 화면에 보이는가. 숨은 창에서도 시계는 저절로 멈추지 않고 창을 계속 다시 배치한다.
+    @Local private var isWindowVisible = true
+    private var isShown: Bool { isRowVisible && isWindowVisible }
 
-    /// 행이 보이지 않아 시계를 쉬는가. 끝난 답은 보이지 않아도 출발까지 마쳐야 줄이 접히고 행 높이가 정해진다.
-    static func rests(isRowVisible: Bool, finishedAt: Date?) -> Bool { !isRowVisible && finishedAt == nil }
+    /// 행이나 창이 보이지 않아 시계를 쉬는가. 끝난 답은 보이지 않아도 출발까지 마쳐야 줄이 접히고 행 높이가 정해진다.
+    static func rests(isShown: Bool, finishedAt: Date?) -> Bool { !isShown && finishedAt == nil }
 
     var body: some View {
-        let rows = FlightStep.rows(message: message, preferences: preferences)
-        let finished = rows.filter { $0.state != .running }
-        let recent = Set(finished.suffix(ActivityText.pastStepLimit).map(\.id))
-        let visible = rows.filter { $0.state == .running || recent.contains($0.id) }
-        let earlier = finished.count - recent.count
-        let active = rows.last { $0.state == .running }
+        let (visible, earlier) = FlightStep.visibleRows(message: message, preferences: preferences)
+        let active = visible.last { $0.state == .running }
         let hidden = preferences.toolDisplay == .off
         let start = Timestamp.date(from: message.createdAt)
         let status = stopRequested ? ActivityText.stopRequestedText
@@ -90,7 +89,7 @@ struct WorkLine: View {
             }
             TimelineView(.animation(
                 minimumInterval: reduceMotion || hidden ? 1 : 1.0 / 30,
-                paused: clock != nil || Self.rests(isRowVisible: isRowVisible, finishedAt: finishedAt))) { tick in
+                paused: clock != nil || Self.rests(isShown: isShown, finishedAt: finishedAt))) { tick in
                 let now = clock ?? tick.date
                 let phase = FlightPhase(now: now, finishedAt: finishedAt)
                 HStack(spacing: 6) {
@@ -129,6 +128,7 @@ struct WorkLine: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 4)
+        .background { WindowVisibilityReader { isWindowVisible = $0 }.accessibilityHidden(true) }
         .accessibilityElement(children: .contain)
     }
 
@@ -136,8 +136,8 @@ struct WorkLine: View {
         let tint = step.state == .failed ? TerminalPalette.error
             : step.state == .running ? palette.cardInk : palette.cardSubtle
         return HStack(spacing: 8) {
-            // 보이지 않는 행의 번호판은 테두리 빛을 돌리지 않는다.
-            FlightGate(number: step.number, state: step.state, reduceMotion: reduceMotion || !isRowVisible)
+            // 보이지 않는 번호판은 테두리 빛을 돌리지 않는다.
+            FlightGate(number: step.number, state: step.state, reduceMotion: reduceMotion || !isShown)
             TrailingTagLayout {
                 Text(step.text).font(.system(size: 12)).lineLimit(1)
                 if !step.trailing.isEmpty {

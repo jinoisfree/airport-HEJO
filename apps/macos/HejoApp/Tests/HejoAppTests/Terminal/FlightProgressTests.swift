@@ -31,10 +31,10 @@ import Testing
 
     /// 보이지 않는 행은 쓰는 동안만 시계를 쉰다. 끝난 답은 보이지 않아도 출발을 마치고 접혀야 한다.
     @Test func hiddenRowRestsOnlyWhileWriting() {
-        #expect(WorkLine.rests(isRowVisible: false, finishedAt: nil))
-        #expect(!WorkLine.rests(isRowVisible: false, finishedAt: origin))
-        #expect(!WorkLine.rests(isRowVisible: true, finishedAt: nil))
-        #expect(!WorkLine.rests(isRowVisible: true, finishedAt: origin))
+        #expect(WorkLine.rests(isShown: false, finishedAt: nil))
+        #expect(!WorkLine.rests(isShown: false, finishedAt: origin))
+        #expect(!WorkLine.rests(isShown: true, finishedAt: nil))
+        #expect(!WorkLine.rests(isShown: true, finishedAt: origin))
     }
 
     @Test func liveCompletionKeepsRowsThenCollapsesOnce() async {
@@ -89,5 +89,63 @@ import Testing
                 #expect(face.redComponent > 0.9 && face.greenComponent > 0.6 && face.blueComponent < 0.45)
             }
         }
+    }
+}
+
+/// 답을 기다리는 동안 작업 줄이 창을 몇 번 다시 배치하는지 센다. 걸린 시간은 재지 않는다.
+@Suite(.serialized, .oneWindow) @MainActor struct WorkLineClockTests {
+    private final class CountingHost: NSHostingView<AnyView> {
+        private(set) var layouts = 0
+        override func layout() {
+            super.layout()
+            layouts += 1
+        }
+    }
+
+    @Test("창이 가려지면 작업 줄의 시계가 모두 쉬고, 다시 보이면 이어서 돈다")
+    func coveredWindowStopsRedrawing() async throws {
+        let (defaults, _, cleanup) = TestDefaults.make("workline-clock")
+        defer { cleanup() }
+        let activity = Activity(
+            id: "run", kind: .tool, name: "web_search", label: "web_search", context: nil, state: .running, startedAt: "2026-01-01T00:00:00Z")
+        let message = Message(
+            id: "reply", topicID: "t", seq: 1, authorKind: .agent, authorProfile: "atlas", text: "", state: .streaming,
+            createdAt: "2026-01-01T00:00:00Z", activities: [activity])
+        var departures = 0
+        func view(finishedAt: Date?) -> AnyView {
+            AnyView(WorkLine(message: message, name: "Atlas", stopRequested: false, preferences: ChatPreferences(defaults: defaults),
+                             finishedAt: finishedAt, onDepartureEnd: { departures += 1 })
+                .environment(\.hejoReduceMotion, false))
+        }
+        NSApplication.shared.finishLaunching()
+        let window = CoverableWindow(
+            contentRect: NSRect(x: 80, y: 80, width: 360, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = CountingHost(rootView: view(finishedAt: nil))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { RowInteraction.close(window) }
+        func keepsMoving() async -> Bool {
+            let start = host.layouts
+            return await waitUntil { host.layouts > start + 20 }
+        }
+
+        #expect(await keepsMoving(), "보이는 동안에는 비행기가 움직인다")
+        window.isCovered = true
+        try await Task.sleep(for: .milliseconds(500))
+        let covered = host.layouts
+        try await Task.sleep(for: .seconds(2))
+        // 초당 한 번짜리 시계도 돌지 않는다. 시계가 하나라도 남으면 2초에 수십 번을 넘긴다.
+        #expect(host.layouts - covered <= 2, "가려진 2초 동안 \(host.layouts - covered)번 다시 배치했다")
+
+        window.isCovered = false
+        #expect(await keepsMoving(), "다시 보이면 이어서 움직인다")
+
+        // 가려진 채 답이 끝나도 출발을 마쳐야 줄이 접힌다.
+        window.isCovered = true
+        try await Task.sleep(for: .milliseconds(500))
+        host.rootView = view(finishedAt: .now)
+        #expect(await waitUntil { departures > 0 })
     }
 }

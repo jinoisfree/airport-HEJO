@@ -8,15 +8,27 @@ struct FlightStep: Identifiable, Equatable {
     let trailing: String
     let state: ActivityState
 
-    static func rows(message: Message, preferences: ChatPreferences) -> [FlightStep] {
+    /// 진행 줄은 실행 중인 단계 전부와 최근에 끝난 단계만 그린다. 접힌 단계는 번호만 세고 설명과 소요 시간은 만들지 않는다.
+    static func visibleRows(message: Message, preferences: ChatPreferences) -> (rows: [FlightStep], earlier: Int) {
+        let finished = message.activities.lazy.filter { $0.kind != .thinking && $0.state != .running }.count
+        let earlier = max(0, finished - ActivityText.pastStepLimit)
+        return (rows(message: message, preferences: preferences, skippingFinished: earlier), earlier)
+    }
+
+    static func rows(message: Message, preferences: ChatPreferences, skippingFinished: Int = 0) -> [FlightStep] {
         let mode = preferences.toolDisplay
         guard mode != .off else { return [] }
         var rows: [FlightStep] = []
+        var skipped = 0
         for activity in message.activities where activity.kind != .thinking {
+            if activity.state != .running, skipped < skippingFinished {
+                skipped += 1
+                continue
+            }
             let failure = activity.state == .failed ? ActivityText.stateLabel(.failed) : nil
             let trailing = [failure, ActivityText.duration(of: activity)].compactMap { $0 }.joined(separator: " · ")
             rows.append(FlightStep(
-                id: activity.id, number: rows.count + 1, text: text(for: activity, detail: mode == .detailed),
+                id: activity.id, number: rows.count + skipped + 1, text: text(for: activity, detail: mode == .detailed),
                 trailing: trailing, state: activity.state))
         }
         return rows
