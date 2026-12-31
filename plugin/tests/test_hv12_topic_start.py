@@ -22,6 +22,8 @@ from harness import REPO_ROOT, async_test, make_env, messages
 from hejo_app import api as api_mod, attachments as attachments_mod
 from hejo_app.constants import ATTACHMENT_MAX_BYTES
 from hejo_app.topic_title import derive_title, pending_key
+from hejo_app.runner import ModelOption, ModelRef, RunnerSettings
+from finance_agent_util import assign
 from seed import Seeder, contract_world
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
@@ -57,7 +59,7 @@ def snapshot(env, project_id: str | None = None) -> dict[str, Any]:
     folder = attachments_mod.attachments_dir(store)
     snap = {
         table: store.scalar(f"SELECT COUNT(*) FROM {table}")
-        for table in ("topics", "messages", "deliveries", "attachments", "topic_sessions", "meta", "client_messages")
+        for table in ("topics", "messages", "deliveries", "attachments", "topic_sessions", "agent_settings", "meta", "client_messages")
     }
     snap["files"] = len(list(folder.iterdir())) if folder.is_dir() else 0
     snap["flight"] = {r["id"]: r["next_flight_no"] for r in store.all("SELECT id, next_flight_no FROM projects")}
@@ -219,7 +221,7 @@ async def test_t01_05_failure_while_writing_leaves_everything_as_before(hermes_h
     async with make_env(hermes_home) as env:
         pid = await make_project(env)
         store = env.runtime.store
-        body = {"text": "첨부 둘", "attachments": [
+        body = {"text": "첨부 둘", "settings": {"mira": {"reasoning": "High"}}, "attachments": [
             {"name": "1.png", "mime": "image/png", "data_base64": b64(PNG)},
             {"name": "2.txt", "mime": "text/plain", "data_base64": b64(TXT)},
         ]}
@@ -545,13 +547,13 @@ async def test_review_successful_start_sweeps_expired_and_expired_key_makes_new_
 
 
 # -- T-01-09 계약 예시와 점검 도구 ------------------------------------------------------------------------------------
-START_EXAMPLES = ("topics-start-ok.json", "topics-start-attachment.json", "topics-start-no-recipient.json", "topics-start-invalid.json")
+START_EXAMPLES = ("topics-start-ok.json", "topics-start-settings.json", "topics-start-attachment.json", "topics-start-no-recipient.json", "topics-start-invalid.json")
 
 
 @pytest.mark.parametrize("name", START_EXAMPLES)
 @async_test
 async def test_t01_09_start_examples_replay_with_values(tmp_path, name):
-    """예시 4개를 `contract_world` 시드 그대로 재생해 모양뿐 아니라 값(상태·직원·담당 규칙·편명·제목)도 맞는지 본다."""
+    """예시를 `contract_world` 시드 그대로 재생해 모양뿐 아니라 값(상태·직원·담당 규칙·편명·제목)도 맞는지 본다."""
     ex = json.loads((REPO_ROOT / "docs" / "api-examples" / "plugin" / name).read_text(encoding="utf-8"))
     async with make_env(tmp_path / "h") as env:
         contract_world(Seeder(env.runtime))
@@ -594,3 +596,81 @@ async def test_t01_09_existing_title_route_and_send_make_no_pending_mark(hermes_
         await env.idle()
         assert meta_keys(env, "topic_title_pending:") == []
         assert [m["text"] for m in await messages(env, topic["id"])][0] == "기존 방식"
+
+
+@async_test
+async def test_start_settings_first_turn_per_recipient_and_retry(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        pid = await make_project(env)
+        model = {"provider": "example-provider", "id": "model-example-2"}
+        body = {"text": "첫 글", "to": ["atlas", "mira"], "client_message_id": "first",
+                "settings": {"atlas": {"model": model, "reasoning": "Max", "permission": "Bypass"},
+                             "mira": {"reasoning": "Low", "permission": "Plan"}}}
+        original = env.fake.list_models
+
+        def list_models(profile):
+            assert not env.runtime.store.conn.in_transaction
+            return original(profile)
+
+        monkeypatch.setattr(env.fake, "list_models", list_models)
+        first, second = await asyncio.gather(start(env, pid, body), start(env, pid, body))
+        result = await env.ok(first, 201)
+        assert await env.ok(second, 201) == result
+        await env.idle()
+        for profile, expected in {
+            "atlas": RunnerSettings(model=ModelRef(**model), reasoning="max", yolo=True),
+            "mira": RunnerSettings(reasoning="low"),
+        }.items():
+            calls = [(name, c) for name, c in env.fake.calls
+                     if name in ("apply_settings", "run_turn") and c["profile"] == profile]
+            assert [name for name, _ in calls] == ["apply_settings", "run_turn"]
+            assert calls[0][1]["settings"] == expected
+        retry = {**body, "settings": {"atlas": {"reasoning": "Medium"}}}
+        assert await env.ok(await start(env, pid, retry), 201) == result
+        tid = result["topic"]["id"]
+        saved = await env.ok(await env.get(f"/topics/{tid}/agents/atlas/settings"))
+        assert saved["reasoning"]["value"] == "Max"
+        await env.ok(await start(env, pid, {"text": "기본", "to": body["to"]}), 201)
+        await env.idle()
+        assert len(env.fake.calls_of("apply_settings")) == 2
+
+
+@async_test
+async def test_start_settings_rejections_write_nothing(hermes_home):
+    async with make_env(hermes_home) as env:
+        pid = await make_project(env)
+        env.fake.models["mira"] = [ModelOption("outside", "one", "A", external=True)]
+        before = snapshot(env)
+        for settings, code, field in [
+            (None, "invalid_request", "settings"),
+            ({"atlas": {"reasoning": "High"}}, "invalid_value", "settings"),
+            ({"mira": {"reasoning": None}}, "invalid_value", "reasoning"),
+            ({"mira": {"model": None}}, "invalid_value", "model"),
+            ({"mira": {"permission": None}}, "invalid_value", "permission"),
+            ({"mira": {"model": {"provider": "outside", "id": "missing"}}}, "invalid_value", "model"),
+            ({"mira": {"model": {"provider": "outside", "id": "one"}}}, "invalid_value", "model"),
+            ({"mira": {"unexpected": True}}, "unsupported_setting", None),
+        ]:
+            response = await start(env, pid, {"text": "글", "secret": True, "client_message_id": "key", "settings": settings})
+            assert response.status_code == 400
+            error = response.json()["error"]
+            assert error["code"] == code
+            if field:
+                assert error["details"]["field"] == field
+            assert snapshot(env) == before
+
+
+@pytest.mark.parametrize("kind", ["finance", "artifact", "secret", "head"])
+@async_test
+async def test_start_settings_special_topics(hermes_home, kind):
+    async with make_env(hermes_home) as env:
+        if kind == "head":
+            revision = (await env.ok(await env.get("/head")))["revision"]
+            await env.ok(await env.put("/head", {"profile": "mira", "revision": revision}))
+        pid = await assign(env, "mira") if kind == "finance" else await make_project(env)
+        extra = {"finance": {"finance_context": {"month": "2026-01", "page": "ledger"}},
+                 "artifact": {"artifact_context": {"mode": "create"}}, "secret": {"secret": True}, "head": {}}[kind]
+        await env.ok(await start(env, pid, {"text": "정리", "settings": {"mira": {"reasoning": "High"}}, **extra}), 201)
+        await env.idle()
+        assert env.fake.calls_of("apply_settings")[0]["settings"].reasoning == "high"
+        assert env.fake.calls_of("run_turn")[0]["profile"] == "mira"

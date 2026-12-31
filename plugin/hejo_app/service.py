@@ -978,18 +978,18 @@ class Service:
                 for key in expired:
                     self.store.run("DELETE FROM meta WHERE key = ?", (key,))
 
-    def start_topic(self, project_id: str, body: Any, *, written_by: str | None = None) -> dict[str, Any]:
+    async def start_topic(self, project_id: str, body: Any, *, written_by: str | None = None) -> dict[str, Any]:
         """`POST /projects/{project_id}/topics/start`(계약 6절 **주제와 첫 글 한 번에 만들기**).
 
         본문 검사 → 프로젝트 확인 → 멱등 조회 → 받는 직원·첨부 검사 → (검사를 모두 통과한 뒤에만) 오래된 첨부 정리 → 파일 쓰기 →
-        한 트랜잭션(만료된 시작 기록 정리·편명·주제·첨부 행·메시지·전달·세션·제목 대기 표시·멱등 기록, 응답 본문도 이 안에서 만든다)
+        한 트랜잭션(만료된 시작 기록 정리·편명·주제·직원별 설정·첨부 행·메시지·전달·세션·제목 대기 표시·멱등 기록, 응답 본문도 이 안에서 만든다)
         → 커밋 → 이벤트·전달 실행 예약. 4xx는 커밋 전에만 나고 아무것도 바꾸지 않는다. 어느 단계든 실패하면 이 요청이 쓴 파일을 모두
         지우고 예외를 다시 올린다(DB는 트랜잭션이 되돌린다). 커밋 뒤에는 어떤 경우에도 전달 실행이 예약된다.
 
         `secret`이 참이면 시크릿 대화다(계약 6절). 제목은 글에서 따지 않고 직원에게 맡기지도 않는다.
         """
         body = _require_object(body)
-        _only_fields(body, {"text", "to", "attachments", "client_message_id", "finance_context", "artifact_context", "secret"})
+        _only_fields(body, {"text", "to", "attachments", "client_message_id", "finance_context", "artifact_context", "secret", "settings"})
         secret = body.get("secret", False)
         if not isinstance(secret, bool):
             raise errors.invalid_request("secret은 true 또는 false여야 합니다.", "secret")
@@ -1007,6 +1007,9 @@ class Service:
         for item in raw_items:
             _only_fields(item, {"name", "mime", "data_base64"})
             fields.append(_attachment_fields(item))
+        raw_settings = body.get("settings", {})
+        if not isinstance(raw_settings, dict):
+            raise errors.invalid_request("settings는 직원별 설정 객체여야 합니다.", "settings")
         # 프로젝트 확인을 멱등 조회보다 먼저 한다: 없는 프로젝트는 키 모양과 무관하게 404다(만든 프로젝트 id에는 `:`가 없다, ids.py).
         project = self._project_row(project_id)
         finance = project["kind"] == FINANCE_PROJECT_KIND
@@ -1014,17 +1017,47 @@ class Service:
             raise errors.invalid_request("금융 공간에서는 시크릿 대화를 할 수 없습니다.", "secret")
         finance_context = finance_guide.parse(body, finance_project=finance)
         artifact_context = artifact_guide.parse_context(self.artifacts, body, topic_id=None, excluded=finance or secret)
-        # 멱등 조회: 24시간 안의 기록이 있으면 처음 응답 그대로(이벤트 없음). 만료된 기록은 없는 것으로 취급한다(지우기는 쓰기 단계에서).
-        if client_message_id is not None:
-            saved = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_start_key(project["id"], client_message_id),))
-            record = _live_start_record(saved, self._start_record_cutoff())
-            if record is not None:
-                if record.get("deleted") is True:
-                    raise errors.ApiError(409, "topic_deleted", "이 요청으로 만든 주제가 삭제되었습니다.")
-                return record["response"]
-        recipients, rule = routing.resolve_recipients(self.store, {"id": None}, project, to)  # 새 주제: 멘션 또는 담당
-        if artifact_context is not None and len(recipients) != 1:
-            raise errors.invalid_request("아티팩트는 직원 한 명에게만 부탁할 수 있습니다.", "to")
+
+        def previous_response() -> dict[str, Any] | None:
+            # 멱등 조회: 24시간 안의 기록이 있으면 처음 응답 그대로(이벤트 없음). 만료된 기록은 없는 것으로 취급한다(지우기는 쓰기 단계에서).
+            if client_message_id is not None:
+                saved = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_start_key(project_id, client_message_id),))
+                record = _live_start_record(saved, self._start_record_cutoff())
+                if record is not None:
+                    if record.get("deleted") is True:
+                        raise errors.ApiError(409, "topic_deleted", "이 요청으로 만든 주제가 삭제되었습니다.")
+                    return record["response"]
+            return None
+
+        def resolve(project) -> tuple[list[str], str]:
+            recipients, rule = routing.resolve_recipients(self.store, {"id": None}, project, to)  # 새 주제: 멘션 또는 담당
+            if artifact_context is not None and len(recipients) != 1:
+                raise errors.invalid_request("아티팩트는 직원 한 명에게만 부탁할 수 있습니다.", "to")
+            if any(profile not in recipients for profile in raw_settings):
+                raise errors.invalid_value("첫 글을 받는 직원의 설정만 지정할 수 있습니다.", "settings")
+            return recipients, rule
+
+        previous = previous_response()
+        if previous is not None:
+            return previous
+        recipients, rule = resolve(project)
+        updates = {}
+        for profile, values in raw_settings.items():
+            update = settings_mod.parse_update(values)
+            for field, value in update.items():
+                if value is None:
+                    raise errors.invalid_value("새 주제 설정에는 null을 지정할 수 없습니다.", field)
+            updates[profile] = update
+        models = {profile: update["model"] for profile, update in updates.items() if "model" in update}
+        if models:
+            for profile, model in models.items():
+                await self._check_settings_model(profile, model, secret)
+            # 모델 조회 중 같은 키가 처리되거나 담당이 바뀔 수 있다.
+            project = self._project_row(project_id)
+            previous = previous_response()
+            if previous is not None:
+                return previous
+            recipients, rule = resolve(project)
         kinds = [_attachment_kind(mime) for _name, mime, _encoded in fields]
         _check_attachment_counts(kinds)
         decoded = [_decode_attachment(encoded) for _name, _mime, encoded in fields]
@@ -1043,6 +1076,8 @@ class Service:
                 self._sweep_start_records()  # 만료된 기록만 지운다(같은 키의 만료 기록 자리에 새 기록을 넣을 수 있게). 실패하면 함께 되돌려진다.
                 title = secret_mod.TITLE if secret else topic_title.derive_title(text)
                 self._insert_topic(topic_id, project["id"], title, now, secret=secret)
+                for profile, update in updates.items():
+                    settings_mod.save(self.store, topic_id, profile, update)
                 for attachment_id, (name, mime, _encoded), data, kind in zip(written, fields, decoded, kinds):
                     attachments_mod.insert_row(self.store, attachment_id, topic_id, name, mime, len(data), kind)
                 message_id, delivery_ids = self._insert_user_message(
@@ -1637,16 +1672,19 @@ class Service:
         topic = self._agent_target(topic_id, profile)
         return settings_mod.view(self.store, topic_id, profile, topic["created_at"])
 
+    async def _check_settings_model(self, profile: str, model: dict[str, str], secret: bool) -> None:
+        allowed = {(m.provider, m.id): m for m in await self._hermes(self.runner.list_models, profile)}
+        chosen = allowed.get((model["provider"], model["id"]))
+        if chosen is None:
+            raise errors.invalid_value("model은 /models 목록에 있는 모델이어야 합니다.", "model")
+        if chosen.external and secret:
+            raise errors.invalid_value("이 모델은 도구 제한을 따르지 않는 외부 실행기로 돌아 시크릿 대화에서 쓸 수 없습니다.", "model")
+
     async def put_settings(self, topic_id: str, profile: str, body: Any) -> dict[str, Any]:
         topic = self._agent_target(topic_id, profile)
         update = settings_mod.parse_update(body)
         if update.get("model") is not None:
-            allowed = {(m.provider, m.id): m for m in await self._hermes(self.runner.list_models, profile)}
-            chosen = allowed.get((update["model"]["provider"], update["model"]["id"]))
-            if chosen is None:
-                raise errors.invalid_value("model은 /models 목록에 있는 모델이어야 합니다.", "model")
-            if chosen.external and topic["secret"]:
-                raise errors.invalid_value("이 모델은 도구 제한을 따르지 않는 외부 실행기로 돌아 시크릿 대화에서 쓸 수 없습니다.", "model")
+            await self._check_settings_model(profile, update["model"], topic["secret"])
         settings_mod.save(self.store, topic_id, profile, update)
         return settings_mod.view(self.store, topic_id, profile, topic["created_at"])
 

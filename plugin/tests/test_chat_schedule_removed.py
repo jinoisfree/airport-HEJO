@@ -159,10 +159,13 @@ async def test_sending_again_keeps_the_first_writer(hermes_home):
         project, topic = await new_topic(env)
         service = env.runtime.service
         body = {"text": "안녕하세요", "to": [STAFF], "client_message_id": "c-1"}
-        for call, where in ((service.send_message, topic), (service.start_topic, project)):
-            first = call(where, body, written_by="system")
-            assert call(where, body, written_by="user") == first
-            assert written(env, first["message"]["id"]) == "system"
+        sent = service.send_message(topic, body, written_by="system")
+        assert service.send_message(topic, body, written_by="user") == sent
+        assert written(env, sent["message"]["id"]) == "system"
+
+        started = await service.start_topic(project, body, written_by="system")
+        assert await service.start_topic(project, body, written_by="user") == started
+        assert written(env, started["message"]["id"]) == "system"
         await env.idle()
         assert len(turns(env, STAFF)) == 2
 
