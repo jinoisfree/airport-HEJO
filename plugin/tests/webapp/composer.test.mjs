@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
 import { createStore } from '../../dashboard/webapp/js/store.js';
+import { bindSend } from '../../dashboard/webapp/js/dom.js';
 import {
   blockReason, createTyping, isTypingMention, mentionsIn, mountComposer, pastTexts, pastedFiles, placeholderFor, recipientsOf, sendState, startProject,
 } from '../../dashboard/webapp/js/views/composer.js';
@@ -317,7 +318,7 @@ function fire(target, type, more = {}) {
 const LIVE = { ...NO_HEAD, state: 'ready' };
 const mine = (id, text) => ({ id, author_kind: 'user', text });
 
-function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 글'), mine('m2', '둘째 글')], head = LIVE } = {}) {
+function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 글'), mine('m2', '둘째 글')], head = LIVE, ready = () => true } = {}) {
   const store = createStore();
   const log = { reads: [], opened: [], picks: 0, sent: [], offers: [] };
   store.update((state) => ({
@@ -340,7 +341,7 @@ function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 �
       setDraft: (id, draft) => store.update((state) => ({ ...state, drafts: { ...state.drafts, [id]: draft } })),
     },
     outbox: { send: (id, { text, offers }) => { log.sent.push(text); log.offers.push(offers); } },
-    attach: { ready: () => true, take: () => [], onRefuse: () => () => {} },
+    attach: { ready, take: () => [], onRefuse: () => () => {} },
     commands: { run() {} },
     ui: { open: (name, arg) => log.opened.push([name, arg]) },
     settings: { load: read('load'), loadModels: read('models'), loadContext: read('context') },
@@ -362,6 +363,67 @@ function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 �
     write(text) { Object.assign(input, { value: text, selectionStart: text.length }); fire(input, 'input', { inputType: 'insertText' }); },
   };
 }
+
+test('사파리의 mouse 클릭은 같은 누름의 터치만 이어받는다', () => {
+  const button = new FakeNode('button');
+  const seen = [];
+  bindSend(button, (touch) => seen.push(touch));
+  const down = (pointerType) => fire(button, 'pointerdown', { pointerType });
+  const click = () => fire(button, 'click', { pointerType: 'mouse', detail: 1 });
+  down('touch');
+  click();
+  click();
+  down('touch');
+  down('mouse');
+  click();
+  down('touch');
+  fire(button, 'pointercancel');
+  click();
+  down('touch');
+  fire(button, 'click', { detail: 0 });
+  assert.deepEqual(seen, [true, false, false, false, false]);
+});
+
+test('첨부를 읽는 중이거나 길게 눌러 목록만 열었을 때는 초점을 유지하고 끼워 넣으면 자판을 닫는다', (t) => {
+  let loaded = false;
+  const { get, write, input, log, view } = composer({
+    ready: () => loaded, items: [{ id: 'm1', author_kind: 'agent', state: 'streaming', text: '' }],
+  });
+  t.after(() => view.destroy());
+  write('한 번만');
+  fire(get('composer-send'), 'click', { pointerType: 'touch' });
+  assert.equal(page.activeElement === input, true);
+  loaded = true;
+  write('한 번만');
+  fire(get('composer-send'), 'contextmenu');
+  assert.equal(get('composer-steer').hidden, false);
+  assert.equal(page.activeElement === input, true);
+  const steer = get('composer-steer');
+  fire(steer, 'pointerdown', { pointerType: 'touch' });
+  fire(steer, 'click', { detail: 1 });
+  assert.deepEqual(log.sent, ['한 번만']);
+  assert.equal(page.activeElement?.attributes.role, 'group');
+});
+
+test('실제로 보낸 터치만 입력을 마치고 늦은 조합 글자는 비운 칸에 남지 않는다', (t) => {
+  const { get, input, write, log, view } = composer();
+  t.after(() => view.destroy());
+  const send = get('composer-send');
+  const tap = (pointerType) => fire(send, 'click', { pointerType, detail: 1 });
+  tap('touch');
+  assert.equal(page.activeElement === input, true);
+  write('마우스');
+  tap('mouse');
+  assert.equal(page.activeElement === input, true);
+  fire(input, 'compositionstart');
+  write('한글');
+  tap('touch');
+  assert.deepEqual(log.sent, ['마우스', '한글']);
+  assert.equal(page.activeElement?.attributes.role, 'group');
+  input.value = '글';
+  fire(input, 'input', { inputType: 'insertCompositionText' });
+  assert.equal(input.value, '');
+});
 
 test('더하기를 누르면 첨부와 지난 글이 나오고 초점은 입력칸에 남는다', () => {
   const { list, get, press, input, view } = composer();

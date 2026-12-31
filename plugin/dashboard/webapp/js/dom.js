@@ -4,6 +4,18 @@ export function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+/** 사파리는 터치도 click에서 mouse로 알릴 수 있다(WebKit 282988). 자판 클릭에는 앞의 터치를 잇지 않는다. */
+export function bindSend(button, submit) {
+  let touched = false;
+  button.addEventListener('pointerdown', (event) => { touched = event.pointerType === 'touch'; });
+  button.addEventListener('pointercancel', () => { touched = false; });
+  button.addEventListener('click', (event) => {
+    const touch = event.pointerType === 'touch' || (touched && event.detail > 0);
+    touched = false;
+    submit(touch);
+  });
+}
+
 /** 맥 AvatarPalette와 같은 다섯 색의 번호(FNV-1a 32비트). 색은 base.css의 data-color에 있다. */
 export function avatarColor(profile) {
   let hash = 2166136261;

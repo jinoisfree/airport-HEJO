@@ -1,6 +1,6 @@
 // 새 주제 카드 "무엇을 할까요?"(맥 TopicStartCardView). 입력칸은 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
 import { LIMITS, errorText } from '../contract.js';
-import { h, icon, setText } from '../dom.js';
+import { bindSend, h, icon, setText } from '../dom.js';
 import { countChars, draftKey, hasContent, hasSecretFiles, headWarning, isEditable, isSecret, isSendable, recipientOf } from '../newtopic.js';
 import { mountStrip } from './attachments.js';
 import { mountSettingChips } from './settings.js';
@@ -82,7 +82,8 @@ export function mountTopicStart(body, { projectId, inline, resuming }, deps) {
   const actions = h('div', { class: inline ? 'composer-row' : 'newtopic-actions' },
     attachButton, inline && settingsRoot,
     slot, spinner, cancelButton, sendButton, retryButton);
-  const card = h('div', { class: inline ? 'composer-face composer-start' : 'newtopic', testid: 'newtopic' },
+  const card = h('div', { class: inline ? 'composer-face composer-start' : 'newtopic', testid: 'newtopic',
+    role: 'group', 'aria-label': '새 주제 작성', tabindex: '-1' },
     warning, !inline && h('h2', { class: 'newtopic-title' }, '무엇을 할까요?'), !inline && place,
     recipient, recipients, inline && picker, inline && secretGuide, h('div', {}, chips, field), notice, others, !inline && settingsRoot, !inline && secretBox, actions);
   body.append(card);
@@ -118,11 +119,11 @@ export function mountTopicStart(body, { projectId, inline, resuming }, deps) {
     run() {},
   });
 
-  /** 조합 중인 글자를 확정한다. 같은 동작 안에서 초점을 돌려줘 키보드는 닫히지 않는다. */
-  function commitComposition() {
+  /** 터치 전송 때는 조합을 확정한 뒤 자판을 다시 열지 않는다. */
+  function commitComposition(keepFocus = true) {
     if (!composing) return;
     input.blur();
-    input.focus({ preventScroll: true });
+    if (keepFocus) input.focus({ preventScroll: true });
     composing = false;
   }
 
@@ -183,11 +184,17 @@ export function mountTopicStart(body, { projectId, inline, resuming }, deps) {
   }
 
   /** store의 알림은 한 프레임 늦다. 누른 순간의 상태로 막을지 정하고, 보낸 글은 곧바로 잠근다. */
-  function submit(button, send) {
+  function submit(button, send, touch = false) {
     if (!active()) return;
-    commitComposition();
+    const restore = touch && composing && document.activeElement === input;
+    commitComposition(!touch);
     render();
-    if (button.disabled || input.value !== store.get().drafts[key]?.text) return;
+    if (button.disabled || input.value !== store.get().drafts[key]?.text) {
+      if (restore) input.focus({ preventScroll: true });
+      return;
+    }
+    if (touch) (inline?.focusTarget ?? card).focus({ preventScroll: true });
+    if (inline) inline.keepTyping = !touch && document.activeElement === input;
     menu.close();
     refused = false;
     send(projectId, inline?.current);
@@ -256,6 +263,8 @@ export function mountTopicStart(body, { projectId, inline, resuming }, deps) {
 
     // 잠긴 글도 골라서 복사할 수 있게 disabled가 아니라 readOnly를 쓴다.
     input.readOnly = !canEdit;
+    // 전송 중에는 한 줄 높이만 쓴다. 실패하면 보존한 글에 맞춰 다시 늘린다.
+    if (inline) field.dataset.text = start?.state === 'sending' ? '' : text;
     card.classList.toggle('newtopic-locked', ['unknown', 'expired'].includes(start?.state));
     attachButton.disabled = !canEdit;
     attachButton.setAttribute('aria-disabled', String(isOn)); // 막혀 있어도 누르면 까닭을 보인다
@@ -308,8 +317,8 @@ export function mountTopicStart(body, { projectId, inline, resuming }, deps) {
     starts.cancel(projectId);
     inline?.close();
   });
-  sendButton.addEventListener('click', () => submit(sendButton, starts.start));
-  retryButton.addEventListener('click', () => submit(retryButton, starts.retry));
+  bindSend(sendButton, (touch) => submit(sendButton, starts.start, touch));
+  bindSend(retryButton, (touch) => submit(retryButton, starts.retry, touch));
   // 버튼을 눌러도 입력칸의 초점과 키보드를 유지한다.
   const keepFocus = (event) => event.preventDefault();
   for (const node of [secretButton, actions]) {
