@@ -42,6 +42,9 @@ class HeadDev:
         jobs = getattr(self.service, "studio_jobs", None)
         return jobs is not None and jobs.routes_lead(self.server_id, profile)
 
+    def branch(self, profile: str, topic: str, **fields) -> dict:
+        return self._jobs().reads.record_branch(self.server_id, profile, topic, fields)
+
     def jobs(self, head_topic_id: str) -> list[dict]:
         """짝이 있으면 그 작업 하나, 없으면 후보. 짝의 유효한 승인 기록을 `offer`로 붙인다. 편명은 프로젝트마다 매기므로 후보에는 맞추지
         않는다."""
@@ -49,6 +52,9 @@ class HeadDev:
         rows = [self._with_flight(row) for row in jobs.head_jobs(self.server_id, head_topic_id)]
         offers = {offer["flight"]: offer for offer in jobs.ship.offers(head_topic_id)}
         return [dict(row, offer=offers[row["flight"]]) if row["linked"] and row["flight"] in offers else row for row in rows]
+
+    def branch_list(self, profile: str, topic: str) -> list[dict]:
+        return self._jobs().reads.head_branches(self.server_id, profile, topic)
 
     def start(self, *, head_profile: str, head_topic_id: str, origin_key: str, title: str, instruction: str,
               start: bool | dict = True) -> dict:

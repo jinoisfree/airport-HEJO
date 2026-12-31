@@ -66,7 +66,7 @@ ORDER = {"op": "order", "title": "날씨 도구", "target": "tool", "beneficiary
 def test_schema_op_set_is_exactly_the_allowed_ops():
     assert TOOL_SCHEMA["name"] == "hejo_devroom"
     ops = TOOL_SCHEMA["parameters"]["properties"]["op"]["enum"]
-    assert ops == list(OPS) == ["order", "status", "read", "tell", "library", "history", "propose", "knowledge", "material"]
+    assert ops == list(OPS) == ["order", "status", "read", "tell", "library", "history", "propose", "knowledge", "material", "branch"]
     # 사용자가 카드로만 하는 일과 개발 기본값은 op로 없다. 헤드 기억을 쓰는 op도 없다
     for banned in ("start", "begin", "answer", "question", "review", "push", "grant", "consent", "approve", "flow",
                    "recommend", "defaults", "settings", "remember", "forget", "update", "zone", "write"):

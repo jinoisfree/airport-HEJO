@@ -14,11 +14,13 @@ import json
 import re
 from functools import cached_property
 from typing import Any, Callable
+from uuid import uuid4
 
 from ...errors import ApiError
 from ...head.scope import lead_texts
 from ...head.types import ConvMessage, DevLinks
 from ..guard import require
+from . import branches
 from . import flow as flows
 from . import lead as leads
 from .material import _LETTER, ITEMS, Denied, Material, OtherPlan, Sources, note, plan_names
@@ -36,6 +38,7 @@ class LeadReads:
         self.guide = leads.lead_guide                 # 새 Hermes 세션에 다시 싣는 첫 안내
         # 조립부가 넣는다. 읽기 서비스(DevKnowledge)가 없으면 knowledge는 503이고, 헤드를 모르면 헤드의 답은 연결에 넣지 않는다.
         self.knowledge = None
+        self.branch_allowed = lambda topic, head, lead: False
         self.head_profile: Callable[[], str | None] = lambda: None
 
     # ---- 개발과 대화의 연결 ----
@@ -70,6 +73,88 @@ class LeadReads:
                         AND message_id IN (SELECT value FROM json_each(?))""", (head, json.dumps(list(sent)))).fetchall():
                     sent.setdefault(row["reply_message_id"], sent[row["message_id"]])
         return DevLinks(lead_topics=frozenset(lead), other_topics=frozenset(other), head_messages=sent, leads=lead)
+
+    # ---- 헤드가 직접 나눈 갈래 ----
+
+    @staticmethod
+    def _branch_topic(db, topic):
+        return db.execute("""SELECT 1 FROM topics t JOIN projects p ON t.project_id=p.id
+            WHERE t.id=? AND t.archived=0 AND t.secret=0 AND p.kind='general' AND p.customer_channel IS NULL""",
+                          (topic,)).fetchone() is not None
+
+    def record_branch(self, server, head, topic, fields):
+        jobs = self.jobs
+        lead = jobs._designated(server)
+        require(lead and lead != head and self.branch_allowed(topic, head, lead), 403)
+        key = fields.get("branch_id")
+        try:
+            if key is None:
+                root = jobs._target(jobs._targets(), PUBLIC)[0]
+                item = branches.link(root, **fields)
+            with jobs._txn() as db:
+                require(jobs.lead_in(db, server) == lead and self._branch_topic(db, topic), 403)
+                identity = (server, topic, head, lead)
+                if key is None:
+                    for number, saved in self._linked(db, identity).items():
+                        if branches.same_registration(saved, item):
+                            return dict(branch_id=number, title=saved["title"], state=saved["state"])
+                    key = "br_" + uuid4().hex
+                    db.execute("INSERT INTO studio_branches(branch_id,server_id,topic_id,head,lead,data) VALUES(?,?,?,?,?,?)",
+                               (key, *identity, json.dumps(item, ensure_ascii=False)))
+                else:
+                    row = db.execute("""SELECT data FROM studio_branches WHERE branch_id=? AND server_id=? AND topic_id=?
+                                      AND head=? AND lead=?""", (key, *identity)).fetchone()
+                    require(row is not None, 404)
+                    item = branches.update(json.loads(row["data"]), fields.get("instruction"), finish=fields.get("finish", False))
+                    db.execute("UPDATE studio_branches SET data=? WHERE branch_id=?", (json.dumps(item, ensure_ascii=False), key))
+            return dict(branch_id=key, title=item["title"], state=item["state"])
+        except Denied:
+            raise ApiError(400, "invalid", "갈래를 기록할 수 없습니다.") from None
+
+    def _branches(self, job, key):
+        jobs, head, lead = self.jobs, self.head_profile(), job["lead"]
+        topic = job["head_topic_id"]
+        require(head and head != lead and topic and job["beneficiary"] == head and self.target(job) == PUBLIC
+                and job["state"] != "cancelled", 403)
+        require(self.branch_allowed(topic, head, lead), 403)
+        with jobs._reader() as db:
+            require(jobs.lead_in(db, job["server_id"]) == lead and self._branch_topic(db, topic)
+                    and self._branch_topic(db, job["topic_id"]), 403)
+            return self._linked(db, (job["server_id"], topic, head, lead), key)
+
+    @staticmethod
+    def _linked(db, identity, key=None):
+        rows = db.execute("""SELECT branch_id, data FROM studio_branches
+            WHERE server_id=? AND topic_id=? AND head=? AND lead=? AND (? IS NULL OR branch_id=?) ORDER BY rowid DESC""",
+                          (*identity, key, key))
+        return {r["branch_id"]: json.loads(r["data"]) for r in rows}
+
+    @staticmethod
+    def _summary(items):
+        return [dict(branch_id=k, title=v["title"], state=v["state"]) for k, v in items.items()]
+
+    def head_branches(self, server, head, topic):
+        jobs = self.jobs
+        lead = jobs._designated(server)
+        if not head or not lead or head == lead or not self.branch_allowed(topic, head, lead):
+            return []
+        with jobs._reader() as db:
+            if jobs.lead_in(db, server) != lead or not self._branch_topic(db, topic):
+                return []
+            return self._summary(self._linked(db, (server, topic, head, lead)))
+
+    def ask_branch(self, job, *, branch_id=None, part=None, cursor=None, document=None):
+        items = self._branches(job, branch_id)
+        if branch_id is None:
+            return {"branches": self._summary(items)}
+        if branch_id not in items:
+            raise Denied("not_found")
+        jobs = self.jobs
+        root = jobs._target(jobs._targets(), PUBLIC)[0]
+        result = branches.inspect(root, items[branch_id], part, jobs._port, cursor, document=document)
+        if self._branches(jobs._lead_job(job["job_id"]), branch_id) != items:
+            raise Denied("restart")
+        return result
 
     # ---- knowledge ----
 

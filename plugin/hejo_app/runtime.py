@@ -539,6 +539,9 @@ def _attach_local_studio(runtime: Runtime) -> None:
 
         jobs.reads.knowledge = DevKnowledge(head.mem, head.scope, mask=veil)
         jobs.reads.head_profile = head.scope.head
+        jobs.reads.branch_allowed = lambda topic, profile, lead: (
+            head.scope.is_head(profile, topic) and head.scope.is_managed(lead)
+            and not head.scope.private_answers(topic, profile))
         head.scope.dev_links = jobs.zone_links
         head.scope.lead_talk = jobs.lead_talk
         head.learning.lead = jobs.reads.compacted

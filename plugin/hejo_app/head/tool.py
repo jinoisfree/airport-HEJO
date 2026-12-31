@@ -161,7 +161,10 @@ TOOL_SCHEMA = {
         f"{MAIL_DELEGATION_GUIDE} "
         "photo {tab}: 사용자가 끝난 화면의 사진을 부탁했을 때만 그 탭을 찍어 지금 답에 한 장 붙입니다. tab은 작업 탭 확인으로 출력된 "
         "HEJO_TAB 줄 그대로입니다. 사용자 글에 답하는 턴에서만 되고, 거절되면 사유를 알리세요. "
-        "dev_list {}: 이 헤드 주제와 짝인 개발 하나(linked가 true), 짝이 없으면 이어 갈 수 있는 기존 개발 목록. status와 hold(멈춤 사유)로 "
+        "dev_branch: 사용자 글에 답할 때 직할 HEJO 갈래만 기록합니다. 등록 {title, selector(등록된 폴더 또는 브랜치), "
+        "implementation(구현 Paseo 전체 번호), verification(검증 전체 번호), instruction(개발 지시만), base?(전체 기준 커밋)}. "
+        "추가 {branch_id, instruction}, 종료 {branch_id, finish:true}. 실행이나 전달은 하지 않습니다. 개인·금융·고객 글은 금지입니다. "
+        "dev_list {}: 등록한 직할 갈래 번호는 마지막 branches 행에 있습니다. 이 헤드 주제와 짝인 개발 하나(linked가 true), 짝이 없으면 이어 갈 수 있는 기존 개발 목록. status와 hold(멈춤 사유)로 "
         "지금 상태를 보고, ended가 true면 끝난 개발입니다. offer는 이 대화에 보여 준 푸시 내용이 지금도 유효할 때만 있습니다"
         "(approval_id, commit, branch, shown_at). "
         f"dev_start {{title, instruction, start?}}: 개발팀장에게 새 개발을 맡깁니다(title {DEV_TITLE_MAX_CHARS}자, instruction "
@@ -233,11 +236,17 @@ TOOL_SCHEMA = {
                 "properties": {
                     "action": {"type": "string", "enum": ["index", "search", "read", "connect", "photo", "note", "remind", "forget",
                                                           "zone", "files", "file_save", "file_delete",
-                                                          "dev_list", "dev_start", "dev_tell", "dev_ship",
+                                                          "dev_list", "dev_start", "dev_tell", "dev_ship", "dev_branch",
                                                           "schedule_list", "schedule_add", "schedule_change", "schedule_pause",
                                                           "schedule_resume", "schedule_run", "schedule_stop", "schedule_remove",
                                                           "settings_list", "settings_set", "settings_open",
                                                           "sms_chats", "sms_read", "sms_search", "sms_send", "sms_remind"]},
+                    "branch_id": {"type": "string"},
+                    "selector": {"type": "string"},
+                    "implementation": {"type": "string"},
+                    "verification": {"type": "string"},
+                    "base": {"type": "string"},
+                    "finish": {"type": "boolean"},
                     "project_id": {"type": "string"},
                     "query": {"type": "string"},
                     "refresh": {"type": "boolean"},
@@ -425,6 +434,8 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "files": ({}, {}),
     "file_save": ({"path": str}, {"name": str}),
     "file_delete": ({"file_id": str}, {}),
+    "dev_branch": ({}, {"branch_id": str, "title": str, "selector": str, "implementation": str, "verification": str,
+                         "base": str, "instruction": str, "finish": bool}),
     "dev_list": ({}, {}),
     "dev_start": ({"title": str, "instruction": str}, {"start": object}),
     "dev_tell": ({"instruction": str}, {"topic_id": str}),
@@ -624,6 +635,8 @@ class HeadOps:
                 return refuse(PRIVATE_SESSION)
             if action in ("settings_set", "settings_open"):
                 fields["turn"] = self._direct_turn(flags, session, SETTINGS_NO_ORIGIN, SETTINGS_RELAY_TURN)
+            if action == "dev_branch":
+                self._direct_turn(flags, session, DEV_NO_ORIGIN, DEV_RELAY_TURN)
             if action in ("dev_start", "dev_tell"):
                 fields["turn"] = self._direct_turn(flags, session, DEV_NO_ORIGIN, DEV_RELAY_TURN)
             if action == "dev_ship":
@@ -953,13 +966,31 @@ class HeadOps:
             raise Refused(DEV_UNAVAILABLE)
         return dev
 
+    def _dev_branch(self, flags: SessionFlags, **fields) -> list[dict[str, Any]]:
+        if "branch_id" in fields:
+            if fields.keys() - {"branch_id", "instruction", "finish"}:
+                raise _BadArgs
+        elif "finish" in fields or not {"title", "selector", "implementation", "verification", "instruction"} <= fields.keys():
+            raise _BadArgs
+        if "title" in fields and len(fields["title"]) > DEV_TITLE_MAX_CHARS:
+            raise Refused(DEV_BAD_TITLE)
+        try:
+            return [self._dev().branch(flags.profile, flags.topic_id, **fields)]
+        except ApiError:
+            raise Refused("이 주제에 갈래를 기록하지 못했습니다. 담당 번호와 HEJO 작업 폴더를 확인하세요.") from None
+
     def _dev_list(self, flags: SessionFlags) -> list[dict[str, Any]]:
         try:
-            rows = self._dev().jobs(flags.topic_id)
+            dev = self._dev()
+            rows = dev.jobs(flags.topic_id)
+            linked = dev.branch_list(flags.profile, flags.topic_id)
         except ApiError:
             raise Refused(DEV_LIST_FAILED) from None
-        return [{**{k: row[k] for k in DEV_LIST_ROW},
-                 **({"offer": {k: row["offer"][k] for k in DEV_OFFER}} if "offer" in row else {})} for row in rows]
+        result = [{**{k: row[k] for k in DEV_LIST_ROW},
+                   **({"offer": {k: row["offer"][k] for k in DEV_OFFER}} if "offer" in row else {})} for row in rows]
+        if linked:
+            result.append({"branches": [{k: v[k] for k in ("branch_id", "title", "state")} for v in linked]})
+        return result
 
     def _dev_start(self, flags: SessionFlags, turn: AnsweringTurn, title: str, instruction: str,
                    start: Any = None) -> list[dict[str, Any]]:
