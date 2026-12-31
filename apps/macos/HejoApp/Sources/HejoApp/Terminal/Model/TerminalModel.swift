@@ -279,6 +279,7 @@ final class TerminalModel {
     @ObservationIgnored private var pinRequests: [String: (pinned: Bool, received: Bool)] = [:]
     /// 주제 줄을 도는 비행기의 기억. 창 모드를 바꾸거나 다시 연결해도 남고, 다른 서버로 옮기면 비운다.
     let waitingFlights = WaitingFlightStore()
+    @ObservationIgnored let subtaskBoard = SubtaskBoardMemory()
     /// 이벤트를 놓쳤을 수 있다. 다음에 읽은 목록에 없는 주제의 비행은 끝났는지 알 길이 없어 버린다.
     @ObservationIgnored private var waitingFlightsStale = false
     /// 고른 주제에서 헤드가 맡긴 일의 탑승권 상태.
@@ -1118,6 +1119,8 @@ final class TerminalModel {
         if workEpoch != clients.health.dbEpoch || workUserID != clients.userID { dropWork() }
         workUserID = clients.userID
         workEpoch = clients.health.dbEpoch
+        let subtaskServer = clients.plugin.studioServerID + "/" + clients.health.dbEpoch
+        subtaskBoard.attach(server: subtaskServer, user: clients.userID)
         self.clients = clients
         avatars.connect(clients.plugin)
         attachmentPhotos.connect(clients.plugin)
@@ -1168,6 +1171,7 @@ final class TerminalModel {
         overlay = nil
         readingPositions.removeAll()
         devRooms.reset()
+        subtaskBoard.clear()
         artifactScreen.create = ArtifactCreateDraft()
         generalReturn = GeneralSelection()
         workEpoch = nil
@@ -1178,6 +1182,7 @@ final class TerminalModel {
 
     /// 연결마다의 상태를 비운다. 쓰던 것은 남기고, 다시 이어지면 돌아갈 자리를 적는다.
     private func stopSession() {
+        subtaskBoard.pause()
         noteGeneralPlace()
         presentation.invalidateLoad()
         readReceipts.reset()

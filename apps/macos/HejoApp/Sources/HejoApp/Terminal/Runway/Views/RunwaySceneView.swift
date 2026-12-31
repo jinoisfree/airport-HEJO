@@ -45,10 +45,12 @@ struct RunwaySceneView: View {
 
 /// 이 뷰가 놓인 창이 화면에 보이는지 알려 준다(가려짐·최소화·숨김·닫힘이면 `false`).
 struct WindowVisibilityReader: NSViewRepresentable {
+    var requiresKey = false
     let onChange: @MainActor (Bool) -> Void
 
     func makeNSView(context: Context) -> VisibilityView {
         let view = VisibilityView()
+        view.requiresKey = requiresKey
         view.onChange = onChange
         return view
     }
@@ -58,6 +60,7 @@ struct WindowVisibilityReader: NSViewRepresentable {
     }
 
     final class VisibilityView: NSView {
+        var requiresKey = false
         var onChange: (@MainActor (Bool) -> Void)?
         private var observers: [any NSObjectProtocol] = []
         private var reported: Bool?
@@ -71,10 +74,11 @@ struct WindowVisibilityReader: NSViewRepresentable {
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             observers = []
             if let window {
-                let names: [Notification.Name] = [
+                var names: [Notification.Name] = [
                     NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
                     NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification,
                 ]
+                if requiresKey { names += [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] }
                 for name in names {
                     observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] note in
                         let closing = note.name == NSWindow.willCloseNotification
@@ -89,7 +93,8 @@ struct WindowVisibilityReader: NSViewRepresentable {
         override func viewDidUnhide() { super.viewDidUnhide(); report(closing: false) }
 
         private func report(closing: Bool) {
-            let visible = !closing && !isHiddenOrHasHiddenAncestor && (window.map { $0.occlusionState.contains(.visible) && !$0.isMiniaturized } ?? false)
+            let visible = !closing && !isHiddenOrHasHiddenAncestor && (!requiresKey || window?.isKeyWindow == true)
+                && (window.map { $0.occlusionState.contains(.visible) && !$0.isMiniaturized } ?? false)
             guard visible != reported else { return }
             reported = visible
             // 화면을 고치는 중에 상태를 바꾸지 않도록 다음 차례로 넘긴다. 창에서 빠지며 뷰가 사라져도 마지막 알림은 전한다.

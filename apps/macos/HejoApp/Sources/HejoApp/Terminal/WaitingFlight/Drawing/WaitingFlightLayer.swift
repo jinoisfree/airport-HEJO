@@ -9,6 +9,7 @@ struct WaitingFlightLayer: View {
     var anchorX: CGFloat?
     var visible = true
 
+    @Environment(\.boardFrameTime) private var frameTime
     @EffectiveReduceMotion private var reduceMotion
     @Local private var mounted = false
     @Local private var cache = FlightPathCache()
@@ -26,7 +27,9 @@ struct WaitingFlightLayer: View {
     var body: some View {
         Group {
             if let playing, visible {
-                if reduceMotion || !mounted {
+                if let frameTime {
+                    canvas(playing, now: frameTime)
+                } else if reduceMotion || !mounted {
                     // 창에 붙기 전이나 정지 화면을 그릴 때도 첫 컷을 보여 준다.
                     canvas(playing, now: playing.startedAt)
                 } else {
@@ -61,10 +64,14 @@ struct WaitingFlightLayer: View {
         size: CGSize, in context: GraphicsContext
     ) {
         guard size.width > 0, size.height > 0 else { return }
-        let frame = WaitingFlightFrame(
+        var frame = WaitingFlightFrame(
             scene: playing.scene, craft: playing.craft,
             elapsed: WaitingFlightFrame.elapsed(at: now, since: playing.startedAt), size: size, anchorX: anchorX,
             reduceMotion: reduceMotion)
-        WaitingFlightPainter.draw(frame, paths: cache.paths(width: size.width), in: context)
+        let paths = cache.paths(width: size.width, height: size.height)
+        if playing.scene == .working || (playing.scene == .asking && anchorX == nil) {
+            frame.elapsed = cache.loopTime(playing, elapsed: frame.elapsed, length: paths.loop.length, height: size.height)
+        }
+        WaitingFlightPainter.draw(frame, paths: paths, in: context)
     }
 }

@@ -76,6 +76,12 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 - **Hermes 경계 원칙:** 플러그인은 Hermes를 문서화된 공개 표면 두 종류로만 만난다. (1) 공개 플러그인 API(`hermes_cli/data/plugin_api.json`의 import 이름), (2) 문서화된 CLI·프로토콜(`hermes gateway attach --json`, `/api/ws`의 `hermes-gateway-v1`). 기대는 표면 목록의 원본은 `plugin/hejo_app/hermes_surface.json` 하나이고 경계 시험·실행 중 호환 확인(`/health`의 `hermes`)·업데이트 전 검사기(`scripts/hermes/check-compat.sh`)가 그 파일을 읽는다(계약 1.7절).
 - **경계 원칙의 선택 기능 예외:** 설정의 컴퓨터 상태 조회만 공식 문서에서 설명을 찾지 못한 `hermes machines list --json`·`hermes machines test --json`을 쓴다. `hermes_surface.json`에 `required: false`로 선언하고 `machines.py`만 실행한다. 명령이 없거나 출력이 바뀌면 그 카드만 안내로 바뀐다(계약 1장, 6절 **작업을 맡길 컴퓨터**).
 
+### 맥 출발 안내판의 하위 작업
+
+HejoCore의 `TopicSubtasks`는 주제 응답의 선택 필드만 읽는다. 맥 `DeparturesBoard`가 편명별 펼침 상태를 주제 ID로 메모리에 두고, `SubtaskFold`가 직접 선택과 새 작업을 구분한다. `SubtaskBoard`는 보이는 작업의 빛과 점을 하나의 `SceneCanvas`에 그린다. 기존 `WaitingFlightLayer`가 펼친 높이를 포함한 둘레를 그리며, 주제 선택과 끌기는 부모 줄만 처리한다. 첫 주제 목록은 펼친 높이로 배치한다. 그 뒤 `TopicBoardScroll`은 맨 위를 유지하고, 스크롤한 상태에서 위쪽 작업의 높이가 바뀌면 보던 줄의 실제 이동량만큼 스크롤을 보정한다.
+
+`SubtaskBoardMemory`는 같은 서버 주소·DB 세대·로그인 사용자에 한해 수동 펼침과 지시 시각을 실행 중 메모리에 둔다. 기존 로그인 확인 응답의 `user_id`로 같은 사용자임을 확인할 수 없으면 다시 연결할 때 비운다. 주제별 첫 하위 작업 목록은 기준으로만 쓰며, 목록이 잠시 사라지거나 연결을 다시 맺어도 기준을 유지한다. `InstructionLight`는 이전에 본 해당 작업의 `instructed_at`보다 늦은 지시를 강조한다. 처음 시각을 받은 갈래는 직전까지 주제에서 본 가장 늦은 지시와 비교하며, 기준 목록에 시각이 하나도 없었다면 새 지시를 강조한다. `InstructionReceipt`가 선택된 주제에서 앞 창에 보이는 줄만 읽음으로 바꾼다. 서버에 읽음 요청을 보내지 않는다.
+
 ### 직원의 기기 작업
 
 일반 작업은 서버에서 실행한다. 직원의 `hejo_device` 도구는 본체에서 실행 중인 전달 한 건과 발신 앱의 채널이 일치할 때만 요청을 맡긴다. 앱이 인증된 연결에서 직접 요청을 가져온다. 공유 게이트웨이에 기기를 선언하지 않는다. 직원별 접근은 처음에 꺼져 있고 실제 화면 조작과 파일 덮어쓰기는 매번 확인한다. 경로와 기한은 계약 1.9.1과 6절을 따른다.
