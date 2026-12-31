@@ -143,7 +143,7 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
   return {
     status: () => json('/api/status'),
     providers: () => json('/api/auth/providers'),
-    me: () => json('/api/auth/me'),
+    me: (signal) => json('/api/auth/me', { signal }),
 
     async login({ provider, username, password }) {
       try {

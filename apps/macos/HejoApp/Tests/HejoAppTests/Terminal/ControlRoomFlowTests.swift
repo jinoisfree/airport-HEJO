@@ -44,6 +44,117 @@ enum ControlRoomScene {
 @MainActor
 @Suite("관제실 선택 흐름(head-control-room)")
 struct ControlRoomFlowTests {
+    private func twoTopics(user: String = "user_example_1") async -> TerminalHarness {
+        let room = ControlRoomScene.projectID
+        let first = Fixture.topic("newer", project: room, title: "최근", no: 2)
+        let earlier = Fixture.topic(ControlRoomScene.topicID, project: room, title: "이전", no: 1)
+        return await TerminalHarness.make { server in
+            ControlRoomScene.install(server)
+            FinanceScene.install(server)
+            server.route("GET", "/api/auth/me", .ok(#"{"user_id":"\#(user)"}"#))
+            server.plugin("GET", "/projects/\(room)/topics", .ok(Fixture.page([first, earlier])))
+            server.plugin("GET", "/topics/newer/messages", .ok(Fixture.page([])))
+            server.plugin("GET", "/topics/newer", .ok(first))
+        }
+    }
+
+    @Test("관제실 칸·바로가기·금융·라이트 복귀와 명시한 대화의 우선순위")
+    func returnsToLastHeadTopic() async throws {
+        let h = await twoTopics()
+        defer { h.model.shutdown(); h.cleanup() }
+        let m = h.model
+        m.installPresentation(settings: PetSettings(defaults: h.settings))
+        m.presentation.onSwitch = { _ in true }
+        try #require(await m.enterHead())
+        try #require(await waitUntil { m.selectedTopicID == "newer" })
+        m.selectTopic(ControlRoomScene.topicID)
+        m.selectProject("proj_b")
+        await m.openControlRoom()
+        try #require(await waitUntil { m.selectedTopicID != nil })
+        #expect(m.selectedTopicID == ControlRoomScene.topicID)
+        m.selectProject("proj_a")
+        await m.perform(.chat)
+        #expect(await waitUntil { m.selectedTopicID == ControlRoomScene.topicID })
+        try #require(await m.enterFinance(projectID: FinanceScene.projectID))
+        m.leaveFinance()
+        #expect(await waitUntil { m.selectedTopicID == ControlRoomScene.topicID })
+        m.selectProject("proj_a")
+        try #require(await waitUntil { m.selectedTopicID != nil })
+        try #require(m.switchTerminalMode())
+        #expect(await waitUntil { m.lightReady && m.selectedTopicID == ControlRoomScene.topicID })
+        try #require(m.switchTerminalMode())
+        #expect(m.selectedProjectID == "proj_a")
+        try #require(await m.enterHead(topic: "newer"))
+        #expect(m.selectedTopicID == "newer")
+        #expect(await waitUntil { m.topics.hasLoadedInitialPage })
+        #expect(m.selectedTopicID == "newer")
+    }
+
+    @Test("첫 쪽 밖 주제의 보관·접근 거부를 확인하고, 늦은 목록이 알림을 덮지 않는다")
+    func verifiesUnlistedHeadTopic() async throws {
+        let h = await twoTopics()
+        defer { h.model.shutdown(); h.cleanup() }
+        let m = h.model
+        let room = ControlRoomScene.projectID
+        let path = "/projects/\(room)/topics"
+        let id = ControlRoomScene.topicID
+        try #require(await m.enterHead())
+        try #require(await waitUntil { m.selectedTopicID == "newer" })
+        m.selectTopic(id)
+        m.selectProject("proj_a")
+        let first = Fixture.topic("newer", project: room, title: "최근", no: 2)
+        h.server.plugin("GET", path, .ok(Fixture.page([first], after: "next")))
+        try #require(await m.enterHead())
+        #expect(await waitUntil { m.selectedTopicID == id })
+        m.selectProject("proj_a")
+        let gate = h.server.gate("GET", path)
+        defer { gate.open() }
+        try #require(await m.enterHead())
+        try #require(await m.openTopic(id: "newer"))
+        gate.open()
+        try #require(await waitUntil { m.topics.hasLoadedInitialPage })
+        #expect(m.selectedTopicID == "newer")
+        let archived = Fixture.topic(id, project: room, title: "보관", no: 1, archived: true)
+        for reply in [MockReply.ok(archived), .error(403, code: "forbidden")] {
+            h.server.plugin("GET", "/topics/\(id)", .ok(Fixture.topic(id, project: room, title: "이전", no: 1)))
+            try #require(await m.openTopic(id: id))
+            m.selectProject("proj_a")
+            h.server.plugin("GET", "/topics/\(id)", reply)
+            try #require(await m.enterHead())
+            #expect(await waitUntil { m.selectedTopicID == "newer" })
+        }
+    }
+
+    @Test("새 창은 같은 사용자만 복원하고 시크릿·삭제된 주제를 건너뛴다")
+    func reopensForSameAccount() async throws {
+        let h = await twoTopics()
+        defer { h.model.shutdown(); h.cleanup() }
+        try #require(await h.model.enterHead())
+        try #require(await waitUntil { h.model.selectedTopicID == "newer" })
+        h.model.selectTopic(ControlRoomScene.topicID)
+        let prefs = h.settings.dictionaryRepresentation().filter { $0.key.hasPrefix("hejo.controlRoom.") }
+        for user in ["user_example_2", "user_example_1"] {
+            let next = await twoTopics(user: user)
+            defer { next.model.shutdown(); next.cleanup() }
+            for (key, value) in prefs { next.settings.set(value, forKey: key) }
+            try #require(await next.model.enterHead())
+            try #require(await waitUntil { next.model.selectedTopicID != nil })
+            #expect(next.model.selectedTopicID == (user == "user_example_1" ? ControlRoomScene.topicID : "newer"))
+        }
+        let room = ControlRoomScene.projectID
+        let first = Fixture.topic("newer", project: room, title: "최근", no: 2)
+        let secret = #"{"secret":true,"# + Fixture.topic("hidden", project: room, title: "비공개", no: 3).dropFirst()
+        h.server.plugin("GET", "/projects/\(room)/topics", .ok(Fixture.page([first, secret])))
+        h.server.plugin("GET", "/topics/hidden/messages", .ok(Fixture.page([])))
+        h.model.selectProject("proj_a")
+        try #require(await h.model.enterHead())
+        #expect(await waitUntil { h.model.selectedTopicID == "newer" })
+        h.model.selectTopic("hidden")
+        h.model.selectProject("proj_a")
+        try #require(await h.model.enterHead())
+        #expect(await waitUntil { h.model.selectedTopicID == "newer" })
+    }
+
     @Test("연결하면 헤드와 관제실을 읽고, 관제실은 GATES 목록에 나오지 않는다")
     func loadsHeadAndHidesSpace() async {
         let harness = await TerminalHarness.make { ControlRoomScene.install($0) }

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { ApiError } from '../../dashboard/webapp/js/api.js';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
@@ -29,7 +30,7 @@ const talked = (id, projectId, minute, extra = {}) => ({ ...topic(id, projectId,
 const pendings = (...items) => ({ items, count: items.length, truncated: false, card_topics: [] });
 
 /** 대역. `on.이름`을 바꾸면 그 호출의 답이 바뀐다. `makeUi`를 주면 확인 창을 대역 대신 그것으로 띄운다. */
-function setup(overrides = {}, makeUi = null) {
+function setup(overrides = {}, makeUi = null, storage) {
   const calls = [];
   const on = {
     status: () => ({ auth_required: true }),
@@ -73,7 +74,7 @@ function setup(overrides = {}, makeUi = null) {
   };
   const session = createSession({
     api, store, ui,
-    window: { navigator: { clipboard } },
+    window: { navigator: { clipboard, locks: storage?.locks }, localStorage: storage },
     createEventStream(handlers) {
       const stream = { handlers, log: [], start() { this.log.push('start'); }, stop() { this.log.push('stop'); }, wake() { this.log.push('wake'); }, lastId: () => null };
       streams.push(stream);
@@ -638,12 +639,12 @@ test('onLive는 다시 읽기가 끝난 뒤 부르고 해제할 수 있다', asy
 
 const HEAD = { profile: 'atlas', project_id: 'ph' };
 const headProject = (extra) => project('ph', { kind: 'head', ...extra });
-const withHead = (overrides = {}) => setup({
+const withHead = (overrides = {}, storage) => setup({
   head: () => HEAD,
   project: (id) => (id === 'ph' ? headProject() : project(id)),
   topics: (id) => page(id === 'ph' ? [topic('t6', 'ph', 6), topic('t5', 'ph', 5)] : [topic('t2', 'p1', 2), topic('t1', 'p1', 1)]),
   ...overrides,
-});
+}, null, storage);
 
 test('헤드 프로젝트의 첫 주제로 시작하고 직원 사진의 판을 읽는다 (AC3)', async () => {
   const env = await withHead({ agents: () => ({ items: [{ profile: 'atlas', avatar_version: 'v1' }, { profile: 'mira', avatar_version: null }] }) }).ready();
@@ -1985,4 +1986,450 @@ test('topicOf는 열린 주제와 메모리의 대화도 알고, 모르면 null�
   await env.session.selectTopic('t1');
   assert.equal(env.session.topicOf('t7').archived, true);
   assert.deepEqual([env.session.topicOf('none'), env.session.topicOf(null)], [null, null]);
+});
+
+test('관제실만 마지막 일반 주제로 돌아가고, 시크릿·보관은 복원하지 않는다', async () => {
+  const env = await withHead().ready();
+  const s = env.session;
+  await s.selectTopic('t5');
+  s.setDraft('t5', { text: '이어서' });
+  s.setDraft('new:ph', { text: '새 글' });
+  await s.selectProject('p1');
+  await s.selectProject('ph');
+  assert.equal(env.state.topicId, 't5');
+  assert.equal(env.state.drafts.t5.text, '이어서');
+  assert.equal(env.state.drafts['new:ph'].text, '새 글');
+  await s.selectProject('p1');
+  env.on.topics = () => page([topic('t6', 'ph', 6), { ...topic('t5', 'ph', 5), secret: true }]);
+  await s.selectProject('ph');
+  assert.equal(env.state.topicId, 't6');
+  await s.selectTopic('t5');
+  await s.selectProject('p1');
+  env.on.topics = () => page([topic('t6', 'ph', 6), topic('t5', 'ph', 5)]);
+  await s.selectProject('ph');
+  assert.equal(env.state.topicId, 't6');
+  await s.selectTopic('t5');
+  await s.selectProject('p1');
+  env.on.topics = () => page([topic('t6', 'ph', 6)]);
+  await s.selectProject('ph');
+  assert.equal(env.state.topicId, 't6');
+});
+
+test('관제실 목록보다 먼저 누른 링크가 우선이다', async () => {
+  const env = await withHead().ready();
+  await env.session.selectTopic('t5');
+  await env.session.selectProject('p1');
+  let finish;
+  env.on.topics = () => new Promise((resolve) => { finish = resolve; });
+  const entering = env.session.selectProject('ph');
+  await settle();
+  env.on.topic = () => topic('t7', 'ph', 7);
+  await env.session.openFromLink({ topicId: 't7' });
+  finish(page([topic('t6', 'ph', 6), topic('t5', 'ph', 5)]));
+  await entering;
+  assert.equal(env.state.topicId, 't7');
+});
+
+test('관제실 첫 쪽 밖의 주제는 다시 확인하고, 보관됐거나 읽을 수 없으면 첫 주제를 연다', async () => {
+  for (const state of ['available', 'archived', 'forbidden', 'other']) {
+    const env = await withHead().ready();
+    await env.session.selectTopic('t5');
+    await env.session.selectProject('p1');
+    env.on.topics = (_, { after }) => after ? page([]) : page([topic('t6', 'ph', 6)], { after: 'next' });
+    env.on.topic = () => {
+      if (state === 'forbidden') throw fail('forbidden');
+      return { ...topic('t5', state === 'other' ? 'p1' : 'ph', 5), archived: state === 'archived' };
+    };
+    await env.session.selectProject('ph');
+    assert.equal(env.state.topicId, state === 'available' ? 't5' : 't6', state);
+  }
+});
+
+const digest = (user, id) => createHash('sha256').update(JSON.stringify([user, 'ph', id])).digest('hex');
+const two = (_, { after } = {}) => after ? page([topic('t5', 'ph', 5)]) : page([topic('t6', 'ph', 6)], { after: 'more' });
+
+// 저장과 로그아웃이 공유하는 단일 잠금. 회수돼도 이미 시작한 콜백은 늦게 끝날 수 있다.
+function headLocks(query) {
+  let held = null;
+  const pending = [];
+  function grant() {
+    if (held || !pending.length) return;
+    const task = pending.shift();
+    held = task;
+    Promise.resolve().then(() => task.run(task.lock)).then(task.resolve, task.reject).finally(() => {
+      if (held === task) held = null;
+      grant();
+    });
+  }
+  return {
+    query: query ? async () => ({ held: held ? [held.lock] : [], pending: pending.map((task) => task.lock) }) : undefined,
+    request(name, options, run) {
+      const task = { ...deferred(), lock: { name }, run: run ?? options };
+      if (options.steal) {
+        held?.reject(new DOMException('잠금 회수', 'AbortError'));
+        held = null;
+        pending.unshift(task);
+      } else pending.push(task);
+      grant();
+      return task.promise;
+    },
+  };
+}
+
+function disk(initial, { query = false } = {}) {
+  const data = new Map(initial ? [['hejo.headTopic', initial]] : []);
+  return {
+    data,
+    locks: headLocks(query),
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: (key) => data.delete(key),
+  };
+}
+
+test('재시작 시 관제실 일반 주제의 해시 하나만 대조하고 다른 사용자와 로그아웃을 구분한다', async () => {
+  const storage = disk();
+  const { data } = storage;
+  const first = await withHead({}, storage).ready();
+  await first.session.selectTopic('t5');
+  await settle();
+  assert.deepEqual([...data.keys()], ['hejo.headTopic']);
+  const saved = data.get('hejo.headTopic');
+  assert.equal(saved, createHash('sha256').update(JSON.stringify(['user_1', 'ph', 't5'])).digest('hex'));
+  const deep = await withHead({ topics: paged(LIMITS.topicPages + 5) }, storage).ready();
+  assert.equal(deep.state.topicId, 't5');
+  const next = await withHead({
+    topics: (_, { after }) => after ? page([topic('t5', 'ph', 5)]) : page([topic('t6', 'ph', 6)], { after: 'more' }),
+  }, storage).ready();
+  assert.equal(next.state.topicId, 't5');
+  const hidden = await withHead({
+    topics: () => page([topic('t6', 'ph', 6), { ...topic('t5', 'ph', 5), secret: true }]),
+  }, storage).ready();
+  assert.equal(hidden.state.topicId, 't6');
+  const plain = data.get('hejo.headTopic');
+  await hidden.session.selectTopic('t5');
+  assert.equal(data.get('hejo.headTopic'), plain);
+  assert.notEqual(plain, saved);
+  data.set('hejo.headTopic', saved);
+  const other = await withHead({ me: () => ({ user_id: 'user_2' }) }, storage).ready();
+  assert.equal(other.state.topicId, 't6');
+  await other.session.logout();
+  assert.equal(data.size, 0);
+});
+
+test('재시작 후 두 번째 쪽을 기다리는 동안 이벤트는 자동 선택하지 않고 직접 고른 대화를 지킨다', async () => {
+  const saved = createHash('sha256').update(JSON.stringify(['user_1', 'ph', 't5'])).digest('hex');
+  const more = deferred();
+  const env = await withHead({
+    topics: (_, { after }) => after ? more.promise : page([topic('t6', 'ph', 6)], { after: 'more' }),
+  }, { getItem: () => saved, setItem() {} }).ready();
+  env.emit('topic.updated', { topic: topic('t7', 'ph', 7), reason: 'created' });
+  assert.equal(env.state.topicId, null);
+  await env.session.selectTopic('t6');
+  more.resolve(page([topic('t5', 'ph', 5)]));
+  await settle();
+  assert.equal(env.state.topicId, 't6');
+});
+
+test('관제실 단건 조회가 일시 실패하면 임시로 첫 주제를 열고 다음 방문에 다시 복원한다', async () => {
+  const d = disk();
+  const env = await withHead({}, d).ready();
+  const s = env.session;
+  await s.selectTopic('t5');
+  await settle();
+  await s.selectProject('p1');
+  const original = env.on.topics;
+  env.on.topics = (id, options) => id === 'ph'
+    ? options.after ? page([]) : page([topic('t6', 'ph', 6)], { after: 'more' })
+    : original(id, options);
+  env.on.topic = () => { throw fail('network'); };
+  await s.selectProject('ph');
+  assert.equal(env.state.topicId, 't6');
+  await s.reload();
+  assert.equal(d.getItem('hejo.headTopic'), digest('user_1', 't5'));
+  await s.selectProject('p1');
+  env.on.topics = original;
+  await s.selectProject('ph');
+  assert.equal(env.state.topicId, 't5');
+});
+
+test('W1 다음 쪽이 한 번 실패해도 저장한 해시를 잃지 않는다', async () => {
+  const d = disk(digest('user_1', 't5'));
+  const env = await withHead({ topics: (i, o) => { if (o.after) throw fail('network'); return two(i, o); } }, d).ready();
+  assert.equal(env.state.topicId, 't6');
+  assert.equal(d.data.get('hejo.headTopic'), digest('user_1', 't5'));
+});
+
+test('W8 다른 탭이 로그아웃해 지운 뒤 만료된 탭이 다시 쓰지 않는다', async () => {
+  const d = disk();
+  const env = await withHead({}, d).ready();
+  await env.session.selectTopic('t5');
+  d.data.clear();
+  env.stream.handlers.onUnauthorized();
+  await env.session.selectTopic('t6');
+  assert.equal(d.data.size, 0);
+});
+
+test('W2b 두 번째 읽기가 걸린 채 첫 읽기가 끝나도 마지막 대화를 연다', async () => {
+  const d = disk(digest('user_1', 't5'));
+  const more = deferred();
+  const again = deferred();
+  let n = 0;
+  const env = await withHead({
+    topics: async (id, options) => {
+      if (options.after && n === 0) { n = 1; return more.promise; }
+      if (!options.after && n === 1) { n = 2; await again.promise; }
+      return two(id, options);
+    },
+  }, d).ready();
+  await env.live(true);
+  more.resolve(page([topic('t5', 'ph', 5)]));
+  await settle();
+  const early = env.state.topicId;
+  again.resolve();
+  await settle();
+  await settle();
+  assert.deepEqual([early, env.state.topicId], [null, 't5']);
+});
+
+test('로그아웃 직전 요청한 대화의 응답이 늦어도 다른 탭이 지운 해시를 복구하지 않는다', async () => {
+  const d = disk();
+  const env = await withHead({}, d).ready();
+  const result = deferred();
+  env.on.messages = () => result.promise;
+  const reading = env.session.selectTopic('t5');
+  d.data.clear();
+  env.on.me = () => { throw fail('unauthorized'); };
+  result.resolve(page([message('t5', 1)]));
+  await reading;
+  await settle();
+  assert.equal(d.data.size, 0);
+});
+
+for (const secret of [false, true]) {
+  test(secret ? 'W13 시크릿에서 처음 일반 대화를 여는 사이 다른 탭이 로그아웃한다'
+    : 'W12 첫 복원 응답 전에 다른 탭이 로그아웃한다', async () => {
+    const d = disk(digest('user_1', secret ? 'gone' : 't5'));
+    const late = deferred();
+    const env = await withHead({
+      topics: () => page([{ ...topic('t6', 'ph', 6), secret }, topic('t5', 'ph', 5)]),
+      messages: (id) => id === 't5' ? late.promise : page([]),
+    }, d).ready();
+    if (secret) {
+      assert.equal(env.state.topicId, 't6');
+      void env.session.selectTopic('t5');
+      await settle();
+    }
+    assert.equal(env.state.topicId, 't5');
+    d.data.clear();
+    env.on.me = () => { throw fail('unauthorized'); };
+    late.resolve(page([message('t5', 1)]));
+    await settle();
+    assert.equal(d.data.size, 0);
+    await env.session.reload();
+    assert.equal(d.data.size, 0);
+  });
+}
+
+test('기기 저장 확인을 기다리지 않고 대화를 열며 늦은 확인은 다른 선택을 덮지 않는다', async () => {
+  const d = disk();
+  const env = await withHead({}, d).ready();
+  const seen = [];
+  d.setItem = (key, value) => seen.push(value);
+  const late = deferred();
+  env.on.me = () => late.promise;
+  await env.session.selectTopic('t5');
+  assert.equal(env.state.topicId, 't5');
+  await settle();
+  assert.deepEqual(seen, []);
+  await env.session.selectTopic('t6');
+  late.resolve({ user_id: 'user_1' });
+  await settle();
+  assert.deepEqual(seen, []);
+  assert.equal(d.getItem('hejo.headTopic'), digest('user_1', 't6'));
+  const count = env.count('me');
+  await env.session.reload();
+  await settle();
+  assert.equal(env.count('me'), count);
+});
+
+for (const cause of ['network', 'unauthorized', 'other', 'no-lock', 'lock-error', 'timeout']) {
+  test(`저장 직전 확인 실패 시 저장하지 않는다 (${cause})`, async (t) => {
+    const d = disk();
+    const env = await withHead({}, d).ready();
+    const before = d.getItem('hejo.headTopic');
+    const late = deferred();
+    if (cause === 'no-lock') d.locks.request = undefined;
+    else if (cause === 'lock-error') d.locks.request = () => Promise.reject(new Error('unavailable'));
+    else if (cause === 'other') env.on.me = () => ({ user_id: 'user_2' });
+    else if (cause === 'timeout') {
+      t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+      env.on.me = () => late.promise;
+    } else env.on.me = () => { throw fail(cause); };
+    await env.session.selectTopic('t5');
+    await settle();
+    if (cause === 'timeout') {
+      t.mock.timers.tick(3000);
+      await settle();
+      late.resolve({ user_id: 'user_1' });
+      await settle();
+    }
+    assert.equal(d.getItem('hejo.headTopic'), before);
+    assert.equal(env.state.topicId, 't5');
+    await env.session.logout();
+    assert.equal(env.count('logout'), 1);
+    assert.equal(d.data.size, 0);
+  });
+}
+
+test('두 탭에서 잠금 대기 상한이 지나도 로그아웃은 한 번만 하고 대기하던 저장은 버린다', async (t) => {
+  const d = disk();
+  let signedIn = true;
+  const a = await withHead({ logout: () => { signedIn = false; } }, d).ready();
+  const b = await withHead({ me: () => {
+    if (!signedIn) throw fail('unauthorized');
+    return { user_id: 'user_1' };
+  } }, d).ready();
+  const held = deferred();
+  d.locks.request('hejo.headTopic', () => held.promise);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  await b.session.selectTopic('t5');
+  const leaving = a.session.logout();
+  await settle();
+  assert.equal(a.count('logout'), 0);
+  t.mock.timers.tick(3000);
+  await leaving;
+  assert.equal(a.count('logout'), 1);
+  assert.equal(d.data.size, 0);
+  held.resolve();
+  await settle();
+  assert.equal(d.data.size, 0);
+  assert.equal(a.count('logout'), 1);
+});
+
+test('먼저 확인 중인 탭이 저장한 뒤 다음 탭의 로그아웃이 그 값을 지운다', async () => {
+  const d = disk();
+  const a = await withHead({}, d).ready();
+  const b = await withHead({}, d).ready();
+  const late = deferred();
+  b.on.me = () => late.promise;
+  await b.session.selectTopic('t5');
+  await settle();
+  const leaving = a.session.logout();
+  await settle();
+  assert.equal(a.count('logout'), 0);
+  late.resolve({ user_id: 'user_1' });
+  await leaving;
+  assert.equal(a.count('logout'), 1);
+  assert.equal(d.data.size, 0);
+});
+
+test('잠금 대기 상한 뒤 로그아웃 도중 새 탭이 열려도 서버가 로그아웃을 끝내고 나서 확인한다', async (t) => {
+  const d = disk();
+  const hold = deferred();
+  const logout = deferred();
+  let signedIn = true;
+  const a = await withHead({ logout: async () => { await logout.promise; signedIn = false; } }, d).ready();
+  d.locks.request('hejo.headTopic', () => hold.promise);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const leaving = a.session.logout();
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(a.count('logout'), 1);
+  const b = await withHead({ me: () => {
+    if (!signedIn) throw fail('unauthorized');
+    return { user_id: 'user_1' };
+  } }, d).ready();
+  hold.resolve();
+  await settle();
+  assert.equal(b.count('me'), 1);
+  assert.equal(d.data.size, 0);
+  logout.resolve();
+  await leaving;
+  await settle();
+  assert.equal(b.count('me'), 2);
+  assert.equal(a.count('logout'), 1);
+  assert.equal(d.data.size, 0);
+});
+
+test('만료 뒤 다른 사용자로 로그인하고 잠금을 쓸 수 없으면 이전 사용자의 해시도 남기지 않는다', async () => {
+  const d = disk();
+  const env = await withHead({}, d).ready();
+  assert.equal(d.getItem('hejo.headTopic'), digest('user_1', 't6'));
+  env.stream.handlers.onUnauthorized();
+  d.locks.request = undefined;
+  env.on.me = () => ({ user_id: 'user_2' });
+  await env.session.login({ username: 'b', password: 'x' });
+  await env.live();
+  assert.equal(env.state.user.user_id, 'user_2');
+  assert.equal(d.data.size, 0);
+});
+
+// 실제 시간을 기다리지 않고 각 방문의 사용자 확인을 원하는 시점에 끝낸다.
+async function revisitBeforeSave(t, visits = 2) {
+  const d = disk(undefined, { query: true });
+  const env = await withHead({}, d).ready();
+  const checks = [];
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  env.on.me = (signal) => {
+    const check = { ...deferred(), signal, overlap: checks.some((prior) => !prior.signal.aborted) };
+    checks.push(check);
+    return check.promise;
+  };
+  await env.session.selectTopic('t5');
+  await settle();
+  for (let i = 0; i < visits; i += 1) {
+    t.mock.timers.tick(100);
+    await env.session.selectProject('p1');
+    await env.session.selectProject('ph');
+    await settle();
+    assert.equal(env.state.topicId, 't5');
+  }
+  return { d, env, checks };
+}
+
+for (const delay of [1500, 3000, 7000, 8000]) {
+  test(`저장 전 두 번 다녀와도 ${delay}ms 뒤 마지막 선택을 저장하고 다시 연다`, async (t) => {
+    const { d, checks } = await revisitBeforeSave(t);
+    t.mock.timers.tick(delay);
+    for (const check of checks) check.resolve({ user_id: 'user_1' });
+    await settle();
+    assert.equal(d.getItem('hejo.headTopic'), digest('user_1', 't5'));
+    assert.equal((await withHead({}, d).ready()).state.topicId, 't5');
+  });
+}
+
+test('저장 전 빠르게 여러 번 다녀와도 확인은 하나만 남고 로그아웃이 잠금을 회수한다', async (t) => {
+  const { d, checks } = await revisitBeforeSave(t, 6);
+  const other = await withHead({}, d).ready();
+  assert.equal(checks.length, 7);
+  assert.ok(checks.every((check) => !check.overlap));
+  assert.equal(checks.at(-1).signal.aborted, false);
+  assert.equal((await d.locks.query()).pending.length, 0);
+  await other.session.logout();
+  assert.ok(checks.every((check) => check.signal.aborted));
+  for (const check of checks) check.resolve({ user_id: 'user_1' });
+  await settle();
+  assert.equal(d.data.size, 0);
+});
+
+test('저장 전 두 번 다녀온 뒤 실제 10초 만료와 통신 오류만 두 번의 실패로 센다', async (t) => {
+  const { env, checks } = await revisitBeforeSave(t);
+  t.mock.timers.tick(9999);
+  await settle();
+  assert.equal(checks.at(-1).signal.aborted, false);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(checks.at(-1).signal.aborted, true);
+  // 자리를 옮겨도 앞서 겪은 실제 시간 초과는 잊지 않는다.
+  await env.session.selectProject('p1');
+  await env.session.selectProject('ph');
+  await settle();
+  assert.equal(checks.length, 4);
+  checks.at(-1).reject(fail('network'));
+  await settle();
+  await env.session.reload();
+  env.session.wake();
+  await settle();
+  assert.equal(checks.length, 4);
 });

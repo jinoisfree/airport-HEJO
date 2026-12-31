@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -5032,3 +5033,156 @@ async def test_a_push_said_on_another_device_never_asks_for_face_id(browser, her
         await asyncio.sleep(SETTLE)
         assert answered(s) == [] and await s.page.evaluate("window.__faces") == 0
         assert landed(development.bare) == development.base and development.pushes == 0
+
+
+@pytest.mark.parametrize("via_project", [False, True])
+@async_test
+async def test_last_head_chat_and_back_at_phone_width(browser, hermes_home, via_project):
+    async with stage(browser, hermes_home, before=some_topics, width=390) as s:
+        page = s.page
+        await live(page)
+        await pick_project(page, s.project)
+        await pick_topic(page, s.topic)
+        await page.shows(TEXT, ANSWER)
+        if via_project:
+            await open_topic(s, s.world.topic_id)
+            await shows_place(page, "랜딩 페이지")
+            await open_drawer(page)
+            await page.tap(css("project-item", project_id=s.project))
+            await page.gone(DRAWER)
+            await page.shows(TEXT, ANSWER)
+        steps = await page.evaluate("history.length")
+        await page.call("Page.reload")
+        await live(page)
+        await page.shows(TEXT, ANSWER)
+        assert await page.evaluate("history.length") == steps
+        await page.evaluate("history.back()")
+        await page.shows(OPENED)
+        await page.shows(css("topic-item", topic_id=s.topic))
+
+        await page.goto("about:blank")
+        await page.goto(s.server.url)
+        await live(page)
+        await page.shows(TEXT, ANSWER)
+        assert await page.evaluate("Object.keys(localStorage)") == ["hejo.headTopic"]
+        await _account(s)
+        await page.tap(css("logout"))
+        await page.shows(LOGIN)
+        assert await page.evaluate("localStorage.length") == 0
+
+
+async def wait_head_hash(s: Stage, user: User) -> str:
+    raw = json.dumps([user.user_id, s.project, s.topic], separators=(",", ":"))
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    await s.page.until(lambda: s.page.evaluate(f"localStorage.getItem('hejo.headTopic') === '{digest}'"), "현재 사용자 해시")
+    return digest
+
+
+@pytest.mark.parametrize("order", ["saved", "empty", "during", "switch", "switch-saved", "secret-no-channel"])
+@async_test
+async def test_last_head_logout_slow_tab(browser, hermes_home, order):
+    async with stage(browser, hermes_home, width=390) as s:
+        a = s.page
+        await a.shows(TEXT, ANSWER)
+        await wait_head_hash(s, OWNER)
+        outgoing = None
+        if order == "secret-no-channel":
+            s.fake.script(HEAD, Complete(text="가짜"))
+            await s.env.ok(await s.env.post(f"/projects/{s.project}/topics/start", {"text": "가짜", "secret": True}), 201)
+            await s.env.idle()
+        if order == "during":
+            outgoing = s.server.hold("POST", "/auth/logout", before=True, times=1)
+            await _account(s)
+            await a.tap(css("logout"))
+            await asyncio.wait_for(outgoing.reached.wait(), 10)
+        elif order not in ("saved", "switch-saved"):
+            await a.evaluate("localStorage.clear()")
+        cdp = a._cdp
+        target = (await cdp.call("Target.createTarget", {
+            "url": "about:blank", "browserContextId": a._context, "background": True,
+        }))["targetId"]
+        tab = (await cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
+        b = Page(cdp, tab, s.server.origin, None, a._context)
+        await b.start()
+        if order == "secret-no-channel":
+            await b.call("Page.addScriptToEvaluateOnNewDocument", {"source": "window.BroadcastChannel = undefined"})
+        late = s.server.hold("GET", f"{API}/topics/{s.topic}/messages", times=1)
+        expected = None
+        try:
+            await b.goto(s.server.url)
+            await live(b)
+            if order == "secret-no-channel":
+                await b.shows(css("stream-state"), "시크릿 · ")
+                assert await b.evaluate("localStorage.length") == 0
+                await pick_project(b, s.project)
+                await pick_topic(b, s.topic)
+            await asyncio.wait_for(late.reached.wait(), 10)
+            if outgoing:
+                outgoing.release()
+            elif order.startswith("switch"):
+                s.server.expire_sessions()
+                await a.call("Page.reload")
+            else:
+                await _account(s)
+                await a.tap(css("logout"))
+            await a.shows(LOGIN)
+            if order.startswith("switch"):
+                await sign_in(a, OTHER)
+                await live(a)
+                expected = await wait_head_hash(s, OTHER)
+            else:
+                async def signed_out():
+                    return not s.server.sessions and await a.evaluate("localStorage.length === 0")
+                await a.until(signed_out, "서버 로그아웃과 해시 삭제 완료")
+        finally:
+            if outgoing:
+                outgoing.release()
+            late.release()
+        await b.shows(TEXT, ANSWER)
+        await asyncio.sleep(ABSENT)
+        assert await a.evaluate("localStorage.getItem('hejo.headTopic')") == expected
+
+
+@async_test
+async def test_last_head_without_locks(browser, hermes_home):
+    async with stage(browser, hermes_home, width=390) as s:
+        await s.page.shows(TEXT, ANSWER)
+        await wait_head_hash(s, OWNER)
+        await s.page.call("Page.addScriptToEvaluateOnNewDocument", {
+            "source": "Object.defineProperty(navigator, 'locks', {value: undefined})",
+        })
+        await s.page.evaluate("localStorage.clear()")
+        await s.page.call("Page.reload")
+        await live(s.page)
+        await s.page.shows(TEXT, ANSWER)
+        await asyncio.sleep(ABSENT)
+        assert await s.page.evaluate("localStorage.length") == 0
+
+
+@async_test
+async def test_last_head_returns_before_save(browser, hermes_home):
+    """첫 두 방문의 저장 확인만 붙잡는다. 세 번째 방문은 기다리지 않고 저장해야 한다."""
+    async with stage(browser, hermes_home, before=some_topics, width=390) as s:
+        page = s.page
+        await live(page)
+        await page.until(lambda: page.evaluate("localStorage.length === 1"), "첫 대화 저장")
+        await pick_project(page, s.project)
+        held = s.server.hold("GET", "/api/auth/me", times=2)
+        count = s.server.count("GET", "/api/auth/me")
+        try:
+            await pick_topic(page, s.topic)
+            for visit in (1, 2):
+                await page.shows(TEXT, ANSWER)
+                await wait_for(lambda: s.server.count("GET", "/api/auth/me") == count + visit)
+                await open_topic(s, s.world.topic_id)
+                await shows_place(page, "랜딩 페이지")
+                await open_drawer(page)
+                await page.tap(css("project-item", project_id=s.project))
+                await page.gone(DRAWER)
+            await page.shows(TEXT, ANSWER)
+            await wait_head_hash(s, OWNER)
+        finally:
+            held.release()
+        await page.call("Page.reload")
+        await live(page)
+        await page.shows(TEXT, ANSWER)

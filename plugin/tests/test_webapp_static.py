@@ -67,7 +67,22 @@ def index() -> Tags:
 @pytest.mark.parametrize("kind", FORBIDDEN)
 def test_forbidden_names_are_absent(kind):
     assert SCRIPTS, "검사할 스크립트가 없다"
-    assert hits(FORBIDDEN[kind]) == []
+    if kind == "브라우저 저장소":
+        # 계약 1.13절 4항의 정확한 세 호출만 제외하고 같은 줄의 다른 접근도 검사한다.
+        allowed = (
+            "window.localStorage.getItem('hejo.headTopic')",
+            "window.localStorage.setItem('hejo.headTopic', digest)",
+            "window.localStorage.removeItem('hejo.headTopic')",
+        )
+        for path in SOURCES:
+            source = path.read_text(encoding="utf-8")
+            if rel(path) == "js/session.js":
+                for call in allowed:
+                    assert source.count(call) == 1
+                    source = source.replace(call, "")
+            assert not re.search(FORBIDDEN[kind], source), rel(path)
+    else:
+        assert hits(FORBIDDEN[kind]) == []
 
 
 def test_xhr_is_used_only_by_the_event_stream():
