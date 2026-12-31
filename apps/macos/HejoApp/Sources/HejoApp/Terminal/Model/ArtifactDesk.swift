@@ -204,11 +204,13 @@ extension TerminalModel: ArtifactHost {
         guard let plugin = pluginClient else { return "연결되면 만들 수 있어요" }
         // 결과를 모른 채 같은 내용을 다시 누르면 같은 요청으로 본다(대화가 두 개 생기지 않는다).
         let key = [projectID, profile, text].joined(separator: "\u{0}")
-        let clientID = artifactStart?.key == key ? artifactStart!.clientMessageID : makeClientMessageID()
+        let previousID = artifactStart.flatMap { $0.key == key ? $0.clientMessageID : nil }
+        let clientID = previousID ?? makeClientMessageID()
         artifactStart = (key, clientID)
         do {
             _ = try await plugin.startTopic(
-                projectID: projectID, text: text, to: [profile], clientMessageID: clientID, artifactContext: .create)
+                projectID: projectID, text: text, to: [profile], clientMessageID: clientID, artifactContext: .create,
+                retryAfterUnknown: previousID != nil)
             if artifactStart?.key == key { artifactStart = nil }
             return nil
         } catch TopicStartFailure.rejected(let error) {

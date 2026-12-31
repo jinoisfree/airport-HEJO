@@ -111,8 +111,8 @@ struct AgentSelectionDisplay {
     let modelTitle: String
     let reasoningTitle: String
 
-    init(settings: AgentSettings?, profileConfig: AgentConfig?, models: ModelList?) {
-        let override = settings?.model.value
+    init(settings: AgentSettings?, profileConfig: AgentConfig?, models: ModelList?, start: TopicStartSettings? = nil) {
+        let override = start?.model ?? settings?.model.value
         model = override ?? profileConfig?.model ?? models?.current
         if let model {
             let name = ModelCatalog.displayName(for: model.id)
@@ -120,7 +120,7 @@ struct AgentSelectionDisplay {
         } else {
             modelTitle = "모델"
         }
-        if let level = settings?.reasoning.value {
+        if let level = start?.reasoning ?? settings?.reasoning.value {
             reasoningTitle = level.rawValue
         } else if let level = profileConfig?.reasoning, !level.isEmpty {
             reasoningTitle = ReasoningName.display(level) + ReasoningName.defaultSuffix

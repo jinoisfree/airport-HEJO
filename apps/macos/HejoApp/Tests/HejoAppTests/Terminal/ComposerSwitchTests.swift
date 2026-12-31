@@ -6,6 +6,108 @@ import Testing
 @testable import HejoApp
 
 @Suite(.serialized, .oneWindow) @MainActor struct ComposerSwitchTests {
+    @Test func tabOnlySwitchesAnEmptyUnmarkedEditor() {
+        let field = ComposerNSTextView()
+        var count = 0
+        field.onEmptyTab = { count += 1 }
+        let tab = ComposerKeyEvent(key: .tab)
+        #expect(!field.handlePrefixTab(ComposerKeyEvent(key: .tab, shift: true), repeatKey: false))
+        #expect(!field.handlePrefixTab(ComposerKeyEvent(key: .tab, hasMarkedText: true), repeatKey: false))
+        field.keyContext.mentionOpen = true
+        #expect(!field.handlePrefixTab(tab, repeatKey: false))
+        field.keyContext.mentionOpen = false
+        field.string = "/"
+        #expect(!field.handlePrefixTab(tab, repeatKey: false))
+        field.string = "글"
+        #expect(!field.handlePrefixTab(tab, repeatKey: false))
+        field.string = ""
+        #expect(field.handlePrefixTab(tab, repeatKey: false))
+        #expect(field.handlePrefixTab(tab, repeatKey: true))
+        #expect(count == 1)
+    }
+
+    @Test func emptyTabReturnsFocusToTheOtherEditor() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.model.shutdown(); h.cleanup() }
+        let stage = await TopicStartWindow(h.model)
+        defer { stage.close() }
+        h.model.switchComposer(toNew: true)
+        try #require(await waitUntil { stage.input != nil && stage.window.firstResponder === stage.input })
+        let editor = try #require(stage.input)
+        func tab(_ field: ComposerNSTextView, repeating: Bool = false) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: [], timestamp: 0, windowNumber: stage.window.windowNumber, context: nil,
+                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: repeating, keyCode: 48))
+            field.keyDown(with: event)
+        }
+        try tab(editor)
+        try #require(!h.model.writingNewTopic)
+        try #require(await waitUntil {
+            guard let field = stage.window.firstResponder as? ComposerNSTextView else { return false }
+            return field !== editor && !h.model.writingNewTopic
+        })
+        let chat = try #require(stage.window.firstResponder as? ComposerNSTextView)
+        try tab(chat, repeating: true)
+        #expect(!h.model.writingNewTopic)
+        try tab(chat)
+        #expect(h.model.writingNewTopic)
+    }
+
+    @Test func firstPostCarriesAllThreeChoices() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .created(StartFixture.result()))
+            StartFixture.install($0)
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = h.model
+        model.switchComposer(toNew: true)
+        model.setTopicStartText("메일 확인해 줘")
+        model.chooseStartSetting(.model(.init(provider: "example-provider", id: "model-example-2")), profile: "atlas")
+        model.chooseStartSetting(.reasoning(.high), profile: "atlas")
+        model.chooseStartSetting(.permission(.bypass), profile: "atlas")
+        _ = await model.perform(.sendTopicStart)
+        let posts = h.server.sent("POST", StartFixture.path)
+        #expect(posts.count == 1)
+        let post = try #require(posts.first)
+        #expect(post.json["settings"] == .object(["atlas": .object([
+            "model": .object(["provider": .string("example-provider"), "id": .string("model-example-2")]),
+            "reasoning": .string("High"), "permission": .string("Bypass")
+        ])]))
+        // 격리한 플러그인 시험에서 고정된 대역의 요청 본문만 재생한다.
+        if ProcessInfo.processInfo.environment["HEJO_TEST_START_BODY"] == "1" {
+            print("HEJO_TEST_START_BODY=" + post.body.base64EncodedString())
+        }
+    }
+
+    @Test func settingsFollowRecipientsAndSurviveRejection() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .error(400, code: "invalid_request", message: "unknown field", details: #"{"field":"settings"}"#))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let m = h.model
+        m.switchComposer(toNew: true)
+        m.setTopicStartText("@nova 질문")
+        let session = ComposerPickerSession(model: m, starting: true)
+        session.open(.reasoning)
+        session.activate(try #require(session.rows.first { $0.option?.choice == .reasoning(.high) }))
+        #expect(session.reasoningChip.title == "High")
+        m.setTopicStartText("@mira 질문")
+        #expect(session.reasoningChip.title != "High")
+        session.open(.permission)
+        session.activate(try #require(session.rows.first { $0.option?.choice == .permission(.plan) }))
+        m.switchComposer(toNew: false)
+        #expect(m.topicStart == nil)
+        m.switchComposer(toNew: true)
+        #expect(m.topicStart?.settings["nova"]?.reasoning == .high)
+        _ = await m.perform(.sendTopicStart)
+        let posts = h.server.sent("POST", StartFixture.path)
+        #expect(posts.count == 1)
+        #expect(posts.first?.json["settings"] == .object(["mira": .object(["permission": .string("Plan")])]))
+        #expect(m.topicStart?.text == "@mira 질문")
+        #expect(m.topicStart?.settings["mira"]?.permission == .plan)
+        #expect(m.topicStart?.notice?.contains("서버") == true)
+    }
+
     @Test func bothEditorsFitTheLightAndFullWindowWithReducedMotion() async throws {
         let h = await TerminalHarness.make()
         defer { h.model.shutdown(); h.cleanup() }
@@ -16,6 +118,8 @@ import Testing
             for width: CGFloat in [390, 1280] {
                 let view = ChatComposer(model: h.model, topic: topic).environment(\.isLightTerminal, width == 390)
                 for dark in [false, true] {
+                    let large = ViewProbe.reportedSize(of: view.dynamicTypeSize(.accessibility3), proposedWidth: width, dark: dark)
+                    #expect(large.width <= width && large.height > 30)
                     let size = ViewProbe.reportedSize(of: view, proposedWidth: width, dark: dark)
                     #expect(size.width <= width && size.height > 30, "\(width) \(dark) \(writing) \(size)")
                 }
@@ -40,14 +144,17 @@ import Testing
             await RowInteraction.click(stage.window, node)
             await stage.settle()
         }
-        try await click("composer.newTopic")
+        for id in ["composer.newTopic", "composer.chat"] {
+            #expect(RowInteraction.find(stage.window, identifier: id).isEmpty)
+        }
+        try await click("composer.prefix")
         let editor = try #require(stage.input)
         #expect(editor.string.isEmpty)
         editor.insertText("새 질문", replacementRange: NSRange(location: 0, length: 0))
         model.attachToTopicStart([PendingFile(name: "new.txt", mime: "text/plain", data: Data([66]))])
         try await rig.fence()
         #expect(model.isRunning)
-        try await click("composer.chat")
+        try await click("composer.prefix")
         #expect(model.draft.text == "답에 이어서")
         #expect(model.draft.uploadedAttachmentIDs == ["att_chat"])
         try await click("composer.send")
@@ -56,7 +163,7 @@ import Testing
         #expect(rig.postedModes == [model.chatPreferences.defaultSendMode.rawValue])
         #expect(rig.posts.first?.json["attachments"] == .array([.string("att_chat")]))
         #expect(rig.h.server.sent("POST", StartFixture.path).isEmpty)
-        try await click("composer.newTopic")
+        try await click("composer.prefix")
         #expect(stage.input?.string == "새 질문")
         #expect(model.topicStart?.attachments.map(\.name) == ["new.txt"])
         model.setTopicStartSecret(true)
@@ -539,5 +646,88 @@ import Testing
         try #require(await waitUntil { m.selectedTopic?.id == "topic_b" })
         await stage.settle()
         #expect(!m.writingNewTopic && !m.canSendTopicStart)
+    }
+
+    private static let defaults = #"{"profile":"atlas","model":{"provider":"anthropic","id":"claude-sonnet-5-5"},"reasoning":"high","approvals":{"mode":"manual","timeout":60},"toolsets":[],"skills":[],"format_guide":true,"format_guide_set":false}"#
+
+    @Test func firstReplyUsesOnlyExplicitSelectionsThenStartsFresh() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/agents/atlas/config", .ok(Self.defaults))
+            $0.plugin("POST", StartFixture.path, .created(StartFixture.result()))
+            StartFixture.install($0)
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = h.model
+        model.switchComposer(toNew: true)
+        let session = ComposerPickerSession(model: model, starting: true)
+        await session.loadStartDefaults()
+        #expect(session.modelChip.title == "Sonnet 5.5 (기본)")
+        #expect(session.reasoningChip.title == "High (기본)")
+        #expect(session.permissionChip.title == "Ask (기본)")
+        #expect(model.topicStart?.settings.isEmpty == true)
+        session.open(.reasoning)
+        session.activate(try #require(session.rows.first { $0.option?.choice == .reasoning(.medium) }))
+        model.switchComposer(toNew: false)
+        model.switchComposer(toNew: true)
+        #expect(session.reasoningChip.title == "Medium")
+        model.setTopicStartText("메일 확인해 줘")
+        _ = await model.perform(.sendTopicStart)
+        let post = try #require(h.server.sent("POST", StartFixture.path).first)
+        #expect(post.json["settings"] == .object(["atlas": .object(["reasoning": .string("Medium")])]))
+        #expect(post.json["to"] == nil)
+        try #require(await waitUntil { model.selectedTopic?.id == StartFixture.topicID })
+        model.switchComposer(toNew: true)
+        #expect(model.topicStart?.settings.isEmpty == true)
+    }
+
+    @Test func renderMacPrefix() async throws {
+        guard let path = ProcessInfo.processInfo.environment["HEJO_PREFIX_PNG"] else { return }
+        var scenes: [TerminalHarness] = []
+        defer { for scene in scenes { scene.model.shutdown(); scene.cleanup() } }
+        for i in 0..<4 {
+            let scene = await TerminalHarness.make {
+                $0.plugin("GET", "/agents/atlas/config", .ok(Self.defaults))
+            }
+            await scene.loadComposer()
+            scenes.append(scene)
+            let model = scene.model
+            if i == 1 { model.setDraftText("다음 달 별자리 관측 일정도 정리해 줘.") }
+            if i >= 2 { model.switchComposer(toNew: true) }
+            if i == 3 { model.setTopicStartText("다음 달 별자리 관측 일정을 정리해 줘.\n달이 뜨는 시각도 함께 알려 줘.") }
+        }
+        let labels = ["이어서 · 빈 칸", "이어서 · 글 있음", "New topic · 빈 칸", "New topic · 여러 줄"]
+        let models = scenes.map(\.model)
+        let grid = HStack(spacing: 0) {
+            ForEach([true, false], id: \.self) { dark in
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(0..<4, id: \.self) { index in
+                        let model = models[index]
+                        Text((dark ? "어두운 화면   /   " : "밝은 화면   /   ") + labels[index])
+                            .font(.headline).padding(.leading, 22).frame(height: 36)
+                        if let topic = model.selectedTopic {
+                            ChatComposer(model: model, topic: topic).frame(width: 760)
+                        }
+                    }
+                }
+                .frame(width: 780, height: 680)
+                .environment(\.palette, TerminalPalette.make(isDark: dark))
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .background(dark ? Color(hex: 0x202126) : Color(hex: 0xF1F2F4))
+            }
+        }
+        let window = RowInteraction.show(grid, size: CGSize(width: 1560, height: 680))
+        defer { RowInteraction.close(window) }
+        let view = try #require(window.contentView)
+        try #require(await waitUntil { RowInteraction.find(window, identifier: "composer.prefix").count == 8 })
+        try #require(await waitUntil {
+            RowInteraction.find(window, identifier: "composer.reasoning").filter {
+                $0.label == "High (기본)" || $0.title == "High (기본)"
+            }.count == 4
+        })
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let data = try #require(bitmap.representation(using: .png, properties: [:]))
+        try data.write(to: URL(fileURLWithPath: path))
     }
 }

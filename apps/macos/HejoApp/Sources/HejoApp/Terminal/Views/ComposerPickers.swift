@@ -18,7 +18,7 @@ enum ComposerPickerKey: Equatable, Sendable {
 /// 선택 창에서 고른 값. 고르면 그 항목만 담은 부분 저장(`updateSettings`)이 한 번 나간다.
 enum ComposerPickerChoice: Hashable, Sendable {
     case model(ModelRef)
-    case defaultModel
+    case defaultModel, defaultReasoning, defaultPermission
     case reasoning(ReasoningLevel)
     case permission(PermissionMode)
 
@@ -26,9 +26,20 @@ enum ComposerPickerChoice: Hashable, Sendable {
         switch self {
         case .model(let ref): return SettingsUpdate(model: ref)
         case .defaultModel: return SettingsUpdate(clearModel: true)
+        case .defaultReasoning: return SettingsUpdate(clearReasoning: true)
+        case .defaultPermission: return SettingsUpdate(permission: .ask)
         case .reasoning(let level): return SettingsUpdate(reasoning: level)
         case .permission(let mode): return SettingsUpdate(permission: mode)
         }
+    }
+}
+
+extension ComposerGlyph {
+    /// 권한 값으로 판정해 모델 이름이나 다른 설정에 같은 글자가 있어도 색을 바꾸지 않는다.
+    func titleText(_ title: String, palette: TerminalPalette) -> Text {
+        let text = Text(verbatim: title)
+        guard self == .permission(.bypass) else { return text }
+        return text.foregroundStyle(GateMark.error.color(isDark: palette.isDark))
     }
 }
 
@@ -108,7 +119,8 @@ enum ComposerPickerRows {
         }
         // 다른 제공자로 옮겼을 때 미확인 제공자를 추천에 넣지 않고 주제 지정만 해제한다.
         let base = composer.profileConfig?.model ?? composer.models?.current
-        if !searching, let picked = composer.settings?.model.value, picked.provider != base?.provider {
+        if !searching, let picked = composer.start?.model ?? composer.settings?.model.value,
+           composer.start != nil || picked.provider != base?.provider {
             rows.append(ComposerPickerRow(id: "model:default", kind: .option(.init(
                 choice: .defaultModel, glyph: .otherModel, title: "직원 기본값으로", subtitle: "", isCurrent: false))))
         }
@@ -216,26 +228,100 @@ final class ComposerPickerSession {
     /// 가장 최근 다시 읽기의 번호. 앞서 시작한 읽기의 결과가 늦게 와도 상태를 덮지 않게 한다.
     @ObservationIgnored private var reloadGeneration = 0
 
-    init(model: TerminalModel) {
+    let starting: Bool
+    private var defaults = ComposerState()
+    private var startGeneration = 0
+    private var startCatalog: ModelCatalog?
+
+    init(model: TerminalModel, starting: Bool = false) {
         self.model = model
+        self.starting = starting
     }
 
-    /// 화면이 쓰는 모델 목록(입력창 모델의 목록 그대로).
-    var catalog: ModelCatalog? { model.composerModelCatalog }
+    private var composer: ComposerState {
+        guard starting else { return model.composer }
+        guard let profile = model.topicStartRecipient.primaryProfile else { return ComposerState() }
+        var state = defaults.profile == profile ? defaults : ComposerState(profile: profile)
+        state.start = model.topicStart?.settings[profile] ?? TopicStartSettings()
+        return state
+    }
 
-    var modelChip: ComposerChip { ComposerChip.model(catalog: catalog, composer: model.composer) }
-    var reasoningChip: ComposerChip { ComposerChip.reasoning(composer: model.composer) }
-    var permissionChip: ComposerChip { ComposerChip.permission(settings: model.composer.settings) }
+    @discardableResult
+    func loadStartDefaults() async -> Bool {
+        guard starting, let profile = model.topicStartRecipient.primaryProfile, let plugin = model.pluginClient else { return false }
+        startGeneration += 1
+        let generation = startGeneration
+        if defaults.profile != profile {
+            defaults = ComposerState(profile: profile)
+            startCatalog = nil
+        }
+        async let list = try? await plugin.models(agent: profile)
+        async let config = try? await plugin.agentConfig(profile: profile)
+        let (models, values) = await (list, config)
+        guard !Task.isCancelled, generation == startGeneration, model.topicStartRecipient.primaryProfile == profile,
+              model.pluginClient?.connectionID == plugin.connectionID else { return false }
+        if let models { defaults.models = models }
+        if let values { defaults.profileConfig = values }
+        refreshStartCatalog()
+        return models != nil
+    }
+
+    private func refreshStartCatalog() {
+        let state = composer
+        startCatalog = state.models.map { ModelCatalog(list: $0, current: state.selection.model) }
+    }
+
+    var catalog: ModelCatalog? {
+        guard starting else { return model.composerModelCatalog }
+        return defaults.profile == model.topicStartRecipient.primaryProfile ? startCatalog : nil
+    }
+
+    var modelChip: ComposerChip {
+        var chip = ComposerChip.model(catalog: catalog, composer: composer)
+        if starting {
+            chip.help = "AI 모델"
+            if composer.selection.model == nil { chip.title = "직원 기본" }
+        }
+        return chip
+    }
+
+    var reasoningChip: ComposerChip {
+        var chip = ComposerChip.reasoning(composer: composer)
+        if starting {
+            chip.help = "추론 능력"
+            if composer.start?.reasoning == nil && composer.profileConfig?.reasoning?.isEmpty != false { chip.title = "직원 기본" }
+        }
+        return chip
+    }
+
+    var permissionUnapplied: Bool { !starting && composer.settings?.permission.applied == false }
+
+    var permissionChip: ComposerChip {
+        guard starting else { return ComposerChip.permission(settings: composer.settings) }
+        let mode = composer.start?.permission ?? .ask
+        let suffix = composer.start?.permission == nil ? ReasoningName.defaultSuffix : ""
+        return ComposerChip(glyph: .permission(mode), title: mode.rawValue + suffix, help: "허용 정도")
+    }
 
     /// 지금 열린 선택 창의 줄. 닫혀 있으면 빈 배열.
     var rows: [ComposerPickerRow] { openKind.map(rows(for:)) ?? [] }
 
     func rows(for kind: ComposerPickerKind) -> [ComposerPickerRow] {
         switch kind {
-        case .model: return ComposerPickerRows.model(catalog: catalog, composer: model.composer, query: query, expanded: expanded)
-        case .reasoning: return ComposerPickerRows.reasoning(current: model.composer.settings?.reasoning.value)
-        case .permission: return ComposerPickerRows.permission(current: model.composer.settings?.permission.value)
+        case .model: return ComposerPickerRows.model(catalog: catalog, composer: composer, query: query, expanded: expanded)
+        case .reasoning:
+            let rows = ComposerPickerRows.reasoning(current: composer.start?.reasoning ?? composer.settings?.reasoning.value)
+            return starting ? rows + [resetRow(.defaultReasoning, active: composer.start?.reasoning == nil)] : rows
+        case .permission:
+            let rows = ComposerPickerRows.permission(current: composer.start?.permission ?? composer.settings?.permission.value)
+            return starting ? rows + [resetRow(.defaultPermission, active: composer.start?.permission == nil)] : rows
         }
+    }
+
+    private func resetRow(_ choice: ComposerPickerChoice, active: Bool) -> ComposerPickerRow {
+        ComposerPickerRow(id: "default", kind: .option(.init(
+            choice: choice, glyph: choice == .defaultPermission ? .permission(.ask) : .reasoning,
+            title: "직원 기본값으로", subtitle: choice == .defaultPermission ? "Ask" : "", isCurrent: active)))
     }
 
     /// 강조된 줄: 고른 줄이 지금 줄에 있으면 그것, 없으면 현재 값의 줄, 그것도 없으면 첫 줄.
@@ -248,8 +334,8 @@ final class ComposerPickerSession {
     // MARK: 열고 닫기
 
     func open(_ kind: ComposerPickerKind) {
-        guard let profile = model.composer.profile else { return }
-        target = (model.pluginClient?.connectionID, model.selectedTopicID, profile)
+        guard let profile = composer.profile else { return }
+        target = (model.pluginClient?.connectionID, starting ? model.topicStart?.clientMessageID : model.selectedTopicID, profile)
         openKind = kind
         query = ""
         highlightedID = nil
@@ -273,17 +359,18 @@ final class ComposerPickerSession {
 
     /// 그 직원의 모델 목록을 다시 읽는다. 읽는 동안·실패해도 앞 목록은 그대로 보인다.
     private func reloadModels() {
-        guard let profile = model.composer.profile else { return }
+        guard let profile = composer.profile else { return }
         reloadGeneration += 1
         let generation = reloadGeneration
         isReloading = true
         reloadFailure = nil
         let model = model
+        let starting = starting
         Task { @MainActor [weak self] in
-            let succeeded = await model.reloadComposerModels()
+            let succeeded = starting ? await self?.loadStartDefaults() == true : await model.reloadComposerModels()
             guard let self, self.reloadGeneration == generation else { return }
             self.isReloading = false
-            guard model.composer.profile == profile else { return }
+            guard self.composer.profile == profile else { return }
             if succeeded {
                 // 새 목록에서 현재 모델이 이전 모델이 됐으면 그 구역을 펼친다.
                 if let provider = self.catalog?.expandedProviderForCurrent { self.expanded.insert(provider) }
@@ -314,14 +401,19 @@ final class ComposerPickerSession {
     func activate(_ row: ComposerPickerRow) {
         guard openKind != nil else { return }
         guard let target, target.connection == model.pluginClient?.connectionID,
-              target.topic == model.selectedTopicID, target.profile == model.composer.profile else {
+              target.topic == (starting ? model.topicStart?.clientMessageID : model.selectedTopicID), target.profile == composer.profile else {
             close()
             return
         }
         switch row.kind {
         case .option(let option):
             close()
-            model.submit(.updateSettings(option.choice.update))
+            if starting {
+                model.chooseStartSetting(option.choice, profile: target.profile)
+                if startCatalog?.current != composer.selection.model { refreshStartCatalog() }
+            } else {
+                model.submit(.updateSettings(option.choice.update))
+            }
         case .previousToggle(let provider, _, _):
             if expanded.contains(provider) { expanded.remove(provider) } else { expanded.insert(provider) }
             highlightedID = row.id
@@ -357,6 +449,11 @@ struct ComposerPickerView: View {
         let rows = session.rows(for: kind)
         let highlighted = session.highlightedRowID
         VStack(alignment: .leading, spacing: 6) {
+            if session.starting || (kind == .permission && session.permissionUnapplied) {
+                let chip = kind == .model ? session.modelChip : (kind == .reasoning ? session.reasoningChip : session.permissionChip)
+                chip.glyph.titleText(chip.title, palette: palette).font(.system(size: 13, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             if kind == .model {
                 TextField(ComposerPickerRows.searchPlaceholder, text: Binding(get: { session.query }, set: { session.query = $0 }))
                     .textFieldStyle(.plain).font(.system(size: 13))
@@ -412,10 +509,13 @@ struct ComposerPickerView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 8).padding(.vertical, 6).frame(minHeight: 28)
         case .option(let option):
+            // 빨간 글자의 대비를 유지하면서 강조 배경은 행 전체에만 그린다.
+            let highlight = option.glyph == .permission(.bypass) && palette.isDark ? palette.cardBackground : palette.composerHover
             Button { session.activate(row) } label: {
                 HStack(spacing: 8) {
                     ComposerGlyphView(glyph: option.glyph, size: 13).frame(width: 16)
-                    Text(option.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    option.glyph.titleText(option.title, palette: palette)
+                        .font(.system(size: 13, weight: .medium)).lineLimit(1)
                     if !option.subtitle.isEmpty {
                         Text(option.subtitle).font(.system(size: 11)).foregroundStyle(palette.composerDim).lineLimit(1)
                     }
@@ -423,7 +523,7 @@ struct ComposerPickerView: View {
                     if option.isCurrent { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)) }
                 }
                 .padding(.horizontal, 8).frame(height: 28)
-                .background(highlighted ? palette.composerHover : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .background(highlighted ? highlight : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.hejo(.row))

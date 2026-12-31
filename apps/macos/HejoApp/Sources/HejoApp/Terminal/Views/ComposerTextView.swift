@@ -41,6 +41,7 @@ struct ComposerTextView: NSViewRepresentable {
     /// 창에 올라가면 바로 입력칸에 커서를 넣는다(질문창).
     var focusOnAppear = false
     var reportsMarkedText = false
+    var onEmptyTab: (() -> Void)?
     var onEditorReady: ((Coordinator) -> Void)?
 
     static let verticalInset: CGFloat = 4
@@ -90,6 +91,7 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isEditable = isEditable
         textView.keyContext = keyContext
         textView.preferences = preferences
+        textView.onEmptyTab = onEmptyTab
         textView.onKeyAction = onKeyAction
         textView.onPasteImage = onPasteImage
         textView.onPasteURLs = onPasteURLs
@@ -255,6 +257,7 @@ final class ComposerNSTextView: NSTextView {
     var keyContext = ComposerKeyContext()
     /// 설정 창의 채팅 값(S13 보내기 키·S14 기본 mode). 키를 누를 때마다 읽는다.
     var preferences: ChatPreferences? = ChatPreferences()
+    var onEmptyTab: (() -> Void)?
     var onKeyAction: ((ComposerKeyAction) -> Void)?
     var onPasteImage: ((PendingFile) -> Void)?
     var onPasteURLs: (([URL]) -> Void)?
@@ -298,8 +301,16 @@ final class ComposerNSTextView: NSTextView {
         return ComposerKeyPolicy.decide(event, context: keyContext)
     }
 
+    func handlePrefixTab(_ event: ComposerKeyEvent, repeatKey: Bool) -> Bool {
+        guard let onEmptyTab, event.key == .tab, !event.shift, !event.command, !event.control, !event.option,
+              !event.hasMarkedText, !keyContext.mentionOpen, string.isEmpty else { return false }
+        if !repeatKey { onEmptyTab() }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         let keyEvent = keyEvent(for: event)
+        if handlePrefixTab(keyEvent, repeatKey: event.isARepeat) { return }
         let action = resolve(keyEvent)
         if action == .passThrough {
             swallowNewline = keyEvent.hasMarkedText && keyEvent.key == .returnKey

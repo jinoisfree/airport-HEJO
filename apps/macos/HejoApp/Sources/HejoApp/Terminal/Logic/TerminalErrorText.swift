@@ -15,6 +15,8 @@ enum TerminalErrorText {
         case .conflict(.alreadyResolved, _): return "이미 응답된 요청이에요."
         case .conflict(.customerChannelInUse, _): return CustomerChannelText.inUse
         case .invalidValue(let message) where message.details["field"]?.stringValue == "sources": return CustomerChannelText.sourcesRequired
+        case .invalidRequest(let message) where message.details["field"]?.stringValue == "settings":
+            return "서버가 새 주제 설정을 받지 못했어요. 서버의 HEJO 버전을 확인해 주세요. 글과 선택은 그대로 남아 있어요."
         case .invalidRequest(let message) where message.details["field"]?.stringValue == "secret": return TopicStartText.secretUnsupported
         // 앱은 첨부를 늘 맞는 모양으로 보내므로, 이 필드의 거절은 시크릿 대화일 때뿐이다.
         case .invalidRequest(let message) where message.details["field"]?.stringValue == "attachments": return TopicStartText.secretFiles
