@@ -1498,13 +1498,38 @@ test('주소로 온 주제는 읽은 뒤 주소에서 지운다. 열린 뒤에 �
 
 // ---- 아이콘 숫자와 지난 알림 ----
 
-test('아이콘 숫자는 모든 허락·질문 대기 수이고, 돌아올 때마다 다시 맞춘다', async () => {
+test('아이콘 숫자는 새 글과 대기가 겹친 대화를 한 번만 세고 읽으면 줄어든다', async () => {
+  const env = await openApp(createServer(), createDevice()).login();
+  for (const row of JSON.parse(readFileSync(new URL('../fixtures/app-badge.json', import.meta.url)))) {
+    const unread = Object.fromEntries(row.unread.map((id) => [id, {}]));
+    await env.patch({ unreadLoaded: true, unread, pending: row.pending.map((item, id) => ({ id, ...item })), cardTopicIds: row.cards || [] });
+    assert.equal(env.device.badges.at(-1), row.count, JSON.stringify(row));
+  }
+});
+
+test('새 글 조회에 실패해도 대기를 세고, 확인되지 않은 0으로는 숫자를 지우지 않는다', async () => {
+  const env = await openApp(createServer(), createDevice()).login();
+  await env.patch({ unreadLoaded: true, unread: { a: {}, b: {} } });
+  await env.patch({ unreadLoaded: false, unread: { a: {} } });
+  await env.patch({ unread: {}, pending: [{ topic_id: 'p' }, { topic_id: 'q' }, { topic_id: 'r' }] });
+  await env.patch({ pending: [] });
+  assert.deepEqual(env.device.badges, [2, 1, 3]);
+  await env.patch({ unreadLoaded: true });
+  assert.deepEqual(env.device.badges, [2, 1, 3, 0]);
+});
+
+test('아이콘 숫자는 대기 목록이 잘렸으면 유지하고 돌아올 때 다시 맞춘다', async () => {
   const env = openApp(createServer(), createDevice());
   await env.patch({ phase: 'ready' });
   assert.deepEqual(env.device.badges, []); // 아직 읽지 않았다.
   await env.patch({ pendingInfo: { loaded: true, truncated: false }, pending: [{ id: 'a' }, { id: 'b' }] });
-  await env.patch({ topicId: 't1' });
   assert.deepEqual(env.device.badges, [2]);
+  await env.patch({ unreadLoaded: true, topicId: 't1' });
+  assert.deepEqual(env.device.badges, [2]);
+  await env.patch({ unreadLoaded: false, pending: [] });
+  await env.patch({ unreadLoaded: true, pendingInfo: { loaded: true, truncated: true } });
+  assert.deepEqual(env.device.badges, [2]);
+  await env.patch({ pendingInfo: { loaded: true }, pending: [{}, {}] });
   await env.look('hidden');
   await env.look('visible');
   assert.deepEqual(env.device.badges, [2, 2]);

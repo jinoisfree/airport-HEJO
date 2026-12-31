@@ -96,6 +96,9 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   let messageRun = null;
   let seenRefresh = 0;
   let pendingRun = 0;
+  let unreadRetry = null;
+  let unreadDelay = PENDING_RETRY_MS;
+  const isHidden = () => window?.document?.visibilityState === 'hidden';
   let topicsRun = 0;
   let listed = null;         // 주제 목록을 한 번 읽은 프로젝트. 읽기 전의 목록으로는 첫 주제를 정하지 않는다.
   let projectsRun = 0;
@@ -115,6 +118,12 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   const patchChat = (values) => store.update((state) => ({ ...state, chat: { ...state.chat, ...values } }));
   const patchTopics = (values) => store.update((state) => ({ ...state, topics: { ...state.topics, ...values } }));
   const patchRecents = (values) => store.update((state) => ({ ...state, recents: { ...state.recents, ...values } }));
+
+  // 같은 화면에서 온 복귀 신호만 합친다. 다시 숨기면 다음 복귀가 이어 읽기를 예약할 수 있다.
+  window?.document?.addEventListener?.('visibilitychange', () => {
+    const run = listRuns.get(loadUnread);
+    if (run && isHidden()) run.waking = false;
+  });
 
   function forget() {
     stream?.stop();
@@ -138,6 +147,9 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     projectRuns = new Map();
     syncRun += 1;
     listRuns = new Map();
+    clearTimeout(unreadRetry);
+    unreadRetry = null;
+    unreadDelay = PENDING_RETRY_MS;
     stopListTimer();
     foundRun += 1;
     unsure = new Map();
@@ -660,6 +672,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
 
   async function readPending() {
     const run = ++pendingRun;
+    store.update((state) => ({ ...state, pendingInfo: { ...state.pendingInfo, loading: true } }));
     const { ok, stale, value, events } = await request(() => api.pending());
     if (stale || run !== pendingRun) return;
     if (ok) {
@@ -667,7 +680,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
       const list = { ...value, items: left(value.items), card_topics: left(value.card_topics) };
       store.update((state) => dropOrigins(mergePending(state, list, events), deleted));
     } else {
-      store.update((state) => ({ ...state, pendingInfo: { ...state.pendingInfo, loaded: false } }));
+      store.update((state) => ({ ...state, pendingInfo: { ...state.pendingInfo, loading: false, loaded: false } }));
     }
     settleUnsure(ok);
     if (ok) return;
@@ -707,7 +720,9 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   /** 목록 하나를 읽는다. 도는 중에 다시 부르면 끝난 뒤 한 번 더 읽는다. */
   function readList(load, restart) {
     const current = listRuns.get(load);
-    if (current && !restart) {
+    if (current && (!restart || load === loadUnread)) {
+      // 재연결 전 새 글 응답은 버리되 기존 요청이 끝난 뒤 다음 요청을 보낸다.
+      if (restart) current.discard = true;
       current.again = true;
       return current.done;
     }
@@ -737,8 +752,24 @@ export function createSession({ api, store, ui, window, createEventStream }) {
 
   /** 읽지 못하면 있던 표시를 그대로 둔다. 표시일 뿐이라 오류는 알리지 않는다. */
   async function loadUnread(run, isCurrent) {
+    clearTimeout(unreadRetry);
+    unreadRetry = null;
+    if (isHidden()) return;
+    run.discard = false;
+    patch({ unreadLoaded: false });
     const { ok, stale, value, events } = await request(() => api.unreadTopics());
-    if (!ok || stale || !isCurrent()) return;
+    if (stale || !isCurrent() || run.discard) return;
+    if (!ok) {
+      if (run.again || isHidden()) return;
+      unreadRetry = setTimeout(() => {
+        unreadRetry = null;
+        const { stream, expired } = store.get();
+        if (!isHidden() && stream === 'live' && !expired) readList(loadUnread, false);
+      }, unreadDelay);
+      unreadDelay = Math.min(unreadDelay * 2, 60000);
+      return;
+    }
+    unreadDelay = PENDING_RETRY_MS;
     const listed = new Set(value.items.map((item) => item.topic_id));
     const arrived = new Set(events.filter(isArrival).map(({ data }) => data.topic_id));
     // 읽는 사이 보관했으면 응답에 남아 있어도 되살리지 않는다. 그 사이 풀렸으면 다시 읽을 차례가 잡혀 있다.
@@ -756,6 +787,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
       if (arrived.has(id)) run.again = true;
       else dropReply(id);
     }
+    if (!run.again) patch({ unreadLoaded: true });
   }
 
   /** 프로젝트 안 목록이나 검색. 마지막 요청만 반영한다. 같은 것을 다시 찾으면 줄을 둔 채 다시 읽는다. */
@@ -1331,6 +1363,12 @@ export function createSession({ api, store, ui, window, createEventStream }) {
       const { phase, expired } = store.get();
       if (phase !== 'ready' || expired) return;
       stream.wake();
+      // 다른 기기의 읽음은 스트림에 오지 않는다.
+      // 복귀 전에 시작한 조회는 종료(요청 시간 초과 포함) 후 한 번만 갱신한다.
+      if (!isHidden() && !listRuns.get(loadUnread)?.waking) {
+        readList(loadUnread, false);
+        listRuns.get(loadUnread).waking = true;
+      }
       if (!headReads) refreshHead();
     },
     onLive: listen(liveListeners),

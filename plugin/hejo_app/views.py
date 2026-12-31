@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Callable
@@ -15,6 +16,9 @@ from .store import Store
 if TYPE_CHECKING:
     from .artifacts.repo import ArtifactRepo
     from .head.types import DelegationLink
+
+
+log = logging.getLogger("hejo_app")
 
 
 def topic_flight_code(row: sqlite3.Row) -> str:
@@ -263,12 +267,12 @@ class Views:
         grant = agent_grants.offer(self.store, payload, row["topic_id"]) if row["kind"] == "approval" else None
         if grant is not None:
             base["agent_grant"] = grant._asdict()
-        origin = self._pending_origin(row["delivery_id"])
+        origin = self.pending_origin(row["delivery_id"])
         if origin is not None:
             base["origin"] = origin
         return base
 
-    def _pending_origin(self, delivery_id: str | None) -> dict[str, Any] | None:
+    def pending_origin(self, delivery_id: str | None) -> dict[str, Any] | None:
         """넘긴 글의 전달이나 거기서 자동으로 이어진 전달에서 생긴 대기의 원래 대화(계약 5절 `Pending.origin`).
         넘긴 글이 없거나 원래 주제가 지워졌거나 보관됐으면 None."""
         if not delivery_id:
@@ -301,6 +305,25 @@ class Views:
 
     def pending_by_id(self, pending_id: str) -> dict[str, Any]:
         return self.pending(self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,)))
+
+    def card_topics(self, project_id: str | None = None, topic_id: str | None = None) -> list[dict[str, str]]:
+        """고객·고르기 카드 대기 주제에 개발 결정 대기와 설정·문자 확인 카드가 있는 헤드 주제를 합친다(보관 제외, 주제당 한 번, created_at·topic_id
+        오름차순, 자르기 전)."""
+        found = status.pending_card_topics(self.store, project_id, topic_id)
+        waiting = choice_cards.waiting_topics(self.store)
+        for read in (self.dev_waits, self.setting_waits, self.sms_waits):
+            if read is None:
+                continue
+            try:
+                waiting.update(read())
+            except Exception as exc:  # 한쪽 읽기 실패가 기존 대기 목록을 막지 않는다
+                log.warning("카드 대기 읽기 실패: %s", type(exc).__name__)
+        for waiting_id in waiting - {c["topic_id"] for c in found}:
+            row = self.store.one("SELECT id, project_id, created_at FROM topics WHERE id = ? AND archived = 0", (waiting_id,))
+            if row is None or (project_id and row["project_id"] != project_id) or (topic_id and row["id"] != topic_id):
+                continue
+            found.append({"project_id": row["project_id"], "topic_id": row["id"], "created_at": row["created_at"]})
+        return sorted(found, key=lambda c: (c["created_at"], c["topic_id"]))
 
     # -- 주제 -----------------------------------------------------------------------------------------------
     def topic(self, row: sqlite3.Row, project: sqlite3.Row | None = None, state: str | None = None,

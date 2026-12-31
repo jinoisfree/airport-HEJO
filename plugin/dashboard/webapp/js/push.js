@@ -140,6 +140,7 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
   let entered = null;
   let openTopic = null;
   let badge = null;
+  let badgeUnread, badgePending, badgeCards;
   let missedUntil = 0;      // 카드 외의 알림은 발생 시각과 복귀 시각을 비교한다.
   let toldHidden = false;
   let ticker = null;
@@ -497,6 +498,7 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     cardLookup = null;
     missedUntil = 0;
     timers.clear(bannerTimer);
+    badgeUnread = badgePending = badgeCards = null;
     setBadge(0);
     // 상태가 비워지면서 안내도 사라졌다.
     if (stuck) queueMicrotask(warnStuck);
@@ -642,8 +644,22 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
     done?.catch(() => {}); // 알림을 허용하지 않은 아이폰은 거절한다.
   }
 
-  function syncBadge({ phase, pending, pendingInfo }) {
-    if (phase === 'ready' && pendingInfo.loaded) setBadge(pending.length);
+  function syncBadge({ phase, pending, pendingInfo, cardTopicIds, unread, unreadLoaded }) {
+    if (phase !== 'ready' || !pendingInfo.loaded || pendingInfo.loading || pendingInfo.truncated) return;
+    if (badge !== null && unread === badgeUnread && pending === badgePending && cardTopicIds === badgeCards) return;
+    const topics = new Set([...Object.keys(unread), ...cardTopicIds]);
+    let separate = 0;
+    for (const item of pending) {
+      const { topicId } = answerTopic(item);
+      if (topicId) topics.add(topicId);
+      else separate += 1;
+    }
+    const count = topics.size + separate;
+    if (count === 0 && !unreadLoaded) return;
+    badgeUnread = unread;
+    badgePending = pending;
+    badgeCards = cardTopicIds;
+    setBadge(count);
   }
 
   /** 떠 있는 아이폰 알림 중 고른 것을 치운다. */

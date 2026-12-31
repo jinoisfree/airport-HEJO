@@ -1464,29 +1464,10 @@ class Service:
             f"SELECT * FROM pending WHERE {' AND '.join(where)} ORDER BY created_at, seq LIMIT ?", (*params, PENDING_MAX_ITEMS + 1)
         )
         # 고객 카드 대기·개발 결정 대기 주제(계약 6절 `card_topics`): 허락·질문만 묻는 조회(`kind`)면 비운다
-        card_topics = [] if kind else self._card_topics(query.get("project_id") or None, query.get("topic_id") or None)
+        card_topics = [] if kind else self.views.card_topics(query.get("project_id") or None, query.get("topic_id") or None)
         truncated = len(rows) > PENDING_MAX_ITEMS or len(card_topics) > PENDING_MAX_ITEMS
         items = [self.views.pending(r) for r in rows[:PENDING_MAX_ITEMS]]
         return {"items": items, "count": len(items), "truncated": truncated, "card_topics": card_topics[:PENDING_MAX_ITEMS]}
-
-    def _card_topics(self, project_id: str | None, topic_id: str | None) -> list[dict[str, str]]:
-        """고객·고르기 카드 대기 주제에 개발 결정 대기와 설정·문자 확인 카드가 있는 헤드 주제를 합친다(보관 제외, 주제당 한 번, created_at·topic_id
-        오름차순, 자르기 전)."""
-        found = status.pending_card_topics(self.store, project_id, topic_id)
-        waiting = choice_cards.waiting_topics(self.store)
-        for read in (self.views.dev_waits, self.views.setting_waits, self.views.sms_waits):
-            if read is None:
-                continue
-            try:
-                waiting.update(read())
-            except Exception as exc:  # 한쪽 읽기 실패가 기존 대기 목록을 막지 않는다
-                log.warning("카드 대기 읽기 실패: %s", type(exc).__name__)
-        for waiting_id in waiting - {c["topic_id"] for c in found}:
-            row = self.store.one("SELECT id, project_id, created_at FROM topics WHERE id = ? AND archived = 0", (waiting_id,))
-            if row is None or (project_id and row["project_id"] != project_id) or (topic_id and row["id"] != topic_id):
-                continue
-            found.append({"project_id": row["project_id"], "topic_id": row["id"], "created_at": row["created_at"]})
-        return sorted(found, key=lambda c: (c["created_at"], c["topic_id"]))
 
     def respond_choice(self, topic_id: str, card_id: str, body: Any) -> dict[str, Any]:
         with self.store.txn():

@@ -93,6 +93,7 @@ async function setup({ answer = ANSWER, on = {} } = {}) {
     [/\/messages$/, (query) => (server.messages ? server.messages(query, page) : page(server.items))],
     [/\/topics\/[^/]+$/, () => server.topic],
     [/\/pending$/, () => ({ items: [], truncated: false, card_topics: server.topic.setting_waiting ? [{ topic_id: TOPIC.id, project_id: TOPIC.project_id }] : [] })],
+    [/\/unread-topics$/, () => ({ items: [] })],
     [/\/agents$/, () => ({ items: [] })],
     [/\/head$/, () => ({ profile: 'default', project_id: TOPIC.project_id })],
   ];

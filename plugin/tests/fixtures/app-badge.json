@@ -1,0 +1,11 @@
+[
+  {"unread": ["a", "b"], "pending": [{"topic_id": "a"}, {"topic_id": "a"}, {"topic_id": "c"}, {"topic_id": "c"}, {"topic_id": null}, {"topic_id": null}], "count": 5},
+  {"unread": ["a"], "pending": [{"topic_id": "a"}, {"topic_id": "a"}], "count": 1},
+  {"unread": [], "pending": [{"topic_id": "a"}, {"topic_id": "a"}], "count": 1},
+  {"unread": ["a", "b"], "pending": [], "count": 2},
+  {"unread": [], "pending": [], "count": 0},
+  {"unread": ["a"], "pending": [{"topic_id": "b", "origin": {"topic_id": "a"}}, {"topic_id": "c", "origin": {"topic_id": "a"}}], "count": 1},
+  {"unread": ["a"], "pending": [{"topic_id": "a"}], "cards": ["a", "b"], "count": 2},
+  {"unread": [], "pending": [], "cards": ["b"], "count": 1},
+  {"unread": [], "pending": [], "cards": [], "count": 0}
+]
