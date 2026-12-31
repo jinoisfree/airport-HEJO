@@ -40,6 +40,7 @@ struct ComposerTextView: NSViewRepresentable {
     var accessibilityIdentifier = "composer.input"
     /// 창에 올라가면 바로 입력칸에 커서를 넣는다(질문창).
     var focusOnAppear = false
+    var reportsMarkedText = false
     var onEditorReady: ((Coordinator) -> Void)?
 
     static let verticalInset: CGFloat = 4
@@ -224,6 +225,10 @@ struct ComposerTextView: NSViewRepresentable {
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func textDidChange(_ notification: Notification) {
+            reportText()
+        }
+
+        func reportText() {
             guard let textView, !isApplying else { return }
             reported = textView.string
             parent?.onTextChange(textView.string, textView.selectedRange().location)
@@ -259,6 +264,15 @@ final class ComposerNSTextView: NSTextView {
     private var swallowNewline = false
     /// 창에 처음 올라갈 때 첫 응답자가 된다(질문창이 열리면 커서가 들어간다).
     var focusOnWindowEntry = false
+
+    // 입력기가 첫 자음을 놓을 때는 textDidChange가 오지 않을 수 있다.
+    // 대기 전송이 가능한 입력창만 조합을 확정하지 않고 보이는 글을 초안에 반영한다.
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        guard let coordinator = delegate as? ComposerTextView.Coordinator,
+              coordinator.parent?.reportsMarkedText == true, coordinator.reported != self.string else { return }
+        coordinator.reportText()
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

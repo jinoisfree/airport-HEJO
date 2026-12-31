@@ -7,6 +7,7 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
     let editor: ComposerTextView
     var side: ComposerSide? = nil
     var allowsQueuedSend = false
+    var pressTime: () -> ContinuousClock.Instant = { .now }
     var showsModelControls = true
     var pickers: ComposerPickerSession? = nil
     var notice: String? = nil
@@ -73,6 +74,7 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
 
     private var styledEditor: ComposerTextView {
         var field = editor
+        field.reportsMarkedText = allowsQueuedSend
         field.textColor = NSColor(palette.composerInk)
         field.caretColor = side.map { NSColor($0.fill) }
         if isLight {
@@ -141,27 +143,16 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
 
     // MARK: 보내기·정지
 
-    /// 보내기와 정지는 한 자리다. 진행 중이면 정지 버튼이 되고(Esc도 같다), 그때 보낼 글이 있으면 대기 보내기 버튼이 그 옆에 선다.
-    @ViewBuilder private var sendOrStop: some View {
-        let canSend = bindings.canSend && (!bindings.running || allowsQueuedSend)
-        if bindings.running {
-            if canSend { sendButton(enabled: true, size: isLight ? 32 : 26) }
-            Button { bindings.stop() } label: {
-                Image(systemName: "stop.fill").font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(TerminalPalette.amberInk)
-                    .frame(width: 32, height: 32).background(Color(hex: 0xF2A900), in: Circle())
-            }
-            .buttonStyle(.hejo).help("답 멈추기 (Esc)")
-            .accessibilityLabel("정지").accessibilityIdentifier("composer.stop")
-        } else {
-            sendButton(enabled: canSend, size: 32)
-        }
-    }
-
-    private func sendButton(enabled: Bool, size: CGFloat) -> some View {
-        ComposerSendButton(side: side, enabled: enabled, size: size, send: bindings.send)
-            .help(sendHelp)
-            .accessibilityLabel("보내기").accessibilityIdentifier("composer.send")
+    private var sendOrStop: some View {
+        // 첨부 상태는 보내기 가능 여부만 바꾼다. 대기 전송이 없는 화면은 정지를 유지한다.
+        let empty = bindings.text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let stopping = bindings.running && (!allowsQueuedSend || empty)
+        return ComposerSendButton(side: side, enabled: stopping || bindings.canSend, size: 32,
+                                  stopping: stopping, pressTime: pressTime,
+                                  action: stopping ? bindings.stop : bindings.send)
+            .help(stopping ? "답 멈추기 (Esc)" : sendHelp)
+            .accessibilityLabel(stopping ? "정지" : "보내기")
+            .accessibilityIdentifier(stopping ? "composer.stop" : "composer.send")
     }
 
     private func chip(_ kind: ComposerPickerKind, _ chip: ComposerChip, action: (() -> Void)?, compact: Bool = false) -> some View {
@@ -225,21 +216,62 @@ struct ComposerSendButton: View {
     let side: ComposerSide?
     let enabled: Bool
     let size: CGFloat
-    let send: () -> Void
+    var stopping = false
+    var pressTime: () -> ContinuousClock.Instant = { .now }
+    let action: () -> Void
     @Environment(\.palette) private var palette
+    @EffectiveReduceMotion private var reduceMotion
+    @Local private var acceptedFrom: ContinuousClock.Instant?
+    @GestureState private var tracking = false
+    @Local private var press = ComposerPress()
 
     var body: some View {
+        let ink = enabled ? side?.ink ?? TerminalPalette.amberInk : side?.fill ?? palette.composerDim
         let tint = side?.fill ?? Color(hex: 0xF2A900)
         let muted = side != nil && !palette.isDark ? Color(hex: 0x596273) : palette.composerVoice
-        return Button(action: send) {
-            Image(systemName: "arrow.up").font(.system(size: size * 0.44, weight: .bold))
-                .foregroundStyle(enabled ? side?.ink ?? TerminalPalette.amberInk : side?.fill ?? palette.composerDim)
-                .frame(width: size, height: size)
-                .background(enabled ? tint : muted, in: Circle())
-                .overlay(Circle().strokeBorder(enabled ? palette.composerBorder : side?.rim ?? .clear,
-                                              lineWidth: enabled && (palette.isDark || side != .newTopic) ? 0 : 1))
+        return Button {
+            // 키보드와 손쉬운 사용은 포인터를 누른 시각이 없다.
+            if let acceptedFrom, (press.start ?? pressTime()) < acceptedFrom { return }
+            action()
+        } label: {
+            ZStack {
+                Image(systemName: "arrow.up").font(.system(size: size * 0.44, weight: .bold))
+                    .foregroundStyle(ink).opacity(stopping ? 0 : 1)
+                Image(systemName: "stop.fill").font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(TerminalPalette.amberInk).opacity(stopping ? 1 : 0)
+            }
+            .frame(width: size, height: size)
+            .background(stopping ? Color(hex: 0xF2A900) : (enabled ? tint : muted), in: Circle())
+            .overlay(Circle().strokeBorder(enabled ? palette.composerBorder : side?.rim ?? .clear,
+                                           lineWidth: enabled && (palette.isDark || side != .newTopic) ? 0 : 1))
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: stopping)
         }
         .buttonStyle(.hejo).disabled(!enabled)
+        .onChange(of: stopping) { _, toStop in
+            acceptedFrom = pressTime() + (toStop ? .milliseconds(500) : .zero)
+        }
+        // isPressed는 단추 밖에서 꺼진다. 손을 떼거나 취소할 때까지 처음 누른 시각을 유지한다.
+        .simultaneousGesture(DragGesture(minimumDistance: 0)
+            .updating($tracking) { _, down, _ in
+                if !down { press.start = pressTime() }
+                down = true
+            })
+        .onChange(of: tracking) { _, down in
+            if !down { press.finish() }
+        }
+    }
+}
+
+@MainActor
+private final class ComposerPress {
+    var start: ContinuousClock.Instant?
+
+    func finish() {
+        // 제스처가 Button보다 먼저 종료돼도 같은 이벤트의 동작 판정까지 시작 시각을 보존한다.
+        let previous = start
+        DispatchQueue.main.async { [weak self] in
+            if self?.start == previous { self?.start = nil }
+        }
     }
 }
 
