@@ -1007,7 +1007,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   const retryDelivery = (id) => once(`retry ${id}`, async () => {
     if (retried.has(id)) return { ok: true, error: null };
     const { topicId, chat } = store.get();
-    const failed = chat.items.find((message) => message.delivery_id === id);
+    const failed = chat.items.find((message) => !message.reply_part && message.delivery_id === id);
     if (failed && unsureRetries.has(id)) {
       const latest = await request(() => api.messages(topicId, { limit: LIMITS.messages }));
       if (!latest.ok || latest.stale) return outcome(latest);

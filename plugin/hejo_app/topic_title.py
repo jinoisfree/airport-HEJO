@@ -172,7 +172,8 @@ class MarkStream:
     알린다(답이 끝나기를 기다리지 않는다). 판정은 `scan_mark`가 한다.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, continuation: bool = False) -> None:
+        self.continuation = continuation
         self.head = ""
         self.done = False
         self.title_seen = False
@@ -190,7 +191,9 @@ class MarkStream:
             return self.head, None
         if scan.settled:
             self.done = True
-            return self.head[scan.end:], title
+            # 끼워 넣기로 모델 답이 다시 시작하면 앞 답과의 구분용 줄바꿈은 남긴다.
+            separator = self.head[:self.head.index(MARK_OPEN)] if self.continuation else ""
+            return separator + self.head[scan.end:], title
         return "", title
 
     def feed(self, text: str) -> tuple[str, str | None]:

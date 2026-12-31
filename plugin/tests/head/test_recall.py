@@ -111,6 +111,10 @@ def test_guide_text_explains_delegation_flow():
 
 def test_guide_text_explains_long_commands_and_attaching_stored_files():
     """server-6·server-2: 오래 걸리는 명령, 저장소 파일을 대화에 붙이는 펜스. 안내한 모양 그대로 쓰면 파일 펜스로 읽힌다."""
+    for phrase in ("백그라운드에 맡겨 대화를 비워", "다음 도구를 쓰기 전에 먼저 답합니다", "새 지시를 관련 작업에 즉시",
+                   "새 지시가 우선", "어느 작업인지 모르면 묻습니다", "푸시·설치·발송·삭제 등은 기존 허락 절차"):
+        assert phrase in GUIDE_TEXT
+    assert "어느 질문의 답인지" in GUIDE_TEXT and "각각" in GUIDE_TEXT
     assert "몇 분 넘게 걸릴 명령은 뒤에서 돌리고, 시작했다고 먼저 알립니다" in GUIDE_TEXT
     assert "file_save로 넣은 파일을 이 대화에 붙이려면" in GUIDE_TEXT and "hwp는 PDF로 바꿔 넣습니다" in GUIDE_TEXT
     opening = re.search(r'````hejo-artifact [^\n]*?path="[^"]*"', GUIDE_TEXT).group()

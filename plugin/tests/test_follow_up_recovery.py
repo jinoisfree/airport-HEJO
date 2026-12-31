@@ -358,7 +358,7 @@ async def test_a_steered_message_shows_the_mark_on_the_follow_up_it_joined(world
         gate.open()
         await env.idle()
         done = [e["data"]["message"] for e in stored_events(env, "message.completed")]
-        assert [m.get("follow_up") for m in done] == [None, True, True]
+        assert [m.get("follow_up") for m in done if m["state"] == "completed"] == [None, True, True]
 
 
 # -- AC22: 깨우기 뒤의 후속 차례 ---------------------------------------------------------------------------------------------
@@ -407,3 +407,44 @@ async def test_a_decline_that_fails_does_not_lose_the_answer(world, monkeypatch,
         env.fake.auto_turn(sid, Approval(request_id="a1", cancel_reason="timeout"), Complete(text="결과"), after=base)
         await env.idle()
         assert await texts(env, tid) == ["첫 답", "결과"]
+
+
+@async_test
+async def test_missed_answer_hides_internal_title_without_renaming(world):
+    async with world.run() as env:
+        tid, _, sid = await answered(env)
+        title = env.runtime.service.get_topic(tid)["title"]
+    world.clock.advance(600)
+    async with world.run() as env:
+        await fill(env, sid, ("[[주제: {G0} 터미널 명령 실행]]\n명령을 마쳤습니다.", world.at(-100)))
+        assert await texts(env, tid) == ["첫 답", "명령을 마쳤습니다."]
+        assert env.runtime.service.get_topic(tid)["title"] == title
+
+
+@async_test
+async def test_interrupted_split_follow_up_uses_its_own_history_row(world):
+    from test_reply_bubbles import correct
+
+    async with world.run() as env:
+        tid, base, sid = await answered(env)
+        world.clock.advance(10)
+        gate = Gate()
+        env.fake.auto_turn(sid, Delta("보고 중"), Wait(gate), Delta("확인 중"), Wait(Gate()),
+                           after=base, input_id="auto-one")
+        await wait_for(lambda: env.runtime.store.scalar("SELECT 1 FROM messages WHERE text='보고 중'"))
+        await correct(env, tid, "언제 끝나?")
+        gate.open()
+        await wait_for(lambda: env.runtime.store.scalar("SELECT 1 FROM messages WHERE text='확인 중'"))
+        mid = (await messages(env, tid))[-1]["id"]
+    ended = world.at(5)
+    world.clock.advance(100)
+    for _ in range(2):
+        async with world.run() as env:
+            env.fake.auto_turn(sid, Complete("보고 중\n\n\n확인 중입니다."), after=base, at=ended, input_id="auto-one")
+            env.fake.auto_turn(sid, Complete("다른 보고"), after=base, at=ended + 1, input_id="auto-two")
+            await env.idle()
+            rows = await messages(env, tid)
+            assert [m["text"] for m in rows[2:]] == ["보고 중", "언제 끝나?", "확인 중입니다.", "다른 보고"]
+            assert rows[-2]["id"] == mid and rows[-2]["state"] == "completed"
+            assert not env.runtime.store.scalar("SELECT 1 FROM deliveries WHERE state!='done'")
+        world.clock.advance(10)

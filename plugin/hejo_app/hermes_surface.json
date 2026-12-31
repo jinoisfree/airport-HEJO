@@ -79,6 +79,7 @@
       {"name": "prompt.cancel", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "admission_id": "adm_example_1"}},
       {"name": "prompt.resolve_unknown", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "admission_id": "adm_example_1", "execution_generation": 3}},
       {"name": "session.steer", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "text": "짧게 해 주세요"}},
+      {"name": "session.redirect", "required": false, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "text": "짧게 해 주세요"}},
       {"name": "image.attach_bytes", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "content_base64": "iVBORw0KGgo=", "filename": "a.png"}},
       {"name": "file.attach", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "name": "notes.txt", "data_url": "data:text/plain;base64,aGVsbG8="}},
       {"name": "profiles.list", "required": true, "sample_params": {"include_sessions": false}},

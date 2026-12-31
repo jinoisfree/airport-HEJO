@@ -117,6 +117,8 @@ def notice(event_type: str, data: dict[str, Any], topic_title: str | None = None
     if event_type not in ("message.created", "message.completed"):
         return None
     message = data["message"]
+    if message.get("reply_part"):
+        return None
     schedule = message.get("schedule")
     if message.get("choice_cards"):
         # 예약은 생성 때, 대화는 완료 때만. 같은 글의 일반 알림이나 카드 내용은 내보내지 않는다.

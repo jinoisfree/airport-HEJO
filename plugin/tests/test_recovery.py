@@ -155,8 +155,8 @@ async def test_waiting_messages_keep_their_order_and_run_once(hermes_home):
         assert [delivery_state(env, d) for d in waiting] == ["queued", "queued"]
         gate.open()
         await env.idle()
-        assert await shown(env, tid) == [("하나", "completed"), ("mira의 답: 둘째", "completed"), ("mira의 답: 셋째", "completed")]
-        assert [c["text"] for c in fake.calls_of("run_turn")] == ["첫째", "둘째", "셋째"] and run_counts(env) == [1, 1, 1]
+        assert await shown(env, tid) == [("하나", "completed"), ("mira의 답: 둘째\n\n셋째", "completed")]
+        assert [c["text"] for c in fake.calls_of("run_turn")] == ["첫째", "둘째\n\n셋째"] and run_counts(env) == [1, 1]
 
 
 @pytest.mark.parametrize("opened", [True, False], ids=["session opened", "no session yet"])
@@ -195,8 +195,8 @@ async def test_answers_wait_for_a_gateway_that_starts_late(hermes_home):
         assert [m["state"] for m in await agent_replies(env, tid)] == ["streaming"]
         fake.unavailable = False
         await env.idle()
-        assert [text for text, _ in await shown(env, tid)] == ["하나", "mira의 답: 둘째", "mira의 답: 켜기 전에 보낸 글"]
-        assert run_counts(env) == [1, 1, 1]
+        assert [text for text, _ in await shown(env, tid)] == ["하나", "mira의 답: 둘째\n\n켜기 전에 보낸 글"]
+        assert run_counts(env) == [1, 1]
 
 
 @async_test
@@ -233,7 +233,7 @@ async def test_other_agents_answer_is_not_marked_as_seen_by_the_resumed_one(herm
         sent = await ok_message(env, tid, text="둘이서", to=["atlas", "mira"])
         await wait_for(lambda: [delivery_state(env, d["id"]) for d in sent["deliveries"]] == ["done", "running"])
         await wait_for(lambda: len(fake.calls_of("run_turn")) == 2)
-        assert [r["author_profile"] for r in await agent_replies(env, tid)] == ["atlas", "mira"]  # 끝난 답이 이어 들을 답보다 위에 있다
+        assert [(r["author_profile"], r["text"]) for r in await agent_replies(env, tid)] == [("atlas", "먼저 끝난 답"), ("mira", "")]
     gate.open()
     async with make_env(hermes_home, fake=fake) as env:
         await env.idle()
@@ -361,7 +361,8 @@ async def test_unconfirmed_steer_never_inherits_success_after_restart(hermes_hom
         row = delivery(env, steered)
         assert (row["state"], row["error_code"], row["steer_of"]) == ("failed", "hermes_unavailable", first)
         assert delivery_state(env, first) == "done"
-        assert [(m["delivery_id"], m["state"]) for m in await agent_replies(env, tid)] == [(first, "completed"), (steered, "failed")]
+        # 먼저 접수 불명이 표시되고, 이어 듣던 첫 답은 그 뒤에 본문이 도착한다.
+        assert [(m["delivery_id"], m["state"]) for m in await agent_replies(env, tid)] == [(steered, "failed"), (first, "completed")]
         assert not fake.calls_of("steer") and run_counts(env) == [1]
 
 

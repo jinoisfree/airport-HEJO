@@ -889,6 +889,11 @@ class MemoryStore:
         origin = self.secure_input_origin(profile, session, delivery_id)
         return origin[0] if origin else None
 
+    def grouped_turn(self, delivery_id: str) -> bool:
+        return bool(self.store.scalar(
+            "SELECT 1 FROM deliveries d JOIN deliveries b ON b.steer_of=d.id AND b.seq<d.seq WHERE d.id=?",
+            (delivery_id,)))
+
     def secure_input_origin(self, profile: str, session: str, delivery_id: str) -> tuple[str, str | None] | None:
         """같은 세션이 여러 주제에 묶였거나 실행 중인 원 전달이 여럿이면 선택하지 않는다. 후속 전달(계약 6절 **후속 답**)도 고르지 않는다."""
         if not profile or not session or not delivery_id:
@@ -902,6 +907,7 @@ class MemoryStore:
             "SELECT s.topic_id, d.id, m.id AS reply, u.id AS source, "
             "CASE WHEN u.written_by='user' AND u.state='completed' AND u.cleared=0 "
             "AND d.head_relay IS NULL AND d.head_wake IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM deliveries b WHERE b.steer_of=d.id AND b.seq<d.seq) "
             "THEN u.text END AS user_text FROM topic_sessions s "
             "LEFT JOIN deliveries d ON d.topic_session=s.id AND d.state='running' AND d.steer_of IS NULL "
             "LEFT JOIN messages u ON u.id=d.message_id AND u.topic_id=s.topic_id "

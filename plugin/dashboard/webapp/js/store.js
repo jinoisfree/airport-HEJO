@@ -738,7 +738,7 @@ export function recordDeliveries(state, messageId, deliveries, { onlyKnown = fal
 
 /** 직원의 답이 시작했거나 끝난 만큼 아는 전달을 올린다. 끊긴 동안 놓친 이벤트도 페이지의 답으로 맞춰진다. */
 export function advanceDeliveries(state, messages) {
-  const replies = new Map(messages.filter((item) => item.author_kind === 'agent' && item.delivery_id).map((item) => [item.delivery_id, item]));
+  const replies = new Map(messages.filter((item) => item.author_kind === 'agent' && item.delivery_id && !item.reply_part).map((item) => [item.delivery_id, item]));
   if (!replies.size) return state;
   const deliveries = { ...state.deliveries };
   let isChanged = false;
@@ -783,4 +783,4 @@ export function isSilent(message) {
 export const isCardOnly = (message) => Boolean(message.sms_cards || choiceCards(message).length) && isSilentText(message.text);
 
 /** 읽음을 세는 글: 끝까지 쓴 직원 글. 고객 채널에서 가져온 글과 예약 결과처럼 전달이 없는 글도 센다(계약 6절 GET /unread-topics). */
-export const isReply = (message) => message.author_kind === 'agent' && message.state === 'completed';
+export const isReply = (message) => message.author_kind === 'agent' && message.state === 'completed' && !message.reply_part;

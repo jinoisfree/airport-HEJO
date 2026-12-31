@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 from fake_hermes import Approval, Complete, Delta, Gate, Wait
-from harness import async_test, send
+from harness import async_test, send, wait_for
 from test_webapp_drawer import (  # noqa: F401
     API, HEAD, INPUT, PROJECT, ROW, SEND, TEXT, TITLE, browser, drag, frames, is_closed, is_open, long_chat, move, never_opens, opened, press,
     quiet_customers, resize, seeded, settled, spot, tap_at, touch,
@@ -150,7 +150,7 @@ async def test_both_faces_keep_drafts_and_only_send_to_their_own_destination(bro
         starts = [r for r in posts if r.path.endswith("/topics/start")]
         assert [(r.path, r.body["text"]) for r in chat] == [(f"{API}/topics/{room.topic}/messages", "이어서")]
         assert len(chat[0].body["attachments"]) == 1
-        assert chat[0].body["mode"] == "queue"
+        assert chat[0].body["mode"] == "steer"
         assert [(r.path, r.body["text"]) for r in starts] == [(f"{API}/projects/{room.project}/topics/start", "새 질문")]
         assert [f["name"] for f in starts[0].body["attachments"]] == ["new.txt"]
         assert "mode" not in starts[0].body
@@ -417,20 +417,20 @@ async def test_second_tap_after_keyboard_closes_does_not_select_chat(browser, he
 
 
 @pytest.mark.parametrize("width", [320, 390])
-@pytest.mark.parametrize("mode", ["steer", "queue"])
+@pytest.mark.parametrize("long_press", [True, False])
 @async_test
-async def test_safari_touch_while_answering(browser, hermes_home, width, mode):
+async def test_safari_touch_while_answering(browser, hermes_home, width, long_press):
     async with opened(browser, hermes_home, screen={"width": width, "height": 852}) as room:
         page = room.page
         await safari_touch(page)
         gate = Gate()
-        room.fake.script(HEAD, Delta("답을 쓰는 중"), Wait(gate), Complete(text="완료"))
+        room.fake.script(HEAD, Delta("답을 쓰는 중"), Wait(gate), Delta("추가 답변"), Complete())
         await send(room.env, room.topic, "먼저")
         try:
             await page.shows(TEXT, "답을 쓰는 중")
             await page.type(INPUT, "추가 질문")
             await open_keyboard(page)
-            if mode == "steer":
+            if long_press:
                 await page.long_press(SEND)
                 await page.shows(css("composer-steer"))
                 assert await page.evaluate("document.activeElement.matches('textarea')")
@@ -439,9 +439,14 @@ async def test_safari_touch_while_answering(browser, hermes_home, width, mode):
                 await page.tap(SEND)
             await settled(page)
             assert await page.evaluate("document.activeElement.matches('.composer')")
-            assert [r["mode"] for r in room.server.sent("POST", f"{API}/topics/{room.topic}/messages")] == [mode]
+            assert [r["mode"] for r in room.server.sent("POST", f"{API}/topics/{room.topic}/messages")] == ["steer"]
+            await wait_for(lambda: room.fake.calls_of("steer"))
+            assert [c["text"] for c in room.fake.calls_of("steer")] == ["추가 질문"]
         finally:
             gate.open()
+        await room.env.idle()
+        await page.shows(TEXT, "추가 답변")
+        assert (await page.texts(TEXT))[-3:] == ["답을 쓰는 중", "추가 질문", "추가 답변"]
 
 
 @pytest.mark.parametrize("width", [320, 390])
@@ -1143,7 +1148,7 @@ async def test_one_action_follows_marked_text_and_ignores_a_changed_press(browse
             await page.until(released, "보내기 누름 효과 종료")
             await settled(page)
             assert await page.attrs(SEND, "aria-label") == ["보내기"]
-            assert await page.attrs(SEND, "aria-description") == ["길게 누르면 끼워 넣기"]
+            assert await page.attrs(SEND, "aria-description") == [None]
             assert await page.box(SEND) == box
             await page.shot(f"{scheme}-text")
             await touch(page, "touchStart", point)

@@ -450,7 +450,10 @@ async def test_position_older_than_the_kept_events_reloads_the_page(browser, her
             await send(server.env, world.topic_id, f"밀린 글 {number}")
         await server.env.idle()
         server.go_online()
-        await page.shows(MESSAGE_TEXT, "mira의 답: 밀린 글 3", timeout=20)
+        # 대기 글은 한 번에 답할 수도 있다. 마지막 글이 별도 답의 첫머리라는 가정 없이 복구를 검사한다.
+        await page.shows(MESSAGE_TEXT, "밀린 글 3", timeout=20)
+        sent = [call["text"] for call in server.fake.calls_of("run_turn") if call["text"].startswith("밀린 글")]
+        assert "\n\n".join(sent) == "\n\n".join(f"밀린 글 {i}" for i in range(4))
         assert 410 in [r.status for r in server.requests if r.path == API + "/events"]
         await same_as_saved(server, page, world.topic_id)
         await page.shows(css("stream-state", state="live"))

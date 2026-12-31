@@ -20,7 +20,7 @@ def unread_topics(store: Store, sms_cards: Callable[[str], list[Any]]) -> list[d
         "FROM topics t JOIN projects p ON p.id = t.project_id LEFT JOIN topic_reads r ON r.topic_id = t.id "
         "JOIN messages m ON m.topic_id = t.id AND m.seq > COALESCE(r.read_seq, 0) "
         "WHERE t.archived = 0 AND p.kind <> ? "
-        "AND m.author_kind = 'agent' AND m.state = 'completed' "
+        "AND m.author_kind = 'agent' AND m.state = 'completed' AND m.reply_part_of IS NULL "
         "ORDER BY t.seq, m.seq", (SILENT_MAX_BYTES + 1, FINANCE_PROJECT_KIND))
     found: dict[str, dict[str, Any]] = {}
     for row in rows:

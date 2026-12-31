@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,8 +20,9 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 import pytest
 
-from fake_hermes import Complete, Delta, Gate, Wait
-from harness import async_test
+from fake_hermes import Complete, Delta, Gate, Think, ToolEnd, ToolStart, Wait
+from harness import async_test, wait_for
+from hejo_app.runner import HermesError
 from test_secure_input_browser import _executable
 from webapp_cdp import Page, css, launch, open_page
 from webapp_server import COOKIE, HEAD, OWNER, WebappServer, assign_head, webapp_server
@@ -161,14 +163,15 @@ async def test_the_day_line_sits_centered_with_the_same_gap_as_messages(browser,
 
 # -- 내 글의 시각 --------------------------------------------------------------------------------------------------
 @async_test
-async def test_ac2_2_my_message_keeps_its_height_when_it_is_read(browser, hermes_home):
-    """앞의 답을 기다리는 글은 아직 읽지 않은 것이다. 아래 줄이 넘칠 만큼 좁은 폭까지 잰다."""
+async def test_ac2_2_my_message_keeps_its_height_after_the_answer(browser, hermes_home):
+    """답이 끝나도 읽음 표시가 생기거나 글이 밀리지 않는다. 시각만 남아 좁은 폭에서도 한 줄이다."""
     async with opened(browser, hermes_home) as s:
         page, gate = s.page, Gate()
         s.server.fake.script(HEAD, Delta("생각해 볼게요. "), Wait(gate), Complete())
         await page.type(INPUT, "천천히 답해 줘")
         await page.tap(SEND)
         await page.shows(TEXT, "생각해 볼게요.")
+        s.server.fake.steer_error = HermesError("거절")
         s.server.fake.script(HEAD, Complete(text="다음 답이에요."))
         await page.type(INPUT, "다음 일도 부탁해")
         await page.tap(SEND)
@@ -181,10 +184,114 @@ async def test_ac2_2_my_message_keeps_its_height_when_it_is_read(browser, hermes
             line.style.maxWidth = '';
             return found;
         }})()"""
-        await becomes(page, state, [True, False], "아직 읽지 않음")
+        await page.shows(TEXT, "다음 일도 부탁해")
+        assert await page.evaluate(state) == [False, False]
         waiting = await page.evaluate(heights)
-        assert len(set(waiting)) > 1  # 줄이 넘치는 폭이 섞여 있다
+        assert len(set(waiting)) == 1  # 40px에서도 시각은 한 줄이다
         gate.open()
-        await becomes(page, state, [False, True], "읽음")
+        await page.shows(TEXT, "다음 답이에요.")
+        assert await page.evaluate(state) == [False, False]
         assert await page.evaluate(heights) == waiting
         await s.server.env.idle()
+
+
+@pytest.mark.parametrize("phase", ["terminal", "thinking", "writing", "finishing"])
+@async_test
+async def test_urgent_message_before_work_ends(browser, hermes_home, monkeypatch, phase):
+    """측정 구간은 웹 탭부터 가짜 에이전트가 글을 받는 시점과 새 답 조각의 화면 표시까지다."""
+    async with opened(browser, hermes_home) as s:
+        page, fake = s.page, s.server.fake
+        await page.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+        read, finish = Gate(), Gate()
+        loop = asyncio.get_running_loop()
+        received = []
+        steer = fake.steer
+
+        def redirect(ref, text, files, sending):
+            assert ref.redirect and text == "새 질문"
+            if phase == "finishing":
+                sending()
+                loop.call_soon_threadsafe(read.open)
+                raise HermesError("이미 끝남")
+            steer(ref, text, files, sending)
+            received.append(time.monotonic())
+            loop.call_soon_threadsafe(read.open)
+
+        monkeypatch.setattr(fake, "steer", redirect)
+        before = {"terminal": ToolStart("t", "terminal"), "thinking": Think(),
+                  "writing": Delta("앞부분 "), "finishing": Delta("이전 답")}[phase]
+        answer = [Delta("새 질문에 대한 답"), Wait(finish), Delta(" 이어서 완료"), Complete("새 질문에 대한 답 이어서 완료")]
+        if phase == "finishing":
+            fake.script(HEAD, before, Wait(read), Complete())
+            fake.script(HEAD, *answer)
+        else:
+            end_tool = [ToolEnd("t", "terminal")] if phase == "terminal" else []
+            fake.script(HEAD, before, Wait(read), *end_tool, *answer)
+        await page.type(INPUT, "긴 일")
+        await page.tap(SEND)
+        await page.shows(css("composer-stop"))
+        await wait_for(lambda: fake.calls_of("run_turn"))
+        await page.type(INPUT, "새 질문")
+        start = time.monotonic()
+        await page.tap(SEND)
+        if phase == "finishing":
+            await wait_for(lambda: len(fake.calls_of("run_turn")) == 2)
+            received.append(time.monotonic())
+
+        async def ordered():
+            rows = await page.texts(TEXT)
+            return "새 질문" in rows and any("새 질문에 대한 답" in row for row in rows[rows.index("새 질문") + 1:])
+
+        await page.until(ordered, "사용자 글 아래에 새 답 조각")
+        visible = time.monotonic()
+        print(phase, "fake receive / visible ms", round((received[0] - start) * 1000), round((visible - start) * 1000))
+        assert not await page.evaluate("document.querySelector('.chatrow-mine .chatrow-receipt').innerText.includes('읽음')")
+        assert not fake.calls_of("interrupt")
+        finish.open()
+        await page.shows(TEXT, "이어서 완료")
+        await s.server.env.idle()
+        assert len(fake.calls_of("run_turn")) == (2 if phase == "finishing" else 1)
+        await page.goto(s.server.url)
+        await page.shows(TEXT, "이어서 완료")
+        assert not await page.evaluate("document.body.innerText.includes('읽음')")
+        if phase == "writing":
+            rows = await page.texts(TEXT)
+            assert rows.index("새 질문") > next(i for i, row in enumerate(rows) if "앞부분" in row)
+            assert "".join(rows).count("앞부분") == "".join(rows).count("새 질문에 대한 답") == 1
+
+
+@pytest.mark.parametrize("reject", [False, True])
+@async_test
+async def test_new_reply_stays_in_view_after_long_answer(browser, hermes_home, reject):
+    async with opened(browser, hermes_home) as s:
+        page, fake = s.page, s.server.fake
+        await page.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True})
+        gate, finish = Gate(), Gate()
+        body = "".join(f"{i}. 지출 항목 {i}번을 정리했어요.\n" for i in range(1, 41))
+        tail = "네, 항목과 금액 두 칸으로 바꿀게요."
+        if reject:
+            fake.steer_error = HermesError("이미 끝난 차례")
+            fake.script(HEAD, Delta(body), Wait(gate), Complete(body))
+            fake.script(HEAD, Delta(tail), Wait(finish), Complete(tail))
+        else:
+            fake.script(HEAD, Delta(body), Wait(gate), Delta("\n\n" + tail), Wait(finish), Complete(tail))
+        await page.type(INPUT, "지난달 지출을 정리해 줘")
+        await page.tap(SEND)
+        await page.shows(TEXT, "항목 40번")
+        await page.type(INPUT, "표는 두 칸으로 해 줘")
+        await page.tap(SEND)
+        await page.shows(TEXT, "표는 두 칸으로")
+        await wait_for(lambda: not s.server.env.runtime.engine._steer_pending)
+        gate.open()
+        await page.shows(TEXT, tail)
+        await asyncio.sleep(.6)
+        rows = await page.texts(TEXT)
+        await page.shot("after-finish" if reject else "mid-answer")
+        assert next(i for i, r in enumerate(rows) if "항목 40번" in r) < rows.index("표는 두 칸으로 해 줘") < rows.index(tail)
+        assert await page.evaluate("""[...document.querySelectorAll('[data-testid="message-text"]')].slice(-2)
+          .every(el => el.getBoundingClientRect().top > 0 && el.getBoundingClientRect().bottom < document.querySelector('.chat-scroll').getBoundingClientRect().bottom + 1)""")
+        finish.open()
+        await s.server.env.idle()
+        await page.goto(s.server.url)
+        await page.shows(TEXT, tail)
+        assert (await page.texts(TEXT))[-2:] == ["표는 두 칸으로 해 줘", tail]

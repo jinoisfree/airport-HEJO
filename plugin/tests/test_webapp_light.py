@@ -2731,16 +2731,17 @@ async def test_ac9_composer_send_posts_once(browser, hermes_home):
 
 
 @async_test
-async def test_ac9_composer_send_while_answering_waits_in_line(browser, hermes_home):
+async def test_ac9_composer_send_while_answering_redirects(browser, hermes_home):
     async with stage(browser, hermes_home) as s:
         gate = await answering(s)
-        s.fake.script(HEAD, Complete(text="다음 답이에요."))
+        turns = len(s.fake.calls_of("run_turn"))
         await write(s.page, "다음 일도 부탁해")
-        await s.only("POST", f"/topics/{s.topic}/messages", None, {"text": "다음 일도 부탁해", "mode": "queue"})
-        assert s.fake.calls_of("steer") == []
-        assert "다음 답이에요." not in await s.page.evaluate("document.body.innerText")
+        await s.only("POST", f"/topics/{s.topic}/messages", None, {"text": "다음 일도 부탁해", "mode": "steer"})
+        await wait_for(lambda: s.fake.calls_of("steer"))
+        assert [call["text"] for call in s.fake.calls_of("steer")] == ["다음 일도 부탁해"]
         gate.open()
-        await s.page.shows(TEXT, "다음 답이에요.")
+        await s.server.env.idle()
+        assert len(s.fake.calls_of("run_turn")) == turns
 
 
 @async_test
@@ -2750,8 +2751,8 @@ async def test_ac9_composer_steer_joins_the_answer_being_written(browser, hermes
         await s.only("POST", f"/topics/{s.topic}/messages", None, {"text": "이것도 봐 줘", "mode": "steer"})
         assert [item["text"] for item in s.fake.calls_of("steer")] == ["이것도 봐 줘"]
         await s.page.shows(TEXT, "이것도 봐 줘")
-        # 쓰고 있던 답은 끼워 넣은 글 아래로 간다(계약 6절 moved).
-        assert (await s.page.texts(TEXT))[-2:] == ["이것도 봐 줘", "생각해 볼게요."]
+        # 이미 보인 부분은 새 사용자 글 위에 남는다.
+        assert (await s.page.texts(TEXT))[-2:] == ["생각해 볼게요.", "이것도 봐 줘"]
         assert await s.page.value(INPUT) == ""
 
 

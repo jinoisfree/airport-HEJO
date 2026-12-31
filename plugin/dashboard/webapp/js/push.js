@@ -90,6 +90,7 @@ export function noticeOf({ type, data }, topicTitle = null) {
   }
   if (type !== 'message.created' && type !== 'message.completed') return null;
   const { message, delivery, topic_id: topicId } = data;
+  if (message.reply_part) return null;
   const choices = childrenOf(message, 'choice_cards');
   if (choices.length) {
     // 예약·답 완료와 겹치지 않게 글당 한 번만 알린다. 주제와 카드 내용은 배너에 싣지 않는다.

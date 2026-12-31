@@ -228,17 +228,18 @@ async def test_steer_reaches_a_quiet_turn_heard_again_after_a_restart_and_is_not
         _, tid = await new_topic(env, ("mira",))
         await send(env, tid, "하나", ["mira"])
         await server.started()
+        await wait_for(lambda: env.runtime.store.scalar("SELECT text FROM messages WHERE author_kind='agent'") == "앞")
     async with server.run() as env:
         await ok_message(env, tid, text="이것도", to=["mira"], mode="steer")
-        await wait_for(lambda: server.gateway.calls_of("session.steer"), timeout=10)
+        await wait_for(lambda: server.gateway.calls_of("session.redirect"), timeout=10)
         # 받았다는 응답을 엔진이 적은 뒤에 끈다. 그 전에 꺼지면 받았는지 모르는 글이라 합쳐지지 않고 따로 실패로 닫힌다.
         await wait_for(lambda: env.runtime.store.scalar(
             "SELECT 1 FROM meta WHERE key LIKE 'steer_receipt.%' AND value = 'accepted'", ()), timeout=10)
     async with server.run() as env:
         gate.set()
         await env.idle()
-        assert await answers(env, tid) == [("함께 한 답", "completed")] and left(env) == []
-        assert len(server.asked()) == len(server.gateway.calls_of("session.steer")) == 1
+        assert await answers(env, tid) == [("앞", "completed"), ("함께 한 답", "completed")] and left(env) == []
+        assert len(server.asked()) == len(server.gateway.calls_of("session.redirect")) == 1
 
 
 @pytest.mark.parametrize("retry", [False, True])
@@ -278,7 +279,7 @@ async def test_steer_joins_the_visible_auto_admission(server):
         await wait_for(lambda: env.runtime.store.scalar("SELECT 1 FROM deliveries WHERE follow_up_of IS NOT NULL AND reply_message_id IS NOT NULL"))
         await ok_message(env, tid, text="덧붙임", to=["mira"], mode="steer")
         try:
-            await wait_for(lambda: server.gateway.calls_of("session.steer"))
+            await wait_for(lambda: server.gateway.calls_of("session.redirect"))
         finally:
             gate.set()
         await env.idle()
@@ -316,7 +317,7 @@ async def test_steer_reconnecting_first_does_not_join_another_admission(server, 
         auto_gate.set()
         release.set()
         await env.idle()
-        assert not server.gateway.calls_of("session.steer")
+        assert not server.gateway.calls_of("session.redirect")
         assert server.asked() == [first, steered] and not left(env)
 
 
@@ -329,9 +330,9 @@ async def test_missing_steer_receipt_is_not_a_rejection(server, monkeypatch, err
 
     async def missing(ws, profile, method, params):
         result = await original(ws, profile, method, params)
-        if method == "session.steer" and error:
+        if method == "session.redirect" and error:
             raise Refusal(-32603, "internal_error")
-        return {} if method == "session.steer" else result
+        return {} if method == "session.redirect" else result
 
     monkeypatch.setattr(server.gateway, "_call", missing)
     async with server.run() as env:
@@ -340,10 +341,10 @@ async def test_missing_steer_receipt_is_not_a_rejection(server, monkeypatch, err
         await server.started()
         sent = await ok_message(env, tid, text="둘째", to=["mira"], mode="steer")
         steered = sent["deliveries"][0]["id"]
-        await wait_for(lambda: server.gateway.calls_of("session.steer"))
+        await wait_for(lambda: server.gateway.calls_of("session.redirect"))
         gate.set()
         await env.idle()
-        assert server.asked() == [first] and len(server.gateway.calls_of("session.steer")) == 1
+        assert server.asked() == [first] and len(server.gateway.calls_of("session.redirect")) == 1
         row = env.runtime.store.one("SELECT * FROM deliveries WHERE id=?", (steered,))
         assert (row["state"], row["steer_of"]) == ("failed", first)
 
@@ -394,7 +395,7 @@ async def test_delayed_upload_never_steers_the_next_turn(server, monkeypatch, st
         await wait_for(finished.is_set)
         next_gate.set()
         await env.idle()
-        assert not server.gateway.calls_of("session.steer")
+        assert not server.gateway.calls_of("session.redirect")
         assert server.asked() == [first, following] + ([] if stop else [steered])
         assert store.scalar("SELECT state FROM deliveries WHERE id=?", (steered,)) == ("failed" if stop else "done")
         assert not left(env)
@@ -426,4 +427,131 @@ async def test_steer_cut_while_its_file_was_uploading_is_sent_after_the_answer(s
         gate.set()
         await env.idle()
         assert await answers(env, tid) == [("첫 답", "completed"), ("파일을 본 답", "completed")]
-        assert left(env) == [] and server.gateway.calls_of("session.steer") == []
+        assert left(env) == [] and server.gateway.calls_of("session.redirect") == []
+
+
+@async_test
+async def test_restart_during_grouped_reply(server):
+    first, second = threading.Event(), threading.Event()
+    server.gateway.script("mira", Hold(first), Complete(text="첫 답"))
+    server.gateway.script("mira", Hold(second), Complete(text="함께 답"))
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        ids = []
+        for text in ("시작", "둘", "셋"):
+            ids.append((await send(env, tid, text, ["mira"]))["deliveries"][0]["id"])
+            if len(ids) == 1:
+                await server.started()
+        first.set()
+        await server.started(2)
+        assert server.asked() == [ids[0], ids[2]]
+    async with server.run() as env:
+        second.set()
+        await env.idle()
+        assert left(env) == []
+        assert await answers(env, tid) == [("첫 답", "completed"), ("함께 답", "completed")]
+        assert env.runtime.store.scalar("SELECT count(*) FROM deliveries WHERE state='done'") == 3
+    assert [c["submission_id"] for c in server.gateway.calls_of("prompt.submit")] == [ids[0], ids[2]]
+
+
+@pytest.mark.parametrize("mode,confirmed,requeue", [
+    ("chat_completions", False, True), ("codex_app_server", True, True),
+    ("codex_app_server", False, False), (None, False, False),
+])
+@async_test
+async def test_redirect_rejection_requires_proof_of_non_delivery(server, monkeypatch, mode, confirmed, requeue):
+    gate, original = threading.Event(), server.gateway._call
+    server.gateway.script("mira", Delta("진행"), Hold(gate), Complete(text="끝"))
+
+    async def reject(ws, profile, method, params):
+        if method == "session.info":
+            return {"api_mode": mode, "lazy": False}
+        if method == "session.redirect":
+            return {"status": "rejected", **({"delivered": False} if confirmed else {})}
+        return await original(ws, profile, method, params)
+
+    monkeypatch.setattr(server.gateway, "_call", reject)
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        first = (await send(env, tid, "작업", ["mira"]))["deliveries"][0]["id"]
+        await server.started()
+        sent = await ok_message(env, tid, text="추가", to=["mira"], mode="steer")
+        second = sent["deliveries"][0]["id"]
+        await wait_for(lambda: second not in env.runtime.engine._steer_pending)
+        gate.set()
+        await env.idle()
+        assert server.asked() == ([first, second] if requeue else [first])
+        assert env.runtime.store.scalar("SELECT state FROM deliveries WHERE id=?", (second,)) == ("done" if requeue else "failed")
+
+
+@async_test
+async def test_redirect_unknown_method_steers_once(server, monkeypatch):
+    gate, original = threading.Event(), server.gateway._call
+    server.gateway.script("mira", Delta("진행"), Hold(gate), Complete(text="끝"))
+    calls = []
+
+    async def old(ws, profile, method, params):
+        if method in ("session.redirect", "session.steer"):
+            calls.append((method, params["text"]))
+        if method == "session.redirect":
+            raise Refusal(-32601, "unknown_method")
+        return await original(ws, profile, method, params)
+
+    monkeypatch.setattr(server.gateway, "_call", old)
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        await send(env, tid, "작업", ["mira"])
+        await server.started()
+        sent = await ok_message(env, tid, text="추가", to=["mira"], mode="steer")
+        await wait_for(lambda: sent["deliveries"][0]["id"] not in env.runtime.engine._steer_pending)
+        gate.set()
+        await env.idle()
+        assert calls == [("session.redirect", "추가"), ("session.steer", "추가")]
+        assert len(server.asked()) == 1
+        assert env.runtime.store.scalar("SELECT count(*) FROM deliveries WHERE state='done'") == 2
+
+
+@pytest.mark.parametrize("delay", [0.15, 6, 0.4])
+@async_test
+async def test_redirect_rejected_across_auto_generation(server, monkeypatch, delay):
+    gate, seen = threading.Event(), threading.Event()
+    server.gateway.script("mira", Delta("옛 답"), Hold(gate), Complete(text="옛 답"))
+    server.gateway.script("mira", Complete(text="새 답"))
+    original = server.gateway._call
+
+    if delay == 0.4:
+        # 응답만 늦춘다. 서버는 두 요청을 순서대로 읽는다.
+        from hejo_app.hermes_gateway import Connection
+        request = Connection.request
+
+        async def delayed_info(self, method, *args, **kwargs):
+            answer = await request(self, method, *args, **kwargs)
+            if method == "session.info":
+                await asyncio.sleep(delay)
+            return answer
+
+        monkeypatch.setattr(Connection, "request", delayed_info)
+
+    async def race(ws, profile, method, params):
+        if method == "session.info":
+            return {"lazy": False, "api_mode": "codex_app_server" if seen.is_set() else "chat_completions"}
+        if method == "session.redirect":
+            seen.set()
+            gate.set()
+            await asyncio.sleep(delay)
+            return {"status": "rejected", "execution_generation": params["execution_generation"]}
+        return await original(ws, profile, method, params)
+
+    monkeypatch.setattr(server.gateway, "_call", race)
+    async with server.run() as env:
+        _, tid = await new_topic(env, ("mira",))
+        first = (await send(env, tid, "하던 일", ["mira"]))["deliveries"][0]["id"]
+        await server.started()
+        sid = server.gateway.calls_of("prompt.submit")[0]["session_id"]
+        server.gateway.auto_turn(sid, Complete(text="자동 보고"))
+        sent = await ok_message(env, tid, text="긴급", to=["mira"], mode="steer")
+        second = sent["deliveries"][0]["id"]
+        await wait_for(lambda: seen.is_set() and second not in env.runtime.engine._steer_pending, timeout=12)
+        await env.idle()
+        assert server.asked() == [first, second]
+        assert not left(env) and ("새 답", "completed") in await answers(env, tid)

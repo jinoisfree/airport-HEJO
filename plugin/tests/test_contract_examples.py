@@ -336,6 +336,8 @@ async def _prepare(env: Env, name: str) -> None:
         for number in (109, 110, 111):
             seed.topic(f"topic_{number}", "proj_example_1", number, "다른 주제")
             await env.ok(await env.put(f"/topics/topic_{number}/pin", {"pinned": True}))
+    elif name == "messages-send-steer.json":
+        _legacy_steer_topic(store)
     elif name == "messages-send-topic-archived.json":
         store.run("UPDATE topics SET archived = 1 WHERE id = 'topic_example_1'")
     elif name == "hire-templates-hermes-unavailable.json":
@@ -1570,6 +1572,11 @@ async def test_choice_events_and_idempotent_response_match_examples(tmp_path):
     assert any(e.event == "topic.updated" and e.data == updated for e in events)
 
 
+def _legacy_steer_topic(store):
+    # 0.8.20의 moved 예시는 기존 동작을 유지하는 고객 대화에서 재생한다.
+    store.run("UPDATE topics SET origin=? WHERE id='topic_example_1'", (json.dumps({"kind": "customer"}),))
+
+
 @async_test
 async def test_steered_created_event_matches_example(tmp_path):
     """`event-message-created-steer.json`: 전송 예시(`messages-send-steer.json`)를 보내면 나오는 이벤트가 예시와 같은 모양이고 응답과 짝이 맞는다."""
@@ -1578,6 +1585,7 @@ async def test_steered_created_event_matches_example(tmp_path):
     assert ex["data"]["client_message_id"] == sent["request"]["body"]["client_message_id"]
     async with make_env(tmp_path / "h") as env:
         contract_world(Seeder(env.runtime))
+        _legacy_steer_topic(env.runtime.store)
         async with env.stream() as stream:
             response = await env.ok(await env.post(sent["path"], sent["request"]["body"]), sent["status"])
             (event,) = await stream.events(1)
@@ -1733,6 +1741,9 @@ async def test_sse_scenario_emits_all_ten_events_with_example_shapes(tmp_path):
     for i, e in enumerate(events):
         if e.event == "message.completed":
             did = e.data["delivery"]["id"]
+            if e.data["message"]["state"] == "streaming":
+                assert e.data["delivery"]["state"] == "running" and did not in completed_per_delivery
+                continue  # 첫 공개 순번과 시각을 맞추는 중간 갱신
             completed_per_delivery[did] = completed_per_delivery.get(did, 0) + 1
             last_delta = max((j for j, d in enumerate(events) if d.event == "message.delta" and d.data["delivery_id"] == did), default=-1)
             assert last_delta < i, "(c) completed는 그 전달의 모든 delta 뒤"

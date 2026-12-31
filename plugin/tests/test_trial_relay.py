@@ -285,14 +285,18 @@ def test_only_a_refused_question_leaves_the_answer_as_it_was(isolated_home, tmp_
     async def body(w):
         gate = Gate()
         t = await Trial(w).open(Delta("과제대답 시트는"), Wait(gate), answer)
-        await wait_running(t.env, t.deliveries()[0]["id"])
+        first = t.deliveries()[0]["id"]
+        await wait_for(lambda: rows(t.env, "SELECT 1 FROM messages WHERE delivery_id=? AND text=?", (first, "과제대답 시트는")))
         t.env.fake.steer_error = steered
         await t.steer("끼운물음")
         if answer is STOPPED:
             await t.env.ok(await t.env.post(f"/topics/{t.topic}/interrupt", {}))
         gate.open()
         await t.env.idle()
-        assert "과제대답" in rows(t.env, "SELECT text FROM messages WHERE id = ?", (t.deliveries()[0]["reply_message_id"],))[0]["text"]
+        parts = rows(t.env, "SELECT text FROM messages WHERE delivery_id=? OR reply_part_of=? ORDER BY seq", (first, first))
+        assert parts[0]["text"].startswith("과제대답")
+        if answer is STOPPED:
+            assert [part["text"] for part in parts] == ["과제대답 시트는", ""]
         assert await t.reached("과제대답") == {"과제대답": KEPT_OUT if merged else GIVEN}
         assert t.notices() == ([NOTICE] if merged else [])
 

@@ -943,6 +943,8 @@ class HeadOps:
             raise Refused(no_origin)
         found = self.mem.secure_input_origin(flags.profile, session, turn.delivery_id)
         if found is None or found[1] is None:
+            if no_origin == DEV_NO_ORIGIN and self.mem.grouped_turn(turn.delivery_id):
+                raise Refused("여러 글에 함께 답하는 중이라 어느 글의 개발 지시인지 확인할 수 없습니다. 새 글 하나로 다시 요청해 주세요.")
             raise Refused(no_origin)
         return turn
 

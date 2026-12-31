@@ -62,6 +62,7 @@ PARAMS: dict[str, tuple[set[str], set[str]]] = {
     "prompt.cancel": ({"admission_id", "session_id"}, {"admission_id", "session_id"}),
     "prompt.resolve_unknown": ({"admission_id", "execution_generation", "session_id"}, {"admission_id", "execution_generation", "session_id"}),
     "session.steer": ({"execution_generation", "profile", "session_id", "text"}, {"session_id", "execution_generation", "text"}),
+    "session.redirect": ({"execution_generation", "profile", "session_id", "text"}, {"session_id", "execution_generation", "text"}),
     "session.info": ({"session_id"}, {"session_id"}),
     "session.prune": ({"empty", "filters", "ids", "never_active_days"}, set()),
     "image.attach_bytes": ({"content_base64", "data", "ext", "filename", "profile", "session_id"}, {"session_id"}),
@@ -561,12 +562,12 @@ class FakeGateway:
                 await self._publish_pending(session)
                 self._schedule(session)
             return self._receipt(session, row)
-        if method == "session.steer":
+        if method in ("session.steer", "session.redirect"):
             session = self._session(ws, profile, params.get("session_id"))
             if not session.running or params.get("execution_generation") != session.generation:
                 raise Refusal(4001, "stale_generation")
             session.steers.append(str(params.get("text")))
-            return {"status": "queued", "text": params.get("text"), "execution_generation": session.generation, "authority_epoch": 1}
+            return {"status": "queued" if method == "session.steer" else "redirected", "text": params.get("text"), "execution_generation": session.generation, "authority_epoch": 1}
         if method == "session.info":
             session = self._session(ws, profile, params.get("session_id"))
             return {"desktop_protocol": GATEWAY_PROTOCOL, "usage": {"total": session.usage_total, "context_used": 4200, "context_max": 128000}}

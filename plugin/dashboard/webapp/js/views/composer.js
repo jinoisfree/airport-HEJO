@@ -467,6 +467,7 @@ export function mountComposer(root, deps) {
       return;
     }
     const { text, command, recipients } = view;
+    if (view.mode === 'queue' && topic?.origin?.kind !== 'customer') mode = 'steer';
     popup = null;
     if (touch) panel.focus({ preventScroll: true });
     if (command) {
@@ -699,7 +700,7 @@ export function mountComposer(root, deps) {
     }
     action.disabled = view.showsStop ? stopping === topicId : !view.canSend;
     action.dataset.mode = view.mode;
-    if (view.showsSend && view.mode === 'queue') setAttr(action, 'aria-description', '길게 누르면 끼워 넣기');
+    if (view.showsSend && view.mode === 'queue' && topic?.origin?.kind === 'customer') setAttr(action, 'aria-description', '길게 누르면 끼워 넣기');
     else action.removeAttribute('aria-description');
     steerButton.hidden = popup !== 'steer';
     if (menu && !inline) renderMenu(state);

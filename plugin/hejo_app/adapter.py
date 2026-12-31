@@ -40,6 +40,7 @@ from .runner import (
     HermesError,
     HermesProfile,
     HermesUnavailable,
+    HermesUnsupported,
     ModelOption,
     NotSubmitted,
     OpenedSession,
@@ -749,7 +750,7 @@ class GatewayRunner:
 
     def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = (),
               sending: Callable[[], None] = lambda: None) -> None:
-        """`session.steer`. 첨부는 끼워 넣기에 실을 수 없으므로 올린 뒤 참조(`@file:`)를 글 앞에 붙인다. `rejected`면 `HermesError`.
+        """직접 쓴 글은 `session.redirect`, 음성·고객 등은 `session.steer`. 첨부는 끼워 넣기에 실을 수 없으므로 올린 뒤 참조(`@file:`)를 글 앞에 붙인다. `rejected`면 `HermesError`.
         `sending`은 첨부까지 준비하고 보내기 직전에 부른다."""
         async def go() -> None:
             conn, state, _ = await self.pool.ensure_session(session.profile, session.hermes_session_id)
@@ -780,17 +781,55 @@ class GatewayRunner:
                     raise HermesError("session.steer: 처음 차례가 바뀌었습니다.")
                 sending()
 
+            method = "session.redirect" if isinstance(session, SteerRef) and session.redirect else "session.steer"
+            # 같은 연결에서 조회를 먼저 송신하되, 결과는 거절을 해석할 때만 기다린다.
+            # 자동 보고가 시작된 뒤 다시 조회하면 다른 세대의 실행 방식을 보게 된다.
+            async def execution_mode():
+                try:
+                    async with asyncio.timeout(5):
+                        info = await conn.request("session.info", {"session_id": sid})
+                    if (isinstance(info, dict) and info.get("lazy") is False
+                            and info.get("execution_generation", generation) == generation):
+                        return info.get("api_mode")
+                except (HermesError, HermesUnavailable, TimeoutError):
+                    pass
+                return None
+
+            lookup = None
             try:
-                result = await self.pool.rpc(session.profile, "session.steer", {
-                    "session_id": sid, "execution_generation": generation, "text": body}, before_send=check)
-            except RpcError as exc:
-                if exc.in_doubt and not exc.owner_restarting:
-                    raise HermesUnavailable("끼워 넣기 접수를 확인하지 못했습니다.") from exc
-                raise
-            if isinstance(result, dict) and (result.get("status") == "rejected" or result.get("delivered") is False):
-                raise HermesError("끼워 넣지 못했습니다(진행 중인 턴이 받지 않았습니다).")
-            if not isinstance(result, dict) or result.get("status") not in ("queued", "redirected"):
-                raise HermesUnavailable("끼워 넣기 접수를 확인하지 못했습니다.")
+                if method == "session.redirect":
+                    lookup = asyncio.create_task(execution_mode())
+                    await asyncio.sleep(0)  # 조회가 송신에 들어간 뒤 check가 세대와 접수를 다시 대조한다.
+                params = {"session_id": sid, "execution_generation": generation, "text": body}
+                try:
+                    try:
+                        result = await self.pool.rpc(session.profile, method, params, before_send=check)
+                    except HermesUnsupported as exc:
+                        # 선택 메서드가 없다는 JSON-RPC -32601만 미접수로 확정한다.
+                        if method != "session.redirect" or not isinstance(exc.__cause__, RpcError) or not exc.__cause__.unknown_method:
+                            raise
+                        method = "session.steer"
+                        result = await self.pool.rpc(session.profile, method, params, before_send=check)
+                except RpcError as exc:
+                    if exc.in_doubt and not exc.owner_restarting:
+                        raise HermesUnavailable("끼워 넣기 접수를 확인하지 못했습니다.") from exc
+                    raise
+                if isinstance(result, dict) and (result.get("status") == "rejected" or result.get("delivered") is False):
+                    if result.get("delivered") is True:
+                        raise HermesUnavailable("끼워 넣기 접수를 확인하지 못했습니다.")
+                    if method == "session.redirect" and result.get("delivered") is not False:
+                        # 일반 redirect는 넣기 전에만 거절한다. Codex의 네이티브 turn/steer는
+                        # 송신 후 시간 초과도 거절이다. 새 연결이나 다음 세대의 설정은 증거가 아니다.
+                        mode = await lookup
+                        if (not isinstance(mode, str) or not mode.strip() or mode == "codex_app_server"
+                                or result.get("execution_generation", generation) != generation):
+                            raise HermesUnavailable("끼워 넣기 접수를 확인하지 못했습니다.")
+                    raise HermesError("끼워 넣지 못했습니다(진행 중인 턴이 받지 않았습니다).")
+                if not isinstance(result, dict) or result.get("status") not in ("queued", "redirected"):
+                    raise HermesUnavailable("끼워 넣기 접수를 확인하지 못했습니다.")
+            finally:
+                if lookup is not None and not lookup.done():
+                    lookup.cancel()
 
         self.pool.run(go())
 

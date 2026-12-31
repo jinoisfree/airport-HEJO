@@ -90,6 +90,11 @@ class Views:
             "activities_truncated": bool(row["activities_truncated"]),
             "card": json.loads(row["card"]) if row["card"] else None,
         }
+        if row["reply_part_of"]:
+            # 앞서 공개한 부분은 완료 알림·카드·결과물이 없는 표시용 글이다.
+            # 기존 화면이 도구 앞말을 나눠 그릴 수 있도록 원 전달 번호를 보낸다.
+            message["delivery_id"] = row["reply_part_of"]
+            message["reply_part"] = True
         if row["preludes"]:
             message["preludes"] = json.loads(row["preludes"])
         if row["author_kind"] == "user" and row["attachment_ids"]:

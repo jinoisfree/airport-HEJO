@@ -120,6 +120,10 @@ class _ReplyStream:
     preludes: list[dict[str, Any]] = field(default_factory=list)
     next_chunk: int = 0
     interim: str = ""
+    split_pending: bool = False
+    activity_boundary: int = 0
+    first_visible: str | None = None
+    follow_input_id: str | None = None
 
     def seal(self) -> dict[str, Any] | None:
         """새 도구 앞의 공개된 글만 닫는다. 본문 조각이 없는 모델에서는 interim을 쓴다."""
@@ -161,7 +165,7 @@ class Engine:
         self._tasks: set[asyncio.Task] = set()
         self._locks: dict[str, asyncio.Lock] = {}
         self._live: dict[str, asyncio.Event] = {}  # 전달 id → Hermes 턴이 시작되어 끼워 넣을 수 있게 됨(또는 끝남)
-        self._steer_pending: set[str] = set()  # 만들어졌지만 아직 Hermes에 끼워 넣지 않은 steer 전달
+        self._steer_pending: dict[str, asyncio.Event] = {}  # 만들어졌지만 아직 Hermes에 끼워 넣지 않은 steer 전달
         self._steer_accepted: set[str] = set()  # 기록 쓰기에 실패해도 접수 응답과 미발송을 구별한다.
         self._interrupting: set[str] = set()  # Hermes에 중단을 보내는 중인 전달(스트림의 `interrupted` 완료가 먼저 와도 중단으로 닫는다)
         self._answering: Counter[str] = Counter()  # 전달 id → Hermes에 보내는 중인 허락·질문 답의 수(`deliver_answer`). 0이면 키가 없다
@@ -258,7 +262,7 @@ class Engine:
         for delivery_id in delivery_ids:  # await 없이 이어서 표시해야 그 사이에 앞 전달이 끝나도 어긋나지 않는다
             row = self.store.one("SELECT state, steer_of FROM deliveries WHERE id = ?", (delivery_id,))
             if row is not None and row["steer_of"] and row["state"] == "running":
-                self._steer_pending.add(delivery_id)
+                self._steer_pending[delivery_id] = asyncio.Event()
         self._spawn(self._after_send(message_id, delivery_ids, extra))
 
     def schedule_retry(self, delivery_id: str) -> None:
@@ -297,20 +301,78 @@ class Engine:
             log.exception("전송 후처리 실패")
 
     # -- 전달 실행 ----------------------------------------------------------------------------------------------
+    def _settle_steer(self, delivery_id: str) -> None:
+        pending = self._steer_pending.pop(delivery_id, None)
+        if pending:
+            pending.set()
+
+    async def _wait_for_corrections(self, waiting: Any) -> None:
+        """앞 답은 끝났어도 거절 응답이 오는 중일 수 있다. 첨부 준비가 다른 사람 글을 막지는 않는다."""
+        if not self._steer_pending or format_guide._customer_topic(self.store, waiting["topic_id"]):
+            return
+        direct = not waiting["head_relay"] and not waiting["head_wake"] and self.store.scalar(
+            "SELECT written_by FROM messages WHERE id=?", (waiting["message_id"],)) == "user"
+        rows = self.store.all(
+            "SELECT d.id FROM deliveries d JOIN messages m ON m.id=d.message_id "
+            "JOIN deliveries p ON p.id=d.steer_of WHERE d.topic_session=? AND d.state='running' "
+            "AND p.state IN ('done','failed') AND m.written_by='user' AND (NOT ? OR m.attachment_ids IS NULL)",
+            (waiting["topic_session"], direct))
+        # 짧은 거절은 앞 글과 합친다. 응답이 멎어도 송신 자체를 취소하거나 재전송하지 않는다.
+        # 자동 글이 잠금을 먼저 잡았어도 새 사용자 글을 다시 고른다.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1
+        for row in rows:
+            pending = self._steer_pending.get(row["id"])
+            while pending and not pending.is_set():
+                try:
+                    await asyncio.wait_for(pending.wait(), max(0, deadline - loop.time()))
+                except asyncio.TimeoutError:
+                    if direct or self._next_group(waiting)[0]["id"] != waiting["id"]:
+                        return
+                    deadline = loop.time() + 1
+
+    def _next_group(self, waiting: Any) -> list[Any]:
+        """세션 잠금을 얻은 뒤 직접 쓴 글부터 고른다. 다른 수신자·특수 맥락을 건너뛰어 합치지 않는다."""
+        if format_guide._customer_topic(self.store, waiting["topic_id"]):
+            return [waiting]
+        rows = self.store.all(
+            "SELECT d.*, m.text, m.recipients, m.attachment_ids, m.voice, m.finance_context, a.message_id AS artifact "
+            "FROM deliveries d JOIN messages m ON m.id=d.message_id LEFT JOIN artifact_requests a ON a.message_id=m.id "
+            "WHERE d.topic_session=? AND d.state='queued' AND d.head_relay IS NULL AND d.head_wake IS NULL "
+            "AND d.follow_up_of IS NULL AND m.author_kind='user' AND m.written_by='user' "
+            "AND m.head_route IS NULL AND m.head_brief IS NULL ORDER BY d.seq", (waiting["topic_session"],))
+        group = []
+        for row in rows:
+            if (row["recipients"] != rows[0]["recipients"] or row["choice_card_id"] or row["attachment_ids"]
+                    or row["voice"] or row["finance_context"] or row["artifact"]
+                    or self.is_control(row["topic_id"], row["recipient_profile"], row["text"], json.loads(row["recipients"]))):
+                break
+            group.append(row)
+        return group or rows[:1] or [waiting]
+
     async def _run_delivery(self, delivery_id: str, resumed: bool = False) -> None:
         """줄 선 전달을 시작한다. `resumed`면 이전 실행이 끝내지 못한 전달이고, 이미 돌고 있었으면 그 답 말풍선을 그대로 쓴다."""
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None:
             return
         async with self._lock(d["topic_session"]):
+            if d["state"] == "queued":
+                await self._wait_for_corrections(d)
             d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
             if d is None or d["state"] not in (("queued", "running") if resumed else ("queued",)):
                 return
-            self._live_event(d["id"])
             if d["state"] == "queued":
-                reply = self._open_reply(d)
+                group = self._next_group(d)
+                if not any(row["id"] == delivery_id for row in group):
+                    self._spawn(self._run_delivery(delivery_id, resumed=resumed))
+                d = group[-1]
+                reply = self._open_reply(d, batch=group[:-1])
+                resumed = False  # 보내기 전이어서 이어 들을 접수가 없다
             else:
+                if d["steer_of"]:
+                    return  # 재시작 때 함께 잡힌 다른 작업이 이미 묶었다
                 reply = self.store.one("SELECT * FROM messages WHERE id = ?", (d["reply_message_id"],))
+            self._live_event(d["id"])
             await self._closing(d["id"], self._execute(d, reply, resumed))
 
     async def _closing(self, delivery_id: str, work: Awaitable[None]) -> None:
@@ -331,9 +393,16 @@ class Engine:
             self._finish(delivery_id, message_state="failed", delivery_state="failed", error_code="hermes_error",
                          error_message=f"내부 오류: {type(exc).__name__}", text=None)
 
-    def _open_reply(self, d: Any, at: str | None = None) -> Any:
+    def _open_reply(self, d: Any, at: str | None = None, *, batch=()) -> Any:
         """직원 답 메시지를 만들고 `message.created` → `agent.status` → `topic.updated`를 낸다(계약 11.4절 3·13번)."""
-        reply = self._mark_running(d, at)
+        with self.store.txn():
+            reply = self._mark_running(d, at)
+            for member in batch:
+                self.store.run(
+                    "UPDATE deliveries SET state='running', started_at=?, reply_message_id=?, steer_of=? WHERE id=?",
+                    (reply["created_at"], reply["id"], d["id"], member["id"]))
+        for member in batch:
+            self.devices.cancel(member["id"])
         self.bus.emit("message.created", {"topic_id": d["topic_id"], "message": self.views.message(reply), "deliveries": []})
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
@@ -488,6 +557,9 @@ class Engine:
     async def _execute(self, d: Any, reply: Any, resumed: bool) -> None:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
         user_msg = self.store.one("SELECT * FROM messages WHERE id = ?", (d["message_id"],))
+        batch = self.store.batch_before(d["id"])
+        if batch:
+            user_msg = dict(user_msg, text="\n\n".join([row["text"] for row in batch] + [user_msg["text"]]))
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
         if resumed and session["hermes_session_id"] is not None:
             # 이전 실행이 보냈을 수 있다: 같은 번호를 Hermes에서 찾아 이어 듣고, 받은 적이 없을 때만 아래에서 처음부터 보낸다.
@@ -518,7 +590,7 @@ class Engine:
         wake_id = None if relay_id else d["head_wake"]
         if relay_id or wake_id:
             self._head_text(profile, relay_id, wake_id)  # 세션 열기·설정 실패와 무관하게 이미 철회된 위임은 건너뛴다.
-        if relay_id or wake_id or topic["secret"]:  # 말로 하는 설정은 다른 곳에 글을 남긴다
+        if batch or relay_id or wake_id or topic["secret"]:  # 말로 하는 설정은 다른 곳에 글을 남긴다
             result, guidance = None, None
         else:
             result, guidance = await self.natural(topic, profile, user_msg)
@@ -741,16 +813,42 @@ class Engine:
         topic_id, profile, ref = d["topic_id"], d["recipient_profile"], request.session
         self._plans[d["id"]] = plan
         self._streams[d["id"]] = st
+        if st.whole:
+            # 접수 뒤 첫 조각 전에 꺼진 경우. 이미 나눈 답은 사용자 글보다 순번이 크다.
+            st.split_pending = bool(self.store.scalar(
+                "SELECT 1 FROM deliveries s JOIN messages u ON u.id=s.message_id "
+                "JOIN messages r ON r.id=s.reply_message_id JOIN meta m ON m.key=? || s.id "
+                "WHERE s.steer_of=? AND s.seq>? AND u.seq>r.seq AND m.value='accepted' LIMIT 1",
+                (_STEER_RECEIPT, d["id"], d["seq"])))
+            if st.split_pending:
+                self._begin_redirect(st)
         live = self._live_event(d["id"])
         stream = self.runner.run_turn(request)
         # 한 제출의 재생 이벤트에만 적용한다. 다른 직원·턴의 같은 prompt_id는 독립적이다.
         approvals: dict[str, tuple[str, bool]] = {}
+        waited: set[str] = set()
         wake = d["head_wake"] is not None
         if wake:  # 깨우기 세션 표시: 도구 관문과 다른 도구 진입점이 이 (프로필, 세션)을 깨우기 턴으로 본다. 끝나면(어떻게 끝나든) 지운다
             self.head.wake_enter(profile, ref.hermes_session_id)
         try:
             async for ev in stream:
                 kind = ev.get("type")
+                if kind in ("delta", "interim", "completed") and self._steer_pending.keys() - waited:
+                    # 접수 응답보다 다음 본문 이벤트가 조금 먼저 올 수 있다. 송신한 글에 한해
+                    # 첫 조각에서만 잠깐 양보한다. 첨부 준비나 응답이 멎은 글은 뒤 조각을 막지 않는다.
+                    pending = self.store.all(
+                        "SELECT id FROM deliveries WHERE steer_of=? AND state='running' AND started_at IS NOT NULL",
+                        (d["id"],))
+                    events = [self._steer_pending[row["id"]] for row in pending
+                              if row["id"] in self._steer_pending and row["id"] not in waited]
+                    if events:
+                        waited.update(row["id"] for row in pending)
+                        try:
+                            async with asyncio.timeout(.25):
+                                for event in events:
+                                    await event.wait()
+                        except TimeoutError:
+                            pass
                 if not self._is_open(d["id"]):
                     if kind == "completed":
                         return  # 사용자가 먼저 중단해 이미 닫힘
@@ -770,6 +868,8 @@ class Engine:
                     self._emit_delta(d, st, text)
                 elif kind == "interim" and st.split and not st.whole:
                     text = ev["text"]
+                    if st.split_pending and text.strip():
+                        self._split_reply(d, st)
                     st.interim = topic_title.strip_mark(text)[0] if st.mark is not None else text
                 elif kind in ("approval", "question") and wake:  # 깨우기 턴은 사용자 카드를 만들지 않는다
                     await self._decline(ref, ev)
@@ -904,6 +1004,9 @@ class Engine:
             log.exception("후속 전달을 만들지 못했습니다.")
             d = None
         if d is not None:
+            if d["reply_message_id"]:
+                await self._fill_split_follow_up(d, turn)
+                return
             await self._closing(d["id"], self._follow(d, turn))
             return
         try:  # 붙일 곳이 없는 차례: 어댑터 쪽에 쌓이지 않게 끝까지 읽고 버린다
@@ -946,6 +1049,18 @@ class Engine:
             now = format_ts(datetime.fromtimestamp(turn.at, timezone.utc))
             if not self._worth_filling(base["topic_session"], now):
                 return None
+            if isinstance(turn.input_id, str) and turn.input_id:
+                # 자동 보고 자체를 나눈 뒤 꺼졌다면 같은 기록 행만 이어 쓴다. 본문이나 시각으로 추측하지 않는다.
+                matches = self.store.all(
+                    "SELECT d.* FROM deliveries d WHERE d.topic_session=? AND d.follow_up_of=? "
+                    "AND EXISTS (SELECT 1 FROM messages m WHERE m.topic_id=d.topic_id "
+                    "AND m.reply_part_of=d.id AND m.follow_input_id=?) LIMIT 2",
+                    (base["topic_session"], base["id"], turn.input_id))
+                if len(matches) == 1:
+                    old = matches[0]
+                    if old["state"] != "failed" or old["error_message"] != CLOSED_AT_START:
+                        return None
+                    return old
         delivery_id = new_id("delivery")
         self.store.run(
             "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at, "
@@ -954,6 +1069,37 @@ class Engine:
              base["topic_session"], now, now, base["id"]),
         )
         return self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
+
+    async def _fill_split_follow_up(self, d: Any, turn: AutoTurn) -> None:
+        """같은 자동 차례의 완료 기록이다. 재제출 없이 기존 답을 닫고, 외부 작업을 기다리는 동안에는 전달을 열지 않는다."""
+        async for event in turn.events:
+            if event.get("type") != "completed" or event.get("status") != "complete":
+                continue
+            text, _ = topic_title.strip_mark(str(event.get("text") or ""))
+            if follow_up.is_blank(text):
+                return
+            base = self.store.one("SELECT * FROM deliveries WHERE id=?", (d["follow_up_of"],))
+            blobs = await self._artifact_files(base, text) if base and self._saves_artifacts(base) else None
+            ended = format_ts(datetime.fromtimestamp(turn.at, timezone.utc))
+            with self.store.txn():
+                changed = self.store.run(
+                    "UPDATE deliveries SET state='running', finished_at=NULL, finished_ord=NULL, "
+                    "error_code=NULL, error_message=NULL WHERE id=? AND state='failed' "
+                    "AND error_code='interrupted' AND error_message=?", (d["id"], CLOSED_AT_START))
+                if not changed.rowcount:
+                    return
+                self.store.run(
+                    "UPDATE deliveries SET state='running', finished_at=NULL, finished_ord=NULL, "
+                    "error_code=NULL, error_message=NULL WHERE steer_of=? AND reply_message_id=? "
+                    "AND state='failed' AND error_code='interrupted' AND error_message=?",
+                    (d["id"], d["reply_message_id"], CLOSED_AT_START))
+                for member in self.store.all("SELECT id FROM deliveries WHERE steer_of=? AND state='running'", (d["id"],)):
+                    self.store.run("INSERT OR REPLACE INTO meta(key,value) VALUES (?, 'accepted')",
+                                   (_STEER_RECEIPT + member["id"],))
+                    self._steer_accepted.add(member["id"])
+            self._streams[d["id"]] = _ReplyStream(d["topic_id"], d["reply_message_id"], whole=True)
+            self._on_completed(d, {**event, "text": text}, text, None, at=ended, artifacts=blobs)
+            return
 
     def _worth_filling(self, topic_session: str, ended: str) -> bool:
         """`ended`에 끝난 차례가 아직 보이지 않은 최근 답인가(계약 6절 **놓친 답 채우기**). 시각은 모두 초 단위다.
@@ -979,6 +1125,8 @@ class Engine:
         st: _ReplyStream | None = None
         early: list[dict[str, Any]] = []  # 말풍선보다 먼저 온 활동
         hold = follow_up.SilenceHold()
+        # 후속 답은 이전 차례의 제목 안내를 다시 따를 수 있다. 제목을 적용하지 않고 줄만 뗀다.
+        mark = topic_title.MarkStream()
         approvals: dict[str, tuple[str, bool]] = {}
         base = self.store.one("SELECT * FROM deliveries WHERE id = ?", (d["follow_up_of"],))
         after_wake = base["head_wake"] is not None
@@ -988,7 +1136,9 @@ class Engine:
             nonlocal st
             if st is None:
                 reply = self._open_reply(d, at)
-                st = self._streams[d["id"]] = _ReplyStream(d["topic_id"], reply["id"], admission_id=turn.admission_id)
+                st = self._streams[d["id"]] = _ReplyStream(
+                    d["topic_id"], reply["id"], admission_id=turn.admission_id, mark=mark, first_visible=at,
+                    follow_input_id=turn.input_id if isinstance(turn.input_id, str) else None)
                 is_head = self.head is not None and self.head.scope.is_head(d["recipient_profile"], d["topic_id"])
                 ratings.record_delivery(self.store, reply["id"], is_head, ())
                 for ev in early:
@@ -1011,17 +1161,20 @@ class Engine:
                         return
                     continue
                 if kind == "delta":
-                    text = hold.feed(str(ev.get("text", "")))
+                    part, _ = (st.mark if st else mark).feed(str(ev.get("text", "")))
+                    text = hold.feed(part)
                     if text:
                         self._emit_delta(d, bubble(), text)
                 elif kind == "interim":
+                    ev = {**ev, "text": topic_title.strip_mark(ev["text"])[0]}
                     if st is None:
                         early.append(ev)
                     else:
                         st.interim = ev["text"]
                 elif kind == "activity":
                     if ev.get("kind") != "thinking" and ev.get("state") == "running":
-                        rest = hold.finish()  # 도구가 시작되면 앞 글 덩어리는 끝났다
+                        part, _ = (st.mark if st else mark).finish()
+                        rest = hold.feed(part) + hold.finish()  # 도구가 시작되면 앞 글 덩어리는 끝났다
                         if rest:
                             self._emit_delta(d, bubble(), rest)
                     if st is not None:
@@ -1034,8 +1187,10 @@ class Engine:
                     await self._on_event(d, bubble().reply_id, turn.session, ev, approvals)
                 elif kind == "completed":
                     shown = "".join(st.chunks) if st is not None else ""
-                    rest = hold.finish()
-                    text = follow_up.final_text(str(ev.get("text") or ""), shown, rest, complete=ev.get("status") == "complete")
+                    part, _ = (st.mark if st else mark).finish()
+                    rest = hold.feed(part) + hold.finish()
+                    report, _ = topic_title.strip_mark(str(ev.get("text") or ""))
+                    text = follow_up.final_text(report, shown, rest, complete=ev.get("status") == "complete")
                     if st is None and follow_up.is_blank(text) and not self._delegated(d["id"]):
                         usage = ev.get("usage") or {}
                         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
@@ -1076,7 +1231,103 @@ class Engine:
         self.announcer.topic(d["topic_id"])
 
     # -- 답 조각·제목 표식 -------------------------------------------------------------------------------------
+    def _begin_redirect(self, st: _ReplyStream) -> None:
+        # 이어 듣기에서 빠진 이전 조각은 추측하지 않는다. 새 요청부터는 온전히 들을 수 있다.
+        st.whole = False
+        st.split_pending = True
+        st.activity_boundary = self.store.scalar(
+            "SELECT COALESCE(MAX(ord), 0) FROM message_activities WHERE message_id=?", (st.reply_id,))
+        if st.mark is not None:
+            st.mark = topic_title.MarkStream(continuation=True)
+
+    def _snapshot(self, d: Any, reply_id: str) -> None:
+        self.bus.emit("message.completed", {
+            "topic_id": d["topic_id"], "message": self.views.message_by_id(reply_id),
+            "delivery": self.views.delivery_by_id(d["id"]), "context": self._context_info(d["topic_session"])})
+
+    def _first_public(self, d: Any, st: _ReplyStream, *, notify: bool = True) -> None:
+        """아직 내용이 없던 자리만 첫 공개 시각에 맞춘다. 0.8.20은 created 재수신 때 순번만 갱신한다."""
+        if st.first_visible is not None or not st.split:
+            return
+        old = self.store.one("SELECT seq, created_at, voice, text, preludes FROM messages WHERE id=?", (st.reply_id,))
+        if old["text"].strip() or old["preludes"]:
+            st.first_visible = old["created_at"]
+            return
+        st.first_visible = self.store.now_ts()
+        last = self.store.scalar("SELECT MAX(seq) FROM messages WHERE topic_id=?", (st.topic_id,))
+        # 다른 직원의 빈 답 자리는 아직 새 글이 아니다. 도착 순서가 바뀔 때만 새 번호를 쓴다.
+        seq = old["seq"]
+        if last > seq and self.store.scalar(
+                "SELECT 1 FROM messages WHERE topic_id=? AND seq>? AND "
+                "(state!='streaming' OR trim(text)!='' OR preludes IS NOT NULL) LIMIT 1", (st.topic_id, seq)):
+            seq = last + 1
+        if (seq, st.first_visible) == (old["seq"], old["created_at"]):
+            return
+        self.store.run("UPDATE messages SET seq=?, created_at=? WHERE id=?", (seq, st.first_visible, st.reply_id))
+        if notify:
+            if old["voice"]:
+                self.bus.emit("message.created", {"topic_id": st.topic_id, "message": self.views.message_by_id(st.reply_id),
+                                                  "deliveries": []})
+            else:
+                self._snapshot(d, st.reply_id)
+
+    def _split_reply(self, d: Any, st: _ReplyStream) -> None:
+        """새 답이 보이는 순간에만 나눈다. 진행 중인 id는 도구·허락·평가·결과물과 함께 유지한다."""
+        now = self.store.now_ts()
+        saved = None
+        with self.store.txn():
+            old = self.store.one("SELECT * FROM messages WHERE id=?", (st.reply_id,))
+            seq = self.store.scalar("SELECT MAX(seq)+1 FROM messages WHERE topic_id=?", (st.topic_id,))
+            if old["voice"] and (old["text"].strip() or old["preludes"]):
+                # 설치판의 통화는 같은 메시지의 교체 이벤트도 발화 종료로 본다.
+                # 앞 발화의 id를 그대로 두고 같은 전달 아래에 이어 읽을 메시지를 연다.
+                saved = st.reply_id
+                st.reply_id = new_id("message")
+                self.store.run(
+                    "INSERT INTO messages(id,topic_id,seq,author_kind,author_profile,delivery_id,state,created_at,voice,cleared) "
+                    "VALUES(?,?,?,'agent',?,?,'streaming',?,?,?)",
+                    (st.reply_id, st.topic_id, seq, d["recipient_profile"], d["id"], now, old["voice"], old["cleared"]))
+                self.store.run("UPDATE messages SET delivery_id=NULL, reply_part_of=?, cleared=0 WHERE id=?", (d["id"], saved))
+                self.store.run("UPDATE deliveries SET reply_message_id=? WHERE reply_message_id=? AND state='running'",
+                               (st.reply_id, saved))
+                self.store.run("UPDATE answer_ratings SET message_id=? WHERE message_id=?", (st.reply_id, saved))
+                self.store.run("UPDATE message_activities SET message_id=? WHERE message_id=? AND (ord>? OR state='running')",
+                               (st.reply_id, saved, st.activity_boundary))
+            else:
+                self.store.run("UPDATE messages SET seq=?, text='', preludes=NULL, created_at=? WHERE id=?",
+                               (seq, now, st.reply_id))
+                if old["text"].strip() or old["preludes"]:
+                    saved = new_id("message")
+                    self.store.run(
+                        "INSERT INTO messages(id,topic_id,seq,author_kind,author_profile,text,state,created_at,completed_at,"
+                        "preludes,reply_part_of,follow_input_id) VALUES(?,?,?,'agent',?,?,'completed',?,?,?,?,?)",
+                        (saved, st.topic_id, old["seq"], d["recipient_profile"], old["text"],
+                         st.first_visible or old["created_at"], now, old["preludes"], d["id"], st.follow_input_id))
+                    self.store.run("UPDATE message_activities SET message_id=? WHERE message_id=? AND ord<=? AND state!='running'",
+                                   (saved, st.reply_id, st.activity_boundary))
+        st.split_pending = False
+        st.first_visible = now
+        st.index = st.next_chunk = 0
+        st.chunks.clear()
+        st.preludes.clear()
+        st.interim = ""
+        st.split = True
+        if old["voice"]:
+            self.bus.emit("message.created", {"topic_id": st.topic_id, "message": self.views.message_by_id(st.reply_id),
+                                              "deliveries": []})
+            return
+        self._snapshot(d, st.reply_id)
+        if saved:
+            self.bus.emit("message.created", {"topic_id": st.topic_id, "message": self.views.message_by_id(saved), "deliveries": []})
+
     def _emit_delta(self, d: Any, st: _ReplyStream, text: str) -> None:
+        if st.split_pending:
+            text = text.lstrip("\r\n")
+            if not text.strip():
+                return
+            self._split_reply(d, st)
+        if text.strip():
+            self._first_public(d, st)
         st.chunks.append(text)
         self.store.run("UPDATE messages SET text = text || ? WHERE id = ?", (text, st.reply_id))
         self.bus.emit(
@@ -1114,7 +1365,7 @@ class Engine:
             self._flush_mark(d, st)
         if not text:
             return ev
-        if streamed and not st.mark.title_seen:
+        if streamed and not st.mark.title_seen and not st.mark.continuation:
             return ev  # 조각에서 표식이 아니라고 정한 답은 한 글자도 바꾸지 않는다
         stripped, title = topic_title.strip_mark(str(text))
         if not streamed:
@@ -1160,13 +1411,15 @@ class Engine:
              **({"prelude": prelude} if prelude else {})},
         )
 
-    def _seal_prelude(self, delivery_id: str) -> dict[str, Any] | None:
-        stream = self._streams.get(delivery_id)
+    def _seal_prelude(self, d: Any) -> dict[str, Any] | None:
+        stream = self._streams.get(d["id"])
         if stream is None:
             return None
         part = stream.seal()
         if part:
-            self.store.run("UPDATE messages SET preludes = ? WHERE id = ?", (json.dumps(stream.preludes, ensure_ascii=False), stream.reply_id))
+            self._first_public(d, stream)
+            self.store.run("UPDATE messages SET preludes=? WHERE id=?",
+                           (json.dumps(stream.preludes, ensure_ascii=False), stream.reply_id))
         return part
 
     def _create_activity(self, d: Any, message_id: str, kind: str, name: str, context: str | None, state: str,
@@ -1180,7 +1433,7 @@ class Engine:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (activity_id, message_id, kind, name, label, context, state, now, None if state == "running" else now),
             )
-            prelude = self._seal_prelude(d["id"]) if starts_tool else None
+            prelude = self._seal_prelude(d) if starts_tool else None
             excess = int(self.store.scalar("SELECT COUNT(*) FROM message_activities WHERE message_id = ?", (message_id,), 0)) - ACTIVITIES_MAX
             if excess > 0:  # 오래된 것부터 버리고 알린다
                 self.store.run(
@@ -1204,7 +1457,7 @@ class Engine:
         if state is not None and state != row["state"] and row["state"] == "running":
             sets["state"] = state
             sets["ended_at"] = self.store.now_ts()
-        prelude = self._seal_prelude(d["id"]) if starts_tool else None
+        prelude = self._seal_prelude(d) if starts_tool else None
         if sets:
             self.store.run(f"UPDATE message_activities SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?", (*sets.values(), activity_id))
             row = self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,))
@@ -1607,7 +1860,29 @@ class Engine:
         st = self._streams.pop(delivery_id, None)
         if st is not None:  # 실패·중단으로 끝나면 붙잡아 둔 앞부분을 받은 그대로 남긴다(완성된 표식 줄은 떼고 적용, 9.5절 9번)
             self._flush_mark(d, st)
-        reply = self.store.one("SELECT * FROM messages WHERE id = ?", (d["reply_message_id"],))
+        if st and st.split_pending:
+            shown = self.store.scalar("SELECT text FROM messages WHERE id=?", (st.reply_id,))
+            if message_state != "completed" or (text and text.strip() and shown != text):
+                if message_state != "completed":
+                    self._close_activities(d, st.reply_id, failed=True)
+                    if text == shown:
+                        text = None
+                self._split_reply(d, st)
+        if st and text and text.strip():
+            self._first_public(d, st, notify=False)
+        reply = self.store.one("SELECT * FROM messages WHERE id = ?", (st.reply_id if st else d["reply_message_id"],))
+        if st and text and text != reply["text"] and reply["text"].strip():
+            # 앞부분 전체를 제외한 나머지가 현재 조각과 일치할 때만 합쳐 온 답이다.
+            # 도구 뒤의 독립적인 보고가 같은 인사로 시작하는 경우에는 자르지 않는다.
+            rest = text
+            for part in self.store.all(
+                    "SELECT text FROM messages WHERE topic_id=? AND reply_part_of=? ORDER BY seq", (d["topic_id"], delivery_id)):
+                if not part["text"] or not rest.startswith(part["text"]):
+                    break
+                rest = rest[len(part["text"]):].lstrip("\r\n")
+            else:
+                if rest == reply["text"] or (st.whole and rest.startswith(reply["text"])):
+                    text = rest
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
         self._close_activities(d, reply["id"], failed=message_state != "completed")
         self._plans.pop(delivery_id, None)
@@ -1630,7 +1905,7 @@ class Engine:
                     final_text = choice_cards.CARD_TEXT
             else:
                 choice_cards.discard_run(self.store, d["recipient_profile"], None, delivery_id)
-            # 비어 있는 완료·중단은 누적 본문을 쓴다. 마지막 보고가 따로 왔으면 앞말은 더 이상 본문의 일부가 아니다.
+            # 끼워 넣기 전후를 이은 본문은 도구 앞말도 이미 담고 있다. 마지막 보고만 남을 때만 분리한다.
             preludes = reply["preludes"]
             if preludes and final_text != reply["text"]:
                 parts = json.loads(preludes)
@@ -1645,6 +1920,12 @@ class Engine:
                 "UPDATE deliveries SET state = ?, error_code = ?, error_message = ?, finished_at = ?, finished_ord = ?, tokens = ? WHERE id = ?",
                 (delivery_state, error_code, error_message, now, ordinal, tokens, delivery_id),
             )
+            # 통화 앞부분은 마지막 답과 함께 닫고, 종료 이벤트는 마지막 답부터 보낸다.
+            voice_parts = self.store.all(
+                "SELECT id FROM messages WHERE topic_id=? AND reply_part_of=? AND state='streaming'",
+                (d["topic_id"], delivery_id)) if reply["voice"] else []
+            for part in voice_parts:
+                self.store.run("UPDATE messages SET state='completed', completed_at=? WHERE id=?", (now, part["id"]))
             self._touch_topic(d["topic_id"], now)
             if plan is not None:  # Hermes 턴이 실제로 돌았을 때만 이 세션이 본 범위를 올린다
                 seen = context_attach.next_last_seen_seq(
@@ -1662,8 +1943,10 @@ class Engine:
             {"topic_id": d["topic_id"], "message": self.views.message_by_id(reply["id"]),
              "delivery": self.views.delivery_by_id(delivery_id), "context": self._context_info(d["topic_session"])},
         )
+        for part in voice_parts:
+            self._snapshot(d, part["id"])
         for steered in self.store.all("SELECT * FROM deliveries WHERE steer_of = ? AND state = 'running' ORDER BY seq", (delivery_id,)):
-            if not close_pending_steers and steered["id"] not in self._steer_accepted:
+            if steered["seq"] > d["seq"] and not close_pending_steers and steered["id"] not in self._steer_accepted:
                 if steered["id"] not in self._steer_pending:
                     self._fail_steer(steered, notify_head=notify_head)  # 발송 실패 때 DB 잠금으로 실패 처리도 못 했다.
                 continue
@@ -1707,7 +1990,7 @@ class Engine:
             ).rowcount
         if not changed:
             return
-        self._steer_pending.discard(d["id"])
+        self._settle_steer(d["id"])
         self._steer_accepted.discard(d["id"])
         self.bus.emit(
             "message.completed",
@@ -1732,7 +2015,7 @@ class Engine:
     def _detach_steer(self, delivery_id: str, *, after: str | None = None) -> None:
         """끼워 넣지 못한 전달을 줄 선 일반 전달로 바꾼다. `after`는 아직 이어질 수 있는 앞 답의 전달이다. 자기 차례가 시작될 때까지
         `steer_of`로 남겨, 그 답을 하는 중에 사용자가 말을 더했음을 안다(계약 1.9.1절 **푸시 요청** 조건 1)."""
-        self._steer_pending.discard(delivery_id)
+        self._settle_steer(delivery_id)
         with self.store.txn():
             self.store.run("UPDATE deliveries SET state = 'queued', reply_message_id = NULL, started_at = NULL, steer_of = ? WHERE id = ?",
                            (after, delivery_id))
@@ -1764,13 +2047,23 @@ class Engine:
             user_msg = self.store.one("SELECT * FROM messages WHERE id = ?", (d["message_id"],))
             session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
             stream = self._streams.get(primary_id)
-            ref = SteerRef(d["recipient_profile"], session["hermes_session_id"], primary_id, stream.admission_id if stream else None)
+            redirect = (user_msg["written_by"] == "user" and not user_msg["voice"] and not user_msg["head_route"]
+                        and not format_guide._customer_topic(self.store, d["topic_id"]))
+            ref = SteerRef(d["recipient_profile"], session["hermes_session_id"], primary_id,
+                           stream.admission_id if stream else None, redirect=redirect)
             try:
                 files = self._runner_attachments(user_msg)
 
+                marked = False
+
                 def sending() -> None:
+                    nonlocal marked
                     # 첨부·연결을 기다린 뒤 송신 직전이다. 중단된 글이나 끝난 앞 답에는 보내지 않는다.
                     with self.store.txn():
+                        if marked:  # redirect 미지원으로 steer를 보내기 직전에도 중단 여부를 확인한다.
+                            if not self._is_open(delivery_id) or not self._is_open(primary_id):
+                                raise HermesError("끼워 넣을 차례가 끝났습니다.")
+                            return
                         changed = self.store.run(
                             "UPDATE deliveries SET started_at=? WHERE id=? AND state='running' AND steer_of=? AND started_at IS NULL "
                             "AND EXISTS (SELECT 1 FROM deliveries p WHERE p.id=deliveries.steer_of AND p.state='running' "
@@ -1778,6 +2071,7 @@ class Engine:
                         if not changed.rowcount:
                             raise HermesError("끼워 넣을 차례가 끝났습니다.")
                         self.store.run("INSERT INTO meta(key, value) VALUES (?, 'sending')", (_STEER_RECEIPT + delivery_id,))
+                        marked = True
 
                 await self._call(self.runner.steer, ref, user_msg["text"], files, sending)
             except HermesError:
@@ -1794,12 +2088,12 @@ class Engine:
                 if not self._is_open(delivery_id):
                     return
                 self._steer_accepted.add(delivery_id)
+                if redirect and stream:
+                    self._begin_redirect(stream)
                 try:
                     self.store.run("UPDATE meta SET value='accepted' WHERE key=?", (_STEER_RECEIPT + delivery_id,))
                 except sqlite3.Error:
                     log.warning("끼워 넣기 접수 확인을 저장하지 못했습니다. delivery=%s", delivery_id)
-            finally:
-                self._steer_pending.discard(delivery_id)
             primary = self.store.one("SELECT * FROM deliveries WHERE id = ?", (primary_id,))
             d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
             if d["state"] == "running" and primary["state"] in ("done", "failed"):
@@ -1809,6 +2103,8 @@ class Engine:
             raise
         except Exception:  # pragma: no cover - 방어
             log.exception("끼워 넣기 실패")
+        finally:
+            self._settle_steer(delivery_id)
 
     # -- 중단 ---------------------------------------------------------------------------------------------------
     async def interrupt(self, topic_id: str, profiles: list[str] | None) -> list[str]:
@@ -1891,12 +2187,14 @@ class Engine:
         for row in self.store.all("SELECT * FROM pending WHERE state = 'pending'"):
             self.resolve_timeout(row)
         for d in self.store.all(
-            "SELECT s.*, p.reply_message_id AS parent_reply, p.error_code AS parent_error, m.value AS receipt, "
+            "SELECT s.*, p.seq AS parent_seq, p.reply_message_id AS parent_reply, p.error_code AS parent_error, m.value AS receipt, "
             "r.message_id AS first_event, u.attachment_ids FROM deliveries s JOIN deliveries p ON p.id=s.steer_of "
             "JOIN messages u ON u.id=s.message_id LEFT JOIN answer_ratings r ON r.message_id=p.reply_message_id "
             "LEFT JOIN meta m ON m.key=? || s.id WHERE s.state='running' ORDER BY s.seq", (_STEER_RECEIPT,)
         ):
             own_reply = d["reply_message_id"] != d["parent_reply"]
+            if not own_reply and d["seq"] < d["parent_seq"]:
+                continue  # 묶음은 대표의 제출 번호 하나로만 복구한다.
             if not own_reply and d["parent_error"] == "interrupted":
                 continue  # 사용자 중단 직후 종료됐다. 아직 발송 전인 글도 아래에서 앞 답과 함께 닫는다.
             # 옛 판은 저장과 동시에 시작 시각을 적었지만 첫 이벤트 때 평가 행을 만들기 전까지는 발송할 수 없었다.

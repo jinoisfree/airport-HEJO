@@ -320,7 +320,7 @@ const mine = (id, text) => ({ id, author_kind: 'user', text });
 
 function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 글'), mine('m2', '둘째 글')], head = LIVE, ready = () => true } = {}) {
   const store = createStore();
-  const log = { reads: [], opened: [], picks: 0, sent: [], offers: [] };
+  const log = { reads: [], opened: [], picks: 0, sent: [], modes: [], offers: [] };
   store.update((state) => ({
     ...state, phase: 'ready', topicId: topic.id, projects: [{ id: 'p1', members }], head,
     topics: { ...state.topics, items: [topic] }, chat: { ...state.chat, topicId: topic.id, items },
@@ -340,7 +340,7 @@ function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 �
       currentTopic: () => null,
       setDraft: (id, draft) => store.update((state) => ({ ...state, drafts: { ...state.drafts, [id]: draft } })),
     },
-    outbox: { send: (id, { text, offers }) => { log.sent.push(text); log.offers.push(offers); } },
+    outbox: { send: (id, { text, offers, mode }) => { log.modes.push(mode); log.sent.push(text); log.offers.push(offers); } },
     attach: { ready, take: () => [], onRefuse: () => () => {} },
     commands: { run() {} },
     ui: { open: (name, arg) => log.opened.push([name, arg]) },
@@ -363,6 +363,22 @@ function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 �
     write(text) { Object.assign(input, { value: text, selectionStart: text.length }); fire(input, 'input', { inputType: 'insertText' }); },
   };
 }
+
+test('답 중 한 번 탭하면 일반 대화만 끼워 넣고 양쪽 모두 키보드를 닫는다', () => {
+  for (const [origin, expected] of [[null, 'steer'], [{ kind: 'customer' }, 'queue']]) {
+    const { get, write, log, view } = composer({
+      topic: { ...TOPIC, origin }, items: [{ id: 'm1', author_kind: 'agent', state: 'streaming', text: '답' }],
+    });
+    try {
+      write('추가');
+      fire(get('composer-send'), 'click', { pointerType: 'touch', detail: 1 });
+      assert.deepEqual(log.modes, [expected]);
+      assert.equal(page.activeElement?.attributes.role, 'group');
+    } finally {
+      view.destroy();
+    }
+  }
+});
 
 test('사파리의 mouse 클릭은 같은 누름의 터치만 이어받는다', () => {
   const button = new FakeNode('button');
