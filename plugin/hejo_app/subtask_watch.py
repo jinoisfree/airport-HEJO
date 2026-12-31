@@ -12,13 +12,14 @@ from contextlib import aclosing, nullcontext
 from .dev_announce import emit_dev
 from .format_guide import _customer_topic
 from .studio.development.policy import is_hub_owner
-from .studio.development.subtasks import latest_batch, observe, payload, public_item
+from .studio.development.subtasks import _instant, latest_batch, observe, payload, public_item
 
 INTERVAL = 2.0
 TIMEOUT = 4.0
 # 재접속 횟수와 실패 주기에 따라 옛 상태의 수명이 달라지지 않도록
 # 각 갈래의 마지막 확인부터 구독 중과 연결이 끊긴 동안 같은 상한을 쓴다.
 CACHE_TTL = 30.0
+FIRST_INSTRUCTION_WINDOW = 600
 log = logging.getLogger(__name__)
 
 
@@ -92,6 +93,7 @@ class SubtaskWatch:
     def __init__(self, service):
         self.service = service
         self.jobs = service.studio_jobs
+        self.jobs.new_branches = None
         self.cache = {}
         self.pending = None
         self.deadlines = {}
@@ -100,7 +102,7 @@ class SubtaskWatch:
         self.expiry = None
         self.stop = None
 
-    def _publish(self, current, deadlines):
+    def _publish(self, current, deadlines, fresh=None):
         previous, self.cache = self.cache, current
         self.deadlines = deadlines
         if self.expiry:
@@ -109,6 +111,19 @@ class SubtaskWatch:
                        if deadlines else None)
         for topic in previous.keys() | current.keys():
             if previous.get(topic) != current.get(topic):
+                if fresh and topic in current:
+                    value = current[topic][2]
+                    items = [dict(i) for i in value["items"]]
+                    for item in items:
+                        at = _instant(item.get("instructed_at"))
+                        if (at and item["state"] != "done" and item["id"] in fresh
+                                and fresh[item["id"]] - FIRST_INSTRUCTION_WINDOW <= at.timestamp() <= self.jobs.clock()):
+                            del item["instructed_at"]
+                    if items != value["items"]:
+                        # 실시간 전송 때 권한을 통과한 같은 목록에만 적용한다. HTTP와 재생은 항상 최신값이다.
+                        def preview(view, expected=value, first=payload(items)):
+                            return dict(view, subtasks=first) if view.get("subtasks") is expected else view
+                        emit_dev(self.service.bus, self.service.views, topic, live_topic=preview)
                 emit_dev(self.service.bus, self.service.views, topic)
 
     def _expire(self):
@@ -140,6 +155,7 @@ class SubtaskWatch:
         finally:
             self.viewers -= 1
             if not self.viewers:
+                self.jobs.new_branches = None
                 task, self.task = self.task, None
                 # 이미 보낸 요청은 끝나더라도 작업 스레드가 다음 담당을 읽지 않게 한다.
                 self.stop.set()
@@ -212,8 +228,10 @@ class SubtaskWatch:
         self._expire_if_due()
         known = {item["id"]: item for _, _, data in self.cache.values() for item in data["items"]}
         loop = asyncio.get_running_loop()
+        fresh = self.jobs.new_branches
         try:
             rows = await self._rows()
+            self.jobs.new_branches = None if fresh is None else {}  # 첫 시도에 소진한다.
             checked = loop.time()
             values = {}
             if rows and self.pending is None:
@@ -231,10 +249,13 @@ class SubtaskWatch:
                 latest = await self._rows()
                 rows = {k: v for k, v in latest.items() if rows.get(k) == v}
             current, deadlines = self._refresh(rows, values, known, checked)
+            if fresh is None:
+                self.jobs.new_branches = {}
         except Exception as exc:
+            self.jobs.new_branches = None
             current, deadlines = {}, {}
             log.debug("하위 작업 조회 실패: %s", type(exc).__name__)
-        self._publish(current, deadlines)
+        self._publish(current, deadlines, fresh)
 
     def _finished(self, task):
         self.pending = None

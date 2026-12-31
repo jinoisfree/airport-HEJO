@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 import time
+from datetime import datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -36,6 +37,86 @@ class Port:
         self.reads += 1
         self.gate.wait(2)
         return dict(agent=dict(self.agent))
+
+
+@pytest.mark.parametrize("case", ["first", "additional", "restart", "failure", "old", "restore"])
+@async_test
+async def test_first_instruction(hermes_home, tmp_path, monkeypatch, case):
+    monkeypatch.setenv("HEJO_DEV_HUB_PROVIDER", "example")
+    monkeypatch.setenv("HEJO_DEV_HUB_USER_ID", "owner")
+    session = SimpleNamespace(provider="example", user_id="owner")
+    request = SimpleNamespace(state=SimpleNamespace(session=session))
+    root = str(tmp_path)
+    monkeypatch.setattr("hejo_app.studio.development.branches.files.bind",
+                        lambda *args: dict(root=root, branch="main", base="a" * 40))
+    async with make_env(hermes_home) as env:
+        @env.app.middleware("http")
+        async def identity(request, call_next):
+            request.state.session = session
+            return await call_next(request)
+
+        service, jobs = await attached(env, tmp_path)
+        topic, _ = await asked(env)
+        jobs.clock = lambda: datetime.fromisoformat(FIRST).timestamp() + (601 if case == "old" else 5)
+        jobs.connector = port = Port(str(uuid4()), root)
+        port.request = lambda msg, response: dict(agent=dict(port.agent, id=msg["agentId"]))
+        service.subtask_watch = watch = SubtaskWatch(service)
+        render = for_request(env.runtime, request)
+
+        async def register(title):
+            result = await asyncio.to_thread(jobs.reads.record_branch, "local", HEAD_PROFILE, topic,
+                                            dict(title=title, selector="main", instruction="지시",
+                                                 implementation=str(uuid4())))
+            return result["branch_id"]
+
+        async def receive(stream):
+            chunk = await asyncio.wait_for(anext(stream), 1)
+            return json.loads(chunk.split("data: ", 1)[1])["topic"]["subtasks"]
+
+        if case == "additional":
+            await register("기존")
+        if case != "restart":
+            await watch.tick()
+        key = await register("신규")
+        if case == "failure":
+            port.agent["providerUnavailable"] = True
+            await watch.tick()
+            port.agent["providerUnavailable"] = False
+        if case == "restore":
+            service.store.run("UPDATE topics SET archived=1 WHERE id=?", (topic,))
+            await watch.tick()
+            service.store.run("UPDATE topics SET archived=0 WHERE id=?", (topic,))
+        stream = service.bus.stream(None, topic_filter=render)
+        delayed = service.bus.stream(None, topic_filter=render)
+        await anext(stream)
+        await anext(delayed)
+        seq = service.bus.last_seq
+        try:
+            await watch.tick()
+            first = await receive(stream)
+            project = service.get_topic(topic)["project_id"]
+            page = await env.ok(await env.get(f"/projects/{project}/topics"))
+            current = next(t for t in page["items"] if t["id"] == topic)["subtasks"]
+            assert current["items"][-1]["id"] == key
+            assert current["items"][-1]["instructed_at"] == FIRST
+            if case in ("first", "additional"):
+                assert "instructed_at" not in first["items"][-1]
+                assert first["items"][:-1] == current["items"][:-1]
+                assert first["revision"] != current["revision"]
+                assert await receive(stream) == current
+                replay = service.bus.stream(seq, topic_filter=render)
+                await anext(replay)
+                assert await receive(replay) == await receive(replay) == current
+                await replay.aclose()
+            else:
+                assert first == current
+            await watch.tick()
+            assert service.bus.last_seq - seq == (2 if case in ("first", "additional") else 1)
+            session.user_id = "other"
+            assert "subtasks" not in await anext(delayed)
+        finally:
+            await stream.aclose()
+            await delayed.aclose()
 
 
 def test_actual_instructions_and_unknown():

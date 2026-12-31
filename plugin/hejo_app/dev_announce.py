@@ -16,14 +16,14 @@ from .views import Views
 log = logging.getLogger("hejo_app")
 
 
-def emit_dev(bus: EventBus, views: Views, topic_id: str) -> dict[str, Any] | None:
+def emit_dev(bus: EventBus, views: Views, topic_id: str, *, live_topic=None) -> dict[str, Any] | None:
     """이벤트 루프 스레드에서 부른다. 주제가 없으면(그 사이 지워짐) 아무것도 내지 않고 None. 이미 끝난 개발 작업 처리를 깨지 않게 예외를 내지 않는다."""
     try:
         row = views.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
         if row is None:
             return None
         view = views.topic(row)
-        bus.emit("topic.updated", {"topic": view, "previous_status": view["status"], "reason": "status", "takeoff": False})
+        bus.emit("topic.updated", dict(topic=view, previous_status=view["status"], reason="status", takeoff=False), live_topic=live_topic)
         return view
     except Exception as exc:  # noqa: BLE001 - 다음 변화나 다시 조회할 때 맞춰진다
         log.warning("개발 연결 갱신 알림 실패: %s", type(exc).__name__)
