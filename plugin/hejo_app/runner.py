@@ -64,6 +64,7 @@ class SteerRef(SessionRef):
 
     delivery_id: str
     admission_id: str | None = None
+    redirect: bool = False
 
 
 @dataclass(frozen=True)
@@ -195,6 +196,7 @@ class AutoTurn:
     events: AsyncIterator[TurnEvent]
     at: float | None = None
     admission_id: str | None = None
+    input_id: str | None = None
 
 
 class HermesRunner(Protocol):

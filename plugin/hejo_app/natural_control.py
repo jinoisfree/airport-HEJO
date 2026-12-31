@@ -51,18 +51,38 @@ def _connection(item: dict) -> str:
     return " (연결 필요)" if item.get("configured") is False else ""
 
 
-async def _query(service: Service, topic: str, profile: str, text: str) -> str | None:
+def _query_kind(text: str) -> str | None:
     def asks(subject: str) -> bool:
         return bool(re.fullmatch(rf"(?:현재\s*|지금\s*|쓸\s*수\s*있는\s*|사용\s*가능한\s*)?(?:{subject})"
                                  rf"(?:\s*(?:목록|상태|리스트))?{_ASK}", text))
 
     if asks(r"채팅\s*관리\s*도움말|관리\s*기능|채팅으로\s*할\s*수\s*있는\s*일"):
+        return "help"
+    if asks(r"프로젝트|주제|이 프로젝트|프로젝트 정보|대기|내 답이 필요한 일"):
+        return "project"
+    if asks(r"직원(?:과\s*도구)?|직원들|프로필"):
+        return "agents"
+    if asks(r"(?:(?:고용|채용|직원|역할)\s*)?템플릿|고용할\s*수\s*있는\s*직원"):
+        return "templates"
+    if asks(r"모델\s*(?:목록|리스트)|(?:쓸\s*수\s*있는|사용\s*가능한)\s*모델"):
+        return "models"
+    if asks(r"(?:내\s*|네\s*|너의\s*|이\s*직원\s*)?(?:도구|툴셋|스킬|도구(?:와|랑|,)\s*스킬|직원\s*정보)"):
+        return "tools"
+    if asks(r"(?:이\s*주제(?:의)?\s*)?(?:기본\s*|직원\s*|프로필\s*)?(?:설정|모델|추론(?:\s*강도)?|모델과\s*추론|승인\s*설정)"):
+        return "settings"
+    if asks(r"(?:이\s*주제\s*)?(?:맥락|컨텍스트)(?:\s*사용량|[이가]?\s*얼마나\s*남았어)?"):
+        return "context"
+    return None
+
+
+async def _query(service: Service, topic: str, profile: str, text: str, kind: str) -> str | None:
+    if kind == "help":
         return ("직원 목록 · 고용 템플릿 · 도구와 스킬 · 모델 목록 · 이 주제 설정 · 맥락 사용량\n"
                 "예시 — web 도구 켜줘, 이 주제 추론을 중간으로 바꿔줘, 리서처 example2 고용해줘\n"
                 "프로젝트 정보 · 주제 목록 · 대기 목록 · 주제 제목을 새 이름으로 바꿔줘\n"
                 "헤드가 있으면 예약은 헤드에게 말해 주세요. 헤드가 없어도 예약 화면에서 만들 수 있어요. "
                 "금융 예약은 헤드가 금융 총괄에게 맡깁니다.")
-    if asks(r"프로젝트|주제|이 프로젝트|프로젝트 정보|대기|내 답이 필요한 일"):
+    if kind == "project":
         pid = service.get_topic(topic)["project_id"]
         if "주제" in text:
             page = service.list_topics(pid, {})
@@ -76,26 +96,26 @@ async def _query(service: Service, topic: str, profile: str, text: str) -> str |
         project = service.get_project(pid)
         members = ", ".join(m["profile"] for m in project["members"])
         return f"{project['name']} · 담당 {project['lead_profile'] or '없음'} · 멤버 {members}"
-    if asks(r"직원(?:과\s*도구)?|직원들|프로필"):
+    if kind == "agents":
         agents = (await service.list_agents())["items"]
         rows = [f"{a['display_name']} ({a['profile']}) · {a['role'] or '역할 미지정'}" for a in agents]
         if "도구" not in text:
             return "\n".join(rows) or "등록된 직원이 없습니다."
-        text = "도구"
+        kind, text = "tools", "도구"
         heading = "\n".join(rows) + "\n"
     else:
         heading = ""
-    if asks(r"(?:(?:고용|채용|직원|역할)\s*)?템플릿|고용할\s*수\s*있는\s*직원"):
+    if kind == "templates":
         templates = (await service.hire_templates())["templates"]
         rows = []
         for t in templates:
             tools = ", ".join(i["name"] + _connection(i) for i in t["toolsets"])
             rows.append(f"{t['label']} ({t['id']}) · {t['description']}\n도구 {tools or '없음'} · 스킬 {', '.join(t['skills']) or '없음'}")
         return "\n".join(rows) or "고용 템플릿이 없습니다."
-    if asks(r"모델\s*(?:목록|리스트)|(?:쓸\s*수\s*있는|사용\s*가능한)\s*모델"):
+    if kind == "models":
         models = (await service.models({"agent": profile}))["models"]
         return f"{profile} 모델 목록\n" + ("\n".join(map(_display, models)) or "목록이 비어 있습니다.")
-    if asks(r"(?:내\s*|네\s*|너의\s*|이\s*직원\s*)?(?:도구|툴셋|스킬|도구(?:와|랑|,)\s*스킬|직원\s*정보)"):
+    if kind == "tools":
         info = await service.agent_info(profile)
         rows = [heading + f"{info['display_name']} ({profile}) · {info['role'] or '역할 미지정'}"]
         for field, label in (("toolsets", "도구"), ("skills", "스킬")):
@@ -103,7 +123,7 @@ async def _query(service: Service, topic: str, profile: str, text: str) -> str |
                 names = [f"{i['name']} {_display(i['enabled'])}{_connection(i)}" for i in info[field]]
                 rows.append(f"{label} " + (", ".join(names) or "목록 없음"))
         return "\n".join(rows)
-    if asks(r"(?:이\s*주제(?:의)?\s*)?(?:기본\s*|직원\s*|프로필\s*)?(?:설정|모델|추론(?:\s*강도)?|모델과\s*추론|승인\s*설정)"):
+    if kind == "settings":
         cfg = await service.agent_config(profile)
         settings = service.get_settings(topic, profile)
         approval = cfg["approvals"]
@@ -111,7 +131,7 @@ async def _query(service: Service, topic: str, profile: str, text: str) -> str |
                 f"승인 {approval['mode']} ({approval['timeout']}초)\n"
                 f"이 주제 모델 {_display(settings['model']['value'])} · 추론 {_display(settings['reasoning']['value'])} · "
                 f"허용 {settings['permission']['value']}")
-    if asks(r"(?:이\s*주제\s*)?(?:맥락|컨텍스트)(?:\s*사용량|[이가]?\s*얼마나\s*남았어)?"):
+    if kind == "context":
         ctx = await service.context(topic, profile)
         used, limit = (ctx[k] if ctx[k] is not None else "미상" for k in ("used", "limit"))
         return f"{profile} 이 주제의 맥락 사용량 {used} / {limit} 토큰" + (" (추정)" if ctx["estimated"] else "")
@@ -242,32 +262,62 @@ class NaturalControl:
             return False
         pending = self._pending.get(key)
         if text == "설정 취소":
-            return pending is None
+            return pending is None or pending.deadline <= time.monotonic()
         if _CONFIRM.fullmatch(text):
-            if pending and pending.change.field == "head" and pending.change.after.kind == "rebuild":
-                # 헤드로 지정되면 지정 판(revision)이 오른다. 하는 일은 같으므로 지금 판에 맞춰 그대로 실행되게 한다.
-                change = replace(pending.change, before=service.head.mem.state().revision)
-                self._pending[key] = replace(pending, change=change)
-            else:  # 헤드가 되기 전에 받은 번호는 버린다. 그러면 handle이 만료 문장으로 답한다.
-                self._pending.pop(key, None)
             return False
         command = head_natural.parse(text) if service.head_desk is not None else None
         return command is None or command.kind not in ("status", "rebuild")
 
-    async def handle(self, service: Service, topic_id: str, profile: str, text: str) -> str | None:
+    def intent(self, service: Service, topic_id: str, profile: str, text: str) -> tuple[str, str] | None:
+        """전달 순서를 정할 때와 실행할 때 같은 문법을 쓴다. 확인 번호를 만들거나 소비하지 않는다."""
         text = text.strip()
         if len(text) > 256 or len(text.splitlines()) != 1:
             return None
         key = (topic_id, profile)
-        now = time.monotonic()
-        self._pending = {k: p for k, p in self._pending.items() if p.deadline > now}
         if self._left_to_head(service, key, text):
             return None
+        if text == "설정 취소" or _CONFIRM.fullmatch(text):
+            return "confirmation", text
+        text = text.rstrip("?!。.")
+        # 요청 전체가 도구 변경일 때만 한글 이름을 공식 툴셋 이름으로 바꾼다.
+        alias = re.fullmatch(r"(웹\s*검색|인터넷\s*검색|브라우저|터미널|파일|메모리|코드\s*실행)"
+                             r"(?:\s*(?:도구|기능))?[을를]?\s*((?:켜|꺼|활성화|비활성화)(?:해)?\s*(?:줘|주세요|줄래|요)?)",
+                             text)
+        if alias:
+            name = _TOOL_NAMES["".join(alias[1].split())]
+            text = f"도구 {name} {alias[2]}"
+        if re.fullmatch(r"(?:이\s*주제(?:에서만)?\s*|기본\s*)?(?:승인|허용|허락)(?:\s*모드)?[을를]?\s*"
+                        r"(?:꺼|해제|생략|우회|바이패스|Bypass|off).*", text, re.I):
+            return "permission", text
+        command = head_natural.parse(text) if service.head_desk is not None else None
+        if command is not None and command.kind == "status":
+            return "status", text
+        if command is not None or any(pattern.fullmatch(text) for pattern in (_SET, _TOGGLE, _HIRE, _RENAME, _LEAD)):
+            return "change", text
+        kind = _query_kind(text)
+        return (kind, text) if kind else None
+
+    async def handle(self, service: Service, topic_id: str, profile: str, text: str) -> str | None:
+        key = (topic_id, profile)
+        now = time.monotonic()
+        self._pending = {k: p for k, p in self._pending.items() if p.deadline > now}
+        intent = self.intent(service, topic_id, profile, text)
+        if intent is None:
+            return None
+        kind, text = intent
         if text == "설정 취소":
             return "설정 변경을 취소했습니다." if self._pending.pop(key, None) else "대기 중인 설정 변경이 없습니다."
         try:
             confirm = _CONFIRM.fullmatch(text)
             if confirm:
+                if service._is_head(profile, topic_id):
+                    pending = self._pending.get(key)
+                    if pending and pending.change.field == "head" and pending.change.after.kind == "rebuild":
+                        # 헤드로 지정되면 지정 판(revision)이 오른다. 하는 일은 같으므로 지금 판에 맞춰 그대로 실행되게 한다.
+                        change = replace(pending.change, before=service.head.mem.state().revision)
+                        self._pending[key] = replace(pending, change=change)
+                    else:  # 헤드가 되기 전에 받은 번호는 버린다. 그러면 handle이 만료 문장으로 답한다.
+                        self._pending.pop(key, None)
                 pending = self._pending.pop(key, None)  # 첫 await 전에 소비해 중복 실행을 막는다.
                 if not pending or pending.number != confirm[1]:
                     return "확인번호가 다르거나 만료되었습니다. 변경을 다시 요청해 주세요."
@@ -280,21 +330,11 @@ class NaturalControl:
                     if error.code == "head_tool_required" or (pending.change.field == "hire" and error.code == "setting_conflict"):
                         return error.message
                     raise
-            text = text.rstrip("?!。.")
-            # 요청 전체가 도구 변경일 때만 한글 이름을 공식 툴셋 이름으로 바꾼다.
-            alias = re.fullmatch(r"(웹\s*검색|인터넷\s*검색|브라우저|터미널|파일|메모리|코드\s*실행)"
-                                 r"(?:\s*(?:도구|기능))?[을를]?\s*((?:켜|꺼|활성화|비활성화)(?:해)?\s*(?:줘|주세요|줄래|요)?)",
-                                 text)
-            if alias:
-                name = _TOOL_NAMES["".join(alias[1].split())]
-                text = f"도구 {name} {alias[2]}"
-            if re.fullmatch(r"(?:이\s*주제(?:에서만)?\s*|기본\s*)?(?:승인|허용|허락)(?:\s*모드)?[을를]?\s*"
-                            r"(?:꺼|해제|생략|우회|바이패스|Bypass|off).*", text, re.I):
+            if kind == "permission":
                 return "승인 해제는 앱에서 직접 확인해 주세요."
-            head_command = head_natural.parse(text) if service.head_desk is not None else None
-            if head_command is not None and head_command.kind == "status":
+            if kind == "status":
                 return await service.head_desk.status_text()
-            if head_command is not None or any(pattern.fullmatch(text) for pattern in (_SET, _TOGGLE, _HIRE, _RENAME, _LEAD)):
+            if kind == "change":
                 self._pending.pop(key, None)
                 change = await _prepare(service, topic_id, profile, text)
                 if not isinstance(change, _Change):
@@ -305,7 +345,7 @@ class NaturalControl:
                 if change.before == change.after:
                     return f"이미 요청한 값입니다.\n{change.describe(profile)}"
                 return self._offer(key, text, change)
-            return await _query(service, topic_id, profile, text)
+            return await _query(service, topic_id, profile, text, kind)
         except ApiError as error:
             return f"설정 처리 결과를 확인하지 못했습니다 ({error.code}). 현재 값을 다시 조회해 주세요."
 

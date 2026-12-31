@@ -43,15 +43,15 @@ async def test_uploads_before_delivery_to_same_session(hermes_home, team, fake_g
         sent = await ok_message(env, tid, to=["mira"], text="비교해줘", mode=mode, attachments=[image["id"], note["id"]])
         delivery_id = sent["deliveries"][0]["id"]
         if mode == "steer":
-            await wait_for(lambda: fake_gateway.calls_of("session.steer"))
+            await wait_for(lambda: fake_gateway.calls_of("session.redirect"))
         else:
             assert delivery_state(env, delivery_id) == "queued"
         await env.ok(await env.post(f"/pending/{pending}/respond", {"choice": "deny"}))
         await env.idle()
         assert delivery_state(env, delivery_id) == "done"
-        target = "session.steer" if mode == "steer" else "prompt.submit"
+        target = "session.redirect" if mode == "steer" else "prompt.submit"
         calls = [(profile, method, params) for profile, method, params in fake_gateway.calls[start:]
-                 if method in ("image.attach_bytes", "file.attach", "session.steer", "prompt.submit")]
+                 if method in ("image.attach_bytes", "file.attach", "session.redirect", "prompt.submit")]
         assert [method for _, method, _ in calls] == ["image.attach_bytes", "file.attach", target]
         assert all(profile == "mira" and params["session_id"] == sid for profile, _, params in calls)
         assert calls[0][2] == {"session_id": sid, "filename": "a.png", "content_base64": "iVBORw0KGgo="}
@@ -87,7 +87,7 @@ async def test_two_images_submit_together_or_not_at_all(hermes_home, team, fake_
         await env.idle()
 
         calls = [(profile, method, params) for profile, method, params in fake_gateway.calls[start:]
-                 if method in ("image.attach_bytes", "file.attach", "session.steer", "prompt.submit")]
+                 if method in ("image.attach_bytes", "file.attach", "session.redirect", "prompt.submit")]
         expected = [
             ("mira", "image.attach_bytes", {"session_id": sid, "filename": "a.png", "content_base64": "iVBORw0KGgo="}),
             ("mira", "image.attach_bytes", {"session_id": sid, "filename": "b.jpg", "content_base64": "/9j/2Q=="}),
@@ -150,11 +150,11 @@ async def test_partial_upload_does_not_steer_and_is_sent_after_the_primary_turn(
         steered = sent["deliveries"][0]["id"]
         await wait_for(lambda: delivery_state(env, steered) == "queued")
         assert len(fake_gateway.calls_of("image.attach_bytes")) == len(fake_gateway.calls_of("file.attach")) == 1
-        assert fake_gateway.calls_of("session.steer") == []
+        assert fake_gateway.calls_of("session.redirect") == []
         del fake_gateway.upload_results["file.attach"]
         await env.ok(await env.post(f"/pending/{pending}/respond", {"choice": "deny"}))
         await env.idle()
         assert delivery_state(env, first) == delivery_state(env, steered) == "done"
         assert len(fake_gateway.calls_of("image.attach_bytes")) == len(fake_gateway.calls_of("file.attach")) == 2  # 보낼 때 다시 올린다
-        assert fake_gateway.calls_of("session.steer") == []
+        assert fake_gateway.calls_of("session.redirect") == []
         assert [c["submission_id"] for c in fake_gateway.calls_of("prompt.submit")] == [first, steered]

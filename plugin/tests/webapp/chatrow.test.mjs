@@ -482,18 +482,17 @@ test('답이 이어지는 동안 넘치는 표의 노드를 그대로 쓰고, �
 
 // ── 내 글 ──
 
-test('읽음: 전달을 모르는 지난 글은 읽음, 기다리는 글은 비움, 하나라도 시작하면 읽음', () => {
+test('일반 글은 과거 글과 전달 상태 모두에서 읽음을 추정하지 않는다. 고객 글은 기존 표시를 유지한다', () => {
   const { row: open } = setup();
-  assert.equal(text(open(mine()), 'message-read'), ' · 읽음');
+  assert.equal(one(open(mine()), 'message-read'), null);
+  for (const state of ['queued', 'running', 'failed', 'done']) {
+    assert.equal(one(open(mine(), { deliveries: [{ state, reply_message_id: 'm2' }] }), 'message-read'), null);
+  }
   const message = mine();
-  const row = open(message, { deliveries: [{ state: 'queued' }, { state: 'queued' }] });
+  const row = open(message, { isCustomer: true, deliveries: [{ state: 'queued' }] });
   assert.equal(one(row, 'message-read'), null);
-  assert.equal(byClass(row, 'chatrow-unread')[0].getAttribute('aria-hidden'), 'true');
-  row.update(message, { ...CONTEXT, deliveries: [{ state: 'queued' }, { state: 'running' }] });
-  assert.ok(one(row, 'message-read').classList.contains('chatrow-read-new'), '새로 읽은 때만 나타나는 움직임이 있다');
-  assert.ok(!one(open(mine()), 'message-read').classList.contains('chatrow-read-new'));
-  assert.equal(text(open(mine(), { deliveries: [{ state: 'failed' }] }), 'message-read'), null);
-  assert.equal(text(open(mine(), { deliveries: [{ state: 'failed', reply_message_id: 'm2' }] }), 'message-read'), ' · 읽음');
+  row.update(message, { ...CONTEXT, isCustomer: true, deliveries: [{ state: 'running' }] });
+  assert.ok(one(row, 'message-read').classList.contains('chatrow-read-new'));
 });
 
 /** 내 글 아래 줄에 보이는 글자. 읽음 자리로 비워 둔 것은 뺀다. */
@@ -510,24 +509,24 @@ test('내 글 아래 줄은 그 글의 시각으로 시작하고, 지난 글이�
   const team = { projectId: 'web' };
   const both = mine({ ...at, recipients: ['mina', 'dodo'] });
   for (const [message, context, expected, isRead] of [
-    [both, team, '14:02 · 미나, 도도에게 전달됨 · 읽음', true],
-    [both, { ...team, ...queued }, '14:02 · 미나, 도도에게 전달됨', false],
-    [mine(at), {}, '14:02 · 읽음', true],
+    [both, team, '14:02 · 미나, 도도에게', false],
+    [both, { ...team, ...queued }, '14:02 · 미나, 도도에게', false],
+    [mine(at), {}, '14:02', false],
     [mine(at), queued, '14:02', false],
-    [mine({ ...at, voice: { route: 'quick' } }), {}, '음성14:02 · 읽음', true],
+    [mine({ ...at, voice: { route: 'quick' } }), {}, '음성14:02', false],
   ]) {
     const row = open(message, context);
     assert.equal(receiptOf(row), expected);
     assert.equal(one(row, 'message-read') !== null, isRead, expected);
-    assert.equal(byClass(row, 'chatrow-unread').length, isRead ? 0 : 1, expected);
+    assert.equal(byClass(row, 'chatrow-unread').length, 0, expected);
   }
 });
 
-test('시각을 읽을 수 없는 내 글 아래에는 시각 없이 전달과 읽음만 있다 (AC-2.5)', () => {
+test('시각을 읽을 수 없는 내 글 아래에는 수신자만 표시한다 (AC-2.5)', () => {
   const { row: open } = setup();
   for (const at of ['', null, '모름']) {
-    assert.equal(receiptOf(open(mine({ created_at: at }))), '읽음');
-    assert.equal(receiptOf(open(mine({ created_at: at, recipients: ['mina'] }), { projectId: 'web' })), '미나에게 전달됨 · 읽음');
+    assert.equal(receiptOf(open(mine({ created_at: at }))), '');
+    assert.equal(receiptOf(open(mine({ created_at: at, recipients: ['mina'] }), { projectId: 'web' })), '미나에게');
     assert.equal(receiptOf(open(mine({ created_at: at }), { deliveries: [{ state: 'queued' }] })), '');
   }
 });
@@ -537,7 +536,7 @@ test('직원이 여럿이면 받은 직원을 적고, 음성으로 보낸 글에
   const row = open(mine({ recipients: ['mina', 'dodo'], voice: { route: 'quick' } }), { projectId: 'web' });
   assert.equal(text(row, 'message-voice'), '음성');
   assert.equal(one(row, 'message-voice').getAttribute('aria-label'), '음성으로 보냄');
-  assert.equal(byClass(row, 'chatrow-delivery')[0].textContent, '22:00 · 미나, 도도에게 전달됨 · 읽음');
+  assert.equal(byClass(row, 'chatrow-delivery')[0].textContent, '22:00 · 미나, 도도에게');
   assert.equal(one(open(mine()), 'message-voice'), null);
   assert.equal(one(row, 'message-copy'), null);
 });

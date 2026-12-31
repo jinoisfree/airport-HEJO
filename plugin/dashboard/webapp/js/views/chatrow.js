@@ -265,7 +265,7 @@ function mountMine(node, body, deps) {
       isVoice && h('span', { class: 'chatrow-voice', testid: 'message-voice', role: 'img', 'aria-label': '음성으로 보냄' }, icon('waveform'), '음성'),
       h('span', { class: 'chatrow-delivery' }, sent,
         // 아직 읽지 않았어도 자리를 비워 둔다. 나중에 나타나도 줄이 움직이지 않는다.
-        isRead ? h('span', { class: isNew ? 'chatrow-read chatrow-read-new' : 'chatrow-read', testid: 'message-read' }, text)
+        isRead === null ? null : isRead ? h('span', { class: isNew ? 'chatrow-read chatrow-read-new' : 'chatrow-read', testid: 'message-read' }, text)
           : h('span', { class: 'chatrow-unread', 'aria-hidden': 'true' }, text)),
     ];
   });
@@ -275,7 +275,7 @@ function mountMine(node, body, deps) {
       drawRoute(message.route?.origin_topic_id ?? null, message.route?.authored === 'head');
       files.update(message);
       const sent = [shortTime(message.created_at, new Date(message.created_at)), receiverText(message, context)].filter(Boolean).join(' · ');
-      drawReceipt(Boolean(message.voice), sent, isRead(context.deliveries));
+      drawReceipt(Boolean(message.voice), sent, context.isCustomer ? isRead(context.deliveries) : null);
     },
     destroy: files.destroy,
   };
@@ -290,7 +290,7 @@ function isRead(deliveries) {
 function receiverText({ recipients }, context) {
   const members = context.projects.find((project) => project.id === context.projectId)?.members || [];
   if (members.length === 1 || !recipients?.length) return '';
-  return `${recipients.map((profile) => nameOf(profile, context)).join(', ')}에게 전달됨`;
+  return `${recipients.map((profile) => nameOf(profile, context)).join(', ')}에게${context.isCustomer ? ' 전달됨' : ''}`;
 }
 
 // ── 직원 글 ──
@@ -444,7 +444,7 @@ function mountAgent(node, body, deps, profile, card) {
     setText(time, shortTime(message.created_at, new Date(message.created_at)));
     time.setAttribute('datetime', message.created_at);
     deep.hidden = message.voice?.route !== 'deep';
-    rating.hidden = message.state === 'streaming' || context.isSecret;
+    rating.hidden = message.state === 'streaming' || context.isSecret || Boolean(message.reply_part);
     setText(toggleHint, context.isSecret ? ' 답 복사' : ' 답 평가와 복사');
     const value = ratingOf(message, context);
     for (const [choice, button] of Object.entries(rates)) {

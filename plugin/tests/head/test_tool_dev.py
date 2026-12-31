@@ -215,7 +215,7 @@ def test_target_and_decision_fields_are_invalid(d, field):
 
 def test_description_and_guide_explain_the_pair_rule():
     """T-4.1a: 보내는 기준 (가)~(마), 짝 규칙, 결과가 보고로 오는 것을 안내문과 도구 설명이 같이 말한다."""
-    assert HEAD_GUIDE_GEN == 15  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
+    assert HEAD_GUIDE_GEN == 17  # 안내문의 뜻이 바뀌었다: 대화 중인 헤드 세션도 새 안내를 받는다
     for text in (TOOL_SCHEMA["description"], GUIDE_TEXT):
         for phrase in ("connect 대신 dev_list·dev_start·dev_tell", "저장소는 airport-HEJO 하나이며 고를 수 없습니다",
                        "개발실·개발팀·개발팀장을 직접 말하면 되묻지 않고 보냅니다", "맡길 일을 한 줄로 보이고 먼저 묻습니다",
@@ -813,3 +813,10 @@ def test_head_without_dev_refuses(store, clock, d):
     head.ops.scope = d.scope
     out = json.loads(head.ops.handle("hera", "hs-1", {"command": {"action": "dev_list"}}))
     assert out == {"ok": False, "error": DEV_UNAVAILABLE}
+
+
+def test_grouped_dev_request_explains_ambiguous_source(d):
+    steer(d, "앞 글")
+    d.store.run("UPDATE deliveries SET seq=-1 WHERE steer_of=?", (d.delivery,))
+    assert "여러 글" in refused(d.call(START))
+    assert not d.dev.calls

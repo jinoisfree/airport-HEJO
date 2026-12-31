@@ -268,6 +268,7 @@ class Service:
         self.head_sms = None  # `sms.desk.SmsDesk`(runtime이 넣는다)
         self.schedules: Schedules | None = None  # runtime이 만든 뒤 넣는다
         engine.natural = self.natural
+        engine.is_control = self._is_control
         engine.tick_daily = self.tick_daily
         self.plugin_version, self.contract_version = plugin_version, contract_version
         self.app_releases = AppReleases(store.path.parent / APP_RELEASES_DIR_NAME)  # 게시 스크립트 소유 폴더, 읽기만
@@ -362,6 +363,13 @@ class Service:
 
     def _is_head(self, profile: str, topic_id: str) -> bool:
         return self.head is not None and self.head.scope.is_head(profile, topic_id)
+
+    def _is_control(self, topic_id: str, profile: str, text: str, recipients: list[str]) -> bool:
+        if recipients != [profile]:
+            return False
+        topic = self.store.one("SELECT origin, archived, secret FROM topics WHERE id=?", (topic_id,))
+        return bool(topic and not (topic["origin"] or topic["archived"] or topic["secret"])
+                    and self.control.intent(self, topic_id, profile, text) is not None)
 
     async def natural(self, topic, profile, message):
         """(직원 턴 대신 할 답, 턴에 붙일 안내). 사용자가 직접 쓴 글만 관리 입력으로 해석한다(계약 1.12절). 헤드의 글, 개발 알림, 글쓴이를
@@ -1310,6 +1318,9 @@ class Service:
             delivery_ids.append(delivery_id)
             # 진행 중인 답이 있으면 그 답에 끼워 넣는다(수신자마다 따로 판단). 실행 중인 차례에 답이 아직 없으면 대기열로 간다
             running = self.store.executing_turn(session["id"]) if steer else None
+            if (running and written_by == "user" and not attachment_ids
+                    and self._is_control(topic_id, profile, text, recipients)):
+                running = None
             if running is not None and running.reply_message_id is not None:
                 self.store.run(  # `started_at`은 비워 둔다. Hermes에 보내기 직전에 엔진이 적는다(`Engine._run_steer`)
                     "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
@@ -1323,7 +1334,10 @@ class Service:
                     "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
                     (delivery_id, message_id, topic_id, project_id, profile, session["id"], now),
                 )
-        # 끼워 넣은 답은 지금 순서 그대로 맨 끝 번호로 옮긴다: 글이 그 답보다 위에 놓인다(계약 6절 **끼워 넣은 글의 순서**)
+        # 일반 글은 접수가 확정되고 새 본문이 나올 때 엔진이 나눈다. 고객·음성은 기존 순서를 따른다.
+        if written_by == "user" and not voice and not head_route and not format_guide._customer_topic(self.store, topic_id):
+            self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
+            return message_id, delivery_ids
         for reply in self.store.all(
             "SELECT id FROM messages WHERE state = 'streaming' AND id IN "
             "(SELECT reply_message_id FROM deliveries WHERE message_id = ? AND steer_of IS NOT NULL) ORDER BY seq", (message_id,),
@@ -1383,18 +1397,23 @@ class Service:
         if old["head_relay"]:
             return self._retry_report(old)
         with self.store.txn():
+            if old["steer_of"]:
+                parent = self.store.one("SELECT * FROM deliveries WHERE id=?", (old["steer_of"],))
+                if parent and old["seq"] < parent["seq"] and old["reply_message_id"] == parent["reply_message_id"]:
+                    old = parent
             retried = self.store.scalar(
                 "SELECT id FROM deliveries WHERE message_id = ? AND recipient_profile = ? AND seq > ? AND state IN ('queued','running','done') "
                 "AND follow_up_of IS NULL AND head_relay IS NULL AND head_wake IS NULL ORDER BY seq DESC LIMIT 1",
                 (old["message_id"], old["recipient_profile"], old["seq"]))
             new_id_ = retried or new_id("delivery")
             if retried is None:
-                self.store.run(
-                    "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
-                    (new_id_, old["message_id"], old["topic_id"], old["project_id"], old["recipient_profile"], old["topic_session"],
-                     self.store.now_ts()),
-                )
+                for member in [*self.store.batch_before(old["id"]), old]:
+                    self.store.run(
+                        "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
+                        (new_id_ if member is old else new_id("delivery"), member["message_id"], old["topic_id"], old["project_id"],
+                         old["recipient_profile"], old["topic_session"], self.store.now_ts()),
+                    )
         response = {
             "message": self.views.message_by_id(old["message_id"]),
             "deliveries": [self.views.delivery_by_id(new_id_)],

@@ -150,7 +150,7 @@ async def test_both_faces_keep_drafts_and_only_send_to_their_own_destination(bro
         starts = [r for r in posts if r.path.endswith("/topics/start")]
         assert [(r.path, r.body["text"]) for r in chat] == [(f"{API}/topics/{room.topic}/messages", "이어서")]
         assert len(chat[0].body["attachments"]) == 1
-        assert chat[0].body["mode"] == "queue"
+        assert chat[0].body["mode"] == "steer"
         assert [(r.path, r.body["text"]) for r in starts] == [(f"{API}/projects/{room.project}/topics/start", "새 질문")]
         assert [f["name"] for f in starts[0].body["attachments"]] == ["new.txt"]
         assert "mode" not in starts[0].body
@@ -965,7 +965,7 @@ async def test_one_action_follows_marked_text_and_ignores_a_changed_press(browse
             await page.call("Input.insertText", {"text": "그리고"})
             await asyncio.sleep(0.2)
             assert await page.attrs(SEND, "aria-label") == ["보내기"]
-            assert await page.attrs(SEND, "aria-description") == ["길게 누르면 끼워 넣기"]
+            assert await page.attrs(SEND, "aria-description") == [None]
             assert await page.box(SEND) == box
             await page.shot(f"{scheme}-text")
             await touch(page, "touchStart", point)

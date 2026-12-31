@@ -414,7 +414,7 @@ test('설정 카드나 문자 카드가 붙은 답은 글이 답하지 않음 �
 
 test('읽음을 세는 글은 끝까지 쓴 직원 글이고, 전달이 없는 고객 채널 글과 예약 결과도 그렇다', () => {
   for (const extra of [{ delivery_id: 'd1' }, { delivery_id: null }, { delivery_id: null, card: {} }]) assert.equal(isReply(message(1, extra)), true);
-  for (const extra of [{ state: 'streaming' }, { state: 'failed' }, { state: 'cancelled' }, { author_kind: 'user' }]) {
+  for (const extra of [{ reply_part: true }, { state: 'streaming' }, { state: 'failed' }, { state: 'cancelled' }, { author_kind: 'user' }]) {
     assert.equal(isReply(message(1, { delivery_id: 'd1', ...extra })), false);
   }
 });
@@ -591,4 +591,10 @@ test('고르기 카드의 응답·만료는 목록의 순서·고정·마지막 
   for (const key of ['recents', 'found']) assert.deepEqual(nos(expired[key]), nos(state[key]), key);
   assert.deepEqual([expired.recents.items[1].pin_order, expired.recents.items[1].last_message_at], [1, at(20)]);
   assert.equal(expired.unread, state.unread);
+});
+
+test('끼워 넣기 전 본문만 다시 받아도 원래 전달은 끝나지 않는다', async () => {
+  const { advanceDeliveries } = await import('../../dashboard/webapp/js/store.js');
+  const state = { deliveries: { ask: [{ id: 'd', state: 'running', reply_message_id: 'live' }] } };
+  assert.equal(advanceDeliveries(state, [message(2, { delivery_id: 'd', reply_part: true })]), state);
 });

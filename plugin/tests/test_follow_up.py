@@ -336,7 +336,7 @@ async def test_steer_joins_the_follow_up_reply(hermes_home):
         gate.open()
         await env.idle()
         assert delivery_state(env, steered) == delivery_state(env, row["id"]) == "done"
-        assert [m["text"] for m in await agent_replies(env, tid)] == ["첫 답", "반영했어요"]
+        assert [m["text"] for m in await agent_replies(env, tid)] == ["첫 답", "진행 중", "반영했어요"]
 
 
 @async_test
@@ -349,14 +349,14 @@ async def test_steer_moves_only_the_follow_up_reply_not_the_question_waiting_beh
         await wait_for(lambda: bool(follow_rows(env)) and follow_rows(env)[0]["reply_message_id"] is not None)
         sent = await ok_message(env, tid, text="이것도", to=["mira"], mode="steer")
         follow_reply = follow_rows(env)[0]["reply_message_id"]
-        assert sent["moved"] == [{"message_id": follow_reply, "seq": sent["message"]["seq"] + 1}]
+        assert "moved" not in sent
         await wait_for(lambda: bool(env.fake.calls_of("steer")))
         auto_gate.open()
         gate.open()
         await env.idle()
         items = await messages(env, tid)
-        assert [m["text"] for m in items] == ["시작", "첫 답", "둘째", "내 답", "이것도", "반영했어요"]
-        assert items[3]["delivery_id"] == mine and items[5]["id"] == follow_reply
+        assert [m["text"] for m in items] == ["시작", "첫 답", "둘째", "진행 중", "이것도", "반영했어요", "내 답"]
+        assert items[6]["delivery_id"] == mine and items[5]["id"] == follow_reply
 
 
 # -- 중단·재시작·종료 ---------------------------------------------------------------------------------------------------

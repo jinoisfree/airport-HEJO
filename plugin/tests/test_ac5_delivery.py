@@ -91,7 +91,8 @@ async def test_interleaved_streams_keep_each_reply_with_its_author_and_delivery(
         for d in deltas:
             owner = by_msg[d["delivery_id"]]
             assert d["message_id"] == owner["id"] and d["text"] in owner["text"]
-        order = [e.data["delivery"]["recipient_profile"] for e in events if e.event == "message.completed"]
+        order = [e.data["delivery"]["recipient_profile"] for e in events
+                 if e.event == "message.completed" and e.data["message"]["state"] != "streaming"]
         assert order == ["atlas", "mira"]  # 실제 도착 순서는 엇갈렸다
         # 다시 조회해도 같다
         again = {m["delivery_id"]: m for m in await messages(env, tid) if m["author_kind"] == "agent"}

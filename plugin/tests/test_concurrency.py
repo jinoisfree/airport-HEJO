@@ -73,8 +73,8 @@ async def test_a_session_runs_one_turn_at_a_time_and_queued_work_waits_its_turn(
         fake.script("mira", Wait(gate), Delta("첫째"), Complete())
         fake.script("mira", Delta("둘째"), Complete())
         first = await send(env, tid, "하나", ["mira"])
+        await wait_for(lambda: fake.active_turns == 1)  # 둘 다 대기 중이면 한 차례로 묶인다
         second = await send(env, tid, "둘", ["mira"])
-        await wait_for(lambda: fake.active_turns == 1)
         store = env.runtime.store
         states = {d["id"]: store.scalar("SELECT state FROM deliveries WHERE id = ?", (d["id"],)) for d in first["deliveries"] + second["deliveries"]}
         assert sorted(states.values()) == ["queued", "running"]

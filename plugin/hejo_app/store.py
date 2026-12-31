@@ -1030,6 +1030,10 @@ class Store:
                 self.conn.execute("ALTER TABLE messages ADD COLUMN written_by TEXT")
             if "preludes" not in columns:
                 self.conn.execute("ALTER TABLE messages ADD COLUMN preludes TEXT")
+            if "reply_part_of" not in columns:
+                self.conn.execute("ALTER TABLE messages ADD COLUMN reply_part_of TEXT")
+            if "follow_input_id" not in columns:
+                self.conn.execute("ALTER TABLE messages ADD COLUMN follow_input_id TEXT")
             self.conn.execute("COMMIT")
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")
@@ -1124,6 +1128,13 @@ class Store:
         return row[0]
 
     # -- 지금 실행 중인 차례 ------------------------------------------------------------------------------
+    def batch_before(self, leader: str) -> list[sqlite3.Row]:
+        """뒤에 온 글을 대표로 묶은 전달만 고른다. 실행 중 추가한 글은 대표보다 seq가 크다."""
+        return self.all(
+            "SELECT s.*, m.text FROM deliveries s JOIN deliveries p ON p.id=s.steer_of "
+            "JOIN messages m ON m.id=s.message_id WHERE p.id=? AND s.seq<p.seq AND s.reply_message_id=p.reply_message_id "
+            "ORDER BY s.seq", (leader,))
+
     def executing_turn(self, topic_session: str) -> ExecutingTurn | None:
         """그 주제 세션에서 지금 실행 중인 차례. 판정은 여기 한 곳에만 둔다(계약 6절 **후속 답**).
 
