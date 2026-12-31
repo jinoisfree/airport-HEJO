@@ -2,7 +2,7 @@
 // textarea는 한 번만 만든다(다시 만들면 한글 조합이 깨진다).
 import { parseCommand } from '../commands.js';
 import { LIMITS, errorText } from '../contract.js';
-import { h, icon, setText } from '../dom.js';
+import { bindSend, h, icon, setText } from '../dom.js';
 import { countChars, draftKey, hasContent } from '../newtopic.js';
 import { canRetry } from '../outbox.js';
 import { bindComposerSwipe } from '../swipe.js';
@@ -177,9 +177,9 @@ export function createTyping(field) {
       else settled = null;
     },
     /** 고른 범위를 바꾸고 커서를 그 뒤에 둔다. */
-    replace([start, end], text) {
+    replace([start, end], text, keepsFocus = true) {
       const before = field.value.length;
-      commit();
+      commit({ keepsFocus });
       const { value } = field;
       write(value.slice(0, start) + text + value.slice(end + value.length - before), start + text.length);
     },
@@ -259,7 +259,7 @@ export function mountComposer(root, deps) {
   const plusSize = new ResizeObserver(placePlus);
   const settingsRoot = h('div', { class: 'composer-settings' });
   const steerButton = h('button', {
-    class: 'composer-steer press', type: 'button', testid: 'composer-steer', hidden: true, on: { click: () => submit('steer') },
+    class: 'composer-steer press', type: 'button', testid: 'composer-steer', hidden: true,
   }, h('span', {}, '지금 끼워 넣기'), h('span', { class: 'composer-steer-note' }, '현재 답에 반영되지 않을 수 있어요'));
   const action = h('button', { class: 'composer-round composer-action press tap', type: 'button' }, icon('send'), icon('stop'));
   const actions = h('div', { class: 'composer-actions' }, steerButton, action);
@@ -279,7 +279,8 @@ export function mountComposer(root, deps) {
   const start = h('div', { hidden: true });
   const frame = h('div', { class: 'composer-card' }, sides, card, start);
   const announcement = h('span', { class: 'sr-only', role: 'status' });
-  const panel = h('div', { class: 'composer', hidden: true }, list, flip, frame, announcement);
+  const panel = h('div', { class: 'composer', hidden: true, role: 'group', 'aria-label': '메시지 작성', tabindex: '-1' },
+    list, flip, frame, announcement);
   root.replaceChildren(panel);
 
   const typing = createTyping(input);
@@ -357,6 +358,7 @@ export function mountComposer(root, deps) {
       start.hidden = false;
       const face = {
         anchor: frame,
+        focusTarget: panel,
         focusEditor,
         isPhone: () => Boolean(phone?.matches),
         current: () => {
@@ -433,9 +435,9 @@ export function mountComposer(root, deps) {
     saveDraft({ text: input.value });
   }
 
-  function insert(range, text) {
-    edit(() => typing.replace(range, text));
-    input.focus({ preventScroll: true });
+  function insert(range, text, dismiss = false) {
+    edit(() => typing.replace(range, text, !dismiss));
+    (dismiss ? panel : input).focus({ preventScroll: true });
   }
 
   function setInput(text, past) {
@@ -455,13 +457,18 @@ export function mountComposer(root, deps) {
   /** 복사와 통화는 누른 그 순간에 시작해야 하므로 기다리지 않고 바로 부른다. */
   const runCommand = (name, arg) => commands.run(name, arg, { topicId, profile: view.recipients.profile });
 
-  function submit(mode) {
+  function submit(mode, touch = false) {
     if (inline || follow()) return; // 알림은 한 프레임 늦다. 그 사이 주제나 사용자가 바뀌었으면 보던 글이 아니다.
-    typing.commit();
+    const restore = touch && typing.composing && document.activeElement === input;
+    typing.commit({ keepsFocus: !touch });
     render();
-    if (topicId === null || !view.canSend) return;
+    if (topicId === null || !view.canSend) {
+      if (restore) input.focus({ preventScroll: true });
+      return;
+    }
     const { text, command, recipients } = view;
     popup = null;
+    if (touch) panel.focus({ preventScroll: true });
     if (command) {
       setInput('');
       return runCommand(command.name, command.arg);
@@ -614,6 +621,9 @@ export function mountComposer(root, deps) {
     const state = store.get();
     if (state.epoch === epoch && state.topicId === topicId) return false;
     swipe?.cancel();
+    // 새 주제 응답을 기다리는 동안 다른 곳으로 옮긴 초점은 빼앗지 않는다.
+    const keepTyping = inline?.keepTyping && state.epoch === epoch && state.topicId !== null &&
+      document.activeElement === start.querySelector('textarea') && !state.drafts[draftKey(topic?.project_id)];
     leaveStart();
     if (state.epoch !== epoch) {
       topicId = null; // 이전 사용자의 조합 중 글자가 새 초안에 저장되지 않게 먼저 끊는다.
@@ -627,6 +637,7 @@ export function mountComposer(root, deps) {
     popup = null;
     shownSends = null;
     typing.write(draftOf(store.get()).text);
+    if (keepTyping) input.focus({ preventScroll: true });
     return true;
   }
 
@@ -749,13 +760,14 @@ export function mountComposer(root, deps) {
     }, LONG_PRESS_MS);
   });
   for (const type of ['pointerup', 'pointercancel', 'pointerleave']) action.addEventListener(type, release);
-  action.addEventListener('click', () => {
+  bindSend(steerButton, (touch) => submit('steer', touch));
+  bindSend(action, (touch) => {
     const started = press;
     press = null;
     if (started && (started.cancelled || started.topicId !== topicId)) return;
     if (view.showsStop) {
       if (!guarded()) stop();
-    } else submit('queue');
+    } else submit('queue', touch);
   });
   action.addEventListener('contextmenu', (event) => {
     event.preventDefault();
@@ -774,6 +786,11 @@ export function mountComposer(root, deps) {
     if (popup === 'plus') plusKey(event);
     else if (popup === 'steer' && event.key === 'Escape') show(null);
   };
+  // 자판이 내려가며 보내기 자리에 온 대화 글을 두 번째 탭이 선택하지 않게 한다.
+  const secondTap = (event) => {
+    if (event.detail === 2 && document.activeElement === panel && event.target.closest('.chat-body')) event.preventDefault();
+  };
+  document.addEventListener('mousedown', secondTap, true);
   document.addEventListener('pointerdown', pressed, true);
   document.addEventListener('keydown', typed, true);
 
@@ -825,6 +842,7 @@ export function mountComposer(root, deps) {
       chosenSettings.destroy();
       plusSize.disconnect();
       document.removeEventListener('selectionchange', caretMoved);
+      document.removeEventListener('mousedown', secondTap, true);
       document.removeEventListener('pointerdown', pressed, true);
       document.removeEventListener('keydown', typed, true);
       root.replaceChildren();

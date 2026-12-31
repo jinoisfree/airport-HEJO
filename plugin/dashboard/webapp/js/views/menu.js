@@ -1,7 +1,7 @@
 // 입력칸 위에 뜨는 @직원·/명령·/스킬 목록(맥 ComposerMentionList)과 도움말·스킬 창. 찾기와 실행은 commands.js가 한다.
 import { COMMANDS, prepareSkills, suggest } from '../commands.js';
 import { errorText } from '../contract.js';
-import { avatarColor, h } from '../dom.js';
+import { avatarColor, bindSend, h } from '../dom.js';
 
 const GAP = 6;
 const NAMES = Object.freeze({ mention: '직원 고르기', command: '명령 고르기', skill: '스킬 고르기' });
@@ -19,7 +19,7 @@ function rowContent(kind, { id, label, alias, detail }) {
 /**
  * @param {HTMLElement} anchor 목록을 바로 위에 띄울 입력 상자
  * @param {{read: () => {text: string, caret: number, members: object[], skills: object[], topicId: string|null, profile: string|null, commands: boolean},
- *   replace: (range: [number, number], text: string) => void, run: (name: string, arg: string) => void}} options
+ *   replace: (range: [number, number], text: string, dismiss: boolean) => void, run: (name: string, arg: string) => void}} options
  *   글·커서·상태가 바뀔 때마다 update()를 부른다. handleKey가 참이면 그 키는 목록이 썼다.
  */
 export function createMenu(anchor, { read, replace, run }) {
@@ -88,10 +88,15 @@ export function createMenu(anchor, { read, replace, run }) {
       drawn = content;
       list.dataset.kind = kind;
       list.setAttribute('aria-label', NAMES[kind]);
-      rows = items.map((item, at) => h('button', {
-        class: 'menu-item press-row', type: 'button', testid: 'menu-item', data: { kind, id: item.id }, tabindex: '-1',
-        'aria-label': kind === 'mention' ? `멘션 ${item.label}` : null, on: { click: () => accept(at) },
-      }, rowContent(kind, item)));
+      rows = items.map((item, at) => {
+        const row = h('button', {
+          class: 'menu-item press-row', type: 'button', testid: 'menu-item', data: { kind, id: item.id }, tabindex: '-1',
+          'aria-label': kind === 'mention' ? `멘션 ${item.label}` : null,
+        }, rowContent(kind, item));
+        if (item.run) bindSend(row, (touch) => accept(at, touch));
+        else row.addEventListener('click', () => accept(at));
+        return row;
+      });
       list.replaceChildren(...rows);
     }
     typed = query;
@@ -101,14 +106,14 @@ export function createMenu(anchor, { read, replace, run }) {
   }
 
   /** 누르기 직전에 글이나 커서가 바뀌었을 수 있어(한글 조합 확정) 지금 글에서 자리를 다시 찾는다. */
-  function accept(at) {
+  function accept(at, touch = false) {
     const old = { range: shown.range, item: shown.items[at] };
     const now = read();
     const fresh = suggest(now.text, now.caret, now);
     const same = fresh?.items.find((item) => item.id === old.item.id);
     const { range, item } = same ? { range: fresh.range, item: same } : old;
     close();
-    replace(range, item.insert ?? '');
+    replace(range, item.insert ?? '', touch && Boolean(item.run));
     if (item.run) run(item.run, '');
   }
 

@@ -337,6 +337,168 @@ async def test_phone_multiple_recipients_use_the_original_recipient_row(browser,
         assert await page.value(INPUT) == "기존 글"
 
 
+async def safari_touch(page):
+    """WebKit 282988처럼 실제 터치의 click만 mouse로 보고한다."""
+    await page.evaluate("""(() => {
+        const read = Object.getOwnPropertyDescriptor(PointerEvent.prototype, 'pointerType').get;
+        Object.defineProperty(PointerEvent.prototype, 'pointerType', {configurable: true, get() {
+            const type = read.call(this);
+            return this.type === 'click' && type === 'touch' ? 'mouse' : type;
+        }});
+    })()""")
+
+
+async def open_keyboard(page):
+    """아이폰처럼 보이는 높이만 줄이고, 닫힌 뒤에도 offsetTop을 남긴다."""
+    await page.evaluate("""(() => {
+        const vv = visualViewport;
+        Object.defineProperty(vv, 'offsetTop', {value: 64, configurable: true});
+        const resize = height => {
+            Object.defineProperty(vv, 'height', {value: height, configurable: true});
+            vv.dispatchEvent(new Event('resize'));
+        };
+        resize(480);
+        document.activeElement.addEventListener('blur', () => resize(innerHeight), {once: true});
+    })()""")
+    await settled(page)
+
+
+@pytest.mark.parametrize("width, safari", [(390, False), (390, True), (320, True)])
+@pytest.mark.parametrize("fresh", [True, False])
+@async_test
+async def test_touch_send_closes_keyboard_before_reply(browser, hermes_home, fresh, width, safari):
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}) as room:
+        page = room.page
+        if safari:
+            await safari_touch(page)
+        path = f"{API}/projects/{room.project}/topics/start" if fresh else f"{API}/topics/{room.topic}/messages"
+        held = room.server.hold("POST", path)
+        name = ("new" if fresh else "chat") + (f"-safari-{width}" if safari else "")
+        room.fake.script(HEAD, Complete(text="일정을 확인했어요"))
+        try:
+            if fresh:
+                await go(page, "New topic")
+            editor = FIELD if fresh else INPUT
+            single = (await page.box(editor))["height"]
+            await page.type(editor, "내일 일정\n확인해 줘")
+            await page.call("Input.imeSetComposition", {"text": "요", "selectionStart": 1, "selectionEnd": 1})
+            await open_keyboard(page)
+            await page.shot(name + "-before")
+            await page.tap(START if fresh else SEND)
+            await asyncio.wait_for(held.reached.wait(), timeout=10)
+            assert await page.evaluate("document.activeElement.matches('.composer')")
+            assert await page.evaluate("document.documentElement.style.getPropertyValue('--app-top')") == "0px"
+            assert (await page.box(editor))["height"] == single
+        finally:
+            held.release()
+        await page.shows(TEXT, "일정을 확인했어요")
+        await settled(page)
+        assert [r["text"] for r in room.server.sent("POST", path)] == ["내일 일정\n확인해 줘요"]
+        assert await page.value(INPUT) == ""
+        assert await page.evaluate("document.activeElement.matches('.composer')")
+        assert abs((await page.box(".composer"))["bottom"] - 852) < 2
+        await page.shot(name + "-after")
+        await page.tap(INPUT)
+        assert await page.evaluate("document.activeElement.matches('textarea')")
+
+
+@async_test
+async def test_second_tap_after_keyboard_closes_does_not_select_chat(browser, hermes_home):
+    async with opened(browser, hermes_home, screen={"width": 390, "height": 852}) as room:
+        page = room.page
+        await page.type(INPUT, "두 번 누름")
+        await open_keyboard(page)
+        point = await spot(page, SEND)
+        await tap_at(page, *point)
+        await tap_at(page, *point)
+        await settled(page)
+        assert await page.evaluate("getSelection().toString()") == ""
+        assert len(room.server.sent("POST", f"{API}/topics/{room.topic}/messages")) == 1
+
+
+@pytest.mark.parametrize("width", [320, 390])
+@pytest.mark.parametrize("mode", ["steer", "queue"])
+@async_test
+async def test_safari_touch_while_answering(browser, hermes_home, width, mode):
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}) as room:
+        page = room.page
+        await safari_touch(page)
+        gate = Gate()
+        room.fake.script(HEAD, Delta("답을 쓰는 중"), Wait(gate), Complete(text="완료"))
+        await send(room.env, room.topic, "먼저")
+        try:
+            await page.shows(TEXT, "답을 쓰는 중")
+            await page.type(INPUT, "추가 질문")
+            await open_keyboard(page)
+            if mode == "steer":
+                await page.long_press(SEND)
+                await page.shows(css("composer-steer"))
+                assert await page.evaluate("document.activeElement.matches('textarea')")
+                await page.tap(css("composer-steer"))
+            else:
+                await page.tap(SEND)
+            await settled(page)
+            assert await page.evaluate("document.activeElement.matches('.composer')")
+            assert [r["mode"] for r in room.server.sent("POST", f"{API}/topics/{room.topic}/messages")] == [mode]
+        finally:
+            gate.open()
+
+
+@pytest.mark.parametrize("width", [320, 390])
+@async_test
+async def test_safari_touch_rejected_send(browser, hermes_home, width):
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}) as room:
+        page = room.page
+        await safari_touch(page)
+        bad = {"error": {"code": "invalid_value", "details": {"field": "settings"}}}
+        room.server.fail("POST", f"{API}/topics/{room.topic}/messages", 400, bad)
+        await page.type(INPUT, "실패한 글")
+        await open_keyboard(page)
+        await page.tap(SEND)
+        await page.shows(css("outbox-item", state="failed"), "실패한 글")
+        assert await page.evaluate("document.activeElement.matches('.composer')")
+        await page.tap(css("outbox-discard"))
+        await go(page, "New topic")
+        room.server.fail("POST", f"{API}/projects/{room.project}/topics/start", 400, bad)
+        await page.type(FIELD, "새 질문")
+        await open_keyboard(page)
+        await page.tap(START)
+        await page.shows(css("newtopic-notice"), "요청을 처리할 수 없어요.")
+        assert await page.value(FIELD) == "새 질문"
+        assert await page.evaluate("document.activeElement.matches('.composer')")
+
+
+@pytest.mark.parametrize("width", [320, 390])
+@async_test
+async def test_safari_touch_command(browser, hermes_home, width):
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}) as room:
+        page = room.page
+        await safari_touch(page)
+        for command, button in [("/rename 새 이름", SEND), ("/copy", SEND), ("/co", css("menu-item", id="copy"))]:
+            await page.type(INPUT, command)
+            await open_keyboard(page)
+            await page.tap(button)
+            await settled(page)
+            assert await page.value(INPUT) == ""
+            assert await page.evaluate("document.activeElement.matches('.composer')")
+        await page.shows(TITLE, "새 이름")
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+@async_test
+async def test_mouse_send_keeps_typing_in_chat(browser, hermes_home, fresh):
+    async with opened(browser, hermes_home, screen={"width": 1024, "height": 852}) as room:
+        page = room.page
+        await write_draft(page, "New topic" if fresh else "Chat", "실제 자판", True)
+        x, y = await spot(page, START if fresh else SEND)
+        for kind in ("mousePressed", "mouseReleased"):
+            await page.call("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1})
+        await page.shows(TEXT, "실제 자판")
+        await settled(page)
+        await page.call("Input.insertText", {"text": "다음 글"})
+        assert await page.value(INPUT) == "다음 글"
+
+
 @pytest.mark.parametrize("fresh", [True, False])
 @async_test
 async def test_phone_keeps_side_during_post_and_a_drag_on_send_does_not_send(browser, hermes_home, fresh):
@@ -1144,6 +1306,7 @@ async def test_new_topic_uses_its_own_settings_and_keeps_rejected_draft(browser,
         await page.tap(START)
         await page.shows(".newtopic-line", "설정")
         assert await page.value(FIELD) == "새 일"
+        assert await page.evaluate("document.activeElement.matches('.composer')")
         await page.shows(chip, "Sonnet 5.2")
         posts = [r for r in room.server.requests if r.path == path and r.method == "POST"]
         assert len(posts) == 1
