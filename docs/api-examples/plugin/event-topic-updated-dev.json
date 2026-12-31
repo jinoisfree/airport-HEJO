@@ -38,5 +38,27 @@
     "previous_status": "DEPARTED",
     "reason": "status",
     "takeoff": false
+  },
+  "owner_topic_fields": {
+    "subtasks": {
+      "revision": "54ab194e7cf9965794e01ce3a805faf665b3918012ebd7ad55110b4b0086e78c",
+      "items": [
+        {
+          "id": "br_11111111111111111111111111111111",
+          "title": "글자 크기 설정",
+          "state": "working",
+          "phase": "building",
+          "model": "Opus 5.6",
+          "reasoning": "high",
+          "started_at": "2026-01-01T00:08:00Z",
+          "instructed_at": "2026-01-01T00:09:00Z"
+        },
+        {
+          "id": "br_22222222222222222222222222222222",
+          "title": "설정 저장",
+          "state": "waiting"
+        }
+      ]
+    }
   }
 }
