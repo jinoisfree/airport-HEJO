@@ -14,7 +14,7 @@ from test_webapp_drawer import (  # noqa: F401
     API, HEAD, INPUT, PROJECT, ROW, SEND, TEXT, TITLE, browser, drag, frames, is_closed, is_open, long_chat, move, never_opens, opened, press,
     quiet_customers, resize, seeded, settled, spot, tap_at, touch,
 )
-from test_webapp_light import SHEET, close_drawer, open_drawer, open_newtopic, png
+from test_webapp_light import SHEET, close_drawer, open_drawer, open_newtopic, png, ready, close_sheet, SONNET
 from webapp_cdp import css
 
 NEW, CHAT = '.composer-sides button[data-side="new"]', '.composer-sides button[data-side="chat"]'  # 넓은 화면의 두 단추
@@ -154,6 +154,7 @@ async def test_both_faces_keep_drafts_and_only_send_to_their_own_destination(bro
         assert [(r.path, r.body["text"]) for r in starts] == [(f"{API}/projects/{room.project}/topics/start", "새 질문")]
         assert [f["name"] for f in starts[0].body["attachments"]] == ["new.txt"]
         assert "mode" not in starts[0].body
+        assert "settings" not in starts[0].body
         if width == 390:
             assert await side_of(page) == "Chat"
         else:
@@ -239,7 +240,7 @@ async def check_mobile_controls(page, side):
     assert await side_of(page) == side
     await check_no_switch(page)
     for name in (("composer-plus", "setting-model", "setting-context", "composer-send") if side == "Chat"
-                 else ("newtopic-attach", "newtopic-secret", "newtopic-send")):
+                 else ("newtopic-attach", "setting-model", "newtopic-secret", "newtopic-send")):
         node = css(name)
         box = await page.box(node)
         assert box["left"] >= 0 and box["right"] <= await page.evaluate("innerWidth")
@@ -383,7 +384,7 @@ async def test_swiping_follows_then_returns_or_switches_without_sending(browser,
             await frames(page)
             x = await page.evaluate("document.querySelector('.composer-input').getBoundingClientRect().left")
             assert (await page.box(".composer-card"))["left"] == 12
-            assert x == (31 if still else 11)
+            assert abs(x - (31 if still else 31 - 26 * 122 / (369 * .46))) < 1
             await touch(page, "touchEnd")
             await settled(page)
             assert await side_of(page) == "New topic"
@@ -837,7 +838,7 @@ async def test_partial_swipe_blends_then_returns_and_short_flick_switches(browse
         page = room.page
         start = await grip(page)
         await touch(page, "touchStart", start)
-        await move(page, start, -41.5, 0, 220)
+        await move(page, start, -93, 0, 220)
         await frames(page)
         assert await page.evaluate("""(() => {
             const active = document.querySelector('.composer-face:not([hidden]):not(.composer-preview)');
@@ -845,19 +846,25 @@ async def test_partial_swipe_blends_then_returns_and_short_flick_switches(browse
             const half = el => Math.abs(Number(getComputedStyle(el).opacity) - .5) < .04;
             const a = active.querySelector('textarea'), b = next.querySelector('.composer-input');
             const left = el => el.getBoundingClientRect().left;
-            return next.inert && half(a) && half(b) && left(b) - left(a) >= 100 &&
-                half(active.querySelector('.composer-settings')) && half(next.querySelector('.composer-default')) &&
+            return next.inert && half(a) && half(b) && Math.abs(left(a) - 16) < 1 && Math.abs(left(b) - 123) < 1 &&
+                [active, next].every((face, i) => {
+                    const style = getComputedStyle(face.querySelector('.composer-settings'));
+                    const matrix = new DOMMatrix(style.transform);
+                    return Number(style.opacity) < .04 && Math.abs(matrix.m41 - (i ? 7 : -7)) < .3 && matrix.m42 === 0;
+                }) &&
                 half(active.querySelector('.composer-send')) && half(next.querySelector('.composer-send')) &&
                 left(active.querySelector('.composer-plus')) === left(next.querySelector('.composer-plus')) &&
                 left(active.querySelector('.composer-send')) === left(next.querySelector('.composer-send'));
         })()""")
-        await move(page, (start[0] - 41.5, start[1]), -16, 0, 200)
+        await move(page, (start[0] - 93, start[1]), -43, 0, 200)
         await frames(page)
         assert await page.evaluate("""(() => {
             const field = document.querySelector('.composer-preview .composer-input');
             return field.placeholder === 'New topic' && Number(getComputedStyle(field).opacity) > .7 &&
                 Number(getComputedStyle(document.querySelector('.composer-input')).opacity) < .3;
         })()""")
+        await move(page, (start[0] - 136, start[1]), 70, 0, 240)
+        await asyncio.sleep(.1)
         await touch(page, "touchEnd")
         await settled(page)
         assert await side_of(page) == "Chat"
@@ -888,11 +895,11 @@ async def test_tall_draft_moves_glass_and_approval_together(browser, hermes_home
             const top = glass ? glass.getBoundingClientRect().top : rect('.composer-card').top;
             return [top, rect('.approval-card').bottom, rect('.composer-face:not([hidden]):not(.composer-preview) .composer-row').bottom];
         })()'''
-        for dx in (-90, 90):
+        for dx in (-180, 180):
             start = await grip(page)
             before = await page.evaluate(positions)
             await touch(page, "touchStart", start)
-            half = 41.5 if dx > 0 else -41.5
+            half = 93 if dx > 0 else -93
             await move(page, start, half, 0, 180)
             await frames(page)
             middle = await page.evaluate(positions)
@@ -921,7 +928,7 @@ async def test_recipient_rows_crossfade_without_new_controls(browser, hermes_hom
         await page.tap(ROW, "주간 계획")
         await page.shows(TITLE, "주간 계획")
         await settled(page)
-        for dx in (-41.5, 41.5):
+        for dx in (-93, 93):
             start = await grip(page)
             await touch(page, "touchStart", start)
             await move(page, start, dx, 0, 200)
@@ -943,6 +950,14 @@ async def test_one_action_follows_marked_text_and_ignores_a_changed_press(browse
     async with opened(browser, hermes_home, screen={"width": 390, "height": 852}, scheme=scheme) as room:
         page = room.page
         stop = css("composer-stop")
+
+        async def released():
+            # 터치가 끝나도 브라우저가 :active를 잠깐 유지한다. 누름 효과가 풀린 뒤 위치와 크기를 잰다.
+            return await page.evaluate("""(() => {
+                const button = document.querySelector('.composer-action');
+                return !button.matches(':active') && getComputedStyle(button).transform === 'none';
+            })()""")
+
         gate = Gate()
         room.fake.script(HEAD, Delta("답을 쓰는 중"), Wait(gate), Complete(text="완료"))
         await send(room.env, room.topic, "먼저 보낸 글")
@@ -963,7 +978,8 @@ async def test_one_action_follows_marked_text_and_ignores_a_changed_press(browse
             await touch(page, "touchEnd")
             assert await page.value(INPUT) == "ㄱ"
             await page.call("Input.insertText", {"text": "그리고"})
-            await asyncio.sleep(0.2)
+            await page.until(released, "보내기 누름 효과 종료")
+            await settled(page)
             assert await page.attrs(SEND, "aria-label") == ["보내기"]
             assert await page.attrs(SEND, "aria-description") == ["길게 누르면 끼워 넣기"]
             assert await page.box(SEND) == box
@@ -975,6 +991,7 @@ async def test_one_action_follows_marked_text_and_ignores_a_changed_press(browse
             await asyncio.sleep(0.55)
             await touch(page, "touchEnd")
             await page.gone(SEND)
+            await page.until(released, "정지 누름 효과 종료")
             assert await page.box(stop) == box
             assert await page.evaluate("document.activeElement.tagName") == "TEXTAREA"
             assert await page.attrs(stop, "aria-description") == [None]
@@ -985,7 +1002,7 @@ async def test_one_action_follows_marked_text_and_ignores_a_changed_press(browse
         await page.shows(SEND + ":disabled")
 
 
-async def half_drag(page, dx=-41.5):
+async def half_drag(page, dx=-93):
     start = await grip(page)
     await touch(page, "touchStart", start)
     await move(page, start, dx, 0, 180)
@@ -1087,10 +1104,312 @@ async def test_photo_preview_during_drag(browser, hermes_home, tmp_path):
         page = room.page
         await attach_photo(page, tmp_path)
         await go(page, "New topic")
-        await half_drag(page, 41.5)
+        await half_drag(page, 93)
         await page.shot("photo-drag")
         assert await page.evaluate("""(() => {
             const canvases = [...document.querySelectorAll('canvas.attach-thumb')];
             return canvases.length === 2 && canvases[0].toDataURL() === canvases[1].toDataURL();
         })()""")
         await touch(page, "touchEnd")
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+@async_test
+async def test_new_topic_uses_its_own_settings_and_keeps_rejected_draft(browser, hermes_home, width):
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}, before=ready()) as room:
+        page = room.page
+        await go(page, "New topic")
+        chip = ".composer-start " + css("setting-model")
+        assert await page.count(css("setting-context")) == 0
+        await page.shows(chip, "Opus 5.6")
+        await page.shows(chip, "기본")
+        await page.tap(chip)
+        await page.tap(css("agent-model"))
+        await page.tap(css("model-option"), "Sonnet 5.2")
+        await asyncio.sleep(.45)
+        await page.tap(css("permission-option", value="Plan"))
+        await page.evaluate("""(() => {
+            const slider = document.querySelector('.agent-range');
+            slider.value = '3';
+            slider.dispatchEvent(new Event('change'));
+        })()""")
+        await close_sheet(page)
+        await page.type(FIELD, "새 일")
+        await go(page, "Chat")
+        await page.shows(css("setting-model"), "Opus 5.6")
+        await go(page, "New topic")
+        await page.shows(chip, "Max")
+        path = f"{API}/projects/{room.project}/topics/start"
+        room.server.fail("POST", path, 400, {"error": {"code": "invalid_value", "details": {"field": "settings"}}})
+        await page.tap(START)
+        await page.shows(".newtopic-line", "설정")
+        assert await page.value(FIELD) == "새 일"
+        await page.shows(chip, "Sonnet 5.2")
+        posts = [r for r in room.server.requests if r.path == path and r.method == "POST"]
+        assert len(posts) == 1
+        assert posts[0].body["settings"] == {HEAD: {"model": SONNET, "permission": "Plan", "reasoning": "Max"}}
+        assert not any(r.method == "PUT" and r.path.endswith("/settings") for r in room.server.requests)
+        # 서버 쪽 구현과 독립적으로 생성 성공 시 초안이 비워지는지 확인한다.
+        room.server.fail("POST", path, 201, {"topic": {"id": room.topic, "project_id": room.project},
+                                            "message": {"id": "created"}, "deliveries": []})
+        await page.tap(START)
+        await page.gone(css("newtopic-notice"))
+        if await side_of(page) == "Chat":
+            await go(page, "New topic")
+        await page.shows(chip, "Opus 5.6")
+        assert await page.value(FIELD) == ""
+
+
+@pytest.mark.parametrize("width", [320, 390])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@async_test
+async def test_follow_frames(browser, hermes_home, width, scheme):
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}, scheme=scheme, before=ready()) as room:
+        page = room.page
+        await page.shows(css("setting-model"), "Opus 5.6")
+        for side in (0, 1):
+            await settled(page)
+            x, y = await grip(page)
+            span = min(170, (width - 24) * .46)
+            await page.shot(f"app-{width}-{scheme}-{side}-0")
+            await touch(page, "touchStart", (x, y))
+            for step in range(1, 5):
+                progress = step / 4
+                await touch(page, "touchMove", (x - 8 - span * progress, y))
+                await frames(page)
+                values = await page.evaluate("""[...document.querySelectorAll('.composer-face:not([hidden])')].map(face => {
+                    const field = getComputedStyle(face.querySelector('textarea'));
+                    const row = getComputedStyle(face.querySelector('.composer-settings'));
+                    return [new DOMMatrix(field.transform).m41, new DOMMatrix(row.transform).m41,
+                        Number(row.opacity), face.querySelector('.composer-round').getBoundingClientRect().left];
+                })""")
+                assert len(values) == 2
+                for i, (tx, row, opacity, left) in enumerate(values):
+                    assert abs(tx - (i - progress) * (184 if i else 30)) < 1
+                    assert abs(row - (i - progress) * 14) < .15
+                    assert abs(opacity - max(0, 1 - 2 * abs(progress - i))) < .02
+                    assert left == values[0][-1]
+                await page.shot(f"app-{width}-{scheme}-{side}-{step}")
+            await touch(page, "touchEnd")
+            await settled(page)
+            assert await side_of(page) == ("Chat" if side else "New topic")
+
+
+@async_test
+async def test_start_choices_follow_the_first_recipient(browser, hermes_home):
+    async with opened(browser, hermes_home) as room:
+        page = room.page
+        await open_drawer(page)
+        await page.tap(ROW, "주간 계획")
+        await page.shows(TITLE, "주간 계획")
+        await settled(page)
+        await go(page, "New topic")
+        chip = ".composer-start " + css("setting-model")
+        await page.tap(chip)
+        await page.tap(css("permission-option", value="Plan"))
+        await close_sheet(page)
+        await page.type(FIELD, "@atlas @mira ")
+        await page.shows(chip + '[aria-label*="Ask"]')
+        await page.shows(".newtopic-choice", "Plan")
+        await page.tap(".newtopic-choice")
+        await page.shows(css("permission-option", value="Plan") + '[aria-pressed="true"]')
+        await close_sheet(page)
+        await page.tap(chip)
+        await page.tap(css("permission-option", value="Accept edits"))
+        await close_sheet(page)
+        await page.tap(FIELD)
+        await page.evaluate("document.activeElement.select()")
+        await page.call("Input.insertText", {"text": "@mira 확인"})
+        await page.shows(chip + '[aria-label*="Plan"]')
+        path = f"{API}/projects/{room.world.project_id}/topics/start"
+        room.server.fail("POST", path, 400, {"error": {"code": "invalid_value", "details": {"field": "settings"}}})
+        await page.tap(START)
+        await page.shows(css("newtopic-notice"), "설정")
+        [request] = [r for r in room.server.requests if r.path == path and r.method == "POST"]
+        assert request.body["settings"] == {"mira": {"permission": "Plan"}}
+
+
+@async_test
+async def test_swipe_resumes_a_returning_spring(browser, hermes_home):
+    async with opened(browser, hermes_home) as room:
+        page = room.page
+        # 같은 프레임에서 다시 잡아 시간 경과로 인한 이동을 제외한다.
+        result = await page.evaluate("""(() => {
+            const row = document.querySelector('.composer-row');
+            const fire = (type, x, id) => row.dispatchEvent(new PointerEvent(type, {
+                pointerId:id, pointerType:'touch', isPrimary:true, clientX:x, clientY:600, bubbles:true
+            }));
+            const pos = () => document.querySelector('.composer-input').getBoundingClientRect().left;
+            fire('pointerdown', 180, 71);
+            fire('pointermove', 119, 71);
+            fire('pointercancel', 119, 71);
+            const before = pos();
+            fire('pointerdown', 180, 72);
+            fire('pointermove', 170, 72);
+            const after = pos();
+            fire('pointercancel', 170, 72);
+            return [before, after];
+        })()""")
+        assert result[0] < 25 and abs(result[1] - result[0]) < 1
+        await settled(page)
+        await page.gone(".composer-preview")
+        assert await side_of(page) == "Chat"
+
+
+@pytest.mark.parametrize("width", [320, 390])
+@async_test
+async def test_draft_permission_in_both_editors(browser, hermes_home, width):
+    async with opened(browser, hermes_home, before=ready(), screen={"width": width, "height": 852}) as room:
+        page = room.page
+        await go(page, "New topic")
+        await page.type(FIELD, "새 작업")
+        chip = ".composer-start " + css("setting-model")
+        await page.tap(chip)
+        await page.tap(css("permission-option", value="Bypass"))
+        await page.tap(css("confirm-ok"))
+        await page.gone(css("confirm"))
+        await close_sheet(page)
+        await settled(page)
+        await page.shot(f"bypass-{width}")
+        async def check_permission(selector):
+            await page.shows(selector, "Bypass")
+            assert await page.evaluate(f"""(() => {{
+                const tag = document.querySelector({json.dumps(selector + " .setting-permission")});
+                const rect = tag.getBoundingClientRect();
+                const button = tag.closest('button').getBoundingClientRect();
+                return tag.scrollWidth <= tag.clientWidth && rect.left >= button.left && rect.right <= button.right
+                    && rect.right <= innerWidth && rect.height > 0;
+            }})()""")
+
+        await check_permission(chip)
+        await open_newtopic(page)
+        await settled(page)
+        await page.shot(f"newtopic-{width}")
+        modal = SHEET + " " + css("setting-model")
+        await check_permission(modal)
+        await page.tap(modal)
+        await page.tap(css("permission-option", value="Plan"))
+        await page.tap(css("sheet-close"))
+        await page.shows(modal, "Plan")
+        assert await page.value(SHEET + " " + css("newtopic-input")) == "새 작업"
+        path = f"{API}/projects/{room.project}/topics/start"
+        room.server.fail("POST", path, 503, {"error": {"code": "hermes_unavailable"}})
+        await page.tap(SHEET + " " + css("newtopic-send"))
+        await page.shows(css("newtopic-notice"), "Hermes")
+        await page.shows(modal + ":enabled", "Plan")
+        [post] = [r for r in room.server.requests if r.path == path and r.method == "POST"]
+        assert post.body["settings"] == {HEAD: {"permission": "Plan"}}
+        await page.tap(modal)
+        await page.tap(".agent-page .btn", "직원 기본값으로 되돌리기")
+        await page.tap(css("sheet-close"))
+        await page.shows(modal + '[aria-label*="Ask"]')
+        room.server.fail("POST", path, 502, {"error": {"code": "hermes_error"}})
+        await page.tap(SHEET + " " + css("newtopic-send"))
+        await page.shows(css("newtopic-notice"), "Hermes에서 오류")
+        posts = [r for r in room.server.requests if r.path == path and r.method == "POST"]
+        assert len(posts) == 2 and "settings" not in posts[-1].body
+
+
+@async_test
+async def test_short_model_flick_does_not_also_open_settings(browser, hermes_home):
+    async with opened(browser, hermes_home) as room:
+        page = room.page
+        x, y = await spot(page, css("setting-model"))
+        begin = time.time() - .023
+        for kind, ms, dx in [("touchStart", 0, 0), ("touchMove", 18, 11), ("touchEnd", 23, 11)]:
+            points = [] if kind == "touchEnd" else [{"x": x - dx, "y": y, "id": 0}]
+            await page.call("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points, "timestamp": begin + ms / 1000})
+        await settled(page)
+        assert await side_of(page) == "New topic"
+        assert not await page.count(SHEET)
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@async_test
+async def test_second_recipient_permission_and_large_text(browser, hermes_home, scheme):
+    async with opened(browser, hermes_home, screen={"width": 320, "height": 852}, scheme=scheme) as room:
+        page = room.page
+        await open_drawer(page)
+        await page.tap(ROW, "주간 계획")
+        await page.shows(TITLE, "주간 계획")
+        await settled(page)
+        await go(page, "New topic")
+        chip = ".composer-start " + css("setting-model")
+        normal = await page.box(".composer-card")
+        await page.tap(chip)
+        await page.tap(css("permission-option", value="Bypass"))
+        await page.tap(css("confirm-ok"))
+        await page.gone(css("confirm"))
+        await close_sheet(page)
+        await settled(page)
+        assert (await page.box(".composer-card"))["height"] == normal["height"]
+        await page.evaluate("document.querySelector('.composer-start .setting-chip').style.fontSize = '20px'")
+        await frames(page)
+        large = await page.box(chip)
+        bar = await page.box(".composer-start .setting-bar")
+        await page.evaluate("document.querySelector('.composer-start .setting-chip').style.removeProperty('font-size')")
+        await page.type(FIELD, "@atlas @mira 함께 확인")
+        await page.shows(".newtopic-choice", "Bypass")
+        await settled(page)
+        await page.shot("bypass-two-320-" + scheme)
+        box = await page.box(".newtopic-choice")
+        color = await page.evaluate(r"""(() => {
+            const node = document.querySelector('.newtopic-choice');
+            return getComputedStyle(node).color.match(/\d+/g).map(Number);
+        })()""")
+        data = await page.call("Page.captureScreenshot", {"format": "png"})
+        image = Image.open(io.BytesIO(base64.b64decode(data["data"]))).convert("RGB")
+        scale = image.width / 320
+        background = image.getpixel((round((box["left"] + 3) * scale), round((box["y"] + box["height"] / 2) * scale)))
+
+        def luminance(rgb):
+            channels = [value / 255 for value in rgb]
+            linear = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in channels]
+            return .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2]
+
+        low, high = sorted((luminance(color), luminance(background)))
+        assert (high + .05) / (low + .05) >= 4.5, (color, background)
+        assert box["height"] >= 44 and box["right"] <= 320
+        # 둘째 직원의 한 줄(36px)과 간격(6px)만큼만 늘어난다.
+        assert (await page.box(".composer-card"))["height"] == normal["height"] + 42
+        assert large["height"] >= 48 and bar["height"] >= large["height"]
+
+
+@async_test
+async def test_newtopic_retry_after_model_errors_keeps_one_request(browser, hermes_home):
+    from test_webapp_light import assert_locked, live, started, topic_count, unknown_start
+
+    async with unknown_start(browser, hermes_home) as s:
+        await live(s.page)
+        for status, code in [(503, "hermes_unavailable"), (502, "hermes_error")]:
+            s.server.fail("POST", API + started(s), status, {"error": {"code": code}})
+            await s.page.tap(css("newtopic-retry"))
+            await s.page.shows(css("newtopic-retry") + ":enabled")
+            await assert_locked(s.page)
+        await s.page.tap(css("newtopic-retry"))
+        await s.page.gone(SHEET)
+        bodies = await s.only("POST", started(s), None, None, None, None)
+        assert bodies[0]["client_message_id"] and bodies == [bodies[0]] * 4
+        assert topic_count(s) == 2  # 원래 주제와 첨부를 넣어 만든 주제 하나
+
+
+@async_test
+async def test_push_leaves_nested_newtopic_settings_and_keeps_draft(browser, hermes_home):
+    async with opened(browser, hermes_home, before=seeded) as room:
+        page = room.page
+        await open_newtopic(page)
+        field = SHEET + " " + css("newtopic-input")
+        await page.type(field, "쓰던 글")
+        await page.tap(SHEET + " " + css("setting-model"))
+        await page.shows(css("agent-model"))
+        await page.evaluate(f"""navigator.serviceWorker.dispatchEvent(new MessageEvent('message', {{
+            data: {{type: 'open', topicId: {json.dumps(room.world.topic_id)}}}, ports: [new MessageChannel().port1]
+        }}))""")
+        await page.shows(TITLE, "주간 계획")
+        await page.gone(SHEET)
+        await open_drawer(page)
+        await page.tap(ROW, "오늘 할 일")
+        await page.shows(TITLE, "오늘 할 일")
+        await settled(page)
+        await open_newtopic(page)
+        assert await page.value(field) == "쓰던 글"

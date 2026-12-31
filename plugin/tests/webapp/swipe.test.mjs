@@ -4,8 +4,8 @@ import { bindSwipe, composerSwipeLimit, judgeEnd, judgeStart, progressAt, rootOf
 
 const WIDTH = 300;
 
-test('입력창은 폭의 20%를 밀어 전환한다. 최소 56px, 최대 76px', () => {
-  assert.deepEqual([260, 296, 336, 366, 406].map(composerSwipeLimit), [56, 59, 67, 73, 76]);
+test('입력창은 폭의 46%를 따라간다. 최대 170px', () => {
+  assert.deepEqual([260, 296, 336, 366, 406].map((w) => Number(composerSwipeLimit(w).toFixed(2))), [119.6, 136.16, 154.56, 168.36, 170]);
 });
 
 /** 요소 대역. `matches`는 `태그`, `[이름]`, `[이름="값"]`을 쉼표로 이은 것만 안다. */

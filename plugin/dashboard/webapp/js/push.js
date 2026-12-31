@@ -618,7 +618,7 @@ export function createPush({ api, store, session, ui, window, now, timers }) {
       return showBanner({ id: `open:${topicId}`, kind: 'open', title: '알림의 대화가 기다려요', body: '하던 일이 끝나면 열어 주세요', topicId });
     }
     closeBanner();
-    ui.close();
+    ui.close({ all: true });
     ui.closeDrawer();
     if (store.get().artifact) session.closeArtifact();
     session.openFromLink({ topicId });

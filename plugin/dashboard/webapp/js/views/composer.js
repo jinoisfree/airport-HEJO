@@ -261,7 +261,7 @@ export function mountComposer(root, deps) {
   const steerButton = h('button', {
     class: 'composer-steer press', type: 'button', testid: 'composer-steer', hidden: true, on: { click: () => submit('steer') },
   }, h('span', {}, '지금 끼워 넣기'), h('span', { class: 'composer-steer-note' }, '현재 답에 반영되지 않을 수 있어요'));
-  const action = h('button', { class: 'composer-round composer-action tap', type: 'button' }, icon('send'), icon('stop'));
+  const action = h('button', { class: 'composer-round composer-action press tap', type: 'button' }, icon('send'), icon('stop'));
   const actions = h('div', { class: 'composer-actions' }, steerButton, action);
   const people = h('div', { class: 'composer-chat-people' }, pill);
   const card = h('div', { class: 'composer-face' }, notice, only, people, picker, h('div', {}, stripRoot, field),

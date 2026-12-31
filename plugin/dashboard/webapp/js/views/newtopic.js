@@ -3,6 +3,7 @@ import { LIMITS, errorText } from '../contract.js';
 import { h, icon, setText } from '../dom.js';
 import { countChars, draftKey, hasContent, hasSecretFiles, headWarning, isEditable, isSecret, isSendable, recipientOf } from '../newtopic.js';
 import { mountStrip } from './attachments.js';
+import { mountSettingChips } from './settings.js';
 import { createMenu } from './menu.js';
 
 const REASON = Object.freeze({ mentioned: '멘션', lead: '프로젝트 담당', unknown: '멤버가 아님', none: '받는 직원 없음' });
@@ -26,7 +27,7 @@ function noticeOf(start, text, projectId, hasRefusedFiles) {
 }
 
 // 질문창과 입력창은 같은 프로젝트 초안과 같은 전송·재시도 절차를 쓴다.
-export function mountTopicStart(body, { projectId, inline }, deps) {
+export function mountTopicStart(body, { projectId, inline, resuming }, deps) {
   const { store, session, starts, attach } = deps;
   const key = draftKey(projectId);
   const { head, drafts } = store.get();
@@ -39,7 +40,7 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
   let shown = [];
   let refused = false; // 시크릿 모드에서 파일을 붙이려 했다. 글을 고치거나 시크릿을 바꾸거나 보내면 지운다
   // 시크릿만 켜고 닫은 카드를 새로 열면 꺼져 있다.
-  if (!inline && !hasContent(store.get(), projectId)) session.setDraft(key, null);
+  if (!inline && !resuming && !hasContent(store.get(), projectId)) session.setDraft(key, null);
 
   const editable = () => isEditable(store.get(), projectId);
   const secret = () => isSecret(store.get(), projectId);
@@ -76,14 +77,23 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
   const retryButton = h('button', { class: 'btn btn-primary', type: 'button', testid: 'newtopic-retry', hidden: true }, '다시 보내기');
   const slot = inline && h('div', { class: 'composer-side-slot' });
   if (inline) Object.assign(inline, { render, rows: { people: recipients, slot, secret: secretBox } });
+  const settingsRoot = h('div', { class: 'composer-settings' });
+  const others = h('div', { class: 'newtopic-others', hidden: true });
   const actions = h('div', { class: inline ? 'composer-row' : 'newtopic-actions' },
-    attachButton, inline && h('span', { class: 'composer-default' }, icon('cpu'), '직원 기본 모델'),
+    attachButton, inline && settingsRoot,
     slot, spinner, cancelButton, sendButton, retryButton);
   const card = h('div', { class: inline ? 'composer-face composer-start' : 'newtopic', testid: 'newtopic' },
     warning, !inline && h('h2', { class: 'newtopic-title' }, '무엇을 할까요?'), !inline && place,
-    recipient, recipients, inline && picker, inline && secretGuide, h('div', {}, chips, field), notice, !inline && secretBox, actions);
+    recipient, recipients, inline && picker, inline && secretGuide, h('div', {}, chips, field), notice, others, !inline && settingsRoot, !inline && secretBox, actions);
   body.append(card);
 
+  const target = (profile) => ({
+    projectId, profile, returnTo: inline ? null : { name: 'newtopic', arg: { projectId, resuming: true } },
+  });
+  const choices = mountSettingChips(settingsRoot, deps, () => {
+    const profile = recipientOf(input.value, project()).members[0]?.profile;
+    return profile ? target(profile) : null;
+  }, { draft: true, preview: inline?.preview });
   const strip = mountStrip(chips, deps, () => key);
   // 밀기 장식은 분리된 노드에 한 번만 그린다. 초점·입력·전송·메뉴를 연결하지 않는다.
   if (inline?.preview) {
@@ -121,8 +131,9 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
     if (!active() || !editable()) return;
     const text = input.value;
     refused = false;
-    session.setDraft(key, text || isOn || store.get().uploads[key]?.length
-      ? { text, to: [], ...(owner && { owner }), ...(isOn && { secret: true }) } : null);
+    const settings = store.get().drafts[key]?.settings;
+    session.setDraft(key, text || isOn || settings || store.get().uploads[key]?.length
+      ? { text, to: [], ...(settings && { settings }), ...(owner && { owner }), ...(isOn && { secret: true }) } : null);
     render();
   }
 
@@ -202,6 +213,18 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
     const hasFiles = hasSecretFiles(state, projectId);
     const text = input.value;
     const { state: rule, members } = recipientOf(text, project());
+    // 첫 직원 외에 설정을 골라 둔 수신자도 전송 전에 확인하고 바꿀 수 있다.
+    const extra = [];
+    for (const { profile, display_name } of members.slice(1)) {
+      const picked = state.drafts[key]?.settings?.[profile];
+      if (!picked) continue;
+      const summary = [display_name || profile, picked.model?.id, picked.reasoning, picked.permission].filter(Boolean);
+      extra.push(h('button', { class: 'chip setting-chip newtopic-choice press tap', type: 'button', disabled: !canEdit, 'aria-haspopup': 'dialog',
+        data: { permission: picked.permission || '' }, on: { click: () => deps.ui.open('agent', target(profile)) } },
+      h('span', {}, summary.join(' · ')), icon('chevron-down')));
+    }
+    others.replaceChildren(...extra);
+    others.hidden = !extra.length;
     const isBlocked = canEdit && !members.length;
     const headChange = headWarning(state, projectId, owner);
 
@@ -300,6 +323,7 @@ export function mountTopicStart(body, { projectId, inline }, deps) {
   return () => {
     mounted = false;
     unsubscribe();
+    choices?.destroy();
     menu.destroy();
     strip.destroy();
   };

@@ -398,7 +398,7 @@ test('카드의 제목 바로 아래에 만들 프로젝트의 이름이 있다.
     const listeners = [];
     const body = new FakeNode('div');
     const store = { get: () => state, subscribe(fn) { listeners.push(fn); return () => {}; } };
-    sheets.newtopic.mount(body, { projectId }, { store, session: { setDraft() {} }, starts: {}, attach: { ready: () => true, onRefuse: () => () => {} } });
+    sheets.newtopic.mount(body, { projectId }, { store, settings: { loadModels() {} }, session: { setDraft() {} }, starts: {}, attach: { ready: () => true, onRefuse: () => () => {} } });
     const { children } = body.children[0];
     return {
       /** 보이는 줄의 글자. 제목부터 두 줄이다. */
@@ -439,9 +439,11 @@ class FakeNode {
   constructor(tag, text = '') {
     Object.assign(this, {
       tag, text, children: [], parent: null, dataset: {}, attributes: {}, heard: [], value: '', selectionStart: 0, disabled: false,
-      classList: { toggle() {} }, style: { setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} }, style: { setProperty() {} },
     });
   }
+  get firstChild() { return this.children[0]; }
+  prepend(node) { node.parent = this; this.children.unshift(node); }
   get textContent() { return this.text + this.children.map((child) => child.textContent).join(''); }
   set textContent(text) { this.replaceChildren(); this.text = text; }
   get hidden() { return 'hidden' in this.attributes; }
@@ -517,7 +519,7 @@ async function openCard({ answer = () => RESULT, project = PROJECT } = {}) {
       env.close?.();
       env.root = new FakeNode('div');
       store.update((s) => ({ ...s, sheet: { name: 'newtopic', arg: { projectId: 'p1' } } }));
-      env.close = sheets.newtopic.mount(env.root, { projectId: 'p1' }, { store, session, starts, attach });
+      env.close = sheets.newtopic.mount(env.root, { projectId: 'p1' }, { store, session, starts, attach, settings: { loadModels() {} } });
       env.get('attach-input').addEventListener('click', () => { env.picks += 1; });
     },
   };
@@ -682,4 +684,70 @@ test('거절된 글을 지우고 취소하면 다시 연 빈 카드에 오류가
 test('금융 공간의 새 주제 카드에는 시크릿 모드가 없다', async () => {
   const isHidden = async (project) => (await openCard({ project })).get('secret').parent.hidden;
   assert.deepEqual([await isHidden({ ...PROJECT, kind: 'finance' }), await isHidden({ ...PROJECT, kind: 'general' })], [true, false]);
+});
+
+test('새 주제에는 이번 수신자의 선택만 싣고 거절 뒤에는 원래 초안을 보존한다', async () => {
+  const env = setup();
+  const atlas = { model: { provider: 'anthropic', id: 'claude-opus-5-6' }, reasoning: 'High' };
+  const nova = { permission: 'Plan' };
+  const draft = { text: '@atlas @nova 함께', to: [], settings: { atlas, nova, mira: { permission: 'Ask' } } };
+  env.store.update((s) => ({ ...s, drafts: { [KEY]: draft } }));
+  env.starts.start('p1');
+  await settle();
+  assert.deepEqual(env.calls[0].body.settings, { atlas, nova });
+  await env.calls[0].fail(contractError(400, 'invalid_value', { field: 'settings' }));
+  assert.equal(env.start().state, 'failed');
+  assert.deepEqual(env.store.get().drafts[KEY], draft);
+  assert.equal(env.calls.length, 1);
+  env.starts.start('p1');
+  await settle();
+  assert.deepEqual(env.calls[1].body.settings, { atlas, nova });
+  await env.calls[1].ok();
+  assert.equal(env.store.get().drafts[KEY], undefined);
+});
+
+for (const [status, code] of [[503, 'hermes_unavailable'], [502, 'hermes_error']]) {
+  test(`새 주제 ${code}는 글과 첨부와 선택을 남긴 확정 실패다`, async () => {
+    const env = setup({ files: [{ name: 'a.txt' }] });
+    const draft = { text: '다시', to: [], settings: { atlas: { model: { provider: 'anthropic', id: 'claude-opus-5-6' } } } };
+    env.store.update((s) => ({ ...s, drafts: { [KEY]: draft } }));
+    env.starts.start('p1');
+    await settle();
+    await env.calls[0].fail(contractError(status, code));
+    assert.equal(env.start().state, 'failed');
+    assert.equal(env.start().error.code, code);
+    assert.deepEqual(env.store.get().drafts[KEY], draft);
+    assert.deepEqual(env.done, []);
+    env.starts.start('p1');
+    await settle();
+    assert.deepEqual(env.keys(), ['c1', 'c2']);
+    assert.deepEqual(env.calls[1].body.attachments, [{ name: 'a.txt' }]);
+  });
+}
+
+test('새 주제의 시크릿 모델 거절은 이유와 기본값 복원을 안내한다', async () => {
+  const env = await openCard({ answer() { throw contractError(400, 'invalid_value', { field: 'model' }); } });
+  await env.write('글');
+  await env.press('secret');
+  await env.press('send');
+  assert.match(env.notice(), /시크릿.*모델.*기본값/);
+});
+
+test('끊긴 뒤 같은 번호의 모델 조회가 여러 번 실패해도 먼저 보낸 요청이 끝날 수 있다', async () => {
+  const env = await sent({ files: [{ name: '일.txt' }] });
+  await env.calls[0].fail(lost());
+  for (const [status, code] of [[503, 'hermes_unavailable'], [502, 'hermes_error']]) {
+    env.starts.retry('p1');
+    env.starts.retry('p1');
+    await env.calls.at(-1).fail(contractError(status, code));
+    assert.equal(env.start().state, 'unknown');
+    env.starts.start('p1');
+    await settle();
+    assert.equal(env.start().state, 'unknown');
+  }
+  env.starts.retry('p1');
+  assert.deepEqual(env.keys(), ['c1', 'c1', 'c1', 'c1']);
+  assert.equal(new Set(env.calls.map((call) => call.json)).size, 1);
+  await env.calls.at(-1).ok();
+  assert.deepEqual(env.done, [['close'], ['clear', KEY], ['select', 't9'], ['deliveries', 1]]);
 });

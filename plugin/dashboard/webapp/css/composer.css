@@ -18,7 +18,6 @@
 .composer-recipients { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .composer-recipients .composer-pill { align-self: center; }
 .composer-recipients > div { flex: none; }
-.composer-default { display: inline-flex; align-items: center; height: 36px; margin-right: auto; gap: 5px; color: var(--field-dim); font-size: 13px; }
 .composer-start .newtopic-guide:empty { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .composer .composer-face { transition: none !important; animation: none !important; }
@@ -42,8 +41,7 @@
 .composer-preview.composer-start { --key-ink: #0a0d12; }
 .composer-preview .composer-plus { visibility: hidden; }
 .composer-turning .composer-field {
-  overflow: clip;
-  mask-image: linear-gradient(to right, transparent, black 4px, black calc(100% - 10px), transparent);
+  clip-path: inset(0 -10px 0 -30px);
 }
 .composer-card { --glass-border: rgb(255 255 255 / .16); --glass-shadow: 0 8px 30px rgb(0 0 0 / .32), inset 0 1px 0 rgb(255 255 255 / .08);
   position: relative; z-index: 0; border-radius: 28px; color: var(--field-ink); }
@@ -137,7 +135,8 @@
 .composer-action > [data-icon] { position: absolute; pointer-events: none; transition: opacity 140ms; }
 .composer-action[data-action="stop"] > [data-icon="send"],
 .composer-action[data-action="send"] > [data-icon="stop"] { opacity: 0; }
-.composer-action { transition: background-color 140ms, color 140ms; }
+.composer-action { transition: background-color 140ms, color 140ms, transform .1s ease-out; }
+.composer-preview .composer-action { transition-property: none; }
 @media (prefers-reduced-motion: reduce) {
   .composer-action, .composer-action > [data-icon] { transition-property: none; }
 }
@@ -168,12 +167,10 @@
 }
 .composer-solo .composer-row { gap: 0; margin-inline: -12px -4px; align-items: center; }
 .composer-solo :is(.composer-plus, .composer-actions, .composer-start .composer-send) { margin-inline: 4px; }
-.composer-solo .composer-default { min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; }
-.composer-solo .composer-default > [data-icon] { display: none; }
 .composer-solo .setting-bar { gap: 0; }
-.composer-solo .setting-context { flex: none; width: var(--tap); margin: 0; }
+.composer-solo .setting-context { flex: none; width: var(--tap); margin-left: auto; }
 .composer-solo .setting-context::after { left: 50%; }
-.composer-solo .setting-chip { max-width: calc(100% - var(--tap)); min-width: var(--tap); padding-inline: 3px; }
+.composer-solo .setting-chip { max-width: 100%; min-width: var(--tap); padding-inline: 3px; }
 .composer-compact .composer-settings { container: composer-settings / inline-size; }
 /* 좁으면 장식(그림, 꺾쇠)을 먼저 빼고 모델 이름을 줄인다. 추론 수준은 숨기지 않는다 */
 @container composer-settings (max-width: 176px) {

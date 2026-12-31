@@ -28,9 +28,9 @@ export function isSendable(text) {
 /** 글을 쓰고 고칠 수 있는가. 확정된 거절 뒤도 그렇다. */
 export const isEditable = (state, projectId) => ['failed', undefined].includes(state.starts[projectId]?.state);
 
-/** 작성 중인 글이나 첨부가 있는가. */
+/** 작성 중인 글이나 첨부, 직원별 선택이 있는가. */
 export const hasContent = (state, projectId) =>
-  Boolean(state.drafts[draftKey(projectId)]?.text || state.uploads[draftKey(projectId)]?.length);
+  Boolean(state.drafts[draftKey(projectId)]?.text || state.drafts[draftKey(projectId)]?.settings || state.uploads[draftKey(projectId)]?.length);
 
 /** 시크릿 모드를 켰는가. 초안과 같은 칸에 있어 초안을 버리면 함께 꺼진다. */
 export const isSecret = (state, projectId) => state.drafts[draftKey(projectId)]?.secret === true;
@@ -86,8 +86,14 @@ export function headWarning(state, projectId, owner) {
   return `헤드가 바뀌었어요. 이 초안을 보내려면 @${head.profile}로 받는 직원을 지정하세요.`;
 }
 
-/** 서버가 아무것도 만들지 않은 것이 확실한 실패. 401과 5xx를 비롯한 나머지는 만들어졌을 수 있다. */
-const isRejected = (failure) => failure?.contract === true && failure.status >= 400 && failure.status < 500;
+/** 모델 조회 실패는 이번 생성만 막는다. 같은 번호로 먼저 보낸 요청은 아직 끝나지 않았을 수 있다. */
+const isRejected = (failure, attempts) => failure?.contract === true && (
+  (failure.status >= 400 && failure.status < 500) ||
+  (attempts === 1 && (
+    (failure.status === 503 && failure.code === 'hermes_unavailable') ||
+    (failure.status === 502 && failure.code === 'hermes_error')
+  ))
+);
 
 const isStarted = (value) =>
   typeof value?.topic?.id === 'string' && typeof value.message?.id === 'string' && Array.isArray(value.deliveries);
@@ -130,6 +136,7 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
     let failure = null;
     const { ok, stale, value, error } = await session.request(async () => {
       try {
+        run.attempts += 1;
         return await api.startTopic(run.projectId, run.body);
       } catch (reason) {
         failure = reason; // request의 error에는 계약 오류였는지가 남지 않는다.
@@ -143,14 +150,19 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
       // 응답을 기다리다 사용자가 Chat이나 다른 주제로 옮겼으면 새 입력을 가로채지 않는다.
       if (!current || current()) session.selectTopic(value.topic.id);
       session.noteDeliveries(value.deliveries);
-    } else if (!isRejected(failure)) {
+    } else if (!isRejected(failure, run.attempts)) {
       show(run, 'unknown', error ?? BAD_RESPONSE);
     } else if (failure.code === 'topic_deleted') {
       discard(run.projectId);
       ui.toast(DELETED_TEXT, { tone: 'error' });
       session.reload();
     } else {
-      // 옛 서버는 secret을 모르는 칸이라며 거절한다.
+      if (failure.details?.field === 'model') {
+        return fail(run, { kind: failure.kind, code: run.body.secret ? 'start_secret_model' : 'start_model_rejected' });
+      }
+      if (run.body.settings && ['settings', 'reasoning', 'permission'].includes(failure.details?.field)) {
+        return fail(run, { kind: failure.kind, code: 'start_settings_rejected' });
+      }
       fail(run, failure.details?.field === 'secret' ? { kind: failure.kind, code: 'secret_unsupported' } : failure);
     }
   }
@@ -162,7 +174,7 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
       const secret = isSecret(state, projectId);
       const { state: rule, members } = draftRecipient(state, projectId);
       if (!isEditable(state, projectId) || !isSendable(text) || !members.length || hasSecretFiles(state, projectId)) return;
-      const run = { projectId, clientId: newId(), firstSentAt: now(), body: null };
+      const run = { projectId, clientId: newId(), firstSentAt: now(), attempts: 0, body: null };
       runs.set(projectId, run);
       show(run, 'sending');
       let attachments;
@@ -177,6 +189,12 @@ export function createStarts({ api, store, session, ui, attach, newId, now }) {
       if (rule === 'mentioned') run.body.to = members.map((member) => member.profile); // 없으면 서버가 담당에게 보낸다.
       if (attachments.length) run.body.attachments = attachments;
       if (secret) run.body.secret = true;
+      const choices = state.drafts[draftKey(projectId)]?.settings;
+      if (choices) {
+        const recipients = new Set(members.map((member) => member.profile));
+        const selected = Object.entries(choices).filter(([profile]) => recipients.has(profile));
+        if (selected.length) run.body.settings = Object.fromEntries(selected);
+      }
       await send(run, current);
     },
 

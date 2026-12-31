@@ -30,3 +30,20 @@
 @media (prefers-reduced-motion: reduce) {
   .newtopic-spinner { animation: none; }
 }
+
+.newtopic > .setting-root { flex: none; }
+.newtopic-others { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 위 간격 6px과 아래 2px까지 눌리게 하고, 아래 모델 단추의 터치 영역 4px은 비워 둔다. */
+.composer-start .newtopic-others { margin-block: -6px -2px; }
+.newtopic-choice { max-width: 100%; min-width: var(--tap); min-height: var(--tap); height: auto; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.setting-bar:has(.setting-permission:not([hidden])) { min-height: 36px; height: auto; }
+/* 좁은 입력창에서도 허용 정도는 모델 이름과 별도 줄에 온전히 보인다. */
+.setting-chip:has(.setting-permission:not([hidden])) {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 4px; min-height: 36px; height: auto; line-height: 1.3;
+}
+.setting-chip:has(.setting-permission:not([hidden])) > [data-icon] { display: none; }
+.setting-permission { grid-column: 1 / -1; text-align: left; font-weight: 600; }
+:is(.setting-permission, .newtopic-choice)[data-permission="Bypass"] { color: #ff9d94; font-weight: 750; }
+@media (prefers-color-scheme: light) {
+  :is(.setting-permission, .newtopic-choice)[data-permission="Bypass"] { color: #951f17; }
+}
