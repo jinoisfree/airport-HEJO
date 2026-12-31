@@ -162,8 +162,8 @@ TOOL_SCHEMA = {
         "photo {tab}: 사용자가 끝난 화면의 사진을 부탁했을 때만 그 탭을 찍어 지금 답에 한 장 붙입니다. tab은 작업 탭 확인으로 출력된 "
         "HEJO_TAB 줄 그대로입니다. 사용자 글에 답하는 턴에서만 되고, 거절되면 사유를 알리세요. "
         "dev_branch: 사용자 글에 답할 때 직할 HEJO 갈래만 기록합니다. 등록 {title, selector(등록된 폴더 또는 브랜치), "
-        "implementation(구현 Paseo 전체 번호), verification(검증 전체 번호), instruction(개발 지시만), base?(전체 기준 커밋)}. "
-        "추가 {branch_id, instruction}, 종료 {branch_id, finish:true}. 실행이나 전달은 하지 않습니다. 개인·금융·고객 글은 금지입니다. "
+        "implementation(구현 Paseo 전체 번호), verification?(검증 전체 번호), instruction(개발 지시만), base?(전체 기준 커밋)}. "
+        "추가·검증 담당 변경 {branch_id, instruction?, verification?}, 종료 {branch_id, finish:true}. 실행이나 전달은 하지 않습니다. 개인·금융·고객 글은 금지입니다. "
         "dev_list {}: 등록한 직할 갈래 번호는 마지막 branches 행에 있습니다. 이 헤드 주제와 짝인 개발 하나(linked가 true), 짝이 없으면 이어 갈 수 있는 기존 개발 목록. status와 hold(멈춤 사유)로 "
         "지금 상태를 보고, ended가 true면 끝난 개발입니다. offer는 이 대화에 보여 준 푸시 내용이 지금도 유효할 때만 있습니다"
         "(approval_id, commit, branch, shown_at). "
@@ -970,9 +970,9 @@ class HeadOps:
 
     def _dev_branch(self, flags: SessionFlags, **fields) -> list[dict[str, Any]]:
         if "branch_id" in fields:
-            if fields.keys() - {"branch_id", "instruction", "finish"}:
+            if fields.keys() - {"branch_id", "instruction", "finish", "verification"}:
                 raise _BadArgs
-        elif "finish" in fields or not {"title", "selector", "implementation", "verification", "instruction"} <= fields.keys():
+        elif "finish" in fields or not {"title", "selector", "implementation", "instruction"} <= fields.keys():
             raise _BadArgs
         if "title" in fields and len(fields["title"]) > DEV_TITLE_MAX_CHARS:
             raise Refused(DEV_BAD_TITLE)

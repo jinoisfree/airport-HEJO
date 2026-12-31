@@ -215,9 +215,18 @@ async def project_usage(request: Request) -> Response:
 
 
 # -- 주제 -------------------------------------------------------------------------------------------------------
+def _topic_response(request, data):
+    from .subtask_watch import for_request
+
+    render = for_request(runtime.get_runtime(), request)
+    if render:
+        data = dict(data, items=[render(row) for row in data["items"]]) if "items" in data else render(data)
+    return _ok(data)
+
+
 @router.get("/projects/{project_id}/topics", include_in_schema=False)
 async def list_topics(request: Request) -> Response:
-    return _ok(_svc().list_topics(_p(request, "project_id"), _query(request)))
+    return _topic_response(request, _svc().list_topics(_p(request, "project_id"), _query(request)))
 
 
 @router.get("/projects/{project_id}/topic-groups", include_in_schema=False)
@@ -237,7 +246,7 @@ async def classify_topics(request: Request) -> Response:
 
 @router.get("/recent-topics", include_in_schema=False)
 async def recent_topics(request: Request) -> Response:
-    return _ok(_svc().recent_topics(_query(request)))
+    return _topic_response(request, _svc().recent_topics(_query(request)))
 
 
 @router.get("/unread-topics", include_in_schema=False)
@@ -262,7 +271,7 @@ async def start_topic(request: Request) -> Response:
 
 @router.get("/topics/{topic_id}", include_in_schema=False)
 async def get_topic(request: Request) -> Response:
-    return _ok(_svc().get_topic(_p(request, "topic_id")))
+    return _topic_response(request, _svc().get_topic(_p(request, "topic_id")))
 
 
 @router.delete("/topics/{topic_id}", include_in_schema=False)
@@ -276,12 +285,12 @@ async def delete_topic(request: Request) -> Response:
 
 @router.patch("/topics/{topic_id}", include_in_schema=False)
 async def rename_topic(request: Request) -> Response:
-    return _ok(_svc().rename_topic(_p(request, "topic_id"), await _body(request)))
+    return _topic_response(request, _svc().rename_topic(_p(request, "topic_id"), await _body(request)))
 
 
 @router.put("/topics/{topic_id}/pin", include_in_schema=False)
 async def pin_topic(request: Request) -> Response:
-    return _ok(_svc().pin_topic(_p(request, "topic_id"), await _body(request)))
+    return _topic_response(request, _svc().pin_topic(_p(request, "topic_id"), await _body(request)))
 
 
 @router.post("/topics/{topic_id}/archive", include_in_schema=False)
@@ -291,7 +300,7 @@ async def archive_topic(request: Request) -> Response:
 
 @router.post("/topics/{topic_id}/unarchive", include_in_schema=False)
 async def unarchive_topic(request: Request) -> Response:
-    return _ok(_svc().unarchive_topic(_p(request, "topic_id")))
+    return _topic_response(request, _svc().unarchive_topic(_p(request, "topic_id")))
 
 
 # -- 메시지 -----------------------------------------------------------------------------------------------------
@@ -1368,13 +1377,19 @@ async def app_release_archive(request: Request) -> Response:
 # -- 이벤트(SSE) -------------------------------------------------------------------------------------------------
 @router.get("/events", include_in_schema=False)
 async def events(request: Request) -> Response:
+    from .subtask_watch import for_request
+
     rt = runtime.get_runtime()
     since = request.query_params.get("since")
     if since is None:
         since = request.headers.get("last-event-id")  # since가 있으면 그것이 우선
     since_seq = rt.bus.parse_since(since) if since is not None else None
+    render = for_request(rt, request)
+    stream = rt.bus.stream(since_seq, keepalive_seconds=rt.keepalive_seconds, retry_ms=rt.retry_ms, topic_filter=render)
+    if render:
+        stream = rt.service.subtask_watch.subscribed(stream)
     return StreamingResponse(
-        rt.bus.stream(since_seq, keepalive_seconds=rt.keepalive_seconds, retry_ms=rt.retry_ms),
+        stream,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

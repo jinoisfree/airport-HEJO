@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError, createApi } from '../../dashboard/webapp/js/api.js';
@@ -1328,6 +1329,34 @@ const news = (...items) => ({ items: items.map(([id, projectId, seq]) => ({ topi
 const replied = (id, seq, extra = {}) => ['message.completed', { topic_id: id, message: message(id, seq, { delivery_id: `d${seq}`, ...extra }) }];
 const sentReads = (env) => env.calls.filter(([name]) => name === 'markRead').map(([, id, seq]) => [id, seq]);
 const calling = (env, phase) => env.store.update((state) => ({ ...state, voice: { ...state.voice, phase, topicId: 't1' } }));
+
+test('하위 작업이 둘인 주제도 안 읽은 대화 한 건이고 읽어도 작업 줄은 남는다', async () => {
+  const file = new URL('../../../docs/api-examples/plugin/event-topic-updated-dev.json', import.meta.url);
+  const { subtasks } = JSON.parse(readFileSync(file, 'utf8')).owner_topic_fields;
+  const row = { ...topic('t1', 'p1', 1), subtasks };
+  const env = setup({
+    topics: () => page([topic('t2', 'p1', 2), row]),
+    unreadTopics: () => news(['t1', 'p1', 3]),
+    messages: id => page([message(id, 3, { delivery_id: 'd3' })]),
+  });
+  const badges = [];
+  const navigator = {
+    async setAppBadge(n) { badges.push(n); },
+    async clearAppBadge() { badges.push(0); },
+  };
+  const window = { navigator, document: env.document, location: { hash: '' }, addEventListener() {} };
+  createPush({ ...env, window, timers: { clear() {}, set() {} }, now: () => 0 }).start();
+  await env.ready();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const tasks = () => env.state.topics.items.find(item => item.id === row.id)?.subtasks;
+  assert.deepEqual(tasks(), subtasks);
+  assert.equal(badges.at(-1), 1);
+  await env.session.selectTopic(row.id);
+  env.session.markSeen(row.id);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(badges.at(-1), 0);
+  assert.deepEqual(tasks(), subtasks);
+});
 
 test('새 글: 끝난 직원 답만 세고, 화면에 보이면 지우며, 늦게 온 완료가 되살리지 않는다', async () => {
   const env = await setup().ready();

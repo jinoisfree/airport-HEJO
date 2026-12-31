@@ -139,13 +139,17 @@ class Caller:
     hub_owner: bool = False    # HTTP에서 관리자로 지정한 로그인 한 명을 확인한 경우만
 
 
-def require_hub_owner(request) -> None:
+def is_hub_owner(request) -> bool:
     """Hermes가 확인한 세션과 운영자가 고정한 신원만 쓴다. 요청 본문과 직원 배정은 근거가 아니다."""
     session = getattr(request.state, "session", None)
     provider = os.environ.get("HEJO_DEV_HUB_PROVIDER", "")
     user_id = os.environ.get("HEJO_DEV_HUB_USER_ID", "")
-    require(provider.strip() and user_id.strip() and getattr(session, "provider", None) == provider
-            and getattr(session, "user_id", None) == user_id, 403)
+    return bool(provider.strip() and user_id.strip() and getattr(session, "provider", None) == provider
+                and getattr(session, "user_id", None) == user_id)
+
+
+def require_hub_owner(request) -> None:
+    require(is_hub_owner(request), 403)
     h = request.headers
     local = (request.client and request.client.host in ("127.0.0.1", "::1")
              and request.url.hostname in ("localhost", "127.0.0.1", "::1")
