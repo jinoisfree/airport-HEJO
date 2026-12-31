@@ -315,7 +315,7 @@ struct PrefixReviewTests {
                         #expect(chip.frame.width >= textWidth)
                     }
                     if !applied && mode == .acceptEdits && modelName == "model-example-1" && dark && width < 600 {
-                        _ = try snapshot(window, name: "accept-edits-unapplied-\(Int(width))\(width == 390 ? "L" : "F")")
+                        _ = try snapshot(window, name: "edits-off-\(Int(width))-\(width == 390 ? "light" : "full")")
                     }
                     if applied && modelName.hasPrefix("example-") && mode == .bypass && (width == 390 || width == 446) {
                         let image = try snapshot(window, name: "chat-\(Int(width))-\(dark ? "dark" : "light")")

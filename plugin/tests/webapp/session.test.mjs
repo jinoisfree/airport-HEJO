@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiError } from '../../dashboard/webapp/js/api.js';
+import { ApiError, createApi } from '../../dashboard/webapp/js/api.js';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
 import { createEventStream } from '../../dashboard/webapp/js/events.js';
 import { createOutbox } from '../../dashboard/webapp/js/outbox.js';
@@ -71,9 +71,10 @@ function setup(overrides = {}, makeUi = null) {
     confirm: (question) => new Promise((resolve) => { asked.push({ ...question, agree: () => resolve(true), refuse: () => resolve(false) }); }),
     toast: () => {},
   };
+  const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   const session = createSession({
     api, store, ui,
-    window: { navigator: { clipboard } },
+    window: { document, navigator: { clipboard } },
     createEventStream(handlers) {
       const stream = { handlers, log: [], start() { this.log.push('start'); }, stop() { this.log.push('stop'); }, wake() { this.log.push('wake'); }, lastId: () => null };
       streams.push(stream);
@@ -81,7 +82,7 @@ function setup(overrides = {}, makeUi = null) {
     },
   });
   const env = {
-    api, on, calls, store, ui, session, streams, asked, copied, clipboard,
+    api, on, calls, store, ui, session, streams, asked, copied, clipboard, document,
     get state() { return store.get(); },
     get stream() { return streams.at(-1); },
     count: (name) => calls.filter((call) => call[0] === name).length,
@@ -1387,6 +1388,150 @@ test('새 글: 연결할 때마다 목록을 읽어, 닫은 사이 온 글은 �
   assert.deepEqual([env.count('unreadTopics'), env.state.unread, sentReads(env)], [3, {}, []], '다른 기기가 읽은 것을 다시 알리지 않는다');
   env.emit(...replied('t9', 6));
   assert.deepEqual(Object.keys(env.state.unread), ['t9']);
+});
+
+test('새 글 조회 실패는 연결 중에 한 번씩 다시 시도하고 성공하면 멈춘다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = await setup({ unreadTopics: () => { throw fail('network'); } }).ready();
+  assert.equal(env.count('unreadTopics'), 1);
+  t.mock.timers.tick(4999);
+  await settle();
+  assert.equal(env.count('unreadTopics'), 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(env.count('unreadTopics'), 2);
+  env.on.unreadTopics = () => news(['t9', 'p2', 5]);
+  t.mock.timers.tick(5000);
+  await settle();
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.deepEqual([env.count('unreadTopics'), env.state.unreadLoaded, env.state.unread], [3, true, { t9: P2 }]);
+});
+
+test('새 글 재시도는 5초부터 1분까지 간격을 늘리고 성공하면 초기화한다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const offline = () => { throw fail('network'); };
+  const env = await setup({ unreadTopics: offline }).ready();
+  for (const delay of [5000, 10000, 20000, 40000, 60000, 60000]) {
+    const before = env.count('unreadTopics');
+    t.mock.timers.tick(delay - 1);
+    await settle();
+    assert.equal(env.count('unreadTopics'), before);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(env.count('unreadTopics'), before + 1);
+  }
+  env.on.unreadTopics = () => news();
+  await env.session.readRecents();
+  env.on.unreadTopics = offline;
+  await env.session.readRecents();
+  env.on.unreadTopics = () => news();
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(env.state.unreadLoaded, true);
+});
+
+test('숨긴 동안 새 글 재시도를 멈추고 화면 복귀 때 한 번만 읽는다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = await setup({ unreadTopics: () => { throw fail('network'); } }).ready();
+  env.document.visibilityState = 'hidden';
+  t.mock.timers.tick(60000);
+  await settle();
+  env.session.wake(); // 숨긴 채 네트워크만 돌아왔다.
+  await settle();
+  assert.equal(env.count('unreadTopics'), 1);
+  env.document.visibilityState = 'visible';
+  env.on.unreadTopics = () => news(['t9', 'p2', 5]);
+  env.session.wake();
+  env.session.wake();
+  await settle();
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.deepEqual([env.count('unreadTopics'), env.state.unread], [2, { t9: P2 }]);
+});
+
+function hideAndReturn(env) {
+  env.document.visibilityState = 'hidden';
+  env.document.dispatchEvent(new Event('visibilitychange'));
+  env.document.visibilityState = 'visible';
+  env.document.dispatchEvent(new Event('visibilitychange'));
+  env.session.wake();
+}
+
+test('복귀 조회 중 여러 번 숨겼다가 돌아오면 끝난 뒤 새 글을 한 번만 더 읽는다', async () => {
+  const env = await setup({ unreadTopics: () => news(['t9', 'p2', 5]) }).ready();
+  const first = deferred();
+  const latest = deferred();
+  env.on.unreadTopics = () => first.promise;
+  hideAndReturn(env);
+  env.on.unreadTopics = () => latest.promise;
+  hideAndReturn(env);
+  hideAndReturn(env);
+  env.session.wake();
+  await settle();
+  assert.equal(env.count('unreadTopics'), 2);
+  first.resolve(news(['t9', 'p2', 5]));
+  await settle();
+  assert.equal(env.count('unreadTopics'), 3);
+  env.session.wake();
+  latest.resolve(news());
+  await settle();
+  assert.deepEqual([env.count('unreadTopics'), env.state.unreadLoaded, env.state.unread], [3, true, {}]);
+});
+
+test('로그아웃하거나 사용자가 바뀌면 앞 사용자의 복귀 조회를 이어 읽지 않는다', async () => {
+  for (const logout of [true, false]) {
+    const env = await setup().ready();
+    const old = deferred();
+    env.on.unreadTopics = () => old.promise;
+    hideAndReturn(env);
+    hideAndReturn(env);
+    if (logout) await env.session.logout();
+    else {
+      env.stream.handlers.onUnauthorized();
+      env.on.me = () => ({ user_id: 'user_2', display_name: 'Other' });
+      await env.session.login({ username: 'a', password: 'b' });
+      assert.equal(env.state.user.user_id, 'user_2');
+    }
+    old.resolve(news(['t9', 'p2', 5]));
+    await settle();
+    assert.deepEqual([env.count('unreadTopics'), env.state.unread], [2, {}]);
+  }
+});
+
+test('화면 복귀는 진행 중인 새 글 조회와 합치고 시간 초과 뒤 최신 목록을 받는다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = await setup({ unreadTopics: () => news(['t9', 'p2', 5]) }).ready();
+  let requests = 0;
+  const api = createApi({ base: 'https://example.com', timeoutMs: 20000, fetch: async (_, { signal }) => {
+    if (++requests > 1) return new Response(JSON.stringify(news()));
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  } });
+  env.on.unreadTopics = api.unreadTopics;
+  const reading = env.session.readRecents();
+  env.session.wake();
+  env.session.wake();
+  await settle();
+  assert.equal(requests, 1);
+  t.mock.timers.tick(20000);
+  await reading;
+  assert.deepEqual([requests, env.state.unreadLoaded, env.state.unread], [2, true, {}]);
+});
+
+test('화면 복귀 중 대기 중인 재시도를 취소하고 다른 기기의 읽음을 반영한다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = await setup({ unreadTopics: () => news(['t9', 'p2', 5]) }).ready();
+  assert.equal(env.state.unreadLoaded, true);
+  env.on.unreadTopics = () => { throw fail('network'); };
+  await env.session.readRecents();
+  assert.equal(env.state.unreadLoaded, false);
+  env.on.unreadTopics = () => news();
+  env.session.wake();
+  env.session.wake();
+  await settle();
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.deepEqual([env.count('unreadTopics'), env.state.unreadLoaded, env.state.unread], [3, true, {}]);
 });
 
 test('새 글: 목록과 최근 대화는 서로의 실패와 느린 응답에 매이지 않고, 실패하면 있던 표시를 둔다 (AC-3.5)', async () => {

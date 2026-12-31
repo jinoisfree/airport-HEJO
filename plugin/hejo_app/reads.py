@@ -18,7 +18,8 @@ def unread_topics(store: Store, sms_cards: Callable[[str], list[Any]]) -> list[d
         "SELECT t.id AS topic_id, t.project_id, m.seq, m.author_kind, m.state, m.delivery_id, substr(m.text, 1, ?) AS text, "
         "CASE WHEN m.card IS NOT NULL THEN 1 END AS card "
         "FROM topics t JOIN projects p ON p.id = t.project_id LEFT JOIN topic_reads r ON r.topic_id = t.id "
-        "JOIN messages m ON m.topic_id = t.id AND m.seq > COALESCE(r.read_seq, 0) "
+        # SQLite가 글 전체부터 훑지 않고 주제별 읽은 자리 다음부터 (topic_id, seq) 색인을 타게 한다.
+        "CROSS JOIN messages m ON m.topic_id = t.id AND m.seq > COALESCE(r.read_seq, 0) "
         "WHERE t.archived = 0 AND p.kind <> ? "
         "AND m.author_kind = 'agent' AND m.state = 'completed' AND m.reply_part_of IS NULL "
         "ORDER BY t.seq, m.seq", (SILENT_MAX_BYTES + 1, FINANCE_PROJECT_KIND))

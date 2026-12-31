@@ -189,7 +189,7 @@ export function errorText(error) {
  * @property {Pending[]} pending
  * @property {Object<string, string>} cardProjects   카드 대기가 있는 주제(cardTopicIds) → 프로젝트 id. 모르면 없다
  * @property {Object<string, string>} cardCreatedAt  주제 목록 밖의 카드 대기도 순서에 넣기 위한 주제별 생성 시각
- * @property {{loaded: boolean, truncated: boolean}} pendingInfo
+ * @property {{loaded: boolean, truncated: boolean, loading?: boolean}} pendingInfo
  * @property {string[]} cardTopicIds
  * @property {Object<string, true>} responding
  * @property {Object<string, string>} notices   대기 id → 알림 문구. 카드가 사라진 뒤에도 남고 session.dismissNotice나 주제 전환으로 지운다
@@ -199,6 +199,7 @@ export function errorText(error) {
  *
  * 아래 가지는 적힌 모듈 하나만 쓴다.
  * @property {Object<string, number>} sentSeq                    outbox.js. 주제 id → 내가 보낸 마지막 글의 seq
+ * @property {boolean} unreadLoaded   최신 새 글 목록을 다 읽었는지
  * @property {Object<string, {projectId: string|null}>} unread   session.js. 주제 id → 새 글이 있는 주제. projectId는 아직 모르면 null
  * @property {string|null} focusPending                          session.js. '확인 필요'에서 연 주제
  * @property {Object<string, object[]>} deliveries               session.js. 메시지 id → 전달(계약 5절 Delivery)
@@ -245,7 +246,7 @@ export function initialState() {
     recents: { items: [], truncated: false, loaded: false, loading: false, error: null }, found: null, grouping: null,
     chat: { topicId: null, items: [], before: null, loading: false, loadingOlder: false, error: null },
     artifact: null, pending: [], pendingInfo: { loaded: false, truncated: false }, cardTopicIds: [], cardProjects: {}, cardCreatedAt: {}, responding: {}, notices: {},
-    sends: [], sentSeq: {}, drafts: {}, unread: {}, focusPending: null, deliveries: {}, ratings: {}, settingAnswers: {}, smsAnswers: {}, choiceAnswers: {},
+    sends: [], sentSeq: {}, drafts: {}, unread: {}, unreadLoaded: false, focusPending: null, deliveries: {}, ratings: {}, settingAnswers: {}, smsAnswers: {}, choiceAnswers: {},
     sheet: null, drawer: false, toast: null, confirm: null,
     settings: {}, models: {}, context: {}, skills: {}, uploads: {}, starts: {},
     secure: { topicId: null, items: [], busy: {}, notices: {} }, secureScreen: null,

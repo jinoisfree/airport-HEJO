@@ -14,7 +14,7 @@ import logging
 import re
 from collections import deque
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable
 
 from .. import choice_cards, errors
 from ..clock import Clock
@@ -48,15 +48,29 @@ _ENABLE_KEYS = {"gate", "endpoint", "p256dh", "auth", "kinds"}
 _CHANGE_KEYS = {"id", "rev", "kinds"}
 
 
+def _badge_count(unread: Iterable[dict], pending: Iterable[dict], cards: Iterable[dict]) -> int:
+    topics = {item["topic_id"] for item in unread}
+    topics.update(item["topic_id"] for item in cards)
+    separate = 0
+    for item in pending:
+        topic_id = (item.get("origin") or item)["topic_id"]
+        if topic_id:
+            topics.add(topic_id)
+        else:
+            separate += 1
+    return len(topics) + separate
+
+
 def create_push(store: Store, bus: EventBus, views: Views, clock: Clock, *, post: Post | None = None,
                 sleep: Sleep = asyncio.sleep) -> Push:
-    """`views`는 조립의 다른 모듈과 모양을 맞춘 자리다. 이벤트에 이미 계약 모양의 글과 대기가 들어 있어 다시 읽지 않는다."""
-    return Push(store, bus, clock, post, sleep)
+    return Push(store, bus, views, clock, post, sleep)
 
 
 class Push:
-    def __init__(self, store: Store, bus: EventBus, clock: Clock, post: Post | None, sleep: Sleep):
+    def __init__(self, store: Store, bus: EventBus, views: Views, clock: Clock, post: Post | None, sleep: Sleep):
         self.store = store
+        self.views = views
+        self._badges: dict[str, int | None] = {}
         self.bus = bus
         self.clock = clock
         self.book = Book(store, clock)
@@ -293,13 +307,39 @@ class Push:
             return None
         return device
 
+    def _badge(self, notice_id: str) -> int | None:
+        from .. import reads
+
+        if notice_id not in self._badges:
+            # 함께 보내는 기기는 계산을 공유한다. 뒤늦게 보내거나 재시도할 때는 다시 읽는다.
+            asyncio.get_running_loop().call_soon(self._badges.pop, notice_id, None)
+            count = None
+            try:
+                unread = reads.unread_topics(self.store, self.views.sms_cards_of)
+                rows = self.store.all("SELECT topic_id, delivery_id FROM pending WHERE state = 'pending'")
+                origins = {}
+                for row in rows:
+                    delivery_id = row["delivery_id"]
+                    if delivery_id not in origins:
+                        origins[delivery_id] = self.views.pending_origin(delivery_id)
+                pending = ({"topic_id": row["topic_id"], "origin": origins[row["delivery_id"]]} for row in rows)
+                count = _badge_count(unread, pending, self.views.card_topics())
+            except Exception:
+                # 숫자를 생략하면 워커가 기존 숫자를 유지한다. 알림은 그대로 보낸다.
+                log.warning("아이콘 숫자를 읽지 못했습니다.")
+            self._badges[notice_id] = count
+        return self._badges[notice_id]
+
     async def _send(self, device: Device, notice: Notice) -> tuple[str, int | None]:
         """한 번 보내고 결과를 적는다. (결과 낱말, 다시 보낼 때까지 기다릴 초)."""
         from . import crypto
 
-        waiting = self.store.scalar("SELECT COUNT(*) FROM pending WHERE state = 'pending'", default=0)
-        text = json.dumps({"v": 1, "id": notice.id, "kind": notice.kind, "title": notice.title, "body": notice.body,
-                           "topic_id": notice.topic_id, "badge": waiting}, ensure_ascii=False, separators=(",", ":"))
+        payload = {"v": 1, "id": notice.id, "kind": notice.kind, "title": notice.title, "body": notice.body,
+                   "topic_id": notice.topic_id}
+        count = self._badge(notice.id)
+        if count is not None:
+            payload["badge"] = count
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         status, retry_after = await self.post(device.endpoint, {
             "Authorization": self._signing.authorization(device.endpoint, self.clock.now()),
             "Content-Encoding": "aes128gcm",

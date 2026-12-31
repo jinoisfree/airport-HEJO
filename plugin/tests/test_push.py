@@ -480,7 +480,7 @@ async def test_a_conversation_reaches_the_phone_without_its_content(hermes_home)
             {"v": 1, "id": f"question:{requests[1]}", "kind": "question", "title": "mira · 질문이 있어요", "body": flight,
              "topic_id": topic, "badge": 1},
             {"v": 1, "id": f"completed:{reply}", "kind": "completed", "title": "mira · 답이 끝났어요", "body": "대화를 열어 확인하세요",
-             "topic_id": topic, "badge": 0},
+             "topic_id": topic, "badge": 1},
         ]
         urgent, normal = {"TTL": "3600", "Urgency": "high"}, {"TTL": "86400", "Urgency": "normal"}
         for sent, expected in zip(w.apple.sent, (urgent, urgent, normal)):
@@ -557,7 +557,17 @@ async def test_a_stuck_push_does_not_hold_the_conversation(hermes_home):
 
 
 @async_test
-async def test_same_notice_goes_once_to_every_phone_that_wants_it(hermes_home):
+async def test_same_notice_goes_once_to_every_phone_that_wants_it(hermes_home, monkeypatch):
+    from hejo_app import reads
+
+    calls = []
+    unread_topics = reads.unread_topics
+
+    def count(*args):
+        calls.append(None)
+        return unread_topics(*args)
+
+    monkeypatch.setattr(reads, "unread_topics", count)
     async with world(hermes_home) as w:
         a, _ = await w.hidden("a")
         await w.hidden("b", ["approval"])
@@ -566,6 +576,7 @@ async def test_same_notice_goes_once_to_every_phone_that_wants_it(hermes_home):
         w.finish()  # 끼워 넣은 전달이 닫힐 때 같은 답으로 한 번 더 온다
         await w.time.advance(60)
         assert [sent.phone for sent in w.apple.sent] == [a, c]
+        assert len(calls) == 1
 
 
 # -- 등록은 켜기로만 생긴다 ------------------------------------------------------------------------------------------
@@ -799,6 +810,159 @@ async def test_a_request_that_was_allowed_automatically_is_not_sent(hermes_home)
 
 
 @async_test
+async def test_badge_lookup_failure_keeps_the_notification(hermes_home, monkeypatch):
+    from hejo_app import reads
+
+    def unavailable(*args):
+        raise RuntimeError("unavailable")
+
+    async with world(hermes_home) as w:
+        await w.hidden()
+        monkeypatch.setattr(reads, "unread_topics", unavailable)
+        w.finish()
+        await w.time.settle()
+        [sent] = w.apple.sent
+        assert sent.payload["kind"] == "completed"
+        assert "badge" not in sent.payload
+
+
+def test_shared_badge_counts():
+    from hejo_app.push import _badge_count
+
+    for case in json.loads((Path(__file__).parent / "fixtures/app-badge.json").read_text()):
+        unread = [{"topic_id": key} for key in case["unread"]]
+        cards = [{"topic_id": key} for key in case.get("cards", [])]
+        assert _badge_count(unread, case["pending"], cards) == case["count"], case
+
+
+@async_test
+async def test_badge_ignores_visible_reply_part_until_final_answer(hermes_home):
+    from test_head_delegation_views import Rows
+
+    async with world(hermes_home) as w:
+        _, device = await w.hidden()
+        rows = Rows(w.store)
+        project = rows.project()
+        topic = rows.topic(project, 1)
+        original = rows.message(topic, "user")
+        delivery = rows.delivery(original, topic, project, "mira")
+        part = rows.message(topic, "agent", profile="mira")
+        w.store.run("UPDATE messages SET reply_part_of=? WHERE id=?", (delivery, part))
+        rows.message(topic, "user")
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 0
+        rows.message(topic, "agent", profile="mira", delivery_id=delivery)
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 1
+
+
+@async_test
+async def test_badge_counts_the_origin_of_delegated_requests(hermes_home):
+    from test_head_delegation_views import Rows, _route
+
+    async with world(hermes_home) as w:
+        _, device = await w.hidden()
+        rows = Rows(w.store)
+        project = rows.project()
+        origin = rows.topic(project, 1)
+        message = rows.message(origin, "user")
+        rows.message(origin, "agent", profile="mira")
+        for flight, kind in ((2, "approval"), (3, "question")):
+            topic = rows.topic(project, flight)
+            routed = rows.message(topic, "user", route=_route(origin, message))
+            delivery = rows.delivery(routed, topic, project, "mira")
+            rows.pending(kind, project, topic, delivery, "mira")
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 1
+        w.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (origin,))
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 2
+
+
+@async_test
+async def test_badge_keeps_the_existing_card_topics_until_closed(hermes_home):
+    from test_choice_cards import ASK, ask
+    from test_dev_link_views import seed_card
+
+    async with world(hermes_home) as w:
+        _, device = await w.hidden()
+        _, customer = await new_topic(w.env, name="고객 문의")
+        _, choice = await new_topic(w.env, name="선택")
+        _, decision = await new_topic(w.env, name="개발 결정")
+        seed_card(w.env, customer)
+        await ask(w.env, choice, ASK)
+        w.env.runtime.views.dev_waits = lambda: [decision]
+        for topic in (customer, choice):
+            await w.env.ok(await w.env.post(f"/topics/{topic}/read", {"seq": 100}))
+        assert {item["topic_id"] for item in (await w.env.ok(await w.env.get("/pending")))["card_topics"]} == {customer, choice, decision}
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 3
+        await w.time.advance(86400)  # 고르기 카드 만료
+        w.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (customer,))
+        w.env.runtime.views.dev_waits = lambda: []
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 0
+
+
+@pytest.mark.parametrize("action", ["승인", "거절", "종결"])
+@async_test
+async def test_badge_drops_answered_customer_card(hermes_home, action):
+    async with world(hermes_home) as w:
+        _, device = await w.hidden()
+        topic = await connect_customer(w, card_board())
+        await w.env.ok(await w.env.post(f"/topics/{topic}/read", {"seq": 100}))
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 1
+        w.env.fake.bind_session(CUSTOMER, "mira")
+        w.env.fake.script("mira", Complete("처리했습니다."))
+        await send(w.env, topic, action, ["mira"])
+        await w.env.idle()
+        await w.env.ok(await w.env.post(f"/topics/{topic}/read", {"seq": 100}))
+        assert (await w.env.ok(await w.env.get("/pending")))["card_topics"] == []
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 0
+
+
+@async_test
+async def test_badge_drops_cancelled_customer_card(hermes_home):
+    async with world(hermes_home) as w:
+        _, device = await w.hidden()
+        topic = await connect_customer(w, card_board())
+        await w.env.ok(await w.env.post(f"/topics/{topic}/read", {"seq": 100}))
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 1
+        await card_arrives(w, card_board("취소", next_buttons=()))
+        await w.env.ok(await w.env.post(f"/topics/{topic}/read", {"seq": 100}))
+        assert (await w.env.ok(await w.env.get("/pending")))["card_topics"] == []
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 0
+
+
+@async_test
+async def test_badge_drops_completed_development_decision(hermes_home, tmp_path):
+    from test_head_dev_integration import attached, mark_landed, start
+
+    async with world(hermes_home) as w:
+        _, device = await w.hidden()
+        service, _ = await attached(w.env, tmp_path)
+        _, head = await new_topic(w.env, title="개발 결정")
+        await start(service, head)
+        await w.env.idle()
+        w.store.run("UPDATE studio_jobs SET head_view = ? WHERE head_topic_id = ?",
+                    (json.dumps({"attention": "start", "stage": "plan", "failed": False}), head))
+        # 작업 시작 때 팀장 대화에도 글이 생긴다. 결정 대기만 남도록 모두 읽는다.
+        for item in (await w.env.ok(await w.env.get("/unread-topics")))["items"]:
+            await w.env.ok(await w.env.post(f"/topics/{item['topic_id']}/read", {"seq": item["seq"]}))
+        assert [c["topic_id"] for c in (await w.env.ok(await w.env.get("/pending")))["card_topics"]] == [head]
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 1
+        mark_landed(w.env, head)
+        assert (await w.env.ok(await w.env.get("/pending")))["card_topics"] == []
+        await w.test(device["id"])
+        assert w.apple.sent[-1].payload["badge"] == 0
+
+
+@async_test
 async def test_badge_counts_open_requests_of_every_project(hermes_home):
     async with world(hermes_home) as w:
         _, device = await w.hidden()
@@ -876,7 +1040,7 @@ async def test_an_imported_card_reaches_the_phone_with_the_customer(hermes_home,
         card = w.store.scalar("SELECT id FROM messages WHERE topic_id = ?", (topic,))
         [sent] = w.apple.sent  # 허락을 끈 기기에는 가지 않는다
         assert sent.payload == {"v": 1, "id": f"card:{card}", "kind": "approval", "title": "mira · 승인 대기", "body": "고객 A: 배송은 언제 시작되나요?",
-                                "topic_id": topic, "badge": 0}
+                                "topic_id": topic, "badge": 1}
         assert (sent.headers["TTL"], sent.headers["Urgency"]) == ("86400", "high")
 
         async def leaking(url, headers, body):
