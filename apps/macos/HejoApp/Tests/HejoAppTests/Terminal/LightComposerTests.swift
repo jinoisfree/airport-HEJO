@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 struct LightComposerTests {
-    @Test func compactControlsLeaveRoomForBothQueueAndStop() async throws {
+    @Test func compactControlsShowOnlyQueuedSendWithText() async throws {
         let h = await TerminalHarness.make { runningScene($0) }
         defer { h.model.shutdown(); h.cleanup() }
         await h.loadComposer()
@@ -20,7 +20,8 @@ struct LightComposerTests {
             let nodes = try await composerNodes(view, width: width)
             let buttons = nodes.filter { $0.identifier.hasPrefix("composer.") && $0.enabled }
             let controls = buttons.map(\.identifier)
-            for id in ["composer.attach", "composer.model", "composer.context", "composer.send", "composer.stop"] {
+            #expect(!controls.contains("composer.stop"))
+            for id in ["composer.attach", "composer.model", "composer.context", "composer.send"] {
                 #expect(controls.contains(id), "\(width)pt \(controls)")
             }
             if width < 400 {
@@ -50,7 +51,8 @@ struct LightComposerTests {
             let size = ViewProbe.reportedSize(of: view, proposedWidth: width)
             #expect(size.width <= width, "\(model) \(reasoning) \(width): \(size)")
             let controls = try await composerNodes(view, width: width).filter(\.enabled).map(\.identifier)
-            for id in ["composer.attach", "composer.model", "composer.context", "composer.send", "composer.stop"] {
+            #expect(!controls.contains("composer.stop"))
+            for id in ["composer.attach", "composer.model", "composer.context", "composer.send"] {
                 #expect(controls.contains(id), "\(width)pt \(controls)")
             }
             let direct = controls.contains("composer.reasoning") && controls.contains("composer.permission")
