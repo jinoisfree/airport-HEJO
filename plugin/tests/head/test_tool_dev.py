@@ -97,6 +97,9 @@ class FakeDev:
         if head is not None:
             self.pairs[head] = topic_id
 
+    def branch_list(self, profile, topic):
+        return []
+
     def jobs(self, head_topic_id):
         self.calls.append(("jobs", head_topic_id))
         if self.jobs_error:
@@ -195,6 +198,7 @@ def test_schema_has_no_target_or_decision_fields():
     """AC-08·16: 저장소 선택, 질문 답·검토·부여·동의를 하는 필드나 action이 없다. 시작할 값은 `start` 하나로만 받고, 푸시는 요청만 있다."""
     props = TOOL_SCHEMA["parameters"]["properties"]["command"]["properties"]
     assert set(props) == {
+        "branch_id", "selector", "implementation", "verification", "base", "finish",
         "action", "project_id", "query", "refresh", "kind", "include_old", "limit", "memory_id", "topic_id", "seq_from", "seq_to",
         "profile", "title", "memory_ids", "note", "instruction", "file_ids", "path", "name", "file_id", "line", "body", "replaces",
         "remind_at", "requested", "photo", "tab", "prompt", "when", "job_id", "reason", "area", "key", "value", "screen",
@@ -202,7 +206,7 @@ def test_schema_has_no_target_or_decision_fields():
     assert set(props["start"]["type"]) == {"object", "boolean", "string", "null"}
     assert props["to_profile"]["type"] == "string" and props["finance"]["type"] == "boolean"
     assert props["do"]["enum"] == ["push", "release"]
-    assert [a for a in props["action"]["enum"] if a.startswith("dev")] == ["dev_list", "dev_start", "dev_tell", "dev_ship"]
+    assert [a for a in props["action"]["enum"] if a.startswith("dev")] == ["dev_list", "dev_start", "dev_tell", "dev_ship", "dev_branch"]
 
 
 @pytest.mark.parametrize("field", ["target", "repository", "checkout", "branch", "commit", "method", "build", "model", "answers",
@@ -590,7 +594,9 @@ def head_dev(d, rows: list[dict], records: list[dict], asked: list) -> HeadDev:
     """실제 창구에 개발 작업 서비스만 대역으로 붙인다."""
     ship = SimpleNamespace(offers=lambda topic: records if topic == d.t_head else [],
                            ask=lambda *args: asked.append(args) or WAITING)
-    return HeadDev(SimpleNamespace(store=d.store, studio_jobs=SimpleNamespace(head_jobs=lambda _server, _topic: rows, ship=ship)))
+    reads = SimpleNamespace(head_branches=lambda server, head, topic: [])
+    jobs = SimpleNamespace(head_jobs=lambda _server, _topic: rows, ship=ship, reads=reads)
+    return HeadDev(SimpleNamespace(store=d.store, studio_jobs=jobs))
 
 
 def test_the_adapter_joins_the_offer_to_the_pair_by_flight(d):

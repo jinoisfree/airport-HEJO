@@ -22,7 +22,7 @@ def _call(checkout: str, *args: str, data: bytes | None = None, timeout: float =
     if not git or not isinstance(checkout, str) or not os.path.isabs(checkout) or not os.path.isdir(checkout):
         return None
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-           "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1",
+           "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1",
            "HOME": checkout, **(more or {})}
     given = {"stdin": subprocess.DEVNULL} if data is None else {"input": data}
     try:
@@ -122,7 +122,7 @@ class Change(NamedTuple):
 
 
 def _read(checkout: str, *args: str, data: bytes | None = None, commit: str | None = None) -> tuple[int, bytes] | None:
-    more = {"GIT_NO_LAZY_FETCH": "1", **({"GIT_ATTR_SOURCE": commit} if commit else {})}
+    more = {"GIT_ATTR_SOURCE": commit} if commit else {}
     return _call(checkout, *args, data=data, timeout=_READ_TIMEOUT, more=more)
 
 

@@ -49,6 +49,7 @@ ADDED = {
     "choice_cards": {"id", "profile", "ref", "revision", "topic_id", "message_id", "source", "job_id", "since", "payload", "state",
                      "selected_id", "created_at", "expires_at", "resolved_at"},
     "choice_duplicates": {"profile", "job_id", "source"},
+    "studio_branches": {"branch_id", "server_id", "topic_id", "head", "lead", "data"},
 }
 JOB = "state, completed, push_state, last_push, landed, approval, decisions, revision"
 GUIDE = "head_guide_sent_at, head_index_sent_at, head_recall, head_turn_no"

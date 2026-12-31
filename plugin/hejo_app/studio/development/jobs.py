@@ -158,7 +158,10 @@ _HEAD_WATCHED = ("head_topic_id", "state", "push_state", "archived", "head_hold"
 # material.note의 값}, "knowledge": {ref·출처 참조: 같은 모양}, "reached": {자료 번호: {"mark", "end"}} 비우기 전에 닿았던 끝}. "given":
 # 팀장의 Hermes 세션에 건넨 기억 {"refs": [ref], "ranges": [[주제, 처음 글, 끝 글]]}. 그 세션을 바꿀 때만 비운다.
 # 서버마다 개발팀장 한 명(지정)과 지정 요청 기록(같은 request_id 다른 본문은 409).
-_LEAD_SCHEMA = ("""CREATE TABLE IF NOT EXISTS studio_leads (
+_LEAD_SCHEMA = ("""CREATE TABLE IF NOT EXISTS studio_branches (
+    branch_id TEXT PRIMARY KEY, server_id TEXT NOT NULL, topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    head TEXT NOT NULL, lead TEXT NOT NULL, data TEXT NOT NULL)""",
+                """CREATE TABLE IF NOT EXISTS studio_leads (
     server_id TEXT PRIMARY KEY, profile TEXT NOT NULL, display_name TEXT, updated_at TEXT NOT NULL)""",
                 """CREATE TABLE IF NOT EXISTS studio_lead_requests (
     server_id TEXT NOT NULL, request_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (server_id, request_id))""")
@@ -4054,6 +4057,9 @@ class JobService:
     def lead_knowledge(self, job_id: str, do: str, **args) -> dict:
         """헤드 기억 가운데 「HEJO 개발」 구역 안의 것(계약 1.9.1절 knowledge). 읽기만 한다."""
         return self.reads.ask_knowledge(self._lead_job(job_id), do, **args)
+
+    def lead_branch(self, job_id: str, **args) -> dict:
+        return self.reads.ask_branch(self._lead_job(job_id), **args)
 
     @_reading
     def lead_material(self, job_id: str, **args) -> dict:

@@ -1107,6 +1107,27 @@ class PaseoConnector:
             self._send_message(conn, session, "/compact", message_id)
         self._with(run)
 
+    def branch_report(self, session: str, root: str) -> dict | None:
+        """해당 작업 사본 담당의 마지막 답만 읽는다. 지시·도구·추론·하위 대화는 넘기지 않는다."""
+        _check_agent_id(session)
+
+        def run(conn: _Connection):
+            agent = self._fetch_agent(conn, session)
+            if not agent or agent.get("id") != session or agent.get("cwd") != root:
+                return None
+            entries = self._parent_entries(conn, session, 1000, strict=True)
+            status = agent.get("status")
+            report = None
+            for entry in reversed(entries):
+                item = entry.get("item")
+                if isinstance(item, dict) and item.get("type") == "assistant_message":
+                    report = item.get("text")
+                    break
+            return {"status": status if isinstance(status, str) else "unknown",
+                    "report": report if isinstance(report, str) else None}
+
+        return self._read(run)
+
     def snapshot(self, session: str) -> dict:
         _check_agent_id(session)
 

@@ -14,6 +14,7 @@ import os
 import re
 import stat
 from bisect import bisect_right
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Callable, Iterable, Mapping
@@ -216,7 +217,86 @@ def mask_permission(text: str) -> str:
     return _shield(text, _PERMISSION)[0] if "/" in text else screen.mask(text)
 
 
-def _shield(text: str, rule: str, known: Iterable[str] = (), places: re.Pattern | None = None) -> tuple[str, list[int]]:
+_DATA_TYPES = {"plist", "xml", "yaml", "yml", "toml", "ini", "json", "jsonc", "cfg", "conf", "properties", "sql"}
+_SENSITIVE = re.compile(
+    r"password|passwd|pwd|passphrase|secret|token|비밀번호|암호|비밀|토큰"
+    r"|(?:api|private|access|client|signing|encryption|auth|개인|접근|서명|암호화)[ _-]*(?:key|키)"
+    r"(?=$|[^a-z0-9]|(?-i:[A-Z][a-z]))", re.I)
+_TOP_FIELD = re.compile(r"^[\w.-]+[ \t]*[:=]", re.M)
+_SQL_SECRET = re.compile(r"\bidentified\b|" + _SENSITIVE.pattern, re.I)
+# 따옴표와 주석 속 세미콜론은 문장의 끝이 아니다. 닫히지 않은 경우 끝까지 한 덩어리로 본다.
+_SQL_PART = re.compile(
+    r"""--[^\n]*|#[^\n]*|/\*.*?(?:\*/|\Z)|(?P<tag>\$\w*\$).*?(?:(?P=tag)|\Z)"""
+    r"""|'(?:\\.|''|[^'\\])*+'?|"(?:\\.|""|[^"\\])*+"?|\x60[^\x60]*\x60?|;""", re.S)
+
+
+def data_type(name: str) -> str:
+    ext = name.rsplit(".", 1)[-1].lower()
+    return ext if ext in _DATA_TYPES else ""
+
+
+def _hidden_ranges(text: str, fmt: str):
+    if fmt == "sql":
+        start = 0
+        for part in _SQL_PART.finditer(text):
+            if part[0] == ";":
+                if match := _SQL_SECRET.search(text, start, part.start()):
+                    yield match.start(), part.start()
+                start = part.end()
+        if match := _SQL_SECRET.search(text, start):
+            yield match.start(), len(text)
+        return
+
+    # 값의 문법을 추측하지 않는다. 다음 독립 항목을 구분하기 어려우면 남은 글도 가린다.
+    at = 0
+    while match := _SENSITIVE.search(text, at):
+        start = text.rfind("\n", 0, match.start()) + 1
+        end = len(text)
+        if fmt in {"yaml", "yml", "ini", "properties", "cfg", "conf", "toml"}:
+            following = _TOP_FIELD.search(text, match.end())
+            if following and (fmt != "toml" or not any(q in text[start:following.start()] for q in ('"""', "'''", "["))):
+                end = following.start()
+        yield start, end
+        at = end
+
+
+_SQL_LITERAL = re.compile(
+    r"\bidentified\s+(?:with\s+\S+\s+)?by\b(?:\s+password\b)?+"
+    r"(?:\s|/\*.*?\*/)++"
+    r"""(?:'(?P<single>(?:\\.|''|[^'\\])*+)'"""
+    r'''|"(?P<double>(?:\\.|""|[^"\\])*+)"'''
+    r"""|(?P<quote>\\['"])(?P<escaped>.*?)(?P=quote)"""
+    r"""|(?P<bare>(?!--|//|/\*|#)[^\s;,'"\\\x60()]+))""", re.I | re.S)
+_PLIST_LITERAL = re.compile(
+    r"<key\s*>(?P<name>[^<]*)</key\s*>\s*(?:<!--.*?-->\s*)*+"
+    r"<(?P<tag>string|data)\s*>(?P<value>.*?)</(?P=tag)\s*>", re.I | re.S)
+
+
+def _embedded(text: str, hole: str) -> str:
+    """문자열 안의 값만 가린다. 따옴표 없는 SQL 값은 같은 줄에서만 읽는다."""
+    def mask(match: re.Match) -> str:
+        if match.re is _PLIST_LITERAL:
+            if not _SENSITIVE.search(match["name"]):
+                return match[0]
+            field = "value"
+        else:
+            field = match.lastgroup
+            # 값 없는 한 줄 주석과 그 다음 줄의 독립 문자열을 이어 붙이지 않는다.
+            if "\n" in match.string[match.start():match.start(field)]:
+                if field == "bare":
+                    return match[0]
+                line = match.string[match.string.rfind("\n", 0, match.start()) + 1:match.start()]
+                if "#" in line or "//" in line or "--" in line:
+                    return match[0]
+        start, end = match.span(field)
+        return (match.string[match.start():start] + hole + "\n" * match[field].count("\n")
+                + match.string[end:match.end()])
+
+    return _PLIST_LITERAL.sub(mask, _SQL_LITERAL.sub(mask, text))
+
+
+def _shield(text: str, rule: str, known: Iterable[str] = (), places: re.Pattern | None = None,
+            *, fmt: str = "") -> tuple[str, list[int]]:
     """가린 글과 가린 자리들(가린 글에서 `[가림]`이 시작하는 곳). 줄 수는 바뀌지 않는다.
 
     코드는 값의 모양이 분명한 것만, 문서는 `screen.mask`로, 올리지 않은 글은 집·임시 폴더와 주소까지 가린다. `mask`가 함께 지우는
@@ -229,6 +309,16 @@ def _shield(text: str, rule: str, known: Iterable[str] = (), places: re.Pattern 
     def filled(m: re.Match) -> str:
         return hole + "\n" * m.group(0).count("\n")
 
+    if fmt:
+        pieces, at = [], 0
+        for start, end in _hidden_ranges(text, fmt):
+            pieces.extend((text[at:start], hole, "\n" * text.count("\n", start, end)))
+            at = end
+        pieces.append(text[at:])
+        text = "".join(pieces)
+    # 설정 파일의 평범한 항목 안에도 SQL과 plist 문자열이 들어갈 수 있다.
+    if fmt != "sql":
+        text = _embedded(text, hole)
     text = _MORE_TOKEN.sub(hole, _KEY_BLOCK.sub(filled, text))
     if rule == _CODE:
         text = screen._PREFIXED_TOKEN.sub(hole, text)
@@ -372,10 +462,10 @@ def _patched(text: str, rule: str, old: list, new: list) -> tuple[str, list[int]
 _OPEN_PLACES = re.compile("|".join(_PLACES))
 
 
-def veil(text: str) -> tuple[str, int]:
+def veil(text: str, *, fmt: str = "") -> tuple[str, int]:
     """올리지 않은 글의 규칙으로 가린 글과 가린 곳의 수. 헤드 기억과 대화 원문을 팀장에게 건넬 때(`knowledge`) 쓴다.
     같은 글에는 같은 결과가 나온다(이어 읽기의 자리가 흔들리지 않는다)."""
-    out, holes = _shield(text, _OPEN, places=_OPEN_PLACES)
+    out, holes = _shield(text, _OPEN, places=_OPEN_PLACES, fmt=fmt)
     return out, len(holes)
 
 
@@ -399,6 +489,7 @@ class _Doc:
     parts: tuple[tuple[str, str], ...] = ()            # (서버가 붙인 머리, 글). 세션 기록만 여럿이다
     obj: str | None = None                             # git 개체. 글은 볼 때 읽는다
     sides: tuple[str | None, str | None] | None = None  # 바뀐 부분의 양쪽 파일 개체. 가릴 자리를 그 전문에서 정한다
+    formats: tuple[str, str] = ("", "")
     checkout: str | None = None
     cut: int | None = None                             # 앞부분을 받지 못했으면 받은 것의 가장 앞 순번
     seq: int = 0                                       # 팀장 대화의 글 번호
@@ -505,29 +596,97 @@ def _working_file(checkout: str, name: str) -> bytes | None:
     """작업 사본의 계획 문서. 폴더마다 링크를 따라가지 않고 열어 실제 경로가 사본 안인 보통 파일만 읽는다. 아니면 None."""
     if _PLAN.fullmatch(name) is None or _PLAN.fullmatch(name)["folder"] in (".", ".."):
         return None
+    return working_text_file(os.path.realpath(checkout), name)
+
+
+@contextmanager
+def _working_parent(checkout: str, name: str):
+    """검증된 작업 사본 안에서 링크와 중첩 저장소를 거치지 않고 부모 폴더를 연다."""
     *folders, leaf = name.split("/")
+    if any(part in ("", ".", "..", ".git") for part in (*folders, leaf)):
+        raise ValueError("invalid path")
     opened = []
     try:
-        opened.append(os.open(os.path.realpath(checkout), os.O_RDONLY | os.O_DIRECTORY))
-        for folder in folders:
-            opened.append(os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
-        opened.append(os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1]))
-        found = os.fstat(opened[-1])
-        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or found.st_size > _FILE_BYTES:
-            return None
-        chunks = []
-        while chunk := os.read(opened[-1], 1 << 20):
-            chunks.append(chunk)
-        return b"".join(chunks)
-    except (OSError, ValueError):
-        return None
+        for folder in (checkout, *folders):
+            parent = opened[-1] if opened else None
+            opened.append(os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent))
+            if parent is not None:
+                try:
+                    os.stat(".git", dir_fd=opened[-1], follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                raise ValueError("nested repository")
+        yield opened[-1], leaf
     finally:
         for fd in reversed(opened):
             os.close(fd)
 
 
+def _working_open(parent, leaf):
+    return os.fdopen(os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent), "rb")
+
+
+def _mode(info):
+    return "100755" if info.st_mode & stat.S_IXUSR else "100644"
+
+
+def unchanged_unreadable(checkout: str, name: str, old: git.Entry) -> bool:
+    """본문을 건네지 않는 파일. 같은 종류·권한·내용을 확인한 경우에만 목록에서 뺀다."""
+    try:
+        with _working_parent(checkout, name) as (parent, leaf):
+            if old.mode == "120000":
+                # 링크 자체의 문자열만 비교한다. 대상은 열지 않는다.
+                return _blob_id(os.readlink(os.fsencode(leaf), dir_fd=parent), old.obj) == old.obj
+            if old.mode not in _FILE_MODES:
+                return False
+            with _working_open(parent, leaf) as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or info.st_size != old.size or _mode(info) != old.mode):
+                    return False
+                digest = _blob_digest(info.st_size, old.obj)
+                remaining = info.st_size
+                while remaining:
+                    chunk = stream.read(min(remaining, 1 << 20))
+                    if not chunk:
+                        return False
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                return not stream.read(1) and digest.hexdigest() == old.obj
+    except (OSError, ValueError):
+        return False
+
+
+def working_text_file(checkout: str, name: str, *, modes: list[str] | None = None) -> bytes | None:
+    """검증한 작업 사본 아래 한도 안의 일반 파일 하나."""
+    try:
+        with _working_parent(checkout, name) as (parent, leaf), _working_open(parent, leaf) as stream:
+            found = os.fstat(stream.fileno())
+            if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or found.st_size > _FILE_BYTES:
+                return None
+            data = stream.read(_FILE_BYTES + 1)
+            if len(data) > _FILE_BYTES:
+                return None
+            if modes is not None:
+                modes.append(_mode(found))
+            return data
+    except FileNotFoundError:
+        if modes is not None:
+            modes.append("deleted")
+            return b""
+        return None
+    except (OSError, ValueError):
+        return None
+
+
+def _blob_digest(size: int, like: str):
+    return (hashlib.sha256 if len(like) == 64 else hashlib.sha1)(b"blob %d\0" % size)
+
+
 def _blob_id(data: bytes, like: str) -> str:
-    return (hashlib.sha256 if len(like) == 64 else hashlib.sha1)(b"blob %d\0" % len(data) + data).hexdigest()
+    digest = _blob_digest(len(data), like)
+    digest.update(data)
+    return digest.hexdigest()
 
 
 # ---- 읽기 ----
@@ -543,7 +702,7 @@ class Material:
         """부를 때마다 원본을 새로 읽는다. 한 답 안에서는 한 번 읽은 것을 쓰므로 판이 섞이지 않는다."""
         self._made: dict[str, list[_Doc] | _Broken] = {}
         self._pages: dict[str, _Page] = {}
-        self._wholes: dict[tuple[str, str, str], tuple[str, str, list[int]]] = {}    # 전문을 가린 파일(_load의 whole)
+        self._wholes: dict[tuple[str, str, str, str], tuple[str, str, list[int]]] = {}    # 전문을 가린 파일(_load의 whole)
         self._commits: dict[str, bool] = {}
         self._files: dict[str, git.Entry] | None = None
         self._changes: list[git.Change] | None = None
@@ -740,7 +899,8 @@ class Material:
         basis = f"{self._src.base}..{self._src.commit}"
         return [_Doc("diff", _number("diff", c.path), self._change_name(c), basis,
                      _CODE if _is_code(c.old) and _is_code(c.path) else _DOC, parts=(("", c.text),),
-                     sides=c.objs if "\n@@ " in c.text else (None, None), checkout=self._src.checkout)
+                     sides=c.objs if "\n@@ " in c.text else (None, None), checkout=self._src.checkout,
+                     formats=(data_type(c.old), data_type(c.path)))
                 for c in self._changed() if self._shown(c)]
 
     def _plan(self, checkout: str, commit: str | None, name: str, title: str, *ref: str) -> _Doc | None:
@@ -901,18 +1061,20 @@ class Material:
             self._commits.update({h: h in there for h in asked})
         known = {h for h, ok in self._commits.items() if ok}
 
-        def whole(d: _Doc, obj: str | None) -> tuple[str, str, list[int]]:
+        def whole(d: _Doc, obj: str | None, fmt: str) -> tuple[str, str, list[int]]:
             """파일 하나의 전문: (원래 글, 가린 글, 가린 자리)."""
-            key = (d.checkout, obj, d.rule)
+            key = (d.checkout, obj, d.rule, fmt)
             if obj is not None and key not in self._wholes:
-                self._wholes[key] = (raw[d.checkout, obj], *_shield(raw[d.checkout, obj], d.rule, known, self._places))
+                data = raw[d.checkout, obj]
+                self._wholes[key] = (data, *_shield(data, d.rule, known, self._places, fmt=fmt))
             return self._wholes[key] if obj is not None else ("", "", [])
 
         for doc in todo:
             if doc.sides is not None:
-                parts = [("", *_patched(doc.parts[0][1], doc.rule, *(_lines(*whole(doc, o)) for o in doc.sides)))]
+                sides = [_lines(*whole(doc, o, fmt)) for o, fmt in zip(doc.sides, doc.formats)]
+                parts = [("", *_patched(doc.parts[0][1], doc.rule, *sides))]
             elif doc.obj is not None:
-                parts = [("", *whole(doc, doc.obj)[1:])]
+                parts = [("", *whole(doc, doc.obj, data_type(doc.name))[1:])]
             else:
                 parts = [(label, *_shield(text, doc.rule, known, self._places)) for label, text in doc.parts]
             self._pages[doc.number] = _Page(doc.kind, parts)
@@ -977,23 +1139,18 @@ class Material:
         by_name = {d.name: d for d in docs}
         specs = [f"*.{t}" for t in CODE_TYPES]
         rows = git.grep(self._src.checkout, self._src.commit, word, specs) if docs else []
-        marked = git.grep(self._src.checkout, self._src.commit, "PRIVATE KEY-----", specs) if rows else []
-        if rows is None or marked is None:
+        if rows is None:
             raise _Broken
         rows = [r for r in rows if r[0] in by_name]
-        # 여러 줄에 걸친 열쇠 묶음이 있는 파일은 글 전체로, 나머지는 줄로 가려 본다(코드의 다른 규칙은 줄을 넘지 않는다).
-        keyed = {name for name, _, _ in marked} & {name for name, _, _ in rows}
-        self._load([by_name[n] for n in keyed])
-        plain = iter(_shield("\n".join(line for name, _, line in rows if name not in keyed), _CODE)[0].split("\n"))
+        # 여러 줄 문자열은 검색된 한 줄만으로 가릴 수 없다. 후보 파일의 읽기 결과를 재사용한다.
+        self._load([by_name[n] for n in {name for name, _, _ in rows}])
         found = []
         for name, number, _ in rows:
             doc = by_name[name]
-            if name in keyed:
-                page = self._pages[doc.number]
-                line = page.text[page.starts[number - 1]:].split("\n", 1)[0]
-            else:
-                line = next(plain)
-            if word in line:
+            page = self._pages[doc.number]
+            start = page.starts[number - 1]
+            end = page.starts[number] if number < len(page.starts) else len(page.text)
+            if page.text.find(word, start, end) >= 0:
                 found.append((doc, number))
         return found
 
