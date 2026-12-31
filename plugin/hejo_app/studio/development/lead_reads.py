@@ -103,6 +103,8 @@ class LeadReads:
                     item["batch"] = next((old.get("batch") for old in linked.values() if old["state"] == "open"), key)
                     db.execute("INSERT INTO studio_branches(branch_id,server_id,topic_id,head,lead,data) VALUES(?,?,?,?,?,?)",
                                (key, *identity, json.dumps(item, ensure_ascii=False)))
+                    if (fresh := getattr(jobs, "new_branches", None)) is not None:
+                        fresh[key] = jobs.clock()
                 else:
                     row = db.execute("""SELECT data FROM studio_branches WHERE branch_id=? AND server_id=? AND topic_id=?
                                       AND head=? AND lead=?""", (key, *identity)).fetchone()

@@ -40,6 +40,7 @@ class Event:
     id: str
     type: str
     data: dict[str, Any]
+    live_topic: Callable[[dict], dict] | None = None
 
 
 def format_sse_event(event_id: str, name: str, data_json: str) -> str:
@@ -70,7 +71,7 @@ class EventBus:
         start = self.store.scalar("SELECT seq FROM sqlite_sequence WHERE name = 'events'", default=0)
         self._counter = max(self._counter, int(start), int(self.store.scalar("SELECT MAX(seq) FROM events", default=0)))
 
-    def emit(self, event_type: str, data: dict[str, Any], *, retain: bool | None = None) -> str:
+    def emit(self, event_type: str, data: dict[str, Any], *, retain: bool | None = None, live_topic=None) -> str:
         """이벤트 하나를 방출한다. `retain` 기본은 `message.delta`만 보관하지 않음."""
         if event_type not in EVENT_TYPES:
             raise ValueError(f"알 수 없는 이벤트 종류: {event_type}")
@@ -87,7 +88,7 @@ class EventBus:
                 "DELETE FROM events WHERE seq NOT IN (SELECT seq FROM events ORDER BY seq DESC LIMIT ?)",
                 (self.retention,),
             )
-        event = Event(seq=seq, id=f"{self.store.epoch}-{seq}", type=event_type, data=data)
+        event = Event(seq=seq, id=f"{self.store.epoch}-{seq}", type=event_type, data=data, live_topic=live_topic)
         for queue in list(self._subscribers):
             queue.put_nowait(event)
         return event.id
@@ -150,6 +151,8 @@ class EventBus:
             data = event.data
             if topic_filter and event.type == "topic.updated":
                 data = dict(data, topic=topic_filter(data["topic"]))
+                if event.live_topic:
+                    data["topic"] = event.live_topic(data["topic"])
             return format_sse_event(event.id, event.type, encode_data(data))
 
         queue = self.subscribe()
