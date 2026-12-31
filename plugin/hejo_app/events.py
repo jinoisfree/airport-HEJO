@@ -11,7 +11,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from . import errors
 from .constants import EVENT_RETENTION_COUNT, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
@@ -143,15 +143,22 @@ class EventBus:
         *,
         keepalive_seconds: float = SSE_KEEPALIVE_SECONDS,
         retry_ms: int = SSE_RETRY_MS,
+        topic_filter: Callable[[dict], dict] | None = None,
     ) -> AsyncIterator[str]:
         """SSE 본문. 첫머리 `retry:`, `since` 뒤의 보관 이벤트, 이어서 실시간 이벤트, 비는 동안 keepalive 주석."""
+        def outgoing(event):
+            data = event.data
+            if topic_filter and event.type == "topic.updated":
+                data = dict(data, topic=topic_filter(data["topic"]))
+            return format_sse_event(event.id, event.type, encode_data(data))
+
         queue = self.subscribe()
         try:
             # 첫 yield 전 같은 루프 차례에 재생 범위를 확정한다. 이후 이벤트는 delta까지 큐 순서로 보낸다.
             replay = self.replay_after(since_seq) if since_seq is not None else []
             yield f"retry: {retry_ms}\n\n"
             for event in replay:
-                yield format_sse_event(event.id, event.type, encode_data(event.data))
+                yield outgoing(event)
             del replay
             while True:
                 try:
@@ -159,6 +166,6 @@ class EventBus:
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
-                yield format_sse_event(event.id, event.type, encode_data(event.data))
+                yield outgoing(event)
         finally:
             self.unsubscribe(queue)

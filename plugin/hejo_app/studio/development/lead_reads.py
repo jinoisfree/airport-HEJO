@@ -95,17 +95,20 @@ class LeadReads:
                 require(jobs.lead_in(db, server) == lead and self._branch_topic(db, topic), 403)
                 identity = (server, topic, head, lead)
                 if key is None:
-                    for number, saved in self._linked(db, identity).items():
+                    linked = self._linked(db, identity)
+                    for number, saved in linked.items():
                         if branches.same_registration(saved, item):
                             return dict(branch_id=number, title=saved["title"], state=saved["state"])
                     key = "br_" + uuid4().hex
+                    item["batch"] = next((old.get("batch") for old in linked.values() if old["state"] == "open"), key)
                     db.execute("INSERT INTO studio_branches(branch_id,server_id,topic_id,head,lead,data) VALUES(?,?,?,?,?,?)",
                                (key, *identity, json.dumps(item, ensure_ascii=False)))
                 else:
                     row = db.execute("""SELECT data FROM studio_branches WHERE branch_id=? AND server_id=? AND topic_id=?
                                       AND head=? AND lead=?""", (key, *identity)).fetchone()
                     require(row is not None, 404)
-                    item = branches.update(json.loads(row["data"]), fields.get("instruction"), finish=fields.get("finish", False))
+                    item = branches.update(json.loads(row["data"]), fields.get("instruction"),
+                                           finish=fields.get("finish", False), verification=fields.get("verification"))
                     db.execute("UPDATE studio_branches SET data=? WHERE branch_id=?", (json.dumps(item, ensure_ascii=False), key))
             return dict(branch_id=key, title=item["title"], state=item["state"])
         except Denied:
