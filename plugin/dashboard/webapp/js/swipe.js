@@ -51,7 +51,7 @@ export function bindComposerSwipe(card, { phone, read, previewSide, flip, releas
       glassWindow.className = 'composer-glass-window';
       const glass = document.createElement('div');
       glass.className = 'composer-glass';
-      glass.style.height = Math.max(height, height - delta) + 'px';
+      glass.style.setProperty('height', Math.max(height, height - delta) + 'px');
       glassWindow.append(glass);
       card.append(glassWindow);
       track(glass, (p) => ({ transform: vertical(delta * p - Math.min(0, delta)) }));
@@ -76,7 +76,7 @@ export function bindComposerSwipe(card, { phone, read, previewSide, flip, releas
         const x = hints ? offset : direction * 20 * (p - i);
         return { opacity: hints ? alpha(p) : Math.max(0, 2 * alpha(p) - 1), transform: 'translateX(' + x + 'px)' };
       });
-      for (const el of face.querySelectorAll('.composer-send, .composer-stop, .newtopic-secret:not(.composer-recipients *), .composer-notice, .newtopic-line, .attach-strip')) {
+      for (const el of face.querySelectorAll('.composer-round, .newtopic-secret:not(.composer-recipients *), .composer-notice, .newtopic-line, .attach-strip')) {
         track(el, fade);
       }
       for (const el of face.querySelectorAll('.composer-settings, .composer-default')) {

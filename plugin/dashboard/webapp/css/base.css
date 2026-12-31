@@ -75,7 +75,7 @@ input, textarea, select { font-size: 16px; }
 #voicebar, #composer { flex: none; }
 #chat { position: relative; flex: 1 1 0; min-height: 0; }
 /* 대화 위에 떠 있는 것들. 대화는 그 뒤로 지나간다. 차지한 높이는 chat.js가 --dock으로 알린다. 위쪽은 머리와 대화 80을 남긴다.
-   이 요소나 안쪽의 조상에 transform·filter를 걸면 화면에 고정된 목록(.menu)의 자리와 입력창의 유리가 깨진다 */
+   평소에는 transform·filter를 두지 않는다. 높이가 다른 입력면을 밀 때만 dock과 카드를 반대로 옮기고, .menu는 카드 기준으로 놓는다. */
 #dock { position: absolute; z-index: 2; inset: calc(var(--head) + 80px) 0 0; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
 #cards, #voicebar > :not(.voice-away), .voice-pill, .composer > * { pointer-events: auto; }
 /* 홈 막대 여백은 입력창이 갖는다. 열린 주제가 없어 입력창이 없으면 여기서 남긴다 */

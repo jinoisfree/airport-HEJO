@@ -1,9 +1,12 @@
 """입력면 전환을 시험용 Chromium과 임시 플러그인에서 확인한다."""
 import asyncio
+import base64
+import io
 import json
 import time
 
 import pytest
+from PIL import Image
 
 from fake_hermes import Approval, Complete, Delta, Gate, Wait
 from harness import async_test, send
@@ -11,7 +14,7 @@ from test_webapp_drawer import (  # noqa: F401
     API, HEAD, INPUT, PROJECT, ROW, SEND, TEXT, TITLE, browser, drag, frames, is_closed, is_open, long_chat, move, never_opens, opened, press,
     quiet_customers, resize, seeded, settled, spot, tap_at, touch,
 )
-from test_webapp_light import SHEET, close_drawer, open_drawer, open_newtopic
+from test_webapp_light import SHEET, close_drawer, open_drawer, open_newtopic, png
 from webapp_cdp import css
 
 NEW, CHAT = '.composer-sides button[data-side="new"]', '.composer-sides button[data-side="chat"]'  # 넓은 화면의 두 단추
@@ -103,6 +106,8 @@ async def test_both_faces_keep_drafts_and_only_send_to_their_own_destination(bro
             await page.attach(css("composer-attach"), [chat_file])
             await page.shows(css("attach-item", state="ready"))
             await page.shows(SEND + ":enabled")
+            if not still:
+                await settled(page)
             await check_side(page, "chat", "rgb(255, 197, 61)", scheme)
             await page.shot(f"chat-{width}-{scheme}")
             if width == 390:
@@ -129,7 +134,7 @@ async def test_both_faces_keep_drafts_and_only_send_to_their_own_destination(bro
             await page.shot(f"new-{width}-{scheme}")
             await go(page, "Chat")
             assert await page.value(INPUT) == "이어서"
-            await page.shows(css("composer-stop"))
+            await page.gone(css("composer-stop"))
             await page.tap(SEND)
             await page.shows(TEXT, "이어서")
             await go(page, "New topic")
@@ -930,3 +935,162 @@ async def test_recipient_rows_crossfade_without_new_controls(browser, hermes_hom
             await touch(page, "touchEnd")
             await settled(page)
             assert await side_of(page) == ("New topic" if dx < 0 else "Chat")
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+@async_test
+async def test_one_action_follows_marked_text_and_ignores_a_changed_press(browser, hermes_home, scheme):
+    async with opened(browser, hermes_home, screen={"width": 390, "height": 852}, scheme=scheme) as room:
+        page = room.page
+        stop = css("composer-stop")
+        gate = Gate()
+        room.fake.script(HEAD, Delta("답을 쓰는 중"), Wait(gate), Complete(text="완료"))
+        await send(room.env, room.topic, "먼저 보낸 글")
+        try:
+            await page.shows(TEXT, "답을 쓰는 중")
+            await page.tap(INPUT)
+            await asyncio.sleep(0.55)
+            box = await page.box(stop)
+            assert await page.attrs(stop, "aria-label") == ["정지"]
+            assert await page.evaluate("getComputedStyle(document.querySelector('.composer-action')).color") == "rgb(26, 20, 0)"
+            assert await page.attrs(stop, "aria-description") == [None]
+            await page.shot(f"{scheme}-empty")
+            point = await spot(page, stop)
+            await touch(page, "touchStart", point)
+            await page.call("Input.imeSetComposition", {"text": "ㄱ", "selectionStart": 1, "selectionEnd": 1})
+            await page.shows(SEND)
+            await page.gone(stop)
+            await touch(page, "touchEnd")
+            assert await page.value(INPUT) == "ㄱ"
+            await page.call("Input.insertText", {"text": "그리고"})
+            await asyncio.sleep(0.2)
+            assert await page.attrs(SEND, "aria-label") == ["보내기"]
+            assert await page.attrs(SEND, "aria-description") == ["길게 누르면 끼워 넣기"]
+            assert await page.box(SEND) == box
+            await page.shot(f"{scheme}-text")
+            await touch(page, "touchStart", point)
+            await page.evaluate("document.activeElement.select()")
+            await page.call("Input.insertText", {"text": ""})
+            await page.shows(stop)
+            await asyncio.sleep(0.55)
+            await touch(page, "touchEnd")
+            await page.gone(SEND)
+            assert await page.box(stop) == box
+            assert await page.evaluate("document.activeElement.tagName") == "TEXTAREA"
+            assert await page.attrs(stop, "aria-description") == [None]
+            await page.shot(f"{scheme}-cleared")
+            assert not any(r.method == "POST" and r.path.endswith(("/messages", "/interrupt")) for r in room.server.requests)
+        finally:
+            gate.open()
+        await page.shows(SEND + ":disabled")
+
+
+async def half_drag(page, dx=-41.5):
+    start = await grip(page)
+    await touch(page, "touchStart", start)
+    await move(page, start, dx, 0, 180)
+    await frames(page)
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+@async_test
+async def test_glass_blurs_text_across_the_join_during_drag(browser, hermes_home, scheme):
+    async with opened(browser, hermes_home, scheme=scheme, screen={"width": 390, "height": 852}) as room:
+        page = room.page
+        await page.type(INPUT, "초안\n" * 6)
+        await settled(page)
+        # 카드 뒤에 같은 검은 글자를 깔고 앞쪽 아이콘이 없는 구간의 명암차를 잰다.
+        await page.evaluate("""(() => {
+            const text = document.createElement('div');
+            text.textContent = 'H'.repeat(6000);
+            Object.assign(text.style, {position:'absolute', inset:'0', overflow:'hidden', zIndex:1,
+                background:'white', color:'black', font:'bold 14px/15px monospace', wordBreak:'break-all'});
+            document.querySelector('#dock').before(text);
+        })()""")
+        await half_drag(page)
+        await page.shows(".composer-glass")
+        box = await page.box(".composer-card")
+        data = await page.call("Page.captureScreenshot", {"format": "png"})
+        image = Image.open(io.BytesIO(base64.b64decode(data["data"]))).convert("L")
+        await page.shot("blur-" + scheme)
+
+        def contrast(bottom):
+            y = round((box["bottom"] - bottom) * 2)
+            low, high = image.crop((100, y - 10, 118, y + 10)).getextrema()
+            return high - low
+
+        assert contrast(240) > 150  # 카드 밖의 원본
+        assert contrast(60) < 20
+        assert contrast(36) < 20  # 움직이는 유리와 고정된 아랫부분의 경계
+        await touch(page, "touchEnd")
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+@async_test
+async def test_customer_action_ink(browser, hermes_home, scheme):
+    async with opened(browser, hermes_home, before=quiet_customers, scheme=scheme) as room:
+        page = room.page
+        await open_drawer(page)
+        await page.tap(PROJECT, "랜딩 페이지")
+        await page.tap(ROW, "고객 A")
+        await page.shows(TITLE, "고객 A")
+        await settled(page)
+        assert await side_of(page) is None
+        gate = Gate()
+        room.fake.script("mira", Delta("답을 쓰는 중"), Wait(gate), Complete(text="끝"))
+        await send(room.env, room.topic_id("고객 A"), "첫 글", ["mira"])
+        try:
+            await page.shows(css("composer-stop"))
+            await settled(page)
+            ink = "getComputedStyle(document.querySelector('.composer-action')).color"
+            assert await page.evaluate(ink) == "rgb(26, 20, 0)"
+            await page.type(INPUT, "그리고")
+            await page.shows(SEND + ":enabled")
+            await settled(page)
+            await page.shot("customer-" + scheme)
+            assert await page.evaluate(ink) == "rgb(26, 20, 0)"
+        finally:
+            gate.open()
+
+
+async def attach_photo(page, tmp_path):
+    photo = tmp_path / "blue.png"
+    photo.write_bytes(png())
+    await page.tap(css("composer-plus"))
+    await page.attach(css("composer-attach"), [photo])
+    await page.shows("canvas.attach-thumb")
+
+
+@async_test
+async def test_fixed_menu_during_drag(browser, hermes_home, tmp_path):
+    async with opened(browser, hermes_home) as room:
+        page = room.page
+        await attach_photo(page, tmp_path)
+        await page.type(INPUT, "/")
+        await page.shows(".menu")
+        await settled(page)
+        await half_drag(page)
+        await page.shows(".composer-glass")
+        await page.shot("menu-drag")
+        for phase in ("drag", "cancel"):
+            if phase == "cancel":
+                await touch(page, "touchCancel")
+                await settled(page)
+            menu, card = await page.box(".menu"), await page.box(".composer-card")
+            assert abs(menu["left"] - card["left"]) < 1
+            assert abs(menu["bottom"] - card["top"] + 6) < 1 and menu["top"] >= 0
+
+
+@async_test
+async def test_photo_preview_during_drag(browser, hermes_home, tmp_path):
+    async with opened(browser, hermes_home) as room:
+        page = room.page
+        await attach_photo(page, tmp_path)
+        await go(page, "New topic")
+        await half_drag(page, 41.5)
+        await page.shot("photo-drag")
+        assert await page.evaluate("""(() => {
+            const canvases = [...document.querySelectorAll('canvas.attach-thumb')];
+            return canvases.length === 2 && canvases[0].toDataURL() === canvases[1].toDataURL();
+        })()""")
+        await touch(page, "touchEnd")

@@ -28,7 +28,8 @@
 .composer[data-side="chat"] .composer-card { --tone: var(--chat-tone); --next-tone: var(--new-tone); }
 .composer[data-side="new"] .composer-card { --tone: var(--new-tone); --next-tone: var(--chat-tone); }
 @media (prefers-color-scheme: light) {
-  .composer-card { --chat-tone: #603c00; --new-tone: #24324a; --arrow: #fff; }
+  .composer-card { --chat-tone: #603c00; --new-tone: #24324a; }
+  .composer:is([data-side="chat"], [data-side="new"]) .composer-card { --arrow: #fff; }
 }
 .composer[data-side] .composer-input { caret-color: var(--tone, auto); }
 .composer[data-side] .composer-send:enabled { background: var(--tone, #f2a900); color: var(--arrow, var(--key-ink, #1a1400)); }
@@ -51,8 +52,11 @@
 .composer-card::before, .composer-glass { content: ""; position: absolute; z-index: -1; inset: 0; border: 1px solid var(--glass-border); border-radius: inherit; background: var(--field); box-shadow: var(--glass-shadow); pointer-events: none; }
 /* 아래 36px는 고정하고 같은 유리의 윗부분만 밀어 모서리 반지름을 유지한다. */
 .composer-card:has(.composer-glass)::before { clip-path: inset(calc(100% - 36px) -48px -48px); }
-.composer-glass-window { position: absolute; inset: 0; z-index: -1; clip-path: inset(-100vh -48px 36px); pointer-events: none; }
-.composer-glass { inset: auto 0 0; border-radius: 28px; }
+/* 창에 clip-path를 쓰면 안쪽 유리에서 뒤 대화가 보이지 않아 흐림이 끊긴다. */
+.composer-glass-window { position: absolute; inset: -100vh -48px 36px; z-index: -1; overflow: hidden; pointer-events: none; }
+.composer-glass { inset: auto 48px -36px; border-radius: 28px; }
+/* 높이가 바뀌는 동안에는 고정 목록의 기준이 화면에서 카드로 옮겨진다. */
+.composer-card:has(.composer-glass) > .menu { left: 0 !important; top: -6px !important; }
 .composer-card:has(.composer-sides:not([hidden]))::before { top: calc(var(--side-height) + var(--side-gap)); }
 @media (prefers-color-scheme: light) {
   .composer-card { --glass-border: rgb(23 23 23 / .1); --glass-shadow: 0 8px 28px rgb(36 50 74 / .16), inset 0 1px 0 rgb(255 255 255 / .7); }
@@ -125,13 +129,18 @@
 .composer-plus-item:disabled { opacity: .35; }
 .composer-plus-name { flex: none; }
 
-.composer-actions { position: relative; display: flex; flex: none; gap: 6px; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.composer-actions { position: relative; display: flex; flex: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .composer-round { background: #f2a900; color: #1a1400; font-size: 19px; }
 .composer-round > [data-icon] { stroke-width: 2.6; }
 .composer-send:disabled { background: var(--voice); color: var(--field-dim); opacity: 1; }
-/* 둘이 나란히 서면 누르는 영역(44px)이 서로 겹치지 않게 벌린다 */
-.composer-send:not([hidden]) + .composer-stop::after { left: calc(50% + 1px); }
-.composer-send:has(+ .composer-stop:not([hidden]))::after { left: calc(50% - 1px); }
+/* 한 자리에 아이콘을 겹쳐 두고 동작만 바꾼다. */
+.composer-action > [data-icon] { position: absolute; pointer-events: none; transition: opacity 140ms; }
+.composer-action[data-action="stop"] > [data-icon="send"],
+.composer-action[data-action="send"] > [data-icon="stop"] { opacity: 0; }
+.composer-action { transition: background-color 140ms, color 140ms; }
+@media (prefers-reduced-motion: reduce) {
+  .composer-action, .composer-action > [data-icon] { transition-property: none; }
+}
 /* 막힌 버튼을 눌러도 이벤트가 바깥으로 가서 키보드가 닫히지 않는다 */
 .composer-card button:disabled { pointer-events: none; }
 
@@ -159,8 +168,6 @@
 }
 .composer-solo .composer-row { gap: 0; margin-inline: -12px -4px; align-items: center; }
 .composer-solo :is(.composer-plus, .composer-actions, .composer-start .composer-send) { margin-inline: 4px; }
-.composer-solo .composer-actions { gap: 8px; }
-.composer-solo .composer-actions .composer-round::after { left: 50%; }
 .composer-solo .composer-default { min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; }
 .composer-solo .composer-default > [data-icon] { display: none; }
 .composer-solo .setting-bar { gap: 0; }
