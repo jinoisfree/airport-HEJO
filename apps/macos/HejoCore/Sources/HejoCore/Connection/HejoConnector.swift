@@ -33,6 +33,7 @@ public enum ConnectionState: Sendable, Equatable {
 
 /// 사용 가능한 클라이언트 묶음.
 public struct HejoClients: Sendable {
+    public let userID: String
     public let hermes: HermesClient
     public let plugin: PluginClient
     public let status: HermesStatus
@@ -115,8 +116,9 @@ public struct HejoConnector: Sendable {
         let session = SessionTransport(base: transport, server: baseURL, credential: credential, store: store)
         let hermes = HermesClient(baseURL: baseURL, credential: credential, transport: session)
         // 401만 로그인 화면으로 보낸다. 그 밖의 오류(403·연결 실패)는 그대로 던진다.
+        let user: HermesUser
         do {
-            try await hermes.verifyAuthentication()
+            user = try await hermes.currentUser()
         } catch HejoError.unauthorized {
             if try store.load() == credential { try store.delete() }  // 확인하는 사이 새로 로그인했으면 그 값은 지우지 않는다
             return try await loginRequired(.credentialRejected)
@@ -127,7 +129,7 @@ public struct HejoConnector: Sendable {
             let health = try await plugin.health()
             let info = ConnectionInfo(hermesVersion: status.version, authMode: mode, pluginVersion: health.version)
             return ConnectionResult(
-                state: .connected(info), clients: HejoClients(hermes: hermes, plugin: plugin, status: status, health: health))
+                state: .connected(info), clients: HejoClients(userID: user.userID, hermes: hermes, plugin: plugin, status: status, health: health))
         } catch HejoError.unauthorized {
             return Self.authRequired(mode: mode, providers: [], reason: .credentialRejected)
         }

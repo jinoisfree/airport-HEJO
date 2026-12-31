@@ -214,6 +214,7 @@ public struct DefaultRecipient: Sendable, Equatable, Codable {
 }
 
 public struct Topic: Sendable, Equatable, Codable, Identifiable {
+    public var subtasks: TopicSubtasks?
     public var id: String
     public var projectID: String
     public var title: String
@@ -295,7 +296,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, status, archived, agents, secret
+        case id, title, status, archived, agents, secret, subtasks
         case pinOrder = "pin_order"
         case groupID = "group_id"
         case projectID = "project_id"
@@ -319,6 +320,8 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     /// `origin`·`dev_link` 키가 없는 응답(이전 서버)은 `nil`, `waiting_on`이 없으면 빈 목록으로 읽는다.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let tasks = try? c.decode(TopicSubtasks.self, forKey: .subtasks)
+        subtasks = tasks?.items.isEmpty == false ? tasks : nil
         id = try c.decode(String.self, forKey: .id)
         projectID = try c.decode(String.self, forKey: .projectID)
         title = try c.decode(String.self, forKey: .title)
@@ -348,6 +351,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(subtasks, forKey: .subtasks)
         try c.encode(id, forKey: .id)
         try c.encode(projectID, forKey: .projectID)
         try c.encode(title, forKey: .title)

@@ -147,7 +147,7 @@ enum WaitingFlightPainter {
                 guard age > 0, age < 1 else { continue }
                 var wave = Path()
                 wave.addArc(
-                    center: CGPoint(x: -20, y: 20), radius: 20 + (paths.width - 31) * age, startAngle: .radians(-1),
+                    center: CGPoint(x: -20, y: 20 + paths.runwayOffset), radius: 20 + (paths.width - 31) * age, startAngle: .radians(-1),
                     endAngle: .radians(1), clockwise: false)
                 c.stroke(wave, with: .color(tint.opacity(0.8 * (1 - age))), lineWidth: 2)
             }
@@ -178,7 +178,7 @@ enum WaitingFlightPainter {
             let place = Double(i) / Double(count - 1)
             let lit = eased((elapsed - 0.3 - 1.035 * place) / 0.25)
             guard lit > 0 else { continue }
-            c.fill(.runwayCircle(first + run * place, 36.5, 1.5), with: .color(tint.opacity(lit)))
+            c.fill(.runwayCircle(first + run * place, 36.5 + paths.runwayOffset, 1.5), with: .color(tint.opacity(lit)))
         }
     }
 

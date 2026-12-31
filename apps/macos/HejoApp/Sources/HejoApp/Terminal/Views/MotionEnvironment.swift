@@ -35,3 +35,15 @@ struct MotionPolicyModifier: ViewModifier {
 extension View {
     func appliesMotionPolicy(of model: TerminalModel) -> some View { modifier(MotionPolicyModifier(model: model)) }
 }
+
+/// 정지 그림을 만들 때 비행기와 하위 작업을 같은 시각으로 그린다.
+private struct BoardFrameTimeKey: EnvironmentKey {
+    static let defaultValue: TimeInterval? = nil
+}
+
+extension EnvironmentValues {
+    var boardFrameTime: TimeInterval? {
+        get { self[BoardFrameTimeKey.self] }
+        set { self[BoardFrameTimeKey.self] = newValue }
+    }
+}

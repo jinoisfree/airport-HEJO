@@ -106,7 +106,7 @@ struct FlightTrack: Sendable {
     }
 }
 
-/// 줄 너비 하나에 맞춘 길 셋. 만드는 데 드는 계산이 커서 너비가 바뀔 때만 다시 만든다.
+/// 줄 크기 하나에 맞춘 길 셋. 만드는 데 드는 계산이 커서 크기가 바뀔 때만 다시 만든다.
 struct FlightPaths: Sendable {
     static let rowHeight: CGFloat = 40
     /// 둘레 길과 테두리가 줄 끝에서 떨어진 거리와 모서리 둥글기.
@@ -131,13 +131,15 @@ struct FlightPaths: Sendable {
     /// 기준 너비보다 넓은 만큼(좁으면 음수).
     let stretch: CGFloat
     let width: CGFloat
+    let runwayOffset: CGFloat
 
-    init(width: CGFloat) {
+    init(width: CGFloat, height: CGFloat = rowHeight) {
         let width = max(width, Self.minimumWidth)
         self.width = width
+        runwayOffset = max(0, height - Self.rowHeight)
         stretch = width - Self.referenceWidth
 
-        let rect = CGRect(x: 0, y: 0, width: width, height: Self.rowHeight).insetBy(dx: Self.inset, dy: Self.inset)
+        let rect = CGRect(x: 0, y: 0, width: width, height: max(height, Self.rowHeight)).insetBy(dx: Self.inset, dy: Self.inset)
         let r = Self.cornerRadius
         var around = Path()
         around.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
@@ -159,7 +161,7 @@ struct FlightPaths: Sendable {
         down.addCurve(
             to: CGPoint(x: 175 * k, y: 36), control1: CGPoint(x: 70 * k, y: -10), control2: CGPoint(x: 110 * k, y: 36))
         down.addLine(to: CGPoint(x: end, y: 36))
-        landing = FlightTrack(down)
+        landing = FlightTrack(down.offsetBy(dx: 0, dy: runwayOffset))
 
         let s = stretch
         var back = Path()
@@ -174,18 +176,30 @@ struct FlightPaths: Sendable {
     }
 }
 
-/// 마지막으로 쓴 너비의 길을 들고 있는다.
+/// 마지막으로 쓴 크기의 길을 들고 있는다.
 @MainActor
 final class FlightPathCache {
     private let make: (CGFloat) -> FlightPaths
-    private var last: (width: CGFloat, paths: FlightPaths)?
+    private var last: (size: CGSize, paths: FlightPaths)?
 
     init(make: @escaping (CGFloat) -> FlightPaths = { FlightPaths(width: $0) }) { self.make = make }
 
-    func paths(width: CGFloat) -> FlightPaths {
-        if let last, last.width == width { return last.paths }
-        let paths = make(width)
-        last = (width, paths)
+    func paths(width: CGFloat, height: CGFloat = FlightPaths.rowHeight) -> FlightPaths {
+        let size = CGSize(width: width, height: height)
+        if let last, last.size == size { return last.paths }
+        let paths = height == FlightPaths.rowHeight ? make(width) : FlightPaths(width: width, height: height)
+        last = (size, paths)
         return paths
+    }
+
+    // 둘레가 늘어도 이미 지난 비행 시간을 다시 환산하지 않는다.
+    private var clock: (scene: WaitingFlightPlaying, elapsed: Double, adjusted: Double)?
+
+    func loopTime(_ scene: WaitingFlightPlaying, elapsed: Double, length: CGFloat, height: CGFloat) -> Double {
+        let previous = clock.flatMap { $0.scene == scene && elapsed >= $0.elapsed ? $0 : nil }
+        let ratio = 1 - 2 * max(0, height - FlightPaths.rowHeight) / length
+        let time = (previous?.adjusted ?? 0) + (elapsed - (previous?.elapsed ?? 0)) * ratio
+        clock = (scene, elapsed, time)
+        return time
     }
 }
