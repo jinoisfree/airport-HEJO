@@ -783,7 +783,7 @@ async def _mac_preview(s: Stage) -> None:
     await mac_working(s)
 
 
-@scene("steer", "composer-send", "composer-stop", "composer-steer", within="#composer")
+@scene("steer", "composer-send", "composer-steer", within="#composer")
 async def _steer(s: Stage) -> None:
     await answering(s)
     await s.page.type(INPUT, "이것도 봐 줘")
@@ -803,6 +803,7 @@ async def _failed_answer(s: Stage) -> None:
 @scene("stopped-answer", "message-undo", within=css("message-undo"))
 async def _stopped_answer(s: Stage) -> None:
     await answering(s)
+    await asyncio.sleep(0.55)
     await s.page.tap(STOP)
     await s.page.shows(css("message-state", state="cancelled"))
 
@@ -2755,9 +2756,29 @@ async def test_ac9_composer_steer_joins_the_answer_being_written(browser, hermes
 
 
 @async_test
+async def test_ac9_composer_double_tap_does_not_interrupt(browser, hermes_home):
+    async with stage(browser, hermes_home) as s:
+        gate = await answering(s)
+        try:
+            await s.page.type(INPUT, "그리고")
+            # tap은 전환이 끝날 때까지 기다리므로 처음 잰 좌표를 그대로 두 번 누른다.
+            point = await s.page._point(SEND)
+            for _ in range(2):
+                await s.page._touch("touchStart", *point)
+                await s.page._touch("touchEnd")
+            assert await s.page.value(INPUT) == ""
+            await asyncio.sleep(0.6)
+            assert not any(r.path.endswith("/interrupt") for r in s.server.requests)
+            await s.page.shows(STOP)
+        finally:
+            gate.open()
+
+
+@async_test
 async def test_ac9_composer_stop_interrupts_once(browser, hermes_home):
     async with stage(browser, hermes_home) as s:
         await answering(s)
+        await asyncio.sleep(0.55)
         await s.page.tap(STOP)
         await s.only("POST", f"/topics/{s.topic}/interrupt", None)
         await s.page.shows(css("message-state", state="cancelled"), "중단됨")
@@ -3759,7 +3780,7 @@ async def test_ac10_the_level_is_never_cut_on_the_narrowest_screen(browser, herm
         await answering(s)
         await s.page.type(INPUT, "이것도")
         await s.page.shows(SEND)
-        await s.page.shows(STOP)
+        await s.page.gone(STOP)
         await s.page.shows(css("setting-model"), level)
         found = await s.page.evaluate(f"""(() => {{
             const chip = document.querySelector('{css("setting-model")}');
@@ -3777,7 +3798,7 @@ async def test_ac10_the_level_is_never_cut_on_the_narrowest_screen(browser, herm
 @pytest.mark.parametrize("width", [320, 390])
 @async_test
 async def test_ac10_the_model_name_gives_way_before_the_level(browser, hermes_home, width, many):
-    """가장 긴 수준에서도 이름만 줄어든다. 직원이 한 명이든 여럿이든, 쉴 때와 보내기·정지가 함께 있을 때 모두 그렇다."""
+    """가장 긴 수준에서도 이름만 줄어든다. 직원이 한 명이든 여럿이든, 쉴 때와 답하는 중 글을 쓸 때 모두 그렇다."""
     async def before(s: Stage) -> None:
         if many:  # 관제실에는 직원을 더할 수 없어 다른 프로젝트를 만든다
             s.project, s.topic = await new_topic(s.env, (HEAD, "mira"), HEAD, title="함께 하는 일")
@@ -3792,7 +3813,7 @@ async def test_ac10_the_model_name_gives_way_before_the_level(browser, hermes_ho
                 await answering(s)
                 await s.page.type(INPUT, "이것도")
                 await s.page.shows(SEND)
-                await s.page.shows(STOP)
+                await s.page.gone(STOP)
             await s.page.shows(".composer-compact:not(.composer-solo)" if many else ".composer-compact.composer-solo")
             await s.page.shows(css("setting-model"), LONG["id"])
             await s.page.shows(css("setting-model"), "Extra High")

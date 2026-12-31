@@ -11,34 +11,50 @@
 .composer-sides button[aria-pressed="true"] { background-color: var(--key); color: var(--key-ink); }
 .composer-chat-people, .composer-side-slot { display: contents; }
 .composer-start .newtopic-secret > [data-icon] { display: none; }
-.composer[data-side="new"] { --key: #fff; --key-ink: #0a0d12; --rim: #d4d6dc; --stroke: 1px; }
-.composer[data-side="chat"] { --key: #ffc53d; --key-ink: #1a1400; --rim: var(--key); --stroke: 2px; }
-.composer:is([data-side="chat"], [data-side="new"]) .composer-face { outline: var(--stroke) solid var(--rim); outline-offset: calc(-1 * var(--stroke)); }
-.composer[data-side="new"] .composer-start .newtopic-secret { gap: 8px; min-height: 36px; padding-inline: 6px; font-size: 13px; }
+.composer[data-side="new"] { --key: #fff; --key-ink: #0a0d12; }
+.composer[data-side="chat"] { --key: #ffc53d; --key-ink: #1a1400; }
+.composer .composer-start .newtopic-secret { gap: 8px; min-height: 36px; padding-inline: 6px; font-size: 13px; }
 .composer-start .composer-row { flex-wrap: wrap; }
 .composer-recipients { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .composer-recipients .composer-pill { align-self: center; }
 .composer-recipients > div { flex: none; }
-.composer-default { display: inline-flex; align-items: center; height: 36px; margin-right: auto; gap: 5px; color: var(--field-dim); font-size: 13px; }
 .composer-start .newtopic-guide:empty { display: none; }
-.composer-start .composer-field { position: relative; }
 @media (prefers-reduced-motion: reduce) {
   .composer .composer-face { transition: none !important; animation: none !important; }
 }
-.composer[data-side] .composer-input { caret-color: var(--key, auto); }
-.composer[data-side] .composer-send:enabled { background: var(--key, #f2a900); color: var(--key-ink, #1a1400); }
-.composer:is([data-side="chat"], [data-side="new"]) .composer-send:disabled { color: var(--key); box-shadow: inset 0 0 0 1px var(--rim); }
+/* 넓은 화면의 전환 단추는 --key를 그대로 쓴다. 유리 뒤가 어두워도 안내 글이 읽히도록 한다. */
+.composer-card { --chat-tone: #ffc53d; --new-tone: #fff; }
+.composer[data-side="chat"] .composer-card { --tone: var(--chat-tone); --next-tone: var(--new-tone); }
+.composer[data-side="new"] .composer-card { --tone: var(--new-tone); --next-tone: var(--chat-tone); }
 @media (prefers-color-scheme: light) {
-  /* 흰 커서가 흰 카드 위에서 사라지지 않도록 새 주제 쪽만 바탕을 낮춘다. */
-  .composer[data-side="new"] .composer-face { background: #bdc5d1; --field-dim: #394150; }
-  .composer[data-side="new"] .composer-face, .composer[data-side="new"] .composer-send:enabled { box-shadow: 0 0 0 1px #24324a55; }
-  .composer:is([data-side="chat"], [data-side="new"]) .composer-send:disabled { background: #596273; }
+  .composer-card { --chat-tone: #603c00; --new-tone: #24324a; }
+  .composer:is([data-side="chat"], [data-side="new"]) .composer-card { --arrow: #fff; }
+}
+.composer[data-side] .composer-input { caret-color: var(--tone, auto); }
+.composer[data-side] .composer-send:enabled { background: var(--tone, #f2a900); color: var(--arrow, var(--key-ink, #1a1400)); }
+.composer-face:not(.composer-start) { --send-tint: #ffc53d; }
+.composer:is([data-side="chat"], [data-side="new"]) .composer-send:disabled {
+  color: var(--tone, var(--field-dim));
+  background: color-mix(in srgb, var(--send-tint, var(--tone)) 23%, var(--field));
+}
+.composer-preview { position: absolute; inset: auto 0 0; pointer-events: none; user-select: none; --tone: var(--next-tone); --key-ink: #1a1400; }
+.composer-preview.composer-start { --key-ink: #0a0d12; }
+.composer-preview .composer-plus { visibility: hidden; }
+.composer-turning .composer-field {
+  clip-path: inset(0 -10px 0 -30px);
 }
 .composer-card { --glass-border: rgb(255 255 255 / .16); --glass-shadow: 0 8px 30px rgb(0 0 0 / .32), inset 0 1px 0 rgb(255 255 255 / .08);
   position: relative; z-index: 0; border-radius: 28px; color: var(--field-ink); }
 .composer-face { display: flex; flex-direction: column; gap: 6px; padding: 13px 10px 9px 18px; border: 1px solid transparent; border-radius: 28px; }
 /* 뒤의 대화가 은은하게 비치는 유리. 카드에 직접 걸면 안쪽의 화면 고정 목록(.menu)이 카드를 기준으로 놓이므로 뒤에 한 장 깐다 */
-.composer-card::before { content: ""; position: absolute; z-index: -1; inset: 0; border: 1px solid var(--glass-border); border-radius: inherit; background: var(--field); box-shadow: var(--glass-shadow); pointer-events: none; }
+.composer-card::before, .composer-glass { content: ""; position: absolute; z-index: -1; inset: 0; border: 1px solid var(--glass-border); border-radius: inherit; background: var(--field); box-shadow: var(--glass-shadow); pointer-events: none; }
+/* 아래 36px는 고정하고 같은 유리의 윗부분만 밀어 모서리 반지름을 유지한다. */
+.composer-card:has(.composer-glass)::before { clip-path: inset(calc(100% - 36px) -48px -48px); }
+/* 창에 clip-path를 쓰면 안쪽 유리에서 뒤 대화가 보이지 않아 흐림이 끊긴다. */
+.composer-glass-window { position: absolute; inset: -100vh -48px 36px; z-index: -1; overflow: hidden; pointer-events: none; }
+.composer-glass { inset: auto 48px -36px; border-radius: 28px; }
+/* 높이가 바뀌는 동안에는 고정 목록의 기준이 화면에서 카드로 옮겨진다. */
+.composer-card:has(.composer-glass) > .menu { left: 0 !important; top: -6px !important; }
 .composer-card:has(.composer-sides:not([hidden]))::before { top: calc(var(--side-height) + var(--side-gap)); }
 @media (prefers-color-scheme: light) {
   .composer-card { --glass-border: rgb(23 23 23 / .1); --glass-shadow: 0 8px 28px rgb(36 50 74 / .16), inset 0 1px 0 rgb(255 255 255 / .7); }
@@ -46,7 +62,7 @@
 /* 뒤를 흐리게 못 하는 브라우저에서는 위의 불투명한 색이 남는다. 뒤가 순백·순흑이어도 글자 대비가 4.5를 넘는 값이다 */
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   .composer-card { --glass: 48%; --behind: blur(9px) saturate(1.5) brightness(.42); --field-dim: #d4d7dd; --field-ink: #e6e8ed; --track: rgb(255 255 255 / .3); }
-  .composer-card::before { background: color-mix(in srgb, var(--field) var(--glass), transparent); -webkit-backdrop-filter: var(--behind); backdrop-filter: var(--behind); }
+  .composer-card::before, .composer-glass { background: color-mix(in srgb, var(--field) var(--glass), transparent); -webkit-backdrop-filter: var(--behind); backdrop-filter: var(--behind); }
   @media (prefers-color-scheme: light) {
     .composer-card { --glass: 55%; --behind: blur(9px) saturate(1.4) contrast(.55) brightness(1.42); --field-dim: #3a3a40; --field-ink: #26262b; --track: rgb(23 23 23 / .22); }
   }
@@ -84,13 +100,13 @@
 .composer-chip[aria-pressed="true"] { border-color: transparent; background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 
 /* 같은 글을 숨겨 깔아 입력칸의 높이를 정한다. 글자를 칠 때마다 스크립트로 높이를 재지 않는다. 여섯 줄이 넘으면 안에서 스크롤한다 */
-.composer-field { display: grid; }
+.composer-field { position: relative; display: grid; }
 .composer-field::after, .composer-input { grid-area: 1 / 1; min-width: 0; max-height: min(140px, calc(var(--app-height) * .35)); margin: 0; padding: 4px 0; border: 0;
   font: inherit; font-size: 16px; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer-field::after { content: attr(data-text) " "; overflow: hidden; visibility: hidden; }
 .composer-input { width: 100%; height: 100%; overflow: hidden auto; overscroll-behavior: contain; resize: none; border-radius: 0; outline: none; background: none; color: inherit; }
 /* 글자를 16px보다 줄이면 사파리가 확대한다. 안내 글은 맥 크기로 두어야 한 줄에 들어간다 */
-.composer-input::placeholder { overflow: hidden; color: var(--field-dim); font-size: 14px; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; opacity: 1; }
+.composer-input::placeholder { overflow: hidden; color: var(--tone, var(--field-dim)); font-size: 14px; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; opacity: 1; }
 
 .composer-row { display: flex; align-items: flex-end; gap: 6px; margin-left: -8px; }
 .composer-settings { flex: 1 1 0; min-width: 0; }
@@ -111,13 +127,19 @@
 .composer-plus-item:disabled { opacity: .35; }
 .composer-plus-name { flex: none; }
 
-.composer-actions { position: relative; display: flex; flex: none; gap: 6px; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.composer-actions { position: relative; display: flex; flex: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .composer-round { background: #f2a900; color: #1a1400; font-size: 19px; }
 .composer-round > [data-icon] { stroke-width: 2.6; }
 .composer-send:disabled { background: var(--voice); color: var(--field-dim); opacity: 1; }
-/* 둘이 나란히 서면 누르는 영역(44px)이 서로 겹치지 않게 벌린다 */
-.composer-send:not([hidden]) + .composer-stop::after { left: calc(50% + 1px); }
-.composer-send:has(+ .composer-stop:not([hidden]))::after { left: calc(50% - 1px); }
+/* 한 자리에 아이콘을 겹쳐 두고 동작만 바꾼다. */
+.composer-action > [data-icon] { position: absolute; pointer-events: none; transition: opacity 140ms; }
+.composer-action[data-action="stop"] > [data-icon="send"],
+.composer-action[data-action="send"] > [data-icon="stop"] { opacity: 0; }
+.composer-action { transition: background-color 140ms, color 140ms, transform .1s ease-out; }
+.composer-preview .composer-action { transition-property: none; }
+@media (prefers-reduced-motion: reduce) {
+  .composer-action, .composer-action > [data-icon] { transition-property: none; }
+}
 /* 막힌 버튼을 눌러도 이벤트가 바깥으로 가서 키보드가 닫히지 않는다 */
 .composer-card button:disabled { pointer-events: none; }
 
@@ -132,7 +154,7 @@
 .composer-compact .composer-pill { align-self: center; min-width: var(--tap); }
 .composer-compact .composer-pill::after { top: calc(50% - 4px); }
 .composer-compact .composer-recipients .newtopic-secret { position: relative; top: -4px; }
-.composer-compact[data-side="new"] .composer-start .newtopic-secret {
+.composer-compact .composer-start .newtopic-secret {
   justify-content: center; height: var(--tap); min-width: var(--tap); min-height: var(--tap);
   margin: -4px 0; padding: 0; gap: 4px; font-size: 12px; color: var(--field-dim);
 }
@@ -145,14 +167,10 @@
 }
 .composer-solo .composer-row { gap: 0; margin-inline: -12px -4px; align-items: center; }
 .composer-solo :is(.composer-plus, .composer-actions, .composer-start .composer-send) { margin-inline: 4px; }
-.composer-solo .composer-actions { gap: 8px; }
-.composer-solo .composer-actions .composer-round::after { left: 50%; }
-.composer-solo .composer-default { min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; }
-.composer-solo .composer-default > [data-icon] { display: none; }
 .composer-solo .setting-bar { gap: 0; }
-.composer-solo .setting-context { flex: none; width: var(--tap); margin: 0; }
+.composer-solo .setting-context { flex: none; width: var(--tap); margin-left: auto; }
 .composer-solo .setting-context::after { left: 50%; }
-.composer-solo .setting-chip { max-width: calc(100% - var(--tap)); min-width: var(--tap); padding-inline: 3px; }
+.composer-solo .setting-chip { max-width: 100%; min-width: var(--tap); padding-inline: 3px; }
 .composer-compact .composer-settings { container: composer-settings / inline-size; }
 /* 좁으면 장식(그림, 꺾쇠)을 먼저 빼고 모델 이름을 줄인다. 추론 수준은 숨기지 않는다 */
 @container composer-settings (max-width: 176px) {

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -596,6 +597,30 @@ async def test_t01_09_existing_title_route_and_send_make_no_pending_mark(hermes_
         await env.idle()
         assert meta_keys(env, "topic_title_pending:") == []
         assert [m["text"] for m in await messages(env, topic["id"])][0] == "기존 방식"
+
+
+@async_test
+async def test_web_start_settings_reach_first_turn(hermes_home):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("웹 요청 생성에 Node가 필요하다")
+    async with make_env(hermes_home) as env:
+        pid = await make_project(env)
+        script = REPO_ROOT / "plugin/tests/webapp/start-settings.mjs"
+        request = json.loads(subprocess.check_output([node, str(script), pid], timeout=15))
+        assert request["method"] == "POST"
+        assert request["path"] == f"/api/plugins/hejo_app/projects/{pid}/topics/start"
+        model = {"provider": "example-provider", "id": "model-example-2"}
+        assert request["body"]["settings"] == {
+            "mira": {"model": model, "reasoning": "High", "permission": "Bypass"}
+        }
+        await env.ok(await env.request(**request), 201)
+        await env.idle()
+        calls = [(name, args) for name, args in env.fake.calls if name in ("apply_settings", "run_turn")]
+        assert [(name, args["profile"]) for name, args in calls] == [
+            ("apply_settings", "mira"), ("run_turn", "mira")
+        ]
+        assert calls[0][1]["settings"] == RunnerSettings(model=ModelRef(**model), reasoning="high", yolo=True)
 
 
 @async_test

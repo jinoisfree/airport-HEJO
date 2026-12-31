@@ -1525,3 +1525,15 @@ test('열린 주제의 아이폰 알림만 앱이 보일 때 치운다', async (
   await env.look('visible');
   assert.deepEqual(closed, ['t1', 't2']);
 });
+
+test('알림으로 이동하면 설정 아래 새 주제 창까지 닫고 프로젝트 초안은 남긴다', async () => {
+  const env = await openApp(createServer(), createDevice()).login();
+  const drafts = { 'new:p1': { text: '쓰던 글', to: [], settings: { mira: { permission: 'Plan' } } } };
+  await env.patch({ drafts });
+  env.ui.openDrawer();
+  env.ui.open('agent', { projectId: 'p1', profile: 'mira', returnTo: { name: 'newtopic', arg: { projectId: 'p1' } } });
+  env.push.open('t7');
+  const state = env.store.get();
+  assert.deepEqual([state.sheet, state.drawer, state.drafts], [null, false, drafts]);
+  assert.deepEqual(env.sent('openFromLink'), [{ topicId: 't7' }]);
+});

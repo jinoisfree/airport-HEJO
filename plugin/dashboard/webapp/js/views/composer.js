@@ -11,6 +11,7 @@ import { createMenu } from './menu.js';
 import { mountTopicStart } from './newtopic.js';
 import { mountSettingChips } from './settings.js';
 
+const STOP_GUARD_MS = 500;
 const LONG_PRESS_MS = 450;
 const PLUS_MIN_PX = 120; // 카드 위에 더하기 목록이 두 줄 반도 못 들어가면 카드를 덮고 띄운다
 const HISTORY_MAX = 50;
@@ -112,12 +113,14 @@ export function isTypingMention(text, caret, members) {
 }
 
 /**
- * 보내기 자리(맥 SharedComposer.sendOrStop). 답하는 중이면 정지가 서고, 보낼 글이 있을 때만 그 옆에 대기 보내기가 선다.
+ * 답하는 중에는 글 유무로 동작을 고른다. 첨부 준비 여부는 보내기 활성화에만 쓰인다.
  * 명령은 첨부나 받는 직원과 관계없이 바로 실행한다.
  */
 export function sendState({ text, isRunning, isBlocked, isReady, isCommand }) {
-  const canSend = isCommand || (text.trim() !== '' && !isBlocked && isReady);
-  return { canSend, showsSend: canSend || !isRunning, showsStop: isRunning, mode: isRunning && !isCommand ? 'queue' : 'send' };
+  const hasText = text.trim() !== '';
+  const canSend = isCommand || (hasText && !isBlocked && isReady);
+  const showsStop = isRunning && !hasText;
+  return { canSend, showsSend: !showsStop, showsStop, mode: isRunning && !isCommand ? 'queue' : 'send' };
 }
 
 /** 이 주제에서 내가 보낸 글. 오래된 것부터, 이어진 같은 글은 하나로. */
@@ -220,7 +223,8 @@ export function mountComposer(root, deps) {
   let pointed = false;      // 마지막에 더하기 버튼을 손가락이나 마우스로 눌렀다
   let stopping = null;    // 멈추기를 요청한 주제
   let holdTimer = null;
-  let held = false;         // 길게 눌러 끼워 넣기를 열었다. 손을 뗄 때 오는 누름은 보내기가 아니다
+  let stopAfter = 0;
+  let press = null;
   let seen = [];
   let shownSends = null;
   let shownMembers = null;
@@ -257,11 +261,8 @@ export function mountComposer(root, deps) {
   const steerButton = h('button', {
     class: 'composer-steer press', type: 'button', testid: 'composer-steer', hidden: true, on: { click: () => submit('steer') },
   }, h('span', {}, '지금 끼워 넣기'), h('span', { class: 'composer-steer-note' }, '현재 답에 반영되지 않을 수 있어요'));
-  const sendButton = h('button', { class: 'composer-round composer-send press tap', type: 'button', testid: 'composer-send' }, icon('send'));
-  const stopButton = h('button', {
-    class: 'composer-round composer-stop press tap', type: 'button', testid: 'composer-stop', 'aria-label': '정지', on: { click: stop },
-  }, icon('stop'));
-  const actions = h('div', { class: 'composer-actions' }, steerButton, sendButton, stopButton);
+  const action = h('button', { class: 'composer-round composer-action press tap', type: 'button' }, icon('send'), icon('stop'));
+  const actions = h('div', { class: 'composer-actions' }, steerButton, action);
   const people = h('div', { class: 'composer-chat-people' }, pill);
   const card = h('div', { class: 'composer-face' }, notice, only, people, picker, h('div', {}, stripRoot, field),
     h('div', { class: 'composer-row' }, plusButton, plusList, settingsRoot, actions));
@@ -301,6 +302,24 @@ export function mountComposer(root, deps) {
     };
   }
 
+  function previewSide() {
+    if (inline) {
+      const copy = card.cloneNode(true);
+      // cloneNode는 canvas의 픽셀을 복사하지 않는다.
+      const photos = card.querySelectorAll('canvas.attach-thumb');
+      copy.querySelectorAll('canvas.attach-thumb').forEach((canvas, index) => {
+        canvas.getContext('2d').drawImage(photos[index], 0, 0);
+      });
+      return copy;
+    }
+    const body = document.createElement('div');
+    const preview = { preview: true, isPhone: () => true };
+    mountTopicStart(body, { projectId: startProject(store.get(), topic), inline: preview }, deps);
+    const { secret, slot } = preview.rows;
+    if (panel.classList.contains('composer-solo')) slot.append(secret);
+    return body.firstElementChild;
+  }
+
   function leaveStart() {
     if (!inline) return;
     inline.destroy();
@@ -310,13 +329,12 @@ export function mountComposer(root, deps) {
     card.hidden = false;
   }
 
-  function switchTo(side, from = 0) {
+  function switchTo(side) {
     const state = store.get();
     const projectId = startProject(state, topic);
     if (!projectId || state.sheet || state.epoch !== epoch || typing.composing || inline?.isComposing()) return;
     const compact = phone?.matches;
     if (compact && swipeState().locked) {
-      swipe.slide(8, true);
       setText(announcement, '전송 중에는 입력창을 바꿀 수 없어요.');
       return;
     }
@@ -360,7 +378,6 @@ export function mountComposer(root, deps) {
         editor.scrollTop = saved[2];
       }
       setText(announcement, inline ? 'New topic, 새 주제 시작' : CHAT_HINT);
-      swipe.slide(from || (inline ? -24 : 24));
     } else if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const target = inline ? start.firstChild : card;
       target.animate?.([{ transform: `perspective(1050px) rotateX(${inline ? -85 : 85}deg)`, opacity: 0.3 },
@@ -661,12 +678,18 @@ export function mountComposer(root, deps) {
     attachButton.disabled = !view.canAttach;
     recallButton.disabled = !view.canRecall;
     renderPlus();
-    sendButton.hidden = !view.showsSend;
-    sendButton.disabled = !view.canSend;
-    sendButton.dataset.mode = view.mode;
-    setAttr(sendButton, 'aria-label', view.mode === 'queue' ? '대기열에 보내기, 길게 누르면 끼워 넣기' : '보내기');
-    stopButton.hidden = !view.showsStop;
-    stopButton.disabled = stopping === topicId;
+    const kind = view.showsStop ? 'stop' : 'send';
+    if (action.dataset.action !== kind) {
+      if (press) press.cancelled = true;
+      if (view.showsStop) stopAfter = performance.now() + STOP_GUARD_MS;
+      Object.assign(action.dataset, { action: kind, testid: view.showsStop ? 'composer-stop' : 'composer-send' });
+      action.classList.toggle('composer-send', view.showsSend);
+      setAttr(action, 'aria-label', view.showsStop ? '정지' : '보내기');
+    }
+    action.disabled = view.showsStop ? stopping === topicId : !view.canSend;
+    action.dataset.mode = view.mode;
+    if (view.showsSend && view.mode === 'queue') setAttr(action, 'aria-description', '길게 누르면 끼워 넣기');
+    else action.removeAttribute('aria-description');
     steerButton.hidden = popup !== 'steer';
     if (menu && !inline) renderMenu(state);
   }
@@ -704,22 +727,39 @@ export function mountComposer(root, deps) {
   document.addEventListener('selectionchange', caretMoved);
 
   const release = () => clearTimeout(holdTimer);
-  sendButton.addEventListener('pointerdown', (event) => {
+  // 보호 시간 안에 시작한 누름은 손을 늦게 떼어도 무시한다. 버튼의 외관과 초점은 유지한다.
+  const guarded = () => view.showsStop && performance.now() < stopAfter;
+  function beginPress() {
     release();
-    held = false;
-    if (event.button !== 0) return;
+    press = { cancelled: guarded(), topicId };
+  }
+  action.addEventListener('keydown', (event) => {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    if (event.repeat) event.preventDefault();
+    else beginPress();
+  });
+  action.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    beginPress();
+    if (view.showsStop || view.mode !== 'queue') return;
     holdTimer = setTimeout(() => {
-      held = true;
+      if (!press || press.cancelled || press.topicId !== topicId) return;
+      press.cancelled = true;
       openSteer();
     }, LONG_PRESS_MS);
   });
-  for (const type of ['pointerup', 'pointercancel', 'pointerleave']) sendButton.addEventListener(type, release);
-  sendButton.addEventListener('click', () => {
-    if (!held || popup !== 'steer') submit('queue');
-    held = false;
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave']) action.addEventListener(type, release);
+  action.addEventListener('click', () => {
+    const started = press;
+    press = null;
+    if (started && (started.cancelled || started.topicId !== topicId)) return;
+    if (view.showsStop) {
+      if (!guarded()) stop();
+    } else submit('queue');
   });
-  sendButton.addEventListener('contextmenu', (event) => {
+  action.addEventListener('contextmenu', (event) => {
     event.preventDefault();
+    if (press) press.cancelled = true;
     openSteer();
   });
   /** 끼워 넣기와 더하기 목록은 바깥을 누르면 닫힌다. */
@@ -746,7 +786,7 @@ export function mountComposer(root, deps) {
 
   let menu = null;
   if (phone) swipe = bindComposerSwipe(frame, {
-    phone, read: swipeState, flip: (from) => switchTo(inline ? 'chat' : 'new', from), releaseHold: release,
+    phone, read: swipeState, previewSide, flip: () => switchTo(inline ? 'chat' : 'new'), releaseHold: release,
   });
   render();
   const unsubscribe = store.subscribe(refresh); // 아래 부품들보다 먼저 그려 그들이 새 view를 읽게 한다.

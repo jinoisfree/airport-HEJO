@@ -1,4 +1,5 @@
 // 입력창 아래의 모델·추론 칩과 사용량 원, 그리고 각각이 여는 직원 설정 창과 사용량 창. 사용량 창의 모양과 문구는 맥의 ContextPopover와 같다.
+import { draftKey, isEditable } from '../newtopic.js';
 import { errorText } from '../contract.js';
 import { h, icon } from '../dom.js';
 import {
@@ -14,12 +15,23 @@ const GLYPH = {
 };
 
 /** 화면이 쓰는 가지만 꺼낸다. 이 값들의 참조가 그대로면 다시 그리지 않는다. */
-const look = (state, { topicId, profile }) => {
+const look = (state, { topicId, profile, projectId }) => {
+  if (projectId) return {
+    draft: true, picked: state.drafts[draftKey(projectId)]?.settings?.[profile],
+    models: state.models[profile], locked: !isEditable(state, projectId),
+  };
   const key = settingKey(topicId, profile);
   return { setting: state.settings[key], models: state.models[profile], context: state.context[key], answering: isAnswering(state, topicId, profile) };
 };
 const isUnchanged = (a, b) => a !== null && Object.keys(b).every((name) => a[name] === b[name]);
-const choiceOf = (view) => currentChoice(view.setting?.value, view.models);
+function choiceOf(view) {
+  if (!view.draft) return currentChoice(view.setting?.value, view.models);
+  const { model = null, reasoning = null, permission = 'Ask' } = view.picked ?? {};
+  return currentChoice({ model: { value: model }, reasoning: { value: reasoning }, permission: { value: permission } }, view.models);
+}
+
+const saveChoice = (settings, { projectId, topicId, profile }, change) => projectId
+  ? settings.saveStart(projectId, profile, change) : settings.save(topicId, profile, change);
 
 /** 설정 실패를 먼저, 다음으로 한 번도 읽지 못한 모델 목록의 실패를 알린다. 컨텍스트만 실패하면 원이 비어 있을 뿐이다. */
 function problemText({ setting, models }) {
@@ -68,10 +80,10 @@ function createFace(host, label) {
 
 /**
  * 직원 설정 창을 여는 칩과 사용량 원을 root에 그린다.
- * `read() → {topicId, profile}|null`은 입력창이 지금 가리키는 주제와 직원이다.
+ * read()는 현재 직원과 주제 id 또는 새 주제 초안의 프로젝트 id를 준다. 미리보기는 저장된 값만 그린다.
  * @returns {{destroy: () => void}}
  */
-export function mountSettingChips(root, { store, ui, settings }, read) {
+export function mountSettingChips(root, { store, ui, settings }, read, { draft = false, preview = false } = {}) {
   let target = null;
   let seen = null;
   let wasLive = false;
@@ -80,7 +92,8 @@ export function mountSettingChips(root, { store, ui, settings }, read) {
   const open = (name) => () => ui.open(name, target);
   const label = h('span', { class: 'setting-label' });
   const level = h('span', { class: 'setting-level' });
-  const chip = h('button', { class: 'chip press tap setting-chip', type: 'button', testid: 'setting-model', 'aria-haspopup': 'dialog', on: { click: open('agent') } }, label, level, icon('chevron-down'));
+  const permission = draft && h('span', { class: 'setting-permission', hidden: true });
+  const chip = h('button', { class: 'chip press tap setting-chip', type: 'button', testid: 'setting-model', 'aria-haspopup': 'dialog', on: { click: open('agent') } }, label, level, permission, icon('chevron-down'));
   const ring = h('span', { class: 'setting-ring' });
   const context = h('button', { class: 'chip press tap setting-context', type: 'button', testid: 'setting-context', 'aria-haspopup': 'dialog', on: { click: open('context') } }, ring);
   const drawModel = createFace(chip, label);
@@ -88,6 +101,7 @@ export function mountSettingChips(root, { store, ui, settings }, read) {
 
   function readAll({ quiet = false } = {}) {
     const { topicId, profile } = target;
+    if (draft) return settings.loadModels(profile);
     settings.load(topicId, profile, { quiet });
     settings.loadModels(profile);
     settings.loadContext(topicId, profile);
@@ -95,13 +109,15 @@ export function mountSettingChips(root, { store, ui, settings }, read) {
 
   function follow() {
     const next = read();
-    if (next?.topicId === target?.topicId && next?.profile === target?.profile) return;
-    target = next && { topicId: next.topicId, profile: next.profile };
+    if (next?.topicId === target?.topicId && next?.projectId === target?.projectId && next?.profile === target?.profile) return;
+    target = next;
     seen = null;
-    if (!target) return;
+    if (!target || preview) return;
     const { topicId, profile } = target;
-    settings.load(topicId, profile);
-    settings.loadContext(topicId, profile);
+    if (!draft) {
+      settings.load(topicId, profile);
+      settings.loadContext(topicId, profile);
+    }
     // 같은 직원의 목록은 주제가 바뀌어도 같고, 선택 창을 열 때마다 새로 읽는다.
     if (!store.get().models[profile]?.items.length) settings.loadModels(profile);
   }
@@ -120,14 +136,27 @@ export function mountSettingChips(root, { store, ui, settings }, read) {
   function render() {
     follow();
     catchUp(store.get());
-    const view = target ? look(store.get(), target) : {};
+    const view = target ? look(store.get(), target) : { locked: true };
     if (isUnchanged(seen, view)) return;
     seen = view;
     const choice = choiceOf(view);
     const face = chipFace(choice);
+    if (draft) {
+      if (!choice.model) face.model = '직원 기본';
+      else if (!choice.isModelPicked && (choice.reasoning || !choice.level)) face.model += ' (기본)';
+      if (choice.model && choice.level && !choice.reasoning) face.level += ' (기본)';
+    }
     drawModel(modelGlyph(view.models, choice.model), `${face.model} · `);
     level.textContent = face.level;
     chip.setAttribute('aria-label', face.name);
+    if (draft) {
+      const value = choice.permission;
+      permission.hidden = !value || value === 'Ask';
+      permission.textContent = permission.hidden ? '' : value;
+      permission.dataset.permission = value || '';
+      chip.disabled = Boolean(view.locked);
+      return;
+    }
     const { percent, percentText } = contextSummary(view.context?.value);
     ring.style.setProperty('--used', String(percent ?? 0));
     ring.classList.toggle('is-empty', !percent);
@@ -136,10 +165,11 @@ export function mountSettingChips(root, { store, ui, settings }, read) {
     lines.update({ error: problemText(view), notice: noticeText(view) });
   }
 
-  const bar = h('div', { class: 'setting-bar' }, chip, context);
+  const bar = h('div', { class: 'setting-bar' }, chip, !draft && context);
   root.classList.add('setting-root');
   root.replaceChildren(lines.node, bar);
   render();
+  if (preview) return;
   const off = store.subscribe(render);
   return {
     destroy() {
@@ -222,7 +252,7 @@ function createRows({ onPick, onToggle }) {
 const windowOf = (title, kind, build) => ({
   title, kind,
   mount(body, arg, deps) {
-    if (!arg?.topicId || !arg.profile) {
+    if ((!arg?.topicId && !arg?.projectId) || !arg.profile) {
       body.append(h('p', { class: 'setting-text' }, '받을 직원이 없어요 · @직원으로 지정하세요'));
       return null;
     }
@@ -244,7 +274,7 @@ const windowOf = (title, kind, build) => ({
 const topicOf = ({ topics }, { topicId }) => topics.items.find((item) => item.id === topicId);
 
 function agentName(state, arg) {
-  const project = state.projects.find((item) => item.id === topicOf(state, arg)?.project_id);
+  const project = state.projects.find((item) => item.id === (arg.projectId ?? topicOf(state, arg)?.project_id));
   return project?.members.find((item) => item.profile === arg.profile)?.display_name || arg.profile;
 }
 
@@ -252,7 +282,8 @@ function agentName(state, arg) {
 const sessionText = (state, arg) => [topicOf(state, arg)?.flight_code, agentName(state, arg)].filter(Boolean).join(' · ');
 
 /** 설정 창 안의 모델 목록. 만들 때마다 목록을 새로 읽는다. `leave`는 설정으로 돌아간다. */
-function buildModels(body, { topicId, profile }, { settings }, leave) {
+function buildModels(body, arg, { settings }, leave) {
+  const { profile } = arg;
   const expanded = new Set();
   let items = null;
   let view = null;
@@ -264,7 +295,7 @@ function buildModels(body, { topicId, profile }, { settings }, leave) {
   const rows = createRows({
     onPick({ change }) {
       leave();
-      settings.save(topicId, profile, change);
+      saveChoice(settings, arg, change);
     },
     onToggle(family) {
       if (!expanded.delete(family)) expanded.add(family);
@@ -388,7 +419,7 @@ function buildAgent(body, arg, deps) {
   let drawModels = null;
   let settling = 0;
 
-  const save = (change) => settings.save(topicId, profile, change);
+  const save = (change) => saveChoice(settings, arg, change);
   const label = h('span');
   const model = h('span', { class: 'agent-value' }, label);
   const drawModel = createFace(model, label);
@@ -397,13 +428,15 @@ function buildAgent(body, arg, deps) {
   const slider = createSlider(() => choiceOf(look(store.get(), arg)), save);
   const permissions = createRows({ onPick: ({ change }) => save(change) });
   const lines = createLines(() => {
-    settings.load(topicId, profile);
+    if (topicId) settings.load(topicId, profile);
     settings.loadModels(profile);
   });
+  const reset = arg.projectId && h('button', { class: 'btn', type: 'button',
+    on: { click: () => save({ model: null, reasoning: null, permission: null }) } }, '직원 기본값으로 되돌리기');
   const page = h('div', { class: 'agent-page' },
     h('div', { class: 'agent-group' }, modelRow), slider.node,
     h('div', {}, h('h3', { class: 'agent-heading' }, '허용 정도'), h('div', { class: 'agent-group' }, permissions.node)),
-    h('p', { class: 'agent-note' }, '이 대화에서 이 직원에게만 적용돼요.'), lines.node);
+    h('p', { class: 'agent-note' }, '이 대화에서 이 직원에게만 적용돼요.'), reset, lines.node);
   const back = h('button', { class: 'agent-back press tap', type: 'button', testid: 'agent-back', 'aria-label': '뒤로', hidden: true, on: { click: closeModels } }, icon('chevron-right'));
   title.before(back);
   body.append(page);
@@ -442,12 +475,13 @@ function buildAgent(body, arg, deps) {
     turn(false);
   }
 
-  settings.load(topicId, profile, { quiet: true });
+  if (topicId) settings.load(topicId, profile, { quiet: true });
   if (arg.page === 'models') showModels();
   else settings.loadModels(profile);
 
   return (view) => {
     const choice = choiceOf(view);
+    if (reset) reset.hidden = !view.picked;
     drawModels?.(view);
     drawModel(modelGlyph(view.models, choice.model), choice.modelTitle);
     slider.update(choice);

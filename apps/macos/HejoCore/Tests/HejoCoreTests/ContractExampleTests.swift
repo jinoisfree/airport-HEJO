@@ -777,6 +777,12 @@ private let baseCases: [String: ExampleCase] = [
     },
     "topics-create-ok.json": .plugin { .model(try await $0.createTopic(projectID: "proj_example_3", title: "첫 주제")) },
     // hejo-v1-2 주제와 첫 글 한 번에 만들기(T-03-01). 오류는 `TopicStartFailure.rejected`에 든 기존 분류 오류로 확인한다.
+    // 기존 맥 API에는 없는 선택 필드는 계약 본문 그대로 보내고 응답을 같은 타입으로 읽는다.
+    "topics-start-settings.json": .plugin { client in
+        .model(try await client.startTopic(
+            projectID: "proj_example_3", body: try exampleBody("topics-start-settings.json")
+        ))
+    },
     "topics-start-ok.json": .plugin { client in
         .model(try await rejectedAsHejoError {
             try await client.startTopic(projectID: "proj_example_3", text: "다음 주 블로그 연재에 쓸 글감 다섯 개를 골라서 각각 한 줄 요약과 참고 자료까지 정리해줘")
@@ -2502,7 +2508,7 @@ struct ContractExampleTests {
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
             .union(devHubPluginExamples)
-        #expect(onDisk.count == 536)
+        #expect(onDisk.count == 537)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 24)
         #expect(pluginCases.count == 479)
         #expect(vaultCases.count == 8)

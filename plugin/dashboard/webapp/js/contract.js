@@ -97,6 +97,9 @@ const CODE_TEXT = Object.freeze({
   delivery_not_retryable: '다시 시도할 수 없는 글이에요. 대화를 다시 확인해 주세요.',
   head_not_assigned: '헤드가 지정되지 않았어요. 맥 앱 설정에서 헤드를 정해 주세요.',
   secret_compress: '압축하지 못했어요. 이 직원의 설정으로는 시크릿 대화를 할 수 없게 됐을 수 있어요. 글을 보내면 까닭이 보여요.', // 웹앱이 붙이는 코드(settings.js)
+  start_settings_rejected: '서버가 새 주제 설정을 받지 못했어요. 받는 직원을 확인하거나 직원 기본값으로 되돌려 다시 보내세요.',
+  start_secret_model: '시크릿 대화에서 사용할 수 없거나 목록에 없는 모델이에요. 다른 모델을 고르거나 직원 기본값으로 되돌려 다시 보내세요.',
+  start_model_rejected: '사용할 수 없는 모델이에요. 다른 모델을 고르거나 직원 기본값으로 되돌려 다시 보내세요.',
   secret_unsupported: '서버의 HEJO를 업데이트하면 쓸 수 있어요. 글은 보내지 않았어요.', // 웹앱이 붙이는 코드(newtopic.js)
   setting_conflict: '이미 처리됐거나 그 사이 값이 바뀌어 되돌릴 수 없어요.',
   setting_not_found: '이 설정 변경을 찾지 못했어요. 지워졌을 수 있어요.',
@@ -191,7 +194,7 @@ export function errorText(error) {
  * @property {Object<string, true>} responding
  * @property {Object<string, string>} notices   대기 id → 알림 문구. 카드가 사라진 뒤에도 남고 session.dismissNotice나 주제 전환으로 지운다
  * @property {Send[]} sends
- * @property {Object<string, {text: string, to: string[], secret?: true, owner?: string}>} drafts   열쇠는 draftKey(주제 id 또는 'new:<projectId>'). owner는 새 초안을 시작할 때의 헤드다.
+ * @property {Object<string, {text: string, to: string[], secret?: true, owner?: string, settings?: Object<string, object>}>} drafts   열쇠는 draftKey(주제 id 또는 'new:<projectId>'). owner는 새 초안을 시작할 때의 헤드다.
  *   secret은 새 주제 카드의 시크릿 모드
  *
  * 아래 가지는 적힌 모듈 하나만 쓴다.

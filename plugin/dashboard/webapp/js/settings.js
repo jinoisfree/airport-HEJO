@@ -1,5 +1,6 @@
 // 주제·직원마다의 모델·추론·허용과 컨텍스트 사용량. 목록과 이름의 규칙은 맥의 ModelCatalog.swift·ComposerPickers.swift·TerminalFormat.swift와 같다.
 import { errorText } from './contract.js';
+import { draftKey, isEditable } from './newtopic.js';
 
 const DEFAULT_MARK = ' (기본)';
 const NEXT_TURN = '다음 답부터 적용돼요';
@@ -335,6 +336,25 @@ export function createSettings({ api, store, session, ui }) {
     return book.work;
   }
 
+  // 새 주제는 생성 요청에만 선택을 싣는다. 기본으로 되돌린 항목은 초안에서도 지운다.
+  async function saveStart(projectId, profile, change) {
+    const key = draftKey(projectId);
+    const { epoch, drafts } = store.get();
+    const draft = drafts[key];
+    if (change.permission === 'Bypass' && draft?.settings?.[profile]?.permission !== 'Bypass' && !await ui.confirm(BYPASS)) return;
+    const state = store.get();
+    if (state.epoch !== epoch || state.drafts[key] !== draft || !isEditable(state, projectId)) return;
+    const settings = { ...draft?.settings };
+    const picked = { ...settings[profile], ...change };
+    for (const name of Object.keys(picked)) if (picked[name] === null) delete picked[name];
+    if (Object.keys(picked).length) settings[profile] = picked;
+    else delete settings[profile];
+    const next = { text: '', to: [], ...draft };
+    if (Object.keys(settings).length) next.settings = settings;
+    else delete next.settings;
+    session.setDraft(key, next);
+  }
+
   async function drain(book) {
     const { key, topicId, profile } = book;
     let failure = null;
@@ -455,5 +475,5 @@ export function createSettings({ api, store, session, ui }) {
     active = null;
   });
 
-  return { load, save, loadModels, loadContext, compress };
+  return { load, save, saveStart, loadModels, loadContext, compress };
 }

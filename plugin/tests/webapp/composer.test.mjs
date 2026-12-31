@@ -53,11 +53,13 @@ test('쉬는 중에는 보내기만 서고, 보낼 글이 있어야 눌린다', 
   assert.equal(sendState({ ...idle, text: '안녕', isReady: false }).canSend, false, '첨부를 올리는 중');
 });
 
-test('답하는 중에는 정지가 서고, 보낼 글이 있을 때만 대기 보내기가 함께 선다', () => {
+test('답하는 중에는 공백이면 정지, 글이 있으면 전송 가능 여부와 무관하게 보내기만 보인다', () => {
   const running = { isRunning: true, isBlocked: false, isReady: true, isCommand: false };
   assert.deepEqual(sendState({ ...running, text: '' }), { canSend: false, showsSend: false, showsStop: true, mode: 'queue' });
-  assert.deepEqual(sendState({ ...running, text: '이어서' }), { canSend: true, showsSend: true, showsStop: true, mode: 'queue' });
-  assert.equal(sendState({ ...running, text: '이어서', isReady: false }).showsSend, false);
+  assert.deepEqual(sendState({ ...running, text: '이어서' }), { canSend: true, showsSend: true, showsStop: false, mode: 'queue' });
+  assert.equal(sendState({ ...running, text: '  ', isReady: false }).showsStop, true);
+  assert.deepEqual(sendState({ ...running, text: '이어서', isReady: false }),
+    { canSend: false, showsSend: true, showsStop: false, mode: 'queue' });
 });
 
 test('명령은 받는 직원이나 첨부가 막아도 실행하고 대기로 보내지 않는다', () => {

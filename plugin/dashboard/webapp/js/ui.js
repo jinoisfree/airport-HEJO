@@ -31,7 +31,8 @@ export function createUi({ store, setTimeout = globalThis.setTimeout, clearTimeo
 
   return {
     open: (name, arg = null) => apply((state) => ({ ...state, sheet: { name, arg } })),
-    close: () => apply((state) => (state.sheet ? { ...state, sheet: null } : state)),
+    close: ({ all = false } = {}) => apply((state) => (
+      state.sheet ? { ...state, sheet: all ? null : state.sheet.arg?.returnTo ?? null } : state)),
 
     /**
      * 서랍. 'left'는 최근 대화와 프로젝트, 'right'는 지금 프로젝트의 주제라 열린 프로젝트가 없으면 열리지 않는다.

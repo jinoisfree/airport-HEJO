@@ -12,7 +12,25 @@ const CLICK_MS = 400; // 손을 뗀 뒤 click이 늦게 오는 만큼
 const WAY = { left: 1, right: -1 }; // 서랍이 열릴 때 손가락이 가는 쪽
 const NO_SWIPE = 'input, textarea, [contenteditable], [data-swipe="off"]';
 
-export const composerSwipeLimit = (width) => Math.max(56, Math.min(76, Math.round(width * 0.2)));
+const COMPOSER_GRIP = 8;
+export const composerSwipeLimit = (width) => Math.min(170, width * .46);
+
+// 두 면을 바꾼 뒤에는 목적지까지 남은 거리가 0으로 수렴한다. 시안과 같은 임계 감쇠를
+// 60Hz 프레임마다 네 번 적분하고, 프레임 사이의 보간은 브라우저에 맡긴다.
+function spring(distance, velocity) {
+  const samples = [distance];
+  const w = 19;
+  const h = 1 / 240;
+  while (distance > .002 || Math.abs(velocity) > .05) {
+    for (let i = 0; i < 4; i++) {
+      velocity -= (w * w * distance + 2 * w * velocity) * h;
+      distance += velocity * h;
+      if (distance <= 0) return [...samples, 0];
+    }
+    samples.push(Math.min(1, distance));
+  }
+  return [...samples, 0];
+}
 
 /** 쓰고 있는 글이 든 칸이다. 그 위의 손가락은 커서와 글자 고르기의 것이다. composer.css의 touch-action도 같은 조건을 쓴다. */
 const isWriting = (field) => field === document.activeElement && field.value !== '';
@@ -20,20 +38,110 @@ const isWriting = (field) => field === document.activeElement && field.value !==
 /**
  * 입력창은 양쪽 모두 같은 거리에서 전환한다. 보내기에서 출발한 끌기는 누름도 취소한다.
  */
-export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
+export function bindComposerSwipe(card, { phone, read, previewSide, flip, releaseHold }) {
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   let finger = null;
-  let animation = null;
+  let preview = null;
+  let animations = [];
   let swallow = false;
 
-  const carets = () => [...card.querySelectorAll('textarea')].map((field) => `${field.selectionStart},${field.selectionEnd}`).join();
+  const carets = () => [...card.querySelectorAll('textarea:not(.composer-preview textarea)')].map((field) => `${field.selectionStart},${field.selectionEnd}`).join();
 
-  function slide(from, bounce = false) {
-    animation?.cancel();
-    if (motion.matches || !from) return;
-    const points = bounce ? [0, from, 0] : [from, 0];
-    animation = card.animate(points.map((x) => ({ transform: `translateX(${x}px)` })),
-      { duration: bounce ? 200 : 175, easing: bounce ? 'ease-in-out' : 'cubic-bezier(.19,.8,.24,1)' });
+  // 밀기 시작 때만 두 면의 크기와 움직일 요소를 구한다.
+  function layers() {
+    const current = card.querySelector('.composer-face:not([hidden])');
+    const next = previewSide();
+    next.hidden = false;
+    next.inert = true;
+    next.setAttribute('aria-hidden', 'true');
+    next.classList.add('composer-preview');
+    for (const el of next.querySelectorAll('[data-testid]')) el.removeAttribute('data-testid');
+    next.removeAttribute('data-testid');
+    card.append(next);
+    const height = current.offsetHeight;
+    const delta = height - next.offsetHeight;
+    const tracks = [];
+    const track = (node, frame) => tracks.push({ node, frame });
+    const vertical = (y) => 'translateY(' + y + 'px)';
+    let glassWindow;
+    if (delta) {
+      glassWindow = document.createElement('div');
+      glassWindow.className = 'composer-glass-window';
+      const glass = document.createElement('div');
+      glass.className = 'composer-glass';
+      glass.style.setProperty('height', Math.max(height, height - delta) + 'px');
+      glassWindow.append(glass);
+      card.append(glassWindow);
+      track(glass, (p) => ({ transform: vertical(delta * p - Math.min(0, delta)) }));
+      // dockHeight는 dock과 첫 자식의 상대 거리다. 둘을 함께 옮기고 입력창만 바닥에 고정한다.
+      track(card.closest('#dock'), (p) => ({ transform: vertical(delta * p) }));
+      track(card, (p) => ({ transform: vertical(-delta * p) }));
+      const latest = document.querySelector('.chat-latest:not([hidden])');
+      if (latest) track(latest, (p) => ({ transform: vertical(delta * p) }));
+    }
+    const inputs = [current, next].map((face) => face.querySelector('textarea'));
+    const typed = inputs.some((el) => el.value);
+    for (const [i, face] of [current, next].entries()) {
+      const fade = (p) => ({ opacity: i ? p : 1 - p });
+      const slide = (p, direction, distance, gap) => ({
+        opacity: gap ? Math.max(0, 2 * fade(p).opacity - 1) : fade(p).opacity,
+        transform: 'translateX(' + direction * distance * (p - i) + 'px)',
+      });
+      track(inputs[i], (p, direction) => {
+        const left = (i === 0) === (direction < 0);
+        return slide(p, direction, typed ? 26 : left ? 30 : 184, typed);
+      });
+      for (const el of face.querySelectorAll('.composer-round, .composer-notice, .newtopic-line, .attach-strip')) {
+        track(el, fade);
+      }
+      for (const el of face.querySelectorAll('.composer-settings, .newtopic-secret:not(.composer-recipients *)')) {
+        track(el, (p, direction) => slide(p, direction, 14, true));
+      }
+      for (const el of face.querySelectorAll('.composer-chat-people, .composer-recipients')) {
+        track(el, (p) => ({ ...fade(p), transform: vertical(delta * (p - i)) }));
+      }
+    }
+    return { next, glassWindow, tracks };
+  }
+
+  function clear() {
+    for (const animation of animations) animation.cancel();
+    animations = [];
+    if (!preview) return;
+    for (const { node } of preview.tracks) {
+      node.style.removeProperty('transform');
+      node.style.removeProperty('opacity');
+    }
+    preview.glassWindow?.remove();
+    preview.next.remove();
+    card.classList.remove('composer-turning');
+    preview = null;
+  }
+
+  function paint(progress, direction) {
+    card.classList.add('composer-turning');
+    preview.direction = direction;
+    for (const { node, frame } of preview.tracks) Object.assign(node.style, frame(progress, direction));
+  }
+
+  function finish(g, turn, speed) {
+    clear();
+    if (turn) flip(); // 같은 pointerup 안에서 초점을 넘겨 화면 키보드를 유지한다.
+    const remaining = turn ? 1 - g.progress : g.progress;
+    if (!remaining || motion.matches || g.locked || !g.progress || !phone.matches || g.blocked) return;
+    const velocity = Math.max(-14, Math.min(14, speed * 1000 / g.limit));
+    const samples = spring(remaining, turn ? -velocity : velocity);
+    const direction = turn ? -g.direction : g.direction;
+    preview = layers();
+    paint(remaining, direction);
+    const timing = { duration: (samples.length - 1) * 1000 / 60, fill: 'both' };
+    for (const { node, frame } of preview.tracks) {
+      animations.push(node.animate(samples.map((p) => frame(p, direction)), timing));
+    }
+    const first = animations[0];
+    first.finished.then(() => {
+      if (first === animations[0]) clear();
+    }, () => {}); // 다음 손가락이 앞 움직임을 취소할 수 있다.
   }
 
   function selected() {
@@ -47,20 +155,24 @@ export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
     if (!g || (event?.pointerId !== undefined && g.id !== event.pointerId)) return;
     finger = null;
     if (card.hasPointerCapture(g.id)) card.releasePointerCapture(g.id);
-    card.style.removeProperty('transform');
     const dx = event?.clientX - g.x;
     const dy = Math.abs(event?.clientY - g.y);
     // 빠른 밀기에서 중간 이동 이벤트가 생략돼도 보내기 클릭으로 해석하지 않는다.
-    if (event?.type === 'pointerup' && Math.max(Math.abs(dx), dy) > SLOP_PX) {
+    if (event?.type === 'pointerup' && Math.max(Math.abs(dx), dy) >= COMPOSER_GRIP) {
       swallow = true;
       releaseHold();
     }
     if (!g.drag) return;
     const now = read();
-    if (event?.type === 'pointerup' && !g.blocked && !g.locked && !now.locked && !now.blocked &&
-        now.key === g.key && !selected() && carets() === g.carets && Math.abs(dx) >= g.limit && Math.abs(dx) > dy * SIDEWAYS) {
-      flip(-Math.sign(dx) * g.limit);
-    } else slide(g.offset);
+    const up = event?.type === 'pointerup';
+    const first = g.points[0], last = g.points.at(-1);
+    const speed = up && last.time > first.time && event.timeStamp - last.time < SPEED_MS
+      ? (last.x - first.x) / (last.time - first.time) * g.direction : 0;
+    const far = speed > FLICK_PX_PER_MS || (g.progress > TURN && speed > -.2);
+    const turn = up && !g.blocked && !g.locked && !now.locked && !now.blocked &&
+      now.key === g.key && !selected() && carets() === g.carets && far && Math.abs(dx) > dy * SIDEWAYS;
+    if (now.key !== g.key || now.blocked || now.locked) clear();
+    else finish(g, turn, speed);
   }
 
   function down(event) {
@@ -80,7 +192,7 @@ export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
     const blocked = state.blocked || selected() || Math.min(x, innerWidth - x) < 24 ||
       Boolean(event.target.closest('.composer-actions, .composer-send, .btn'));
     finger = { id, x, y, time, key: state.key, locked: state.locked, blocked, carets: carets(),
-      limit: composerSwipeLimit(card.offsetWidth), drag: false, offset: 0 };
+      limit: composerSwipeLimit(card.offsetWidth), drag: false, progress: 0, points: [{ x, time }] };
   }
 
   function move(event) {
@@ -88,7 +200,7 @@ export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
     if (event.pointerId !== g?.id) return;
     const dx = event.clientX - g.x;
     const dy = Math.abs(event.clientY - g.y);
-    if (!g.drag && Math.max(Math.abs(dx), dy) <= SLOP_PX) return;
+    if (!g.drag && Math.max(Math.abs(dx), dy) < COMPOSER_GRIP) return;
     releaseHold();
     swallow = true;
     const now = read();
@@ -99,7 +211,10 @@ export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
     }
     if (!g.drag) {
       g.drag = true;
-      animation?.cancel();
+      // 미리보기 단추의 불투명도는 진행률과 같다. 복귀 중 다시 잡으면 그 지점에서 이어 간다.
+      const carried = preview ? preview.direction * Number(getComputedStyle(preview.next.querySelector('.composer-round')).opacity) : 0;
+      g.origin = g.x + Math.sign(dx) * COMPOSER_GRIP - carried * g.limit;
+      clear();
       try {
         card.setPointerCapture(g.id);
       } catch {
@@ -108,21 +223,26 @@ export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
     }
     if (event.cancelable) event.preventDefault();
     g.locked ||= now.locked;
-    const moved = Math.max(0, Math.abs(dx) - SLOP_PX);
-    g.offset = Math.sign(dx) * (g.locked ? Math.min(9, moved * 0.16) : Math.min(moved, g.limit * 1.7));
-    if (!motion.matches) card.style.setProperty('transform', `translateX(${g.offset}px)`);
+    g.points.push({ x: event.clientX, time: event.timeStamp });
+    if (g.points.length > 6) g.points.shift();
+    const offset = event.clientX - g.origin;
+    g.progress = Math.min(1, Math.abs(offset) / g.limit);
+    g.direction = Math.sign(offset) || g.direction || Math.sign(dx);
+    if (motion.matches || g.locked) return;
+    preview ??= layers();
+    paint(g.progress, g.direction);
   }
 
-  // 실제 다음 누름은 pointerdown에서 풀린다. 키보드와 화면 읽기의 click은 항상 통과한다.
+  // 터치 click의 detail도 0일 수 있다. 실제 다음 누름은 pointerdown에서 풀린다. 키보드와 화면 읽기의 click은 항상 통과한다.
   function click(event) {
-    if (!swallow || !event.detail || !card.contains(event.target)) return;
+    if (!swallow || (!event.detail && !event.pointerType) || !card.contains(event.target)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     swallow = false;
   }
 
   const lost = (event) => { if (event.target === card) end(event); };
-  const cancel = () => { end(); animation?.cancel(); };
+  const cancel = () => { end(); clear(); };
   const events = [['pointerdown', down], ['pointermove', move], ['pointerup', end], ['pointercancel', end],
     ['lostpointercapture', lost], ['blur', cancel], ['click', click]];
   for (const [type, fn] of events) window.addEventListener(type, fn, true);
@@ -130,7 +250,6 @@ export function bindComposerSwipe(card, { phone, read, flip, releaseHold }) {
   motion.addEventListener('change', cancel);
   phone.addEventListener('change', cancel);
   return {
-    slide,
     cancel,
     destroy() {
       cancel();

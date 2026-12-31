@@ -233,6 +233,7 @@ function setup() {
     });
   }
   const session = {
+    setDraft(key, draft) { env.set({ drafts: { ...state.drafts, [key]: draft } }); },
     async request(call) {
       const { epoch } = state;
       const result = { ok: false, stale: false, value: null, error: null, events: [] };
@@ -572,4 +573,23 @@ test('응답을 잃은 저장이 되어 있지 않으면 실패 안내가 남는
   await env.call('get').ok(settingsOf({ reasoning: 'Low' }));
   await settle();
   assert.deepEqual([env.setting.value.reasoning.value, env.setting.error.step], ['Low', 'save']);
+});
+
+test('새 주제의 기본값 복원은 선택을 지우며 허용 변경은 기존 확인을 거친다', async () => {
+  const env = setup();
+  const draft = { text: '초안', to: [], secret: true };
+  env.set({ drafts: { 'new:p1': draft } });
+  const save = (change) => env.settings.saveStart('p1', 'atlas', change);
+  const current = () => env.store.get().drafts['new:p1'];
+  await save({ model: { provider: 'anthropic', id: 'claude-opus-5-6' } });
+  await save({ reasoning: 'High' });
+  await save({ model: null });
+  assert.deepEqual(current().settings, { atlas: { reasoning: 'High' } });
+  await save({ reasoning: null });
+  assert.deepEqual(current(), draft);
+  env.answer = false;
+  await save({ permission: 'Bypass' });
+  assert.equal(env.asked.length, 1);
+  assert.deepEqual(current(), draft);
+  assert.deepEqual(env.bodies(), []);
 });
