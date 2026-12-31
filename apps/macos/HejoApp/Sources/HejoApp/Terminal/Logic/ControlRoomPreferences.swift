@@ -1,4 +1,5 @@
 // 관제실 칸의 화면 설정(이 Mac 설정, 설정 > 펫). UserDefaults에 두며 인증 정보는 두지 않는다. 작업 head-control-room.
+import CryptoKit
 import Foundation
 
 /// 관제실 칸을 눌렀을 때 갈 곳.
@@ -37,6 +38,12 @@ struct ControlRoomPreferences: @unchecked Sendable {
     static let clickTargetKey = "hejo.controlRoom.clickTarget"
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    /// 주소·사용자 이름은 저장하지 않고, 서버와 로그인 사용자별로 화면 설정을 나눈다.
+    static func topicKey(server: String, user: String, project: String) -> String {
+        let scope = [server, user, project].map { "\($0.utf8.count):\($0)" }.joined()
+        return "hejo.controlRoom.topic." + Data(SHA256.hash(data: Data(scope.utf8))).base64EncodedString()
+    }
 
     var visible: Bool {
         get { defaults.object(forKey: Self.visibleKey) as? Bool ?? true }

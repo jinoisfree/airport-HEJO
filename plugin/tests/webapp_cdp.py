@@ -928,9 +928,10 @@ class Page:
 
     # -- 끝 확인 --------------------------------------------------------------------------------------------------
     async def assert_clean(self) -> None:
-        """외부 요청·예외·콘솔·CSP 위반이 없고 브라우저 저장소가 비어 있다. 서비스 워커는 웹앱의 것 하나까지, SVG는 `#icons`의 그림만 된다."""
+        """외부 요청·예외·콘솔·CSP 위반이 없고 관제실 해시 하나 외에는 브라우저 저장소가 비어 있다. 서비스 워커는 웹앱의 것 하나까지, SVG는 `#icons`의 그림만 된다."""
         stored = await self.evaluate("""(async () => ({
-            local: localStorage.length, session: sessionStorage.length,
+            local: Object.entries(localStorage).filter(([key, value]) =>
+                key !== 'hejo.headTopic' || !/^[a-f0-9]{64}$/.test(value)).length, session: sessionStorage.length,
             databases: (await indexedDB.databases()).length, caches: (await caches.keys()).length, cookie: document.cookie,
             violations: window.__violations,
         }))()""")

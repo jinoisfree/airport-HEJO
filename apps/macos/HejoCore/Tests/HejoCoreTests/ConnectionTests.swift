@@ -206,6 +206,7 @@ struct HejoConnectorTests {
         let connected = await connector(FakeHermes(gated: true), valid).connect()
         guard case .connected(let info) = connected.state else { Issue.record("\(connected.state)"); return }
         #expect(info.authMode == .gatedLogin)
+        #expect(connected.clients?.userID == "user_example_1")
     }
 
     @Test("연결하는 동안 받은 새 쿠키는 저장되고, 이어지는 확인과 돌려준 두 클라이언트가 함께 쓴다")

@@ -747,7 +747,26 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
     typed();
   }
 
+  // 목록·알림·복원 모두 실제로 관제실 대화가 보일 때 한 단계만 쌓는다.
+  // 방문 기록에는 사용자나 주제 정보를 넣지 않고 새로고침 때도 같은 단계를 쓴다.
+  let returnToList = null;
+  let visibleChat = null;
+  function syncHistory(state) {
+    const chat = !state.drawer && state.projectId && state.projectId === state.head.projectId ? state.topicId : null;
+    if (visibleChat === chat) return;
+    visibleChat = chat;
+    if (!chat || !window.history) return;
+    if (!window.history.state?.headChat) window.history.pushState({ headChat: true }, '');
+    returnToList = state.epoch;
+  }
+
   function enter(projectId) {
+    const state = store.get();
+    if (projectId === state.head.projectId && projectId !== state.projectId) {
+      ui.closeDrawer();
+      session.selectProject(projectId);
+      return;
+    }
     moveTo({ inProject: projectId });
     back.focus({ preventScroll: true });
   }
@@ -1030,6 +1049,7 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
       settle();
       startOver(state);
     }
+    syncHistory(state);
     sync();
     watchMaking(state);
     if (inProject !== null && !state.projects.some((project) => project.id === inProject)) {
@@ -1081,6 +1101,7 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
   root.replaceChildren(layer);
   openAccount(false);
   draw();
+  syncHistory(store.get());
 
   const offs = [
     ui.onChange(sync), store.subscribe(render),
@@ -1089,6 +1110,11 @@ export function mountDrawer(root, { store, session, groups, ui, timers, now, win
   const listeners = [
     [room, 'click', (event) => { pressed = event.target.closest?.('button') ?? null; }, true],
     [room, 'click', () => { pressed = null; }, false],
+    [window, 'popstate', () => {
+      const state = store.get();
+      if (returnToList === state.epoch && state.projectId && state.projectId === state.head.projectId) ui.openDrawer('right');
+      returnToList = null;
+    }, false],
     [document, 'keydown', onKey, false],
     [document, 'pointerdown', () => { isEating = false; }, true],
     // 창이 손가락 밑에 뜬 뒤의 누름과 기본 메뉴다. 자판과 코드가 만든 click은 detail이 0이다.

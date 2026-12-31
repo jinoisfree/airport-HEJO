@@ -1346,3 +1346,19 @@ test('맡긴 일과 개발 작업은 원래 주제 상태를 바꾸지 않고 �
   assert.equal(rows[0].status, 'DEPARTED');
   assert.equal(badgeOf({ ...rows[0], archived: true }, new Set(['0'])), null);
 });
+
+test('다른 프로젝트에서 관제실을 누르면 바로 대화를 열고 뒤로 가면 목록을 연다', async (t) => {
+  const lab = setup(t, { projectId: 'web', topicId: 'b' });
+  const opened = [];
+  lab.session.selectProject = (id) => { opened.push(id); lab.patch({ projectId: id }); };
+  window.history = { pushState() {} };
+  t.after(() => { delete window.history; });
+  await lab.open();
+  lab.all('project-item')[0].click();
+  assert.deepEqual(opened, ['head']);
+  assert.equal(lab.store.get().drawer, false);
+  await lab.close();
+  fire(window, 'popstate');
+  await lab.settle();
+  assert.equal(lab.store.get().drawer, 'right');
+});

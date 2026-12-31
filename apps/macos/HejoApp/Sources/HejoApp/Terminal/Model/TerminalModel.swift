@@ -558,6 +558,10 @@ final class TerminalModel {
     @ObservationIgnored private var retry: Task<Void, Never>?
     /// 쓰던 것이 속한 서버의 `dbEpoch`. 쓰던 것을 비우면 `nil`이다.
     @ObservationIgnored private var workEpoch: String?
+    @ObservationIgnored private var workUserID: String?
+    @ObservationIgnored private var headRestore: (id: String, newDraft: Bool)?
+    /// 복원 확인이 일시 실패해 대신 열린 대화. 목록 갱신만으로 저장한 자리를 덮지 않는다.
+    @ObservationIgnored private var temporaryHeadTopic: String?
     @ObservationIgnored private var projectsLoader: PageLoader<Project>?
     @ObservationIgnored private var topicsLoader: PageLoader<Topic>?
     @ObservationIgnored private(set) var messagesLoader: PageLoader<Message>?
@@ -1111,7 +1115,8 @@ final class TerminalModel {
 
     private func beginSession(_ clients: HejoClients) {
         stopSession()
-        if workEpoch != clients.health.dbEpoch { dropWork() }
+        if workEpoch != clients.health.dbEpoch || workUserID != clients.userID { dropWork() }
+        workUserID = clients.userID
         workEpoch = clients.health.dbEpoch
         self.clients = clients
         avatars.connect(clients.plugin)
@@ -1166,6 +1171,9 @@ final class TerminalModel {
         artifactScreen.create = ArtifactCreateDraft()
         generalReturn = GeneralSelection()
         workEpoch = nil
+        workUserID = nil
+        headRestore = nil
+        temporaryHeadTopic = nil
     }
 
     /// 연결마다의 상태를 비운다. 쓰던 것은 남기고, 다시 이어지면 돌아갈 자리를 적는다.
@@ -1431,11 +1439,71 @@ final class TerminalModel {
             }
         }
         selectFirstVisibleTopicIfNeeded()
+        // 금융에서 돌아오면 선택한 ID보다 목록·단건 응답이 늦게 온다. 주제를 확인해야 새 글 면을 열 수 있다.
+        if isHeadSelected, previous == nil, selectedTopic != nil { uncoverComposer() }
+        rememberHeadTopic()
         syncSecureInputs()
+    }
+
+    private var headTopicKey: String? {
+        guard let clients, !clients.userID.isEmpty, let room = headProject?.id else { return nil }
+        return ControlRoomPreferences.topicKey(server: clients.plugin.studioServerID, user: clients.userID, project: room)
+    }
+
+    private func rememberHeadTopic() {
+        guard isHeadSelected, let topic = selectedTopic, topic.projectID == selectedProjectID,
+              !topic.secret, !topic.archived, temporaryHeadTopic != topic.id, presentation.lastHeadTopic != topic.id else { return }
+        // 임시 대화 위에 열린 아티팩트의 미리보기도 원래 저장한 대화를 바꾸지 않는다.
+        if let temporaryHeadTopic, deskReturn?.topicID == temporaryHeadTopic { return }
+        presentation.lastHeadTopic = topic.id
+        if let key = headTopicKey { settingsDefaults.set(topic.id, forKey: key) }
+    }
+
+    private func forgetHeadTopic(_ id: String) {
+        if presentation.lastHeadTopic == id { presentation.lastHeadTopic = nil }
+        if let key = headTopicKey, settingsDefaults.string(forKey: key) == id {
+            temporaryHeadTopic = nil
+            settingsDefaults.removeObject(forKey: key)
+        }
     }
 
     private func selectFirstVisibleTopicIfNeeded() {
         guard selectedTopicID == nil, presentation.mode == .full || (isHeadSelected && presentation.validated) else { return }
+        if isHeadSelected, let restore = headRestore {
+            let id = restore.id
+            guard topics.hasLoadedInitialPage, observers["restoreHead"] == nil else { return }
+            if let topic = listedTopics.first(where: { $0.id == id }) {
+                if !topic.archived && !topic.secret && topic.projectID == selectedProjectID {
+                    selectTopic(id, markRead: false)
+                    if restore.newDraft { switchComposer(toNew: true) }
+                    return
+                }
+            } else if topics.hasMoreBelow || topics.hasMoreAbove || topicFilter != .all, let plugin = pluginClient {
+                // 첫 쪽 밖의 대화는 실제로 열 수 있는지 확인한 뒤에만 선택한다.
+                observers["restoreHead"] = Task { [weak self] in
+                    let result = await Self.attempt { try await plugin.topic(id: id) }
+                    guard !Task.isCancelled, let self else { return }
+                    self.observers["restoreHead"] = nil
+                    guard self.selectedTopicID == nil, self.isHeadSelected, self.headRestore?.id == id else { return }
+                    self.headRestore = nil
+                    switch result {
+                    case .success(let row) where row.id == id && row.projectID == self.selectedProjectID
+                        && !row.archived && !row.secret && !self.deletedTopics.contains(id):
+                        self.selectTopic(id, known: row, markRead: false)
+                        if restore.newDraft { self.switchComposer(toNew: true) }
+                        return
+                    case .success, .failure(.notFound(.topic, _)), .failure(.forbidden), .failure(.notAMember):
+                        self.forgetHeadTopic(id)
+                    case .failure:
+                        self.temporaryHeadTopic = self.listedTopics.first?.id
+                    }
+                    self.selectFirstVisibleTopicIfNeeded()
+                }
+                return
+            }
+            headRestore = nil
+            forgetHeadTopic(id)
+        }
         if isFinanceSelected, let firstVisible = financeWindow?.firstVisibleTopic {
             if let id = firstVisible() { selectTopic(id, markRead: false) }
         } else if let first = listedTopics.first {
@@ -1472,12 +1540,16 @@ final class TerminalModel {
             }
             Task { await loader.loadInitial() }
             clearTopicSelection()
+            if topicID == nil, isHeadSelected, let key = headTopicKey, let saved = settingsDefaults.string(forKey: key) {
+                headRestore = (saved, starts.contains(saved))
+            }
             if financeProject?.id != id, headProject?.id != id, !projects.items.contains(where: { $0.id == id }) {
                 lookupUnlistedProject(id)
             }
         }
         if let topicID {
-            selectTopic(topicID, known: known)
+            // 돌아올 자리를 다시 여는 동작은 목록에서 주제를 직접 고른 것이 아니다.
+            selectTopic(topicID, known: known, direct: false)
             if starts.contains(topicID) { startTopicIDs.insert(topicID) }
             uncoverComposer()
         }
@@ -1561,6 +1633,7 @@ final class TerminalModel {
                     if self.topicFilter != .all { self.setFilter(.all) }
                 case .head where self.headProject?.id != id:
                     self.headProject = project
+                    self.rememberHeadTopic()
                 default:
                     break
                 }
@@ -1668,7 +1741,7 @@ final class TerminalModel {
                 self.head = fresh
                 self.headProject = project
                 let same = self.selectedProjectID == id
-                self.selectProject(id, topic: self.presentation.lastHeadTopic)
+                self.selectProject(id)
                 self.setFilter(.all)
                 self.presentation.validated = true
                 if same { await self.topicsLoader?.reload() }
@@ -1875,15 +1948,19 @@ final class TerminalModel {
 
     /// 주제를 고른다. 목록(`topics`)에 아직 없으면 `GET /topics/{id}`로 읽어 채팅 머리에 쓴다.
     /// `known`은 방금 목록에 넣어 그 값을 이미 아는 주제(질문창 성공)다: 목록이 갱신되기 전까지 그 값을 쓰고 다시 읽지 않는다.
-    func selectTopic(_ id: String, known: Topic? = nil, markRead: Bool = true) {
+    func selectTopic(_ id: String, known: Topic? = nil, markRead: Bool = true, direct: Bool = true) {
         guard let clients, !deletedTopics.contains(id) else { return }
         if markRead && instagram.isUnread(topicID: id) { instagram.markRead(topicID: id) }
+        if direct, markRead, temporaryHeadTopic == id {
+            temporaryHeadTopic = nil
+            if selectedTopicID == id { rememberHeadTopic() }
+        }
         guard selectedTopicID != id else { return }
         cancelRecallChat()
         // 끝나지 않은 카드 이동이 남아 있으면 나중에 그 주제를 다시 열 때 읽던 자리를 잃는다.
         presentation.pendingFocusTopicID = nil
+        headRestore = nil
         selectedTopicID = id
-        if isHeadSelected { presentation.lastHeadTopic = id }
         messages = ListState()
         observers["messages"]?.cancel()
         let loader = PageLoader.messages(client: clients.plugin, topicID: id)
@@ -1920,16 +1997,24 @@ final class TerminalModel {
                       // 읽는 동안 이벤트로 받은 값이 더 새롭다.
                       self.fallbackTopic == nil else { return }
                 switch result {
-                case .success(let topic): self.fallbackTopic = topic
+                case .success(let topic):
+                    let firstLoad = self.selectedTopic == nil
+                    self.fallbackTopic = topic
+                    if self.isHeadSelected, firstLoad { self.uncoverComposer() }
+                    self.rememberHeadTopic()
                 case .failure(let error): if self.selectedTopic == nil { self.notice = "그 대화를 열지 못했어요: \(self.describe(error))" }
                 }
             }
         }
+        rememberHeadTopic()
         composer = ComposerState()
         composerKey = nil
     }
 
     private func clearTopicSelection() {
+        headRestore = nil
+        // 금융 등에서 같은 자리로 돌아와도 임시 대화는 직접 고르기 전까지 임시다.
+        observers.removeValue(forKey: "restoreHead")?.cancel()
         cancelRecallChat()
         selectedTopicID = nil
         observers["messages"]?.cancel()
@@ -4541,7 +4626,7 @@ extension TerminalModel: TopicDeletionObserver {
         readReceipts.forget(topicID: id)
         let topic = displayedTopics.first { $0.id == id } ?? arrivalTopics[id] ?? (selectedTopicID == id ? selectedTopic : nil)
         let project = projectID ?? topic?.projectID ?? takeoff.knownProject[id] ?? pending.projectID(forTopic: id)
-        if presentation.lastHeadTopic == id { presentation.lastHeadTopic = nil }
+        forgetHeadTopic(id)
         if presentation.returnSelection?.topicID == id { presentation.returnSelection?.topicID = nil }
         if generalReturn.topicID == id { generalReturn.topicID = nil }
         if overlay == .renameTopic(id) { overlay = nil }

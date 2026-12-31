@@ -4,6 +4,7 @@ import { isNewTopic } from './attach.js';
 import { choiceCards, openChoiceSeq, optionsFor } from './choicecards.js';
 import { LIMITS, TIMING, errorText } from './contract.js';
 import { openSettingSeq } from './settingchanges.js';
+import { sha256Hex } from './sha256.js';
 import { openSmsSeq } from './smscards.js';
 import {
   advanceDeliveries, answerTopic, applyChatEvent, applyDeliveryEvent, applyEvent, clearPrivate, dropOrigins, dropRows, emptyChat, forgetMessages, hasGap,
@@ -16,6 +17,11 @@ const GAP_PAGES = 3;
 const PENDING_RETRY_MS = 5000;
 /** 로그아웃 전에 할 일(알림 등록 해제)을 기다리는 시간. 늦어도 로그아웃은 한다. */
 const FAREWELL_MS = 3000;
+const HEAD_LOCK = 'hejo.headTopic';
+const HEAD_SAVE_MS = 10000;
+// 잠금 상태를 확인할 수 없으면 로그아웃 대기 상한 전에 저장을 포기한다.
+const HEAD_SHORT_MS = 1000;
+const LOGOUT_WAIT_MS = 1500;
 const IN_CALL = Object.freeze(['connecting', 'listening', 'thinking', 'speaking', 'asking']);
 const GONE = Object.freeze({ kind: 'not_found', code: 'topic_not_found' });
 
@@ -85,6 +91,9 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   let journals = new Set();  // 진행 중인 요청마다, 그 사이 온 이벤트. 뒤늦은 응답 위에 다시 적용한다.
   let loaded = false;        // 전체를 한 번 읽었다. 그 전에는 이어받기여도 전부 읽는다.
   let linked = null;         // 알림에서 눌렀지만 아직 열지 못한 주제
+  let lastHeadTopic = null;
+  let confirmedTopic = null; // 지금 로그인으로 메시지를 읽은 주제만 저장한다.
+  let temporaryTopic = null; // 복원 요청 실패로 잠깐 보이는 첫 주제
   let openTopic = null;      // 열린 주제. 목록의 첫 쪽에 없어도 제목과 받는 직원을 보인다.
   let recent = new Map();    // 최근에 본 주제: id → {topic, chat}. 뒤가 최근이다. 이벤트를 계속 반영해 다시 열면 바로 보인다.
   let deleted = new Set();   // 지워진 주제. 늦게 온 목록이 되살리지 못하게 한다.
@@ -125,12 +134,110 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     if (run && isHidden()) run.waking = false;
   });
 
+  // 계약 1.13절 4항. 저장소가 잠긴 브라우저에서도 같은 탭의 선택은 유지한다.
+  function headDigest(topic) {
+    const { head, user } = store.get();
+    if (!user?.user_id || !topic || topic.isPartial || topic.archived || topic.secret
+        || !head.projectId || topic.project_id !== head.projectId || deleted.has(topic.id)) return null;
+    return sha256Hex(JSON.stringify([user.user_id, head.projectId, topic.id]));
+  }
+
+  function rememberHead() {
+    const { topicId, expired } = store.get();
+    if (expired || !topicId || confirmedTopic !== topicId || temporaryTopic === topicId || openTopic?.id !== topicId) return;
+    if (lastHeadTopic?.id !== topicId) {
+      const digest = headDigest(openTopic);
+      if (!digest) return;
+      // 확인 전에는 이전 값을 지우지 않는다. 같은 해시를 다른 탭이 저장했을 수도 있다.
+      lastHeadTopic = { id: topicId, digest, saved: savedHead() === digest, failures: 0, controller: null };
+    }
+    // 같은 선택은 한 번에 하나만 확인한다. 실패 뒤 다음 응답이나 화면 복귀 때 한 번 더 시도한다.
+    if (!lastHeadTopic.saved && !lastHeadTopic.controller && lastHeadTopic.failures < 2) void saveHead(lastHeadTopic);
+  }
+
+  async function saveHead(selection) {
+    const { id: topicId, digest } = selection;
+    const { user, epoch } = store.get();
+    const login = logins;
+    const controller = new AbortController();
+    const { signal } = controller;
+    selection.controller = controller;
+    let timer;
+    try {
+      const locks = window.navigator.locks;
+      const limit = typeof locks.query === 'function' ? HEAD_SAVE_MS : HEAD_SHORT_MS;
+      const started = Date.now();
+      const deadline = started + limit;
+      const cancelled = new Promise((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }));
+      // 다른 화면으로 떠나며 취소한 확인은 실패가 아니다. 실제 시간 초과만 여기서 센다.
+      timer = setTimeout(() => {
+        if (signal.aborted) return;
+        selection.failures += 1;
+        controller.abort();
+      }, limit);
+      function current() {
+        const state = store.get();
+        return !signal.aborted && Date.now() < deadline && state.epoch === epoch && login === logins && !state.expired
+          && state.topicId === topicId && lastHeadTopic === selection && confirmedTopic === topicId
+          && temporaryTopic !== topicId && openTopic?.id === topicId && headDigest(openTopic) === digest;
+      }
+      await locks.request(HEAD_LOCK, async () => {
+        if (!current()) return;
+        if (savedHead() !== digest) {
+          const me = await Promise.race([api.me(signal), cancelled]);
+          if (!current()) return;
+          if (me?.user_id !== user.user_id) {
+            selection.failures += 1;
+            return;
+          }
+          // 늦은 응답은 잠금 회수가 반영됐는지 확인하고, 뒤에 대기 중인 작업에도 양보한다.
+          if (Date.now() - started >= HEAD_SHORT_MS) {
+            const locksNow = await Promise.race([locks.query(), cancelled]);
+            if (!current() || !locksNow?.held.some((lock) => lock.name === HEAD_LOCK)
+                || locksNow.pending.some((lock) => lock.name === HEAD_LOCK)) return;
+          }
+          window.localStorage.setItem('hejo.headTopic', digest);
+        }
+        selection.saved = true;
+      });
+    } catch (error) {
+      // 잠금 회수나 이미 처리한 취소·시간 초과를 통신 오류로 다시 세지 않는다.
+      if (!signal.aborted && error?.name !== 'AbortError') selection.failures += 1;
+    } finally {
+      // 다른 탭이 로그아웃하며 잠금을 회수하면 콜백의 사용자 조회도 중단한다.
+      clearTimeout(timer);
+      controller.abort();
+      selection.controller = null;
+    }
+  }
+
+  function savedHead() {
+    try {
+      const digest = window.localStorage.getItem('hejo.headTopic');
+      return /^[a-f0-9]{64}$/.test(digest) ? digest : null;
+    } catch { return null; }
+  }
+
+  function removeHead() {
+    try { window.localStorage.removeItem('hejo.headTopic'); } catch { /* 기기 저장 불가 */ }
+  }
+
+  function clearHead() {
+    // 다른 탭이 이미 다른 대화를 저장했다면 그 값을 지우지 않는다.
+    if (lastHeadTopic && savedHead() === lastHeadTopic.digest) removeHead();
+    lastHeadTopic?.controller?.abort();
+    lastHeadTopic = null;
+  }
+
   function forget() {
     stream?.stop();
     stream = null;
     journals = new Set();
     loaded = false;
     linked = null;
+    lastHeadTopic?.controller?.abort();
+    lastHeadTopic = null;
+    confirmedTopic = temporaryTopic = null;
     openTopic = null;
     recent = new Map();
     deleted = new Set();
@@ -236,12 +343,14 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     const state = store.get();
     if (state.phase === 'ready') {
       if (state.user.user_id === user.user_id) {
+        lastHeadTopic = null;
         patch({ expired: false, logoutUnconfirmed: false });
         stream.start();
         const { artifact } = store.get();
         if (artifact?.error) openArtifact(artifact);
         return;
       }
+      clearHead();
       forget();
     }
     try {
@@ -264,12 +373,37 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     if (farewells.length) await settled(farewells, FAREWELL_MS);
     const { epoch } = store.get();
     try {
-      await api.logout();
+      await logoutWithHeadLock();
     } catch (error) {
       // 401이면 서버에 남은 로그인이 없다.
       if (toInfo(error).kind === 'unauthorized') return;
       const state = store.get();
       if (state.epoch === epoch && state.phase === 'login') patch({ logoutUnconfirmed: true });
+    }
+  }
+
+  async function logoutWithHeadLock() {
+    async function signOut() {
+      removeHead();
+      try { await api.logout(); } finally { removeHead(); }
+    }
+    // 대기 상한을 넘기면 바로 로그아웃한다. 잠금 순서는 유지해 뒤에 온 저장도
+    // 같은 로그아웃이 끝난 뒤에만 사용자를 확인하게 한다. 서버 요청은 한 번만 보낸다.
+    let job;
+    const run = () => (job ??= signOut());
+    let timer;
+    try {
+      const locks = window.navigator.locks;
+      // 느린 저장이 잠금을 쥐고 있으면 로그아웃이 그 잠금을 회수한다.
+      const locked = typeof locks.query === 'function'
+        ? locks.request(HEAD_LOCK, { steal: true }, run)
+        : locks.request(HEAD_LOCK, run);
+      const fallback = new Promise((resolve) => { timer = setTimeout(() => resolve(run()), LOGOUT_WAIT_MS); });
+      await Promise.race([locked, fallback]);
+    } catch {
+      await run();
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -283,6 +417,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     const { phase, expired } = store.get();
     if (phase === 'login' || expired) return;
     if (phase !== 'ready') return patch({ phase: 'login', blockedReason: null });
+    lastHeadTopic?.controller?.abort();
     patch({ expired: true });
     stream?.stop();
   }
@@ -353,6 +488,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     if (openTopic?.id === topic.id) openTopic = topic;
     const kept = recent.get(topic.id);
     if (kept) kept.topic = topic;
+    if (topic.archived && lastHeadTopic?.id === topic.id) clearHead();
     if (topic.archived) dropReply(topic.id);
   }
 
@@ -431,6 +567,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     }
     const { head, projects } = store.get();
     if (head.projectId === null) return;
+    rememberHead();
     if (full || head.profile !== before.profile || !projects.some((item) => item.id === head.projectId)) refreshProject(head.projectId);
   }
 
@@ -500,10 +637,37 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     if (!isListed || !topics.complete || topics.error) patchTopics({ loading: true, error: null, complete: false });
     const result = await request(() => topicPages(run, projectId, null, isListed ? LIMITS.topicPages : 1));
     if (!takeTopics(run, projectId, 'first', result)) return;
+    // 재시작 뒤에는 해시로만 찾는다. 직접 선택하거나 화면을 떠나면 더 찾지 않는다.
+    const state = store.get();
+    const digest = !lastHeadTopic && !state.topicId && projectId === state.head.projectId ? savedHead() : null;
+    const checked = new Set();
+    const matches = (topic) => {
+      if (checked.has(topic.id)) return false;
+      checked.add(topic.id);
+      return headDigest(topic) === digest;
+    };
+    let match = digest && state.topics.items.find(matches);
+    if (!isListed && state.topics.after !== null) {
+      const more = readMoreTopics(LIMITS.topicPages - 1);
+      if (digest && !match && !(await more)) return;
+    }
+    if (digest && !match) {
+      const seen = new Set();
+      for (;;) {
+        const now = store.get();
+        if (now.epoch !== state.epoch || now.projectId !== projectId || now.expired) return;
+        if (now.topicId !== null) break;
+        match = now.topics.items.find(matches);
+        if (match) break;
+        const { after, error, loading } = now.topics;
+        if (!after || error || loading || seen.has(after)) break;
+        seen.add(after);
+        if (!(await readMoreTopics(LIMITS.topicPages))) return;
+      }
+    }
     listed = projectId;
-    // 남은 쪽은 개수를 확정하려고 읽는다. 첫 주제를 여는 것은 기다리지 않는다.
-    if (!isListed && store.get().topics.after !== null) readMoreTopics(LIMITS.topicPages - 1);
-    await openFirst();
+    if (match && store.get().topicId === null) return selectTopic(match.id);
+    await openFirst(Boolean(digest && !store.get().topics.complete));
   }
 
   async function readMoreTopics(count) {
@@ -512,7 +676,9 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     patchTopics({ loading: true, error: null });
     const result = await request(() => topicPages(run, projectId, after, count));
     if (!result.stale && run === topicsRun && result.error?.kind === 'expired') return readTopics();
+    if (result.stale || run !== topicsRun) return false;
     takeTopics(run, projectId, 'more', result);
+    return true;
   }
 
   /** 이어진 쪽을 `count`쪽까지 읽어 하나로 잇는다. */
@@ -538,6 +704,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     store.update((state) => mergeTopicPage(state, projectId, page, mode, events, openTopic));
     const { topics, topicId } = store.get();
     openTopic = topics.items.find((item) => item.id === topicId) || openTopic;
+    rememberHead();
     // 다른 기기에서 지운 주제는 목록에서만 빠진다. 거기에 쓰던 글이 있으면 지워졌는지 읽어 본다.
     if (topics.complete) for (const id of written) if (!topics.items.some((item) => item.id === id)) act(id, () => api.topic(id));
     return true;
@@ -551,11 +718,30 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     return readTopics();
   }
 
-  /** 열린 주제가 없으면 목록의 첫 주제(편명이 가장 큰 것)를 연다. 읽음으로 치지는 않는다. */
-  function openFirst() {
+  /** 관제실은 마지막 일반 대화, 그 밖에는 편명이 가장 큰 주제를 연다. 읽음으로 치지는 않는다. */
+  async function openFirst(temporary = false) {
     const { projectId, topicId, topics } = store.get();
     if (topicId !== null || projectId === null || listed !== projectId || !topics.items.length) return undefined;
-    return selectTopic(topics.items[0].id);
+    if (projectId === store.get().head.projectId && lastHeadTopic && !deleted.has(lastHeadTopic.id)) {
+      const id = lastHeadTopic.id;
+      let row = topics.items.find((item) => item.id === id);
+      if (!row && topics.after !== null) {
+        const run = topicsRun;
+        const result = await request(() => api.topic(id));
+        const current = store.get();
+        if (result.stale || current.projectId !== projectId || current.topicId !== null) return;
+        if (run !== topicsRun || current.expired) return;
+        if (!result.ok && !isGone(result.error) && result.error.kind !== 'forbidden') temporary = true;
+        const updated = result.events.findLast((event) => event.type === 'topic.updated' && event.data.topic.id === id);
+        row = updated?.data.topic ?? current.topics.items.find((item) => item.id === id) ?? result.value;
+      }
+      if (row?.id === id && row.project_id === projectId && !row.secret && !row.archived && !deleted.has(id)) {
+        return selectTopic(id, { known: row });
+      }
+      if (!temporary) clearHead();
+    }
+    const first = store.get().topics.items[0];
+    if (first) return selectTopic(first.id, { temporary });
   }
 
   /** 열린 주제의 최신 페이지를 읽는다. 한 번에 하나만 돌고, 도는 중에 다시 부르면 끝난 뒤 한 번 더 읽는다. `reach`는 꼭 다시 읽을 글의 순번이다. */
@@ -590,6 +776,8 @@ export function createSession({ api, store, ui, window, createEventStream }) {
         const mode = run.replace ? 'replace' : 'latest';
         run.replace = false;
         takeMessages(run.topicId, mode, result, since);
+        confirmedTopic = run.topicId;
+        rememberHead();
       } while (run.again || store.get().chat.refresh !== seenRefresh);
     } finally {
       // 여기서 바로 비워야 끝난 직후에 온 빈틈 이벤트가 새 읽기를 시작한다.
@@ -834,6 +1022,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   }
 
   function leaveTopic() {
+    lastHeadTopic?.controller?.abort();
     keepChat();
     openTopic = null;
     messageRun = null;
@@ -848,14 +1037,16 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   }
 
   /** 주제를 연다. 상태는 부른 즉시 바뀌고, 돌려주는 값은 대화를 읽은 결과다. */
-  async function selectTopic(id, { focusPending = false } = {}) {
+  async function selectTopic(id, { focusPending = false, known, temporary = false } = {}) {
     if (deleted.has(id)) return { ok: false, error: GONE };
+    temporaryTopic = temporary ? id : null;
     const focus = focusPending ? id : null;
     if (id === store.get().topicId) {
       patch({ artifact: null, focusPending: focus });
+      rememberHead();
       if (store.get().chat.error) await readMessages({ restart: true });
     } else {
-      await openChat(id, focus);
+      await openChat(id, focus, known);
     }
     const { topicId, chat } = store.get();
     if (deleted.has(id)) return { ok: false, error: GONE };
@@ -863,12 +1054,13 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     return { ok: error === null, error };
   }
 
-  async function openChat(id, focusPending) {
+  async function openChat(id, focusPending, known = topicOf(id)) {
     const { pending, projectId } = store.get();
-    const known = topicOf(id);
     const kept = recent.get(id);
     recent.delete(id);
+    lastHeadTopic?.controller?.abort();
     keepChat();
+    confirmedTopic = null;
     openTopic = known?.isPartial ? null : known;
     patch({ topicId: id, chat: kept?.chat || emptyChat(id), focusPending, notices: {}, artifact: null });
     const jobs = [readMessages({ restart: true })];
@@ -891,6 +1083,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     }
     const updated = result.events.filter((event) => event.type === 'topic.updated' && event.data.topic.id === id).at(-1);
     openTopic = updated ? updated.data.topic : result.value;
+    rememberHead();
     if (store.get().projectId === openTopic.project_id) {
       store.update((state) => applyEvent(state, { type: 'topic.updated', data: { topic: openTopic } }));
     } else {
@@ -994,6 +1187,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   function dropTopic(id, { isMine = false } = {}) {
     if (deleted.has(id)) return;
     deleted.add(id);
+    if (lastHeadTopic?.id === id) clearHead();
     const { topicId, chat, drafts, sends } = store.get();
     const texts = [...sends.filter((item) => item.topicId === id), drafts[id]].map((item) => item?.text.trim()).filter(Boolean);
     const isOpen = topicId === id;
@@ -1369,6 +1563,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
         readList(loadUnread, false);
         listRuns.get(loadUnread).waking = true;
       }
+      rememberHead();
       if (!headReads) refreshHead();
     },
     onLive: listen(liveListeners),
