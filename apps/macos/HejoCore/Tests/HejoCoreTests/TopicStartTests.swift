@@ -35,6 +35,35 @@ private func failure(_ outcome: MockOutcome) async -> TopicStartFailure? {
 
 @Suite("hejo-v1-2 시작 요청(T-03-01)")
 struct TopicStartTests {
+    @Test func onlyMatchingPreflightErrorsAreDefinitive() async {
+        for (status, code) in [(502, "hermes_error"), (503, "hermes_unavailable")] {
+            let body = #"{"error":{"code":"\#(code)","message":"모델 목록 확인 실패"}}"#
+            guard case .rejected? = await failure(.json(status, body)) else {
+                Issue.record("쓰기 전 실패를 구분하지 못함 \(status)")
+                continue
+            }
+            guard case .unknown? = await failure(.json(status == 502 ? 503 : 502, body)) else {
+                Issue.record("상태와 코드가 다르면 결과 모름")
+                continue
+            }
+        }
+    }
+
+    @Test func startOverridesEncodeOnlySelectedFields() async throws {
+        let server = MockServer()
+        server.stub(.json(201, try okBody()))
+        let choice = TopicStartSettings(model: ModelRef(provider: "example", id: "alpha"), reasoning: .high, permission: .plan)
+        _ = try await client(server).startTopic(projectID: "proj_example_3", text: "질문",
+                                                settings: ["mira": choice, "nova": .init(reasoning: .low)])
+        #expect(server.requests.first?.bodyJSON == .object([
+            "text": .string("질문"), "settings": .object([
+                "mira": .object(["model": .object(["provider": .string("example"), "id": .string("alpha")]),
+                                 "reasoning": .string("High"), "permission": .string("Plan")]),
+                "nova": .object(["reasoning": .string("Low")])
+            ])
+        ]))
+    }
+
     // T-03-01: 글만 → 본문은 `{"text": …}` 하나(다른 키 없음). 응답의 topic·message·deliveries·recipient_rule을 해석한다.
     @Test func t03_01_textOnlyBodyAndResponseDecoding() async throws {
         let server = MockServer()
@@ -115,7 +144,7 @@ struct TopicStartTests {
         }
     }
 
-    // 결과 모름: 응답 없음 / 본문 없는 4xx·Hermes 모양 4xx / 모든 5xx(계약 형식 포함) / 2xx 해석 실패.
+    // 결과 모름: 응답 없음 / 본문 없는 4xx·Hermes 모양 4xx / 쓰기 전 실패가 확인되지 않은 5xx / 2xx 해석 실패.
     @Test func t03_01_everythingElseIsUnknown() async throws {
         let outcomes: [(String, MockOutcome)] = [
             ("응답 없음(연결 거부)", .failure(.cannotConnectToHost)),
@@ -125,6 +154,7 @@ struct TopicStartTests {
             ("Hermes 모양 401", .json(401, #"{"detail":"Unauthorized"}"#)),
             ("error가 문자열인 400", .json(400, #"{"error":"bad"}"#)),
             ("본문 없는 502", .response(status: 502)),
+            ("계약 코드 없는 문자열 오류", .json(502, #"{"error":"hermes_error"}"#)),
             ("계약 형식 500 internal_error", .json(500, #"{"error":{"code":"internal_error","message":"내부 오류"}}"#)),
             ("계약 형식 503 db_unavailable", .json(503, #"{"error":{"code":"db_unavailable","message":"DB"}}"#)),
             ("201에 잘린 JSON", .json(201, String(try okBody().prefix(120)))),

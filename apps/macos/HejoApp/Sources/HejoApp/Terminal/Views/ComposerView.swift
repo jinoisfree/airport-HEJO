@@ -14,6 +14,7 @@ struct ComposerView: View {
     let model: TerminalModel
     let topic: Topic
     let focusOnAppear: Bool
+    let prefix: ComposerPrefix?
     private let connectionID: UUID?
     @Environment(\.isLightTerminal) private var isLight
     @Environment(\.palette) private var palette
@@ -23,8 +24,9 @@ struct ComposerView: View {
     @Local private var dismissedMentionStart: Int?
     @Local private var pickers: ComposerPickerSession
 
-    init(model: TerminalModel, topic: Topic, focusOnAppear: Bool = false) {
+    init(model: TerminalModel, topic: Topic, focusOnAppear: Bool = false, prefix: ComposerPrefix? = nil) {
         self.model = model
+        self.prefix = prefix
         self.topic = topic
         self.focusOnAppear = focusOnAppear
         connectionID = model.pluginClient?.connectionID
@@ -62,7 +64,8 @@ struct ComposerView: View {
         let enabled = model.composer.profile != nil
         let bindings = ComposerBindings(
             text: Binding(get: { draft.text }, set: { if isCurrent { model.setDraftText($0) } }),
-            placeholder: topic.archived ? "보관된 주제예요" : model.isHeadSpaceReadOnly ? Self.readOnlyPlaceholder : recipient.placeholder,
+            placeholder: topic.archived ? "보관된 주제예요" : model.isHeadSpaceReadOnly ? Self.readOnlyPlaceholder :
+                prefix != nil && recipient.canSend ? "메시지 쓰기" : recipient.placeholder,
             running: running, canSend: model.canSendDraft,
             model: pickers.modelChip.title, reasoning: pickers.reasoningChip.title,
             permission: pickers.permissionChip.title,
@@ -74,7 +77,7 @@ struct ComposerView: View {
             chooseReasoning: enabled ? { pickers.toggle(.reasoning) } : nil,
             choosePermission: enabled && model.composer.settings != nil ? { pickers.toggle(.permission) } : nil)
         SharedComposer(
-            bindings: bindings, editor: inputField(bindings), side: model.offersComposerSwitch ? .chat : nil,
+            bindings: bindings, editor: inputField(bindings), side: model.offersComposerSwitch ? .chat : nil, prefix: prefix,
             allowsQueuedSend: true, pickers: pickers,
             notice: Self.nextTurnNotice(model), contextHelp: summary.helpText,
             sendHelp: ComposerSendHints.help(preferences, running: running)

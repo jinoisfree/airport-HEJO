@@ -77,11 +77,13 @@ struct TopicStartCard: Equatable, Sendable {
         var files: [TopicStartFile]
         var clientMessageID: String
         var secret: Bool
+        var settings: [String: TopicStartSettings]
     }
 
     /// 카드를 연 프로젝트와, 관제실이면 그때의 헤드. 다시 이어진 뒤 다른 곳이 골라져 있으면 쓰던 글을 보내지 않는다.
     let projectID: String?
     let head: String?
+    var settings: [String: TopicStartSettings] = [:]
     var text = ""
     private(set) var attachments: [TopicStartFile] = []
     /// 시크릿 대화로 시작한다. 새 카드에서는 늘 꺼져 있다.
@@ -177,10 +179,12 @@ struct TopicStartCard: Equatable, Sendable {
     // MARK: 보내기·결과
 
     /// 첫 보내기: 요청을 만들고 보내는 중으로 바꾼다. 이 키로 처음 보내는 것이면 시각을 적는다.
-    mutating func beginSend(projectID: String, to: [String]?, now: Date) -> Request? {
+    mutating func beginSend(projectID: String, to: [String]?, primary: String? = nil, now: Date) -> Request? {
         guard isEditable, hasSendableText else { return nil }
+        let recipients = Set(to ?? [primary].compactMap { $0 })
         let request = Request(
-            projectID: projectID, text: trimmedText, to: to, files: attachments, clientMessageID: clientMessageID, secret: secret)
+            projectID: projectID, text: trimmedText, to: to, files: attachments, clientMessageID: clientMessageID, secret: secret,
+            settings: settings.filter { recipients.contains($0.key) })
         if firstSentAt == nil { firstSentAt = now }
         sentRequest = request
         notice = nil

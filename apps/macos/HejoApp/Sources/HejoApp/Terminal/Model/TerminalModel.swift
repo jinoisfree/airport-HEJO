@@ -14,8 +14,10 @@ struct ComposerState: Equatable {
     /// 설정·모델·컨텍스트를 읽지 못했을 때의 안내(값은 이전 것을 그대로 둔다).
     var failure: String?
 
+    var start: TopicStartSettings?
+
     var selection: AgentSelectionDisplay {
-        AgentSelectionDisplay(settings: settings, profileConfig: profileConfig, models: models)
+        AgentSelectionDisplay(settings: settings, profileConfig: profileConfig, models: models, start: start)
     }
 }
 
@@ -402,7 +404,8 @@ final class TerminalModel {
                 }
                 topicStartEditor = nil
                 // 작성 중인 카드는 Chat으로 전환할 때와 같은 자리에 접는다.
-                if let card = topicStart, card.isEditable, card.hasContent, card.projectID != nil { parkTopicStart() }
+                if let card = topicStart, card.isEditable, card.projectID != nil,
+                   card.hasContent || !card.settings.isEmpty { parkTopicStart() }
                 else { topicStart = nil }
             } else if topicStart != nil {
                 if let selectedTopicID { startTopicIDs.insert(selectedTopicID) }
@@ -2489,7 +2492,7 @@ final class TerminalModel {
 
     private func parkTopicStart() {
         guard let card = topicStart, let project = card.projectID else { return }
-        if card.hasContent || card.secret { parkedStarts[project] = card }
+        if card.hasContent || card.secret || !card.settings.isEmpty { parkedStarts[project] = card }
         topicStart = nil
     }
 
@@ -2522,6 +2525,20 @@ final class TerminalModel {
     }
 
     /// 질문창이 미리 보여 주는 받는 직원(본문의 @멘션 → 프로젝트 담당). 규칙은 채팅 입력창과 같은 `RecipientResolver`다.
+    func chooseStartSetting(_ choice: ComposerPickerChoice, profile: String) {
+        guard topicStart?.isEditable == true, topicStartRecipient.primaryProfile == profile else { return }
+        var values = topicStart?.settings[profile] ?? TopicStartSettings()
+        switch choice {
+        case .model(let ref): values.model = ref
+        case .defaultModel: values.model = nil
+        case .defaultReasoning: values.reasoning = nil
+        case .defaultPermission: values.permission = nil
+        case .reasoning(let level): values.reasoning = level
+        case .permission(let mode): values.permission = mode
+        }
+        topicStart?.settings[profile] = values == TopicStartSettings() ? nil : values
+    }
+
     var topicStartRecipient: RecipientDisplay {
         let lead = selectedProject?.leadProfile.map { DefaultRecipient(profile: $0, reason: .lead) }
         return RecipientResolver.resolve(text: topicStart?.text ?? "", members: crew, defaultRecipient: lead)
@@ -2614,8 +2631,8 @@ final class TerminalModel {
             await routeRecallChat(session)
             return nil
         }
-        let to = topicStartRecipient.explicitRecipients
-        guard let request = topicStart?.beginSend(projectID: projectID, to: to, now: now()) else { return "보낼 수 없어요" }
+        let recipient = topicStartRecipient
+        guard let request = topicStart?.beginSend(projectID: projectID, to: recipient.explicitRecipients, primary: recipient.primaryProfile, now: now()) else { return "보낼 수 없어요" }
         return await runTopicStart(request, retry: false)
     }
 
@@ -2644,7 +2661,8 @@ final class TerminalModel {
             outcome = .success(try await plugin.startTopic(
                 projectID: request.projectID, text: request.text, to: request.to,
                 attachments: request.files.map { TopicStartAttachment(name: $0.name, mime: $0.mime, data: $0.data) },
-                clientMessageID: key, financeContext: context, secret: request.secret))
+                clientMessageID: key, financeContext: context, secret: request.secret, settings: request.settings,
+                retryAfterUnknown: retry))
             financeContextSent(context)
         } catch let failure as TopicStartFailure {
             outcome = .failure(failure)
