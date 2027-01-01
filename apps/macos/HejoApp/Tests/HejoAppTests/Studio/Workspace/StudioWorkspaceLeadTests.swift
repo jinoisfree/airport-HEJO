@@ -32,6 +32,136 @@ struct StudioWorkspaceLeadTests {
         return model
     }
 
+    @Test func statusFailureKeepsConversationAndRecoversOnTick() async {
+        let fake = FakeStudioSessionClient()
+        let job = F.leadJob("L")
+        let status = F.status(job, timeline: [(1, "lead_message", "user", "지시")])
+        await fake.scriptStatus("L", .failure(F.lost))
+        await fake.scriptStatus("L", .success(status))
+        await fake.scriptStatus("L", .failure(F.lost))
+        await fake.scriptStatus("L", .success(status))
+        let model = await make(fake, jobs: [job])
+        #expect(model.error == nil)
+        #expect(model.changes == nil && model.statusError != nil)
+        await model.tick()
+        #expect(model.timeline == status.timeline && model.statusError == nil)
+        await model.tick()
+        #expect(model.timeline == status.timeline && model.statusError != nil)
+        await model.tick()
+        #expect(model.timeline == status.timeline && model.statusError == nil)
+    }
+
+    @Test func reselectAfterFailureOnlyRestoresThatJobsMessages() async {
+        let fake = FakeStudioSessionClient()
+        let job = F.leadJob("L")
+        let status = F.status(job, timeline: [(1, "lead_message", "user", "지시")])
+        await fake.scriptStatus("L", .success(status))
+        await fake.scriptStatus("L", .failure(HejoError.decoding("test")))
+        let model = await make(fake, jobs: [job, F.leadJob("M")])
+        await model.select("L")
+        await model.select("M")
+        #expect(model.timeline.isEmpty && model.statusError == nil)
+        await model.select("L")
+        #expect(model.timeline == status.timeline)
+        #expect(model.statusError?.contains("형식") == true)
+    }
+
+    @Test func forbiddenClearsOpenAndRememberedConversation() async {
+        let fake = FakeStudioSessionClient()
+        let job = F.leadJob("L")
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(1, "lead_message", "user", "이전 글")])))
+        await fake.scriptStatus("L", .failure(HejoError.forbidden(ServerMessage())))
+        await fake.scriptStatus("L", .failure(F.lost))
+        let model = await make(fake, jobs: [job, F.leadJob("M")])
+        await model.select("L")
+        #expect(model.timeline.count == 1)
+        await model.refreshStatus()
+        #expect(model.timeline.isEmpty && model.changes == nil && model.statusError != nil)
+        await model.select("M")
+        await model.select("L")
+        #expect(model.timeline.isEmpty && model.statusError != nil)
+    }
+
+    @Test(arguments: [HejoError.forbidden(ServerMessage()), .unauthorized(ServerMessage()),
+                      .notAMember(profiles: [], ServerMessage()), .notFound(.topic, ServerMessage())])
+    func deniedWhileViewingOtherJob(_ denial: HejoError) async {
+        let fake = FakeStudioSessionClient()
+        let l = F.leadJob("L"), m = F.leadJob("M")
+        await fake.scriptStatus("L", .success(F.status(l, timeline: [(1, "lead_message", "user", "이전 글")])))
+        await fake.scriptStatus("L", .failure(denial))
+        await fake.scriptStatus("L", .failure(F.lost))
+        let other = F.status(m, timeline: [(1, "lead_message", "lead", "다른 주제")])
+        await fake.scriptStatus("M", .success(other))
+        let model = await make(fake, jobs: [l, m])
+        await model.select("L")
+        let gate = StudioGate()
+        await fake.hold("status:L", gate)
+        let calls = await fake.count("status")
+        let read = Task { await model.refreshStatus() }
+        while await fake.count("status") == calls { await Task.yield() }
+        await model.select("M")
+        await gate.open()
+        await read.value
+        #expect(model.timeline == other.timeline && model.statusError == nil)
+        await model.select("L")
+        #expect(model.timeline.isEmpty && model.statusError != nil)
+    }
+
+    @Test(arguments: ["server", "developer", "connection"], [true, false])
+    func staleReadCannotChangeNewHistory(change: String, denied: Bool) async {
+        let fake = FakeStudioSessionClient(), next = FakeStudioSessionClient()
+        let job = F.leadJob("L")
+        let old = F.status(job, timeline: [(1, "lead_message", "lead", "옛 글")])
+        let fresh = F.status(job, timeline: [(2, "lead_message", "lead", "새 글")])
+        await fake.scriptStatus("L", .success(old))
+        await fake.scriptStatus("L", denied ? .failure(HejoError.forbidden(ServerMessage())) : .success(old))
+        let model = await make(fake, jobs: [job])
+        let gate = StudioGate()
+        await fake.hold("status:L", gate)
+        let calls = await fake.count("status")
+        let read = Task { await model.refreshStatus() }
+        while await fake.count("status") == calls { await Task.yield() }
+        let developer = change == "developer" ? "helper" : "dev"
+        await next.setJobs([job, F.leadJob("M")], developer: developer)
+        await next.setLead(F.leadPerson)
+        await next.scriptStatus("L", .success(fresh))
+        await next.scriptStatus("L", .failure(F.lost))
+        await model.configure(developer: developer, server: change == "server" ? "server-2" : "server-1", client: next)
+        await model.select("L")
+        #expect(model.timeline == fresh.timeline)
+        await gate.open()
+        await read.value
+        #expect(model.timeline == fresh.timeline)
+        await model.select("M")
+        await model.select("L")
+        #expect(model.timeline == fresh.timeline && model.statusError != nil)
+    }
+
+    @Test(arguments: [true, false])
+    func reconnectCannotRestorePreviousReader(replaceClient: Bool) async {
+        let fake = FakeStudioSessionClient()
+        let job = F.leadJob("L"), other = F.leadJob("M")
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(1, "lead_message", "lead", "이전 사용자")])))
+        await fake.scriptStatus("L", .failure(F.lost))
+        let model = await make(fake, jobs: [job, other])
+        await model.select("L")
+        #expect(model.timeline.count == 1)
+        let next = replaceClient ? FakeStudioSessionClient() : fake
+        await next.setJobs([job, other])
+        await next.setLead(F.leadPerson)
+        await next.reconnect()
+        await next.scriptStatus("L", .failure(F.lost))
+        if replaceClient {
+            await model.configure(developer: "dev", server: "server-1", client: next)
+        } else {
+            await model.tick()
+        }
+        #expect(model.timeline.isEmpty)
+        await model.select("M")
+        await model.select("L")
+        #expect(model.timeline.isEmpty)
+    }
+
     // MARK: 만들기 경로와 팀장 안내
 
     @Test func leadDeveloperCreatesLeadJobThroughNormalCreate() async throws {

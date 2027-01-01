@@ -14,13 +14,15 @@ public struct DevLink: Sendable, Equatable, Codable {
     public let attention: DevAttention?
     /// 멈춤 사유 코드(글자 그대로). 없으면(키 없음·`null`) `nil`.
     public let hold: String?
-    public let stage: DevStage
+    /// 일지에서는 이전 서버의 누락과 실제 접수를 구분한다. 탑승권은 기존 기본값을 유지한다.
+    public let reportedStage: DevStage?
+    public var stage: DevStage { reportedStage ?? .intake }
     public let status: DevStatus
 
     public init(
         jobID: String, topicID: String, flight: String, title: String, lead: String,
         attention: DevAttention? = nil, hold: String? = nil,
-        stage: DevStage = .intake, status: DevStatus = .boarding
+        stage: DevStage? = nil, status: DevStatus = .boarding
     ) {
         self.jobID = jobID
         self.topicID = topicID
@@ -29,7 +31,7 @@ public struct DevLink: Sendable, Equatable, Codable {
         self.lead = lead
         self.attention = attention
         self.hold = hold
-        self.stage = stage
+        self.reportedStage = stage
         self.status = status
     }
 
@@ -49,7 +51,7 @@ public struct DevLink: Sendable, Equatable, Codable {
         lead = try c.decode(String.self, forKey: .lead)
         attention = try c.decodeIfPresent(String.self, forKey: .attention).map(DevAttention.init(code:))
         hold = try c.decodeIfPresent(String.self, forKey: .hold)
-        stage = try c.decodeIfPresent(String.self, forKey: .stage).flatMap(DevStage.init(rawValue:)) ?? .intake
+        reportedStage = try c.decodeIfPresent(String.self, forKey: .stage).flatMap(DevStage.init(rawValue:))
         status = try c.decodeIfPresent(String.self, forKey: .status).flatMap(DevStatus.init(rawValue:)) ?? .boarding
     }
 
@@ -62,7 +64,7 @@ public struct DevLink: Sendable, Equatable, Codable {
         try c.encode(lead, forKey: .lead)
         try c.encode(attention?.code, forKey: .attention)
         try c.encode(hold, forKey: .hold)
-        try c.encode(stage.rawValue, forKey: .stage)
+        try c.encodeIfPresent(reportedStage?.rawValue, forKey: .stage)
         try c.encode(status.rawValue, forKey: .status)
     }
 }

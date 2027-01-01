@@ -59,7 +59,7 @@ export function mountChat(root, deps) {
   let loaded = false;        // 이 주제의 첫 페이지를 그렸는가
   let lastSeq = -1;
   let stick = true;          // 맨 아래를 따라가는가
-  let anchor = null;         // 따라가지 않을 때 지키는 줄 {id, seq, offset}
+  let anchor = null;         // 따라가지 않을 때 지키는 줄 {id, seq, deliveryId, offset}
   let lastTop = 0;           // 마지막으로 알거나 정한 스크롤 자리
   let hasArrival = false;    // 끝에 새 줄이 붙었다. 다음 자리 맞추기에서 위의 글을 밀어 올린다
   let unseen = false;
@@ -130,6 +130,7 @@ export function mountChat(root, deps) {
     shown = []; low = null; high = Infinity; hasMoreAbove = false; loaded = false; lastSeq = -1;
     hasArrival = false; unseen = false; olderRequest = null; autoCursor = null; olderFailed = false;
     anchor = places.get(next) || null;
+    session.setReading(next, anchor?.seq);
     stick = anchor === null;
     placeLater();
   }
@@ -163,6 +164,9 @@ export function mountChat(root, deps) {
       else list.insertBefore(node, cursor);
     };
     shown = range.map((message) => {
+      // 분리 뒤 기존 id는 새 답이 쓴다. 읽던 순번과 전달이 같은 앞 답에 자리를 넘긴다.
+      if (message.reply_part && anchor?.deliveryId && anchor.seq === message.seq
+          && anchor.deliveryId === message.delivery_id && anchor.id !== message.id) hold(message, anchor.offset);
       let entry = entries.get(message.id);
       const before = entry?.message;
       if (!entry) { entry = { row: createRow(message, deps), message: null }; entries.set(message.id, entry); }
@@ -398,16 +402,18 @@ export function mountChat(root, deps) {
   }
 
   /** 맨 아래를 따라가지 않고 이 글을 화면 위에서 offset만큼 내려온 자리에 둔다. */
-  function hold({ id, seq }, offset) {
+  function hold({ id, seq, delivery_id: deliveryId }, offset) {
     stick = false;
-    anchor = { id, seq, offset };
+    anchor = { id, seq, deliveryId, offset };
     places.set(topicId, anchor);
+    session.setReading(topicId, seq);
   }
 
   function pin() {
     stick = true;
     anchor = null;
     places.delete(topicId);
+    session.setReading(topicId, null);
   }
 
   /** 브라우저는 scroll을 프레임마다 한 번, 배치가 끝난 상태에서 부른다. */

@@ -217,7 +217,7 @@ final class VoiceTurnDesk {
         switch event {
         case .messageCreated(let data):
             let message = data.message
-            guard message.authorKind == .agent, message.authorProfile == head, let deliveryID = message.deliveryID else { return }
+            guard !message.replyPart, message.authorKind == .agent, message.authorProfile == head, let deliveryID = message.deliveryID else { return }
             if abandoned.contains(deliveryID) { return stopAbandoned(deliveryID) }
             guard let turn = turn(deliveryID: deliveryID, messageID: message.id) else { return keep(event, keepUnknown) }
             begin(turn, messageID: message.id)
@@ -234,7 +234,7 @@ final class VoiceTurnDesk {
             if data.activity.state == .running { turn.activities.append((data.activity.id, data.activity.kind.rawValue)) }
             push(turn)
         case .messageCompleted(let data):
-            guard data.delivery.recipientProfile == head else { return }
+            guard data.message.state != .streaming, !data.message.replyPart, data.delivery.recipientProfile == head else { return }
             abandoned.remove(data.delivery.id)
             guard let turn = turn(deliveryID: data.delivery.id, messageID: data.message.id) else { return keep(event, keepUnknown) }
             complete(turn, message: data.message, deliveryID: data.delivery.id)
@@ -327,7 +327,7 @@ final class VoiceTurnDesk {
     }
 
     private func apply(_ messages: [Message]) {
-        for message in messages {
+        for message in messages where !message.replyPart {
             guard let turn = turn(deliveryID: message.deliveryID ?? "", messageID: message.id) else { continue }
             if message.state == .streaming {
                 begin(turn, messageID: message.id)

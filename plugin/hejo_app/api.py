@@ -352,8 +352,12 @@ async def send_message(request: Request) -> Response:
         channel = body.pop("device_channel")
         if not valid_channel(channel):
             raise errors.invalid_request("기기 요청을 확인하세요.", "device_channel")
+    # 별도 소유자를 지정한 서버에서는 로그인 신원까지 일치해야 이동 명령으로 인정한다.
+    from .studio.development.policy import is_hub_owner
+    pinned = os.environ.get("HEJO_DEV_HUB_PROVIDER") or os.environ.get("HEJO_DEV_HUB_USER_ID")
     return _ok(_svc().send_message(_p(request, "topic_id"), body, device_channel=channel,
-                                   device_workspace=workspace, written_by="user"), 201)
+                                   device_workspace=workspace, written_by="user",
+                                   direct_input=not pinned or is_hub_owner(request)), 201)
 
 
 @router.post("/device", include_in_schema=False)
@@ -1384,8 +1388,15 @@ async def events(request: Request) -> Response:
     if since is None:
         since = request.headers.get("last-event-id")  # since가 있으면 그것이 우선
     since_seq = rt.bus.parse_since(since) if since is not None else None
+    from .studio.development.policy import is_hub_owner
+
     render = for_request(rt, request)
-    stream = rt.bus.stream(since_seq, keepalive_seconds=rt.keepalive_seconds, retry_ms=rt.retry_ms, topic_filter=render)
+    # 개발실을 붙이지 않은 서버에도 관제실은 있다. 소유자 실시간 표시와 하위 작업 감시는 별개다.
+    owner_filter = render
+    if owner_filter is None and is_hub_owner(request):
+        owner_filter = lambda topic: topic
+        request.state.no_store = True
+    stream = rt.bus.stream(since_seq, keepalive_seconds=rt.keepalive_seconds, retry_ms=rt.retry_ms, topic_filter=owner_filter)
     if render:
         stream = rt.service.subtask_watch.subscribed(stream)
     return StreamingResponse(

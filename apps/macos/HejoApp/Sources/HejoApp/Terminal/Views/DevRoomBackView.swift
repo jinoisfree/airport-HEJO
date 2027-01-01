@@ -22,8 +22,14 @@ struct DevRoomBackView: View {
             // 목록을 받는 동안 다른 작업이 잠깐 골라질 수 있다. 짝인 작업이 잡힌 뒤에만 조작할 수 있게 한다.
             if session.workspace.selectedID == link.jobID {
                 StudioWorkspaceChat(model: settings, workspace: session.workspace, push: SettingsPushReviewClient(model: settings),
-                                    hire: nil, leadProfile: link.lead, hosted: true)
+                                    hire: nil, leadProfile: link.lead, hosted: true, flightLink: link)
                     .environment(\.agentPhotoClient, model.pluginClient)
+            } else if let failure = session.workspace.listError {
+                VStack {
+                    Text(failure)
+                    Button("다시 읽기") { Task { await session.attach(link) } }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 note(session.workspace.error ?? Self.openingText)
             }

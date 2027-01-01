@@ -2253,6 +2253,7 @@ private struct ClassifyReply: Codable { let job: TopicGroupJob }
 /// 이벤트 11종 표 밖의 같은 이벤트 변형 예시(events.sse에는 들어가지 않는다).
 let eventVariantExampleFiles: [(event: String, file: String)] = [
     ("topic.updated", "event-topic-updated-choice.json"),
+    ("topic.updated", "event-topic-updated-continuation.json"),
     ("topic.updated", "event-topic-updated-customer.json"),
     ("topic.updated", "event-topic-updated-dev.json"),
     ("topic.updated", "event-topic-updated-dev-done.json"),
@@ -2397,6 +2398,24 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
+    @Test(arguments: ["health-ok.json", "health-hermes-incompatible.json"])
+    func healthWithAndWithoutSplitSupport(name: String) async throws {
+        let original = try ExampleFiles.load("plugin", name)
+        let testCase = try #require(pluginCases[name])
+        guard case .object(var response) = original.response else {
+            Issue.record("health 응답은 객체여야 한다")
+            return
+        }
+        for flag in [nil, true, false] as [Bool?] {
+            response["supports_reply_split"] = flag.map(JSONValue.bool)
+            var object = original.object
+            object["response"] = .object(response)
+            let example = Example(folder: original.folder, name: name, object: object)
+            let problems = await replay(example, testCase)
+            #expect(problems.isEmpty, "\(problems)")
+        }
+    }
+
     private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json",
                               "vault-pending.json", "vault-staff.json", "vault-v2-signing.json",
                               "vault-consent.json", "vault-consent-head.json"]
@@ -2503,14 +2522,14 @@ struct ContractExampleTests {
         #expect(checked == 30)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 512 + 이벤트 24 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 512 + 이벤트 25 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"]).union(schedulePluginExamples)
             .union(devHubPluginExamples)
-        #expect(onDisk.count == 537)
-        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 24)
+        #expect(onDisk.count == 538)
+        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 25)
         #expect(pluginCases.count == 480)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 + schedulePluginExamples.count
@@ -2618,10 +2637,10 @@ struct ContractExampleTests {
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 
-    @Test("이벤트 예시 24개(표 11 + 변형 13)를 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
+    @Test("이벤트 예시 25개(표 11 + 변형 14)를 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
     func eventExamplesDecodeAndReencode() throws {
         #expect(eventExampleFiles.count == 11)
-        #expect(eventVariantExampleFiles.count == 13)
+        #expect(eventVariantExampleFiles.count == 14)
         var checked = 0
         for (name, file) in eventExampleFiles + eventVariantExampleFiles {
             let example = try ExampleFiles.load("plugin", file)
@@ -2632,7 +2651,7 @@ struct ContractExampleTests {
             #expect(try encodedPayload(event) == example.object["data"], "\(file): 재인코드가 data와 다르다")
             checked += 1
         }
-        #expect(checked == 24)
+        #expect(checked == 25)
     }
 
     @Test("끼워 넣은 글: 전송 응답과 이벤트의 moved·client_message_id가 풀리고, 없으면 다시 내보낼 때 키가 없다")

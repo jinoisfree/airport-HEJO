@@ -129,7 +129,9 @@ public struct StudioDevTab: Codable, Sendable, Hashable, Identifiable {
 }
 public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let jobID, requestID: String
-    public let revision: Int
+    /// 개정이 없는 조회도 요청 순서로 비교한다. 명령에는 유효한 개정 0을 지어내지 않는다.
+    public let reportedRevision: Int?
+    public var revision: Int { reportedRevision ?? -1 }
     public let developer, beneficiary, target, title, preview, state: String
     public let busy, completed: Bool
     /// 푸시할 것 없이 끝난 lead 작업인지(`state`는 그대로다). 서버는 끝났을 때만 싣고, 없으면 거짓이다.
@@ -185,7 +187,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public init(from decoder: Decoder) throws {
         let v = try decoder.container(keyedBy: CodingKeys.self)
         jobID = try v.decode(String.self, forKey: .jobID); requestID = try v.decode(String.self, forKey: .requestID)
-        revision = try v.decode(Int.self, forKey: .revision)
+        reportedRevision = try v.decodeIfPresent(Int.self, forKey: .revision)
         developer = try v.decode(String.self, forKey: .developer); beneficiary = try v.decode(String.self, forKey: .beneficiary)
         target = try v.decode(String.self, forKey: .target); title = try v.decode(String.self, forKey: .title)
         preview = try v.decode(String.self, forKey: .preview); state = try v.decode(String.self, forKey: .state)
@@ -216,7 +218,8 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     /// 계약은 값이 없는 칸을 null로 싣는다. 생략하지 않는다.
     public func encode(to encoder: Encoder) throws {
         var v = encoder.container(keyedBy: CodingKeys.self)
-        try v.encode(jobID, forKey: .jobID); try v.encode(requestID, forKey: .requestID); try v.encode(revision, forKey: .revision)
+        try v.encode(jobID, forKey: .jobID); try v.encode(requestID, forKey: .requestID)
+        try v.encodeIfPresent(reportedRevision, forKey: .revision)
         try v.encode(developer, forKey: .developer); try v.encode(beneficiary, forKey: .beneficiary); try v.encode(target, forKey: .target)
         try v.encode(title, forKey: .title); try v.encode(preview, forKey: .preview); try v.encode(state, forKey: .state)
         try v.encode(busy, forKey: .busy); try v.encode(completed, forKey: .completed); try v.encode(capabilities, forKey: .capabilities)

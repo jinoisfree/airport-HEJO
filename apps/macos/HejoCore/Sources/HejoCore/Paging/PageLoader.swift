@@ -1,5 +1,20 @@
 import Foundation
 
+extension Message {
+    func isPart(of live: Message) -> Bool {
+        replyPart && voice == nil && live.voice == nil && live.state == .streaming
+            && deliveryID != nil && deliveryID == live.deliveryID && seq == live.seq
+    }
+
+    fileprivate func clearingPart(_ part: Message) -> Message {
+        var next = self
+        next.text = ""
+        next.preludes = nil
+        next.activities.removeAll { activity in part.activities.contains { $0.id == activity.id } }
+        return next
+    }
+}
+
 /// 페이지 요청. 커서는 불투명하므로 서버가 준 값을 그대로 돌려보낸다.
 /// `before`는 표시 순서상 위쪽, `after`는 아래쪽 방향이다(계약 7절. 세 목록 모두 같은 뜻).
 public struct PageRequest: Sendable, Equatable {
@@ -82,6 +97,20 @@ public struct PageLoaderState<Item: Sendable>: Sendable {
 
 extension PageLoaderState: Equatable where Item: Equatable {}
 
+/// 같은 대화창에서 로더가 교체돼도 서버·주제별 복구 조회 간격은 유지한다.
+public struct ReplyReadClock: Sendable {
+    public static var live: Self { Self() }
+    typealias Interval = (next: ContinuousClock.Instant, delay: Duration)
+    var intervals = LockedBox<[String: Interval]>([:])
+    var topic = ""
+
+    var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    var sleepUntil: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        // 시스템의 타이머 묶음 지연이 3초 간격에 매번 누적되지 않게 한다.
+        try await Task.sleep(until: $0, tolerance: .zero, clock: .continuous)
+    }
+}
+
 /// 목록 하나(프로젝트·프로젝트별 주제·주제별 메시지)를 점진적으로 불러오는 제네릭 로더.
 ///
 /// - 처음 한 페이지를 불러오고, 보이는 범위가 끝에서 `prefetchDistance` 안으로 들어오면 다음 페이지를 미리 요청한다.
@@ -129,11 +158,12 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
             }
         }
 
-        /// 같은 글 둘을 합친다: 번호는 큰 쪽, 내용은 `kept`(그쪽만 아직 진행 중이면 끝난 쪽).
+        /// 같은 글 둘을 합친다: 번호는 큰 쪽, 진행 중인 답은 더 큰 번호의 새 본문을 따른다.
         func joined(_ kept: Item, _ other: Item) -> Item {
-            let finished = kept[keyPath: state] == .streaming && other[keyPath: state] != .streaming
-            var result = finished ? other : kept
-            retainChoices(in: &result, from: finished ? kept : other)
+            let useOther = kept[keyPath: state] == .streaming
+                && (other[keyPath: state] != .streaming || other[keyPath: seq] > kept[keyPath: seq])
+            var result = useOther ? other : kept
+            retainChoices(in: &result, from: useOther ? kept : other)
             result[keyPath: seq] = max(kept[keyPath: seq], other[keyPath: seq])
             return result
         }
@@ -152,12 +182,26 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     private var placedDuringRequest: [Item] = []
     /// 요청 중에 온 주제 이벤트. 늦은 응답 위에 다시 적용한다.
     private var changesDuringRequest: [@Sendable (isolated PageLoader<Item>) -> Void] = []
+    // 정상 경로는 0부터 연속된 번호와 누적 길이만 추적한다. -1은 시작점을 모르는 답이다.
+    var replyCursor: [Item.ID: (next: Int, bytes: Int)] = [:]
+    var readingReplies = false
+    private enum ReplyRead { case clean, awaitingPart, needed }
+    private var replyRead = ReplyRead.clean
+    private let replyClock: ReplyReadClock
+    private var replyBefore: String?
+    private(set) var replyRefresh: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
     private var countSync: Task<Void, Never>?
     /// 개수를 고칠 때마다 오른다. 읽는 사이에 바뀐 개수를 옛 응답으로 덮지 않게 한다.
     private var countRevision = 0
     private var observers: [UUID: AsyncStream<PageLoaderState<Item>>.Continuation] = [:]
 
     public init(configuration: PageLoaderConfiguration = PageLoaderConfiguration(), fetch: @escaping Fetch) {
+        self.init(configuration: configuration, replyClock: ReplyReadClock(), fetch: fetch)
+    }
+
+    init(configuration: PageLoaderConfiguration = PageLoaderConfiguration(), replyClock: ReplyReadClock,
+         fetch: @escaping Fetch) {
+        self.replyClock = replyClock
         self.configuration = configuration
         self.fetch = fetch
     }
@@ -190,6 +234,10 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     /// 보이는 내용을 지우지 않고 처음(최신)부터 다시 불러와 성공하면 교체한다.
     public func reload() async {
         guard !requestInFlight else { return }
+        if readingReplies {
+            replyRead = .needed
+            return
+        }
         await performReload()
     }
 
@@ -323,8 +371,23 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         }
     }
 
+    deinit { replyRefresh?.task.cancel() }
+
+    /// 주제나 연결을 떠나면 대기 중인 조회와 진행 중인 복구 응답을 모두 폐기한다.
+    public func stopReplyRecovery() {
+        replyRefresh?.task.cancel()
+        replyRefresh = nil
+        if !requestInFlight { readingReplies = false }
+        replyRead = .clean
+        replyBefore = nil
+    }
+
     private func performReload() async {
+        stopReplyRecovery()
         requestInFlight = true
+        readingReplies = rule != nil
+        replyCursor.removeAll()
+        defer { readingReplies = false }
         let previousCounts = snapshot.counts
         defer { forgetRequestChanges() }
         snapshot.failure = nil
@@ -333,6 +396,22 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         do {
             var page = try await fetch(PageRequest(limit: configuration.pageSize))
             reconcile(&page, previousCounts: previousCounts)
+            // 분할 전에 읽은 목록이면 그 자리는 앞 글에 주고, 진행 행은 현재 순번으로 다시 놓는다.
+            if rule != nil {
+                let known = segments.flatMap(\.items) + placedDuringRequest
+                for i in page.items.indices {
+                    guard let row = page.items[i] as? Message, row.state == .streaming,
+                          let part = known.first(where: { ($0 as? Message)?.isPart(of: row) == true }),
+                          let saved = part as? Message else { continue }
+                    var live = known.first { $0.id == page.items[i].id } as? Message ?? row
+                    if saved.isPart(of: live) {
+                        live = live.clearingPart(saved)
+                        replyCursor[page.items[i].id] = (-1, 0)
+                    }
+                    if let kept = live as? Item { remember(kept) }
+                    page.items[i] = part
+                }
+            }
             requestInFlight = false
             // 보이던 글의 번호도 늦은 응답으로 작아지지 않는다.
             if let rule {
@@ -341,8 +420,16 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
                     note(item.id, seq: item[keyPath: rule.seq])
                     if item[keyPath: rule.cards] != nil || item[keyPath: rule.reply] { choices[item.id] = item }
                 }
+                // 첫 목록에도 분할 뒤의 답이 먼저 올 수 있다. 새 시작 사건까지 옛 조각을 붙이지 않는다.
+                let parts = (page.items as? [Message] ?? []).filter(\.replyPart)
                 for i in page.items.indices {
-                    if let known = choices[page.items[i].id] { rule.retainChoices(in: &page.items[i], from: known) }
+                    let row = page.items[i]
+                    if let known = choices[row.id] { rule.retainChoices(in: &page.items[i], from: known) }
+                    guard let message = row as? Message, message.state == .streaming else { continue }
+                    if (seqDuringRequest[row.id] ?? message.seq) != message.seq ||
+                        parts.contains(where: { $0.deliveryID == message.deliveryID }) {
+                        replyCursor[row.id] = (-1, 0)
+                    }
                 }
             }
             segments = [Segment(items: Self.unique(page.items), before: page.page.before, after: page.page.after)]
@@ -428,11 +515,31 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
 
     private func finishMerge() {
         snapshot.phase = .idle
+        if !replyCursor.isEmpty { replyCursor = replyCursor.filter { locate($0.key) != nil } }
         refreshSnapshot()
     }
 
     private func refreshSnapshot() {
-        snapshot.items = segments.flatMap(\.items)
+        var rows = segments.flatMap(\.items)
+        // 교체 신호 전까지 같은 순번에 표시할 활동도 없는 빈 진행 행은 내부에만 둔다.
+        if let rule {
+            for i in rows.indices.reversed() where i > 0 && rows[i][keyPath: rule.seq] == rows[i - 1][keyPath: rule.seq] {
+                guard let left = rows[i - 1] as? Message, let right = rows[i] as? Message else { continue }
+                if right.isPart(of: left), left.activities.isEmpty { rows.remove(at: i - 1) }
+                else if left.isPart(of: right), right.activities.isEmpty { rows.remove(at: i) }
+            }
+        }
+        // 분할 이벤트 사이에는 화면에 이미 보인 행을 유지한다. 과거 순번에 실제 앞부분이 오면 교체한다.
+        if replyRead != .clean || (readingReplies && !requestInFlight), let rule {
+            for old in snapshot.items where old[keyPath: rule.state] == .streaming {
+                let seq = old[keyPath: rule.seq]
+                guard let index = rows.firstIndex(where: { $0.id == old.id && $0[keyPath: rule.seq] > seq }),
+                      !rows.contains(where: { $0[keyPath: rule.seq] == seq }) else { continue }
+                rows[index] = old
+                rows.sort { $0[keyPath: rule.seq] < $1[keyPath: rule.seq] }
+            }
+        }
+        snapshot.items = rows
         snapshot.hasMoreAbove = segments.first?.before != nil
         snapshot.hasMoreBelow = segments.last?.after != nil
         publish()
@@ -655,19 +762,176 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     /// 요청 중에 온 이동과 글을 방금 받은(이동 전에 읽혔을 수 있는) 페이지 위에 다시 반영한다.
     private func reapplyRequestChanges() {
         guard let rule else { return }
-        for (id, seq) in seqDuringRequest.sorted(by: { $0.value < $1.value }) { raise(id, to: seq) }
+        // 번호부터 올리면 분할 전 페이지와 새 본문이 같은 순번처럼 보인다.
+        // 원래 순번으로 본문을 고르고, 실제 위치와 번호는 raise가 함께 바꾼다.
         for item in placedDuringRequest {
-            raise(item.id, to: item[keyPath: rule.seq])
             if let at = locate(item.id) {
-                segments[at.segment].items[at.index] = rule.joined(segments[at.segment].items[at.index], item)
+                let previous = segments[at.segment].items[at.index]
+                var joined = rule.joined(previous, item)
+                joined[keyPath: rule.seq] = previous[keyPath: rule.seq]
+                segments[at.segment].items[at.index] = joined
+                raise(item.id, to: item[keyPath: rule.seq])
             } else {
                 insertNew(item)
             }
         }
+        for (id, seq) in seqDuringRequest.sorted(by: { $0.value < $1.value }) { raise(id, to: seq) }
     }
 }
 
 extension PageLoader where Item == Message {
+    func placePart(_ part: Message) {
+        guard let rule, locate(part.id) == nil else { return }
+        guard !segments.isEmpty else { remember(part); return }
+        if let old = segments.lazy.flatMap(\.items).first(where: { part.isPart(of: $0) }),
+           let at = locate(old.id) {
+            let next = old.clearingPart(part)
+            segments[at.segment].items[at.index] = next
+            remember(next)
+            replyCursor[old.id] = (-1, 0)
+        }
+        // 정상 순서에서는 분할 직후의 앞부분이 오면 조회하지 않는다. 이미 생긴 다른 빈틈은 지우지 않는다.
+        if replyRead == .awaitingPart, snapshot.items.contains(where: {
+            $0.seq == part.seq && $0.deliveryID == part.deliveryID && $0.state == .streaming
+        }) { replyRead = .clean }
+        remember(part)
+        insertInOrder(part, rule)
+        refreshSnapshot()
+    }
+
+    // 중간 완료가 빠졌으면 이 순번에 남아 있는 진행 행을 앞부분으로 교체한다.
+    @discardableResult
+    private func removeSplitPlaceholder(_ part: Message) -> Bool {
+        guard let old = segments.lazy.flatMap(\.items).first(where: {
+            $0.seq == part.seq && $0.state == .streaming && $0.deliveryID == part.deliveryID
+        }), let at = locate(old.id) else { return false }
+        segments[at.segment].items.remove(at: at.index)
+        replyCursor[old.id] = (-1, 0)
+        return true
+    }
+
+    // 빠진 앞부분이 있으면 완료 본문을 받은 뒤에도 한 번 확인한다.
+    func finishReply(_ completed: Message) {
+        // 완료 글은 즉시 보인다. 누락된 앞 글 때문에 최종 본문이 가려지는 경우만 기다리지 않는다.
+        let hidden = snapshot.items.contains {
+            $0.id == completed.id && $0.seq < completed.seq && (!$0.text.isEmpty || $0.preludes?.isEmpty == false)
+        }
+        if hidden { replyRead = .needed }
+        guard replyRead != .clean, !readingReplies else { return }
+        if hidden {
+            replyRefresh?.task.cancel()
+            replyRefresh = nil
+        }
+        scheduleReplyRead(retry: false, final: hidden)
+    }
+
+    func refreshRepliesSoon(awaitingPart: Bool = false) {
+        replyRead = awaitingPart && replyRead == .clean && !readingReplies ? .awaitingPart : .needed
+        scheduleReplyRead()
+    }
+
+    // 주제당 타이머 하나. 조각이 끊기면 마지막 예약을 처리하고 다음 사건까지 쉰다.
+    private func scheduleReplyRead(retry: Bool = true, final: Bool = false) {
+        guard replyRefresh == nil else { return }
+        // 옛 서버의 교체 신호 다음에 오는 앞 글만 기다린다. 확실한 누락은 바로 읽는다.
+        let soon = replyClock.now() + ((!final && replyRead == .awaitingPart) || requestInFlight ? .milliseconds(200) : .zero)
+        let deadline = final ? soon : replyClock.intervals.withLock { max(soon, $0[replyClock.topic]?.next ?? soon) }
+        let task = Task { [weak self, replyClock] in
+            do { try await replyClock.sleepUntil(deadline) } catch { return }
+            await self?.readRepliesIfNeeded(retry: retry, final: final)
+        }
+        replyRefresh = (deadline, task)
+    }
+
+    private func readRepliesIfNeeded(retry: Bool, final: Bool) async {
+        guard !Task.isCancelled else { return }
+        guard replyRead != .clean else { replyRefresh = nil; return }
+        guard !requestInFlight else {
+            replyRefresh = nil
+            scheduleReplyRead(retry: retry, final: final)
+            return
+        }
+        let started = replyClock.now()
+        // 다른 창이나 다시 연 주제가 먼저 읽었을 수 있다. 취소돼도 시작 간격은 남긴다.
+        let delay = replyClock.intervals.withLock { intervals -> Duration? in
+            let last = intervals[replyClock.topic]
+            if !final, let last, last.next > started { return nil }
+            intervals = intervals.filter { $0.value.next + .seconds(12) > started }
+            let delay = last?.delay ?? .seconds(3)
+            intervals[replyClock.topic] = (started + .seconds(3), delay)
+            return delay
+        }
+        guard let delay else {
+            replyRefresh = nil
+            scheduleReplyRead(retry: retry)
+            return
+        }
+        replyRead = .clean
+        readingReplies = true
+        let page = try? await fetch(PageRequest(limit: configuration.pageSize, before: replyBefore))
+        guard !Task.isCancelled else { return }
+        readingReplies = false
+        replyRefresh = nil
+        replyClock.intervals.withLock { intervals in
+            guard intervals[replyClock.topic]?.next == started + .seconds(3) else { return }
+            intervals[replyClock.topic] = page == nil
+                ? (started + delay, min(delay * 2, .seconds(12)))
+                : (started + .seconds(3), .seconds(3))
+        }
+        if let page { mergeReplies(page) }
+        if replyRead != .clean {
+            // 조회 도중 완료된 답도 같다. 앞 글을 아직 못 찾은 경우 한 번만 즉시 확인한다.
+            let hidden = !final && snapshot.items.contains { visible in
+                guard visible.state == .streaming, let latest = held(id: visible.id) else { return false }
+                return latest.state != .streaming && latest.seq > visible.seq
+            }
+            scheduleReplyRead(retry: !hidden, final: hidden)
+        } else if page == nil {
+            // 새 사건 없이 실패만 이어지면 같은 간격으로 한 번만 재시도한다.
+            replyRead = .needed
+            if retry { scheduleReplyRead(retry: false) }
+        }
+    }
+
+    /// 조각 위치는 추측하지 않는다. 완료된 행과 화면 위의 과거 페이지·커서를 유지한다.
+    private func mergeReplies(_ page: Page<Message>) {
+        guard let rule, !segments.isEmpty else { return }
+        let old = segments.flatMap(\.items)
+        if let first = page.items.first, let last = old.last, first.seq > last.seq,
+           let before = page.page.before {
+            guard before != replyBefore else { return }
+            replyBefore = before
+            replyRead = .needed
+            return
+        }
+        replyBefore = nil
+        for var row in page.items {
+            if row.state == .streaming, old.contains(where: { $0.isPart(of: row) }) { continue }
+            if let at = locate(row.id) {
+                let current = segments[at.segment].items[at.index]
+                guard current.state == .streaming, row.seq >= current.seq else { continue }
+                if row.seq == current.seq, row.state == .streaming {
+                    guard row.text.utf8.starts(with: current.text.utf8) else { continue }
+                    row.activities = current.activities
+                }
+                if row.seq != current.seq { replyCursor[row.id] = (-1, 0) }
+                rule.retainChoices(in: &row, from: current)
+                segments[at.segment].items.remove(at: at.index)
+            } else if row.replyPart {
+                removeSplitPlaceholder(row)
+            } else {
+                if row.state == .streaming { replyCursor[row.id] = (-1, 0) }
+                insertNew(row)
+                continue
+            }
+            insertInOrder(row, rule)
+        }
+        if segments.last?.after == nil, page.items.last?.id == segments.last?.items.last?.id {
+            segments[segments.count - 1].after = page.page.after
+        }
+        refreshSnapshot()
+    }
+
     /// 이동을 먼저 반영하고 글을 `seq` 자리에 넣거나 바꾼다. 발행은 한 번. 작은 `seq`는 무시한다.
     /// 페이지 요청 중이면 기억했다가 응답 뒤 다시 반영한다. 아래쪽을 덜 불러왔으면 넣지 않고 `false`.
     /// 위쪽을 덜 불러왔고 그쪽에 놓일 글이어도 넣지 않는다. 요청 중에 지운 글은 되살리지 않는다.

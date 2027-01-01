@@ -540,6 +540,10 @@ def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, dis
             share = getattr(discovery, "shared", None)
             return nullcontext() if share is None else share()
 
+        def known_catalog(self):
+            known = getattr(discovery, "known_catalog", None)
+            return known() if known else (None, [])
+
         def __getattr__(self, name):
             if name == "supports_compact":
                 return False

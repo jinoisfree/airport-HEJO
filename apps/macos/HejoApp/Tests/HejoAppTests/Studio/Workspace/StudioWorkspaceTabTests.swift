@@ -168,6 +168,25 @@ struct StudioWorkspaceTabTests {
         #expect(await fake.count("message") + fake.count("tab_create") == 1)
     }
 
+    @Test func lateNotFoundKeepsRefreshedTab() async {
+        let fake = FakeStudioSessionClient()
+        let job = F.workspaceJob("w", tabs: Self.threeTabs)
+        let model = await make(fake, jobs: [job])
+        await model.selectTab("s3")
+        let count = await fake.count("status")
+        let gate = StudioGate()
+        await fake.hold("status:w#s3", gate)
+        let old = Task { await model.refreshStatus() }
+        #expect(await waitFor { await fake.count("status") > count })
+        await fake.scriptTabStatus("w", tab: "s3", .success(F.tabStatus(job, tab: "s3")))
+        await fake.scriptTabStatus("w", tab: "s3", .failure(HejoError.notFound(.topic, ServerMessage())))
+        await model.refreshStatus()
+        await gate.open()
+        await old.value
+        #expect(model.selectedTab == "s3")
+        #expect(model.statusError == nil)
+    }
+
     @Test func otherTabStatusNotFoundReturnsToMainTab() async {
         let fake = FakeStudioSessionClient()
         let model = await make(fake, jobs: [F.workspaceJob("w", tabs: Self.threeTabs)])

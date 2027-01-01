@@ -215,6 +215,8 @@ public struct DefaultRecipient: Sendable, Equatable, Codable {
 
 public struct Topic: Sendable, Equatable, Codable, Identifiable {
     public var subtasks: TopicSubtasks?
+    /// 관제실 후속 주제의 실시간 생성 이벤트에만 오는 이전 주제 ID.
+    public var continuedFrom: String?
     public var id: String
     public var projectID: String
     public var title: String
@@ -297,6 +299,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, status, archived, agents, secret, subtasks
+        case continuedFrom = "continued_from"
         case pinOrder = "pin_order"
         case groupID = "group_id"
         case projectID = "project_id"
@@ -322,6 +325,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let tasks = try? c.decode(TopicSubtasks.self, forKey: .subtasks)
         subtasks = tasks?.items.isEmpty == false ? tasks : nil
+        continuedFrom = try? c.decode(String.self, forKey: .continuedFrom)
         id = try c.decode(String.self, forKey: .id)
         projectID = try c.decode(String.self, forKey: .projectID)
         title = try c.decode(String.self, forKey: .title)
@@ -352,6 +356,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(subtasks, forKey: .subtasks)
+        try c.encodeIfPresent(continuedFrom, forKey: .continuedFrom)
         try c.encode(id, forKey: .id)
         try c.encode(projectID, forKey: .projectID)
         try c.encode(title, forKey: .title)
@@ -415,6 +420,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     /// 직원 답이면 자기 전달.
     public var deliveryID: String?
     public var text: String
+    /// 끼워 넣기 전에 이미 공개한 글. 같은 전달의 완료·평가 대상에서 제외한다.
+    public var replyPart = false
     public var preludes: [MessagePrelude]?
     public var state: MessageState
     /// 사용자 메시지의 받는 직원들(직원 답이면 `nil`).
@@ -511,6 +518,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         case createdAt = "created_at"
         case completedAt = "completed_at"
         case activitiesTruncated = "activities_truncated"
+        case replyPart = "reply_part"
         case followUp = "follow_up"
         case settingChanges = "setting_changes"
         case smsCards = "sms_cards"
@@ -528,6 +536,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         authorProfile = try c.decodeIfPresent(String.self, forKey: .authorProfile)
         deliveryID = try c.decodeIfPresent(String.self, forKey: .deliveryID)
         text = try c.decode(String.self, forKey: .text)
+        replyPart = try c.decodeIfPresent(Bool.self, forKey: .replyPart) ?? false
         preludes = try? c.decode([MessagePrelude].self, forKey: .preludes)
         state = try c.decode(MessageState.self, forKey: .state)
         recipients = try c.decodeIfPresent([String].self, forKey: .recipients)
@@ -569,6 +578,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         try c.encode(authorKind, forKey: .authorKind)
         try c.encode(authorProfile, forKey: .authorProfile)
         try c.encode(deliveryID, forKey: .deliveryID)
+        if replyPart { try c.encode(true, forKey: .replyPart) }
         try c.encodeIfPresent(preludes, forKey: .preludes)
         try c.encode(text, forKey: .text)
         try c.encode(state, forKey: .state)

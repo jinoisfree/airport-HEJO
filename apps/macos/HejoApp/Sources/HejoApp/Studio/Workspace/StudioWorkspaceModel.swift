@@ -66,6 +66,9 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     @ObservationIgnored private var pendingCreates: [String: (requestID: String, body: String, photoIDs: Set<String>)] = [:]
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var connectionID: UUID?
+    /// 같은 DB에 다시 연결해도 읽은 대화와 아직 오지 않은 읽기 응답은 공유하지 않는다.
+    private(set) var readGeneration = UUID()
+    @ObservationIgnored private var readingConnection: UUID?
     /// connectionID로 확인한 서버의 DB 번호. 다시 연결한 곳이 같은 서버인지 이 값으로 정한다.
     @ObservationIgnored private(set) var dbEpoch: String?
     // 주제와 작업은 어느 쪽의 삭제 알림이 먼저 와도 이전 목록·명령 응답에 다시 나타나지 않는다.
@@ -76,9 +79,36 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     private(set) var server = ""
     /// 담당·서버가 바뀌면 새 값이 된다. 이전 값으로 시작한 응답은 버린다.
     private(set) var generation = UUID()
+    @ObservationIgnored private var responseOrder = StudioJobResponseOrder()
     private(set) var jobs: [StudioDevJob] = []
     private(set) var drafts: [StudioDraftTopic] = []
-    private(set) var selectedID: String?
+    private(set) var selectedID: String? {
+        didSet {
+            if oldValue != selectedID {
+                if let selectedID, selectedJob != nil { responseOrder.beginSelection(selectedID) }
+                statusError = nil
+                flightDisclosure = StudioFlightDisclosure()
+            }
+        }
+    }
+    private(set) var flightDisclosure = StudioFlightDisclosure()
+
+    /// 탑승권의 짝이 확인된 주 탭만 일지를 쓴다. 다른 주제나 세션 기록을 섞지 않는다.
+    func flightJob(for link: DevLink) -> StudioDevJob? {
+        guard otherTab == nil, let job = leadJob, job.jobID == link.jobID else { return nil }
+        return job
+    }
+
+    /// 일지에는 별도의 주제별 글 사본을 두지 않는다. 권한 회수와 복원은 timeline과 함께 일어난다.
+    var flightEntries: [StudioFlightEntry] { StudioFlightEntry.entries(timeline) }
+
+    private(set) var statusError: String?
+    private(set) var listError: String?
+    var hasReadTimeline: Bool {
+        otherTab == nil ? changes != nil : tabTimelineID == selectedTab
+    }
+    // 다시 고른 주제의 조회가 실패하면 대화 글만 복원한다. 옛 결정 카드는 복원하지 않는다.
+    @ObservationIgnored private var leadHistory: [String: [StudioDevTimelineItem]] = [:]
     private(set) var timeline: [StudioDevTimelineItem] = []
     private(set) var changes: StudioDevChanges?
     /// 가장 최근 목록·상태 응답의 모델 목록. 아직 작업이 없는 New Project에만 쓴다.
@@ -86,7 +116,11 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 가장 최근 목록 응답의 개발 준비 상태. readiness가 없는 이전 서버면 nil(모름)이고 동작을 바꾸지 않는다.
     private(set) var readiness: StudioDevReadiness?
     private(set) var loading = false
-    private(set) var error: String?
+    private var commandError: String?
+    private(set) var error: String? {
+        get { commandError ?? listError }
+        set { commandError = newValue }
+    }
     private(set) var compaction: [String: StudioCompaction] = [:]
     /// 요청이 오가는 주제. 같은 주제에서 겹쳐 보내지 않는다.
     private(set) var inFlight: Set<String> = []
@@ -166,11 +200,40 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     // MARK: 담당·서버
 
+    private func observeConnection(_ id: UUID?) {
+        guard id != readingConnection else { return }
+        readGeneration = UUID()
+        readingConnection = id
+        connectionID = nil
+        timeline = []
+        changes = nil
+        leadHistory = [:]
+        photoCache = [:]
+        clearTabTimeline()
+        listError = nil
+        loading = false
+    }
+
+    func connectionEnded(_ id: UUID) {
+        guard readingConnection == id else { return }
+        observeConnection(nil)
+        jobs = []
+    }
+
+    func acceptsRead(_ token: UUID) async -> Bool {
+        guard token == readGeneration else { return false }
+        let current = await client.deletionConnectionID()
+        guard token == readGeneration else { return false }
+        observeConnection(current)
+        return token == readGeneration && current == connectionID
+    }
+
     /// 담당이나 서버가 바뀌면 모든 화면 상태를 비우고 다시 불러온다. 이전 응답은 세대 값으로 무시한다.
     /// 연결만 바뀌었으면 비울지는 `reload()`가 정한다.
     func configure(developer: String?, server: String, client: (any StudioSessionClient)? = nil) async {
+        let token = readGeneration
         let id = await (client ?? self.client).deletionConnectionID()
-        guard !Task.isCancelled else { return }
+        guard token == readGeneration, !Task.isCancelled else { return }
         if let client { self.client = client }
         if developer != self.developer || server != self.server {
             self.developer = developer
@@ -179,6 +242,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         } else if client == nil, id == connectionID {
             return
         }
+        observeConnection(id)
         // 설정에서 다시 열면 같은 연결이어도 화면을 떠난 동안 바뀐 목록을 갱신한다.
         await reload()
     }
@@ -186,10 +250,15 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 쓰던 글·사진·결과를 모르는 요청까지 모든 화면 상태를 비우고 연결한 서버를 잊는다.
     func dropWork() {
         generation = UUID()
+        responseOrder = StudioJobResponseOrder()
+        readGeneration = UUID()
+        readingConnection = nil
         connectionID = nil
         dbEpoch = nil
         deletedJobs = []
         deletedTopics = []
+        leadHistory = [:]
+        listError = nil
         photoCache = [:]
         photoDrafts = [:]
         cardDrafts.clear()
@@ -237,17 +306,22 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 읽지 못하면 연결 번호도 그대로 두어 다음에 다시 확인한다.
     func reload() async {
         guard let developer else { return }
-        var token = generation
+        var token = readGeneration
         loading = true
         do {
             let current = await client.deletionConnectionID()
-            guard token == generation else { return }
-            if current != connectionID {
+            guard token == readGeneration else { return }
+            observeConnection(current)
+            token = readGeneration
+            loading = true
+            let reconnecting = current != connectionID
+            if reconnecting {
                 let epoch = try await client.dbEpoch()
-                guard token == generation else { return }
+                guard token == readGeneration else { return }
                 if let dbEpoch, dbEpoch != epoch {
                     dropWork()
-                    token = generation
+                    observeConnection(current)
+                    token = readGeneration
                     loading = true
                 }
                 connectionID = current
@@ -256,19 +330,23 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             }
             let requested = Set(jobs.map(\.jobID))
             // 목록·모델·준비 상태를 한 번의 list로 받는다.
+            let request = responseOrder.issue()
             let overview = try await client.overview(developer: developer)
             let latest = await client.deletionConnectionID()
-            guard token == generation else { return }
+            guard token == readGeneration else { return }
             loading = false
             guard latest == connectionID else {
-                error = "연결이 바뀌었어요. 목록을 다시 불러오세요."
+                observeConnection(latest)
                 return
             }
+            listError = nil
             readiness = overview.readiness
             lead = overview.lead
             // 목록은 이 담당의 보관 작업까지 전부 포함한다. 요청 뒤 새로 생긴 작업은 비교에서 뺀다.
             let returned = Set(overview.jobs.map(\.jobID))
-            let missing = jobs.filter { requested.contains($0.jobID) && !returned.contains($0.jobID) }
+            let missing = jobs.filter {
+                requested.contains($0.jobID) && !returned.contains($0.jobID) && !responseOrder.superseded($0.jobID, request: request)
+            }
             let lostSelection = missing.contains { $0.jobID == selectedID }
             for job in missing {
                 discard(job)
@@ -277,16 +355,21 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
                 }
             }
             // 삭제 후 재조회하는 사이 만든 작업은 이 응답보다 새롭다. 선택과 입력 중인 글도 함께 지킨다.
-            let created = jobs.filter { !requested.contains($0.jobID) && !returned.contains($0.jobID) }
-            let first = apply(created + overview.jobs.filter { !wasDeleted($0) })
+            let created = jobs.filter { !returned.contains($0.jobID) }
+            let previousJobs = Dictionary(jobs.map { ($0.jobID, $0) }, uniquingKeysWith: { a, _ in a })
+            let refreshed = overview.jobs.compactMap { job -> StudioDevJob? in
+                guard !wasDeleted(job) else { return nil }
+                return responseOrder.accept(job, request: request) ? job : previousJobs[job.jobID]
+            }
+            let first = apply(created + refreshed)
             if lostSelection, selectedID == nil { selectedID = TopicResults(rows, search: search).rows(filter).first?.id }
             if catalog.isEmpty, !overview.models.isEmpty { catalog = overview.models }
             syncRunner()
-            if first || (lostSelection && selectedJob != nil) { await refreshStatus() }
+            if first || ((reconnecting || lostSelection) && selectedJob != nil) { await refreshStatus() }
         } catch {
-            guard token == generation else { return }
+            guard token == readGeneration else { return }
             loading = false
-            self.error = Self.message(error)
+            listError = "개발 작업 목록을 읽지 못했어요."
         }
     }
 
@@ -443,12 +526,14 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     private func discard(_ job: StudioDevJob) {
         let id = job.jobID
+        responseOrder.discard(id)
         deletedJobs.insert(id)
         if let topicID = job.topicID { deletedTopics.insert(topicID) }
         jobs.removeAll { $0.jobID == id }
         texts = texts.filter { $0.key != id && !$0.key.hasPrefix(id + "|") }
         photoDrafts = photoDrafts.filter { $0.key != id && !$0.key.hasPrefix(id + "|") }
         photoCache = photoCache.filter { !$0.key.hasPrefix(id + "|") }
+        leadHistory[id] = nil
         cardDrafts.clear(job: id)
         pendingIDs = pendingIDs.filter {
             let parts = $0.key.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
@@ -843,12 +928,13 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         }
         error = nil
         do {
+            let request = responseOrder.issue()
             let answer = try await send()
             guard token == generation else { return nil }
             guard answer.job.jobID == job.jobID else { throw HejoError.decoding("보낸 작업과 다른 작업의 응답") }
             pendingSends[key] = nil
             inFlight.remove(job.jobID)
-            replace(answer.job)
+            replace(answer.job, request: request)
             return answer
         } catch {
             guard token == generation else { return nil }
@@ -893,11 +979,12 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         inFlight.insert(job.jobID)
         error = nil
         do {
+            let request = responseOrder.issue()
             let updated = try await client.control(command, requestID: requestID, job: job)
             guard token == generation else { return }
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
-            replace(updated)
+            guard replace(updated, request: request) else { return }
             if command == .archive, updated.isArchived, selectedID == updated.jobID {
                 // 보관된 주제는 선택이 풀리고 보관 탭에서만 보인다.
                 selectedID = nil
@@ -979,6 +1066,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     func selectTab(_ id: String) async {
         guard let job = selectedJob, id != selectedTab, Self.tabItems(job).contains(where: { $0.id == id }) else { return }
+        responseOrder.beginSelection(job.jobID)
         tabChoices[job.jobID] = id == Self.primaryTab(job) ? nil : id
         clearTabTimeline()
         composingTab = nil
@@ -1014,6 +1102,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     }
 
     private func clearTabTimeline() {
+        statusError = nil
         tabTimeline = []
         tabQuestions = []
         tabTimelineID = nil
@@ -1028,25 +1117,28 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     /// 다른 탭의 기록. 다른 주제·탭을 고르거나 담당·서버가 바뀐 뒤 도착한 응답은 버린다.
     private func refreshTab(_ jobID: String, tab: String) async {
-        let token = generation
+        let token = readGeneration
+        let request = responseOrder.issue()
         do {
             let status = try await client.status(jobID: jobID, tab: tab)
-            guard token == generation, selectedID == jobID, selectedTab == tab, status.job.jobID == jobID else { return }
-            replace(status.job)
+            guard await acceptsRead(token), selectedID == jobID, selectedTab == tab, status.job.jobID == jobID else { return }
+            guard replace(status.job, request: request) else { return }
             guard selectedTab == tab else { return }
+            statusError = nil
             tabTimeline = status.timeline
             tabQuestions = status.tabQuestions ?? []
             tabTimelineID = tab
             cardDrafts.settle(tabQuestions, job: jobID, tab: tab)
         } catch {
-            guard token == generation, selectedID == jobID, selectedTab == tab else { return }
+            guard await acceptsRead(token) else { return }
             // 그 탭이 서버 목록에 없으면(404) 주 탭으로 돌아가 다시 읽는다.
             if case .notFound? = error as? HejoError {
+                guard selectedID == jobID, selectedTab == tab, !responseOrder.superseded(jobID, request: request) else { return }
                 tabChoices[jobID] = nil
                 clearTabTimeline()
                 await refreshStatus()
             } else {
-                self.error = Self.message(error)
+                handleReadFailure(error, jobID: jobID, request: request, tab: tab)
             }
         }
     }
@@ -1061,11 +1153,12 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         inFlight.insert(job.jobID)
         error = nil
         do {
+            let request = responseOrder.issue()
             let updated = try await client.compact(requestID: requestID, job: job)
             guard token == generation else { return }
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
-            replace(updated)
+            replace(updated, request: request)
             if selectedID == updated.jobID { await refreshStatus() }
         } catch {
             guard token == generation else { return }
@@ -1129,11 +1222,12 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         inFlight.insert(job.jobID)
         error = nil
         do {
+            let request = responseOrder.issue()
             let updated = try await client.setAccess(requestID: requestID, job: job, access: access)
             guard token == generation else { return }
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
-            replace(updated)
+            replace(updated, request: request)
             if selectedID == updated.jobID { await refreshStatus() }
         } catch {
             guard token == generation else { return }
@@ -1187,11 +1281,12 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         inFlight.insert(job.jobID)
         error = nil
         do {
+            let request = responseOrder.issue()
             let updated = try await client.approveScope(requestID: requestID, job: job)
             guard token == generation else { return }
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
-            replace(updated)
+            replace(updated, request: request)
             if selectedID == updated.jobID { await refreshStatus() }
         } catch {
             guard token == generation else { return }
@@ -1242,11 +1337,12 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         inFlight.insert(job.jobID)
         error = nil
         do {
+            let request = responseOrder.issue()
             let answer = try await client.flow(requestID: requestID, job: job, action: action, input: input)
             guard token == generation else { return nil }
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
-            replace(answer.job)
+            replace(answer.job, request: request)
             // 플러그인이 받지 않은 조작은 서버가 준 한 줄을 그대로 보인다.
             if !answer.result.ok { error = answer.result.detail }
             if selectedID == answer.job.jobID { await refreshStatus() }
@@ -1299,6 +1395,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         inFlight.insert(job.jobID)
         error = nil
         do {
+            let request = responseOrder.issue()
             let updated = if let tab {
                 try await client.answer(requestID: requestID, job: job, questionID: questionID,
                                         answers: answers, actionID: actionID, tab: tab)
@@ -1309,7 +1406,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             guard token == generation else { return false }
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
-            replace(updated)
+            replace(updated, request: request)
             if selectedID == updated.jobID { await refreshStatus() }
             return true
         } catch {
@@ -1403,11 +1500,12 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         inFlight.insert(job.jobID)
         error = nil
         do {
+            let request = responseOrder.issue()
             let updated = try await client.proposal(requestID: requestID, job: job, proposalID: proposalID, action: action)
             guard token == generation else { return false }
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
-            replace(updated)
+            replace(updated, request: request)
             if selectedID == updated.jobID { await refreshStatus() }
             return true
         } catch {
@@ -1420,7 +1518,40 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     // MARK: 상태 갱신
 
-    /// 고른 작업의 상태. 다른 주제를 고르거나 담당·서버가 바뀐 뒤 도착한 응답은 버린다.
+    private static func readMessage(_ error: Error) -> String {
+        switch error as? HejoError {
+        case .connectionFailed(.timeout): return "서버 응답이 늦어 대화를 읽지 못했어요."
+        case .connectionFailed: return "서버에 연결하지 못해 대화를 읽지 못했어요."
+        case .decoding: return "서버가 보낸 대화 형식을 읽지 못했어요."
+        case .notAMember: return "이 대화를 볼 권한이 없어요."
+        case .conflict(.topicDeleted, _): return "삭제된 주제예요."
+        case .unauthorized, .forbidden, .notFound: return message(error)
+        default: return "개발 대화를 읽지 못했어요."
+        }
+    }
+
+    // 다른 주제를 보는 중에도 접근이 끊긴 작업의 저장 글은 지운다.
+    private func handleReadFailure(_ error: Error, jobID: String, request: UInt64, tab: String? = nil) {
+        switch error as? HejoError {
+        case .notFound where responseOrder.superseded(jobID, request: request): return
+        case .unauthorized, .forbidden, .notAMember, .notFound, .conflict(.topicDeleted, _):
+            leadHistory[jobID] = nil
+            guard selectedID == jobID else { return }
+            flightDisclosure = StudioFlightDisclosure()
+            timeline = []
+            changes = nil
+            clearTabTimeline()
+        default:
+            guard selectedID == jobID, otherTab?.id == tab, !responseOrder.superseded(jobID, request: request) else { return }
+            if tab == nil, timeline.isEmpty, let previous = leadHistory[jobID] {
+                timeline = previous
+            }
+        }
+        responseOrder.recordFailure(jobID, request: request)
+        statusError = Self.readMessage(error)
+    }
+
+    /// 고른 작업의 상태. 주제 전환 뒤에는 접근 거절만 반영하고 담당·서버 전환 뒤에는 모든 응답을 버린다.
     func refreshStatus() async {
         guard let jobID = selectedJob?.jobID else { return }
         if let tab = otherTab {
@@ -1428,19 +1559,25 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             expireCompaction()
             return
         }
-        let token = generation
+        let token = readGeneration
+        let request = responseOrder.issue()
         do {
             let status = try await client.status(jobID: jobID)
-            guard token == generation, selectedID == jobID, status.job.jobID == jobID else { return }
-            replace(status.job)
+            guard await acceptsRead(token), selectedID == jobID, otherTab == nil, status.job.jobID == jobID else { return }
+            guard replace(status.job, request: request) else { return }
+            statusError = nil
             timeline = status.timeline
+            if status.job.isLead {
+                leadHistory[jobID] = timeline.filter { $0.kind == "lead_message" }
+            }
             changes = status.changes
             if !status.job.models.isEmpty { catalog = status.job.models }
             resolveCompaction(status)
             syncRunner()
         } catch {
-            guard token == generation, selectedID == jobID else { return }
-            self.error = Self.message(error)
+            guard await acceptsRead(token) else { return }
+            handleReadFailure(error, jobID: jobID, request: request)
+            guard selectedID == jobID, otherTab == nil else { return }
         }
         expireCompaction()
     }
@@ -1453,14 +1590,16 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         let token = generation
         let current = await client.deletionConnectionID()
         guard token == generation, !Task.isCancelled else { return }
-        if let current, current != connectionID {
+        if current != connectionID {
             // 목록 재설정으로 현재 선택의 폴링이 취소돼도 다시 연결한 목록은 끝까지 받는다.
             await Task { await reload() }.value
             return
         }
         ticks += 1
         if selectedJob?.isArchived != true { await refreshStatus() }
-        if ticks % 4 == 0, jobs.contains(where: Self.needsPolling) { await reload() }
+        // 첫 목록은 서버의 준비 검사보다 먼저 올 수 있다. 작업이 없어도 초안에 쓸 모델을 다시 받는다.
+        let waitingForModels = catalog.isEmpty && !notReady
+        if ticks % 4 == 0, waitingForModels || jobs.contains(where: Self.needsPolling) { await reload() }
         expireCompaction()
     }
 
@@ -1519,8 +1658,10 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     // MARK: 내부
 
-    private func replace(_ job: StudioDevJob) {
-        guard !wasDeleted(job) else { return }
+    @discardableResult
+    private func replace(_ job: StudioDevJob, request: UInt64? = nil) -> Bool {
+        let order = request ?? responseOrder.issue()
+        guard !wasDeleted(job), responseOrder.accept(job, request: order) else { return false }
         observeAttention(job)
         pruneTab(job)
         cardDrafts.settle(job)
@@ -1530,6 +1671,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             jobs.insert(job, at: 0)
         }
         if !job.models.isEmpty { catalog = job.models }
+        return true
     }
 
     private func adopt(draft id: String, job: StudioDevJob) {

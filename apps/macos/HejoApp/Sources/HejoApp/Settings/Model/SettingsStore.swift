@@ -1,5 +1,6 @@
 // HEJO v1 7단계 신규(갈래 S). 앱 설정 저장소. UserDefaults(주입 가능)에만 쓰고 키는 `hejo.settings.*`다.
 // 인증 정보·비밀번호·토큰·대화 본문은 여기에 두지 않는다(인증은 키체인, 대화는 서버).
+import Combine
 import Foundation
 
 /// 설정 키 이름. 다른 갈래(터미널·펫)가 같은 값을 읽을 때 이 상수를 쓴다.
@@ -133,7 +134,9 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
 
     // MARK: 채팅
 
-    var chat: ChatPreferences { ChatPreferences(defaults: defaults) }
+    /// 현재 연결에서만 확인한 지원 여부. 저장된 전송 설정은 바꾸지 않는다.
+    @Published var supportsSplitReplies = false
+    var chat: ChatPreferences { ChatPreferences(defaults: defaults, supportsSplitReplies: supportsSplitReplies) }
     var sendKey: SendKeyChoice {
         get { chat.sendKey }
         set { setChoice(newValue, SettingsKeys.chatSendKey) }

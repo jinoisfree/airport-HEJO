@@ -152,6 +152,7 @@ struct StudioWorkspaceChat: View {
     /// 헤드 채팅 카드 안에 들어간 화면인가. 담당은 leadProfile로 고정이고 `model.studioAssignment`를 읽지도 쓰지도 않는다.
     /// 담당 바꾸기·팀장 고정·고용·새 주제 조작·보관과 자체 카드 바탕이 없고, 나머지는 개발실과 같다.
     var hosted: Bool = false
+    var flightLink: DevLink? = nil
     @Local private var pendingDeveloper: String? = nil
     @Local private var requestedHire = false
     @Environment(\.palette) private var palette
@@ -181,12 +182,17 @@ struct StudioWorkspaceChat: View {
                                       designated: { talk(to: $0) })
                 Divider()
             }
-            // Paseo 작업은 흐름 상태 한 줄과 흐름 안내를 채팅 위에 둔다(주 탭만).
-            if workspace.otherTab == nil, let job = workspace.paseoJob, job.flow != nil || job.flowNote?.isEmpty == false {
-                StudioPaseoFlowHeader(job: job)
-                Divider()
+            if hosted, let flightLink, let job = workspace.flightJob(for: flightLink) {
+                StudioFlightLog(workspace: workspace, job: job, link: flightLink, rows: workspace.flightEntries,
+                                loaded: workspace.hasReadTimeline, failure: workspace.statusError)
+                    .id(job.jobID)
+            } else {
+                if workspace.otherTab == nil, let job = workspace.paseoJob, job.flow != nil || job.flowNote?.isEmpty == false {
+                    StudioPaseoFlowHeader(job: job)
+                    Divider()
+                }
+                StudioTimelineView(workspace: workspace)
             }
-            StudioTimelineView(workspace: workspace)
             Divider()
             controls.padding(12)
         }
@@ -548,33 +554,49 @@ struct StudioTimelineView: View {
                 $0.isLead ? StudioWorkspaceModel.leadRows(items) : StudioWorkspaceModel.paseoRows(items)
             } ?? []
         }
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if items.isEmpty {
-                        Text(emptyText).font(.callout).foregroundStyle(palette.dim)
-                            .frame(maxWidth: .infinity, alignment: .center).padding(.top, 24)
-                    }
-                    if let job = tab == nil ? paseo : workspace.selectedJob {
-                        // Paseo 작업: 메시지 전문·접힌 생각·한 줄 도구 호출·흐름 카드(주 탭만).
-                        StudioPaseoRows(workspace: workspace, job: job, rows: rows)
-                    } else {
-                        ForEach(items) { item($0) }
-                    }
-                    // 변경 요약은 주 탭에만 있다.
-                    if tab == nil, let changes = workspace.changes, !(changes.files.isEmpty && changes.commits.isEmpty) {
-                        summary(changes)
-                    }
-                    Color.clear.frame(height: 1).id("studio-end")
-                }
-                .padding(14)
+        let empty = (paseo != nil || tab != nil) ? rows.isEmpty : items.isEmpty
+        let failure = workspace.statusError ?? (workspace.selectedID == nil ? workspace.listError : nil)
+        StudioHistoryScroll(rows: rows, row: \.self, paged: tab == nil && paseo?.isLead == true,
+                            growth: growth(items, rows)) { visible in
+            if empty && failure == nil {
+                Text(emptyText).font(.callout).foregroundStyle(palette.dim)
+                    .frame(maxWidth: .infinity, alignment: .center).padding(.top, 24)
             }
-            // 새 줄이 오거나 마지막 줄이 자라면(전문·도구 상태) 맨 아래로 내린다.
-            .onChange(of: growth(items, rows), initial: true) { _, signature in
-                if !signature.isEmpty { proxy.scrollTo("studio-end", anchor: .bottom) }
+            if let job = tab == nil ? paseo : workspace.selectedJob {
+                // Paseo 작업: 메시지 전문·접힌 생각·한 줄 도구 호출·흐름 카드(주 탭만).
+                StudioPaseoRows(workspace: workspace, job: job, rows: Array(visible))
+            } else {
+                ForEach(items) { item($0) }
+            }
+            // 변경 요약은 주 탭에만 있다.
+            if tab == nil, let changes = workspace.changes, !(changes.files.isEmpty && changes.commits.isEmpty) {
+                summary(changes)
             }
         }
+        .id(HistoryKey(generation: workspace.readGeneration, job: workspace.selectedID, tab: workspace.selectedTab))
+        .overlay {
+            if empty, let failure {
+                VStack(spacing: 10) {
+                    Text(failure)
+                    Button("다시 읽기") {
+                        Task {
+                            if workspace.selectedJob == nil { await workspace.reload() }
+                            else { await workspace.refreshStatus() }
+                        }
+                    }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if !empty, let failure { Text(failure).font(.caption).foregroundStyle(.secondary) }
+        }
         .frame(maxHeight: .infinity)
+    }
+
+    private struct HistoryKey: Hashable {
+        let generation: UUID
+        let job: String?
+        let tab: String?
     }
 
     private func growth(_ items: [StudioDevTimelineItem], _ rows: [StudioChatRow]) -> String {
@@ -591,7 +613,7 @@ struct StudioTimelineView: View {
             return workspace.chatMode ? "첫 메시지를 보내면 개발 담당과 대화가 시작돼요." : "첫 메시지를 보내면 개발 작업이 만들어져요."
         }
         if workspace.selectedJob == nil { return "주제를 고르거나 새 프로젝트를 시작하세요." }
-        return "아직 표시할 진행 기록이 없어요."
+        return workspace.hasReadTimeline ? "아직 표시할 진행 기록이 없어요." : "대화를 읽는 중이에요."
     }
 
     @ViewBuilder private func item(_ item: StudioDevTimelineItem) -> some View {

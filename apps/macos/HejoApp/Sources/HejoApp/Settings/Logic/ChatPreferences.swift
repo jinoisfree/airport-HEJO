@@ -19,7 +19,7 @@ struct ChatPreferences: @unchecked Sendable {
     enum Keys {
         /// `SendKeyChoice.rawValue`: `enter`(기본) · `commandEnter`
         static let sendKey = SettingsKeys.chatSendKey
-        /// `SendMode.rawValue`: `queue`(기본) · `steer`
+        /// `SendMode.rawValue`: `queue` · `steer`(분할 지원이 확인된 일반 대화 기본)
         static let defaultSendMode = SettingsKeys.chatDefaultSendMode
         /// `ToolDisplayMode.rawValue`: `detailed`(기본) · `summary` · `off`
         static let toolDisplay = SettingsKeys.chatToolDisplay
@@ -28,10 +28,14 @@ struct ChatPreferences: @unchecked Sendable {
     }
 
     private let defaults: UserDefaults
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    let supportsSplitReplies: Bool
+    init(defaults: UserDefaults = .standard, supportsSplitReplies: Bool = false) {
+        self.defaults = defaults
+        self.supportsSplitReplies = supportsSplitReplies
+    }
 
     var sendKey: SendKeyChoice { defaults.string(forKey: Keys.sendKey).flatMap(SendKeyChoice.init(rawValue:)) ?? .enter }
-    var defaultSendMode: ChatSendMode { defaults.string(forKey: Keys.defaultSendMode).flatMap(SendMode.init(rawValue:)) ?? .queue }
+    var defaultSendMode: ChatSendMode { defaults.string(forKey: Keys.defaultSendMode).flatMap(SendMode.init(rawValue:)) ?? (supportsSplitReplies ? .steer : .queue) }
     var toolDisplay: ToolDisplayMode { defaults.string(forKey: Keys.toolDisplay).flatMap(ToolDisplayMode.init(rawValue:)) ?? .detailed }
     var showsMessageButtons: Bool { defaults.object(forKey: Keys.messageButtons) as? Bool ?? true }
 
@@ -39,7 +43,7 @@ struct ChatPreferences: @unchecked Sendable {
 
     /// 기존 `ComposerKeyPolicy`의 결정에 설정을 입힌다.
     /// - ⌘↩ 보내기 설정이면 수식키 없는 Enter는 줄바꿈이다(@ 목록이 열려 있거나 입력기 조합 중이면 그대로 둔다).
-    /// - 답하는 중에 보내면 기본 mode(대기·끼워 넣기)로 보낸다. ⌥↩는 기본의 반대 mode다.
+    /// - 답하는 중이거나 분할을 지원하면 기본 mode(대기·끼워 넣기)로 보낸다. ⌥↩는 기본의 반대 mode다.
     func resolve(_ event: ComposerKeyEvent, context: ComposerKeyContext) -> ComposerKeyAction {
         var adjusted = event
         let plainReturn = event.key == .returnKey && !event.shift && !event.option && !event.command && !event.control
@@ -47,7 +51,7 @@ struct ChatPreferences: @unchecked Sendable {
             adjusted.shift = true // 수식키 없는 Enter를 Shift+Enter(줄바꿈)로 본다
         }
         let action = ComposerKeyPolicy.decide(adjusted, context: context)
-        guard case .send = action, context.running, !event.hasMarkedText else { return action }
+        guard case .send = action, context.running || supportsSplitReplies, !event.hasMarkedText else { return action }
         if event.key == .returnKey, event.option, !event.command {
             return .send(defaultSendMode == .queue ? .steer : .queue)
         }

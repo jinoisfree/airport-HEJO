@@ -195,6 +195,138 @@ async def test_ac2_2_my_message_keeps_its_height_after_the_answer(browser, herme
         await s.server.env.idle()
 
 
+@pytest.mark.parametrize("expired,total", [(False, 29), (True, 29), (True, 28)])
+@pytest.mark.parametrize("top", [0, 110])  # 첫 글 또는 분리될 앞 답을 읽는 중
+@async_test
+async def test_reconnect_across_reply_page_boundary(browser, hermes_home, monkeypatch, expired, total, top):
+    """일반 재연결은 목록이 먼저, 커서 만료는 분리 신호가 먼저 도착한다."""
+    from stage6_util import ok_message
+
+    async with opened(browser, hermes_home) as s:
+        page, gate, end = s.page, Gate(), Gate()
+        s.server.fake.script(HEAD, Delta("앞부분"), Wait(gate), Delta("새로운답"), Wait(end), Complete("새로운답"))
+        release, blocked = asyncio.Event(), asyncio.Event()
+        bus = s.server.env.runtime.bus
+        stream = bus.stream
+
+        async def delayed(*args, **kwargs):
+            async for event in stream(*args, **kwargs):
+                if "message.created" in event and "reply_part" in event:
+                    blocked.set()
+                    await release.wait()
+                yield event
+
+        latest = older = None
+        try:
+            await page.type(INPUT, "처음")
+            await page.tap(SEND)
+            await page.shows(TEXT, "앞부분")
+            for i in range(total):
+                await ok_message(s.server.env, s.topic, text=f"추가{i}", to=[HEAD], mode="steer")
+                await wait_for(lambda: len(s.server.fake.calls_of("steer")) > i)
+            await page.shows(TEXT, f"추가{total - 1}")
+            await page.evaluate(f"{SCROLLER}.scrollTop = {top}")
+            await page.shows(TEXT, "앞부분")
+            await page.evaluate(f"""(() => {{
+              window.samples = [];
+              function sample() {{
+                const rows = [...document.querySelectorAll('{TEXT}')];
+                samples.push([rows.filter(el => el.innerText === '앞부분').length, {SCROLLER}.scrollTop]);
+                window.frame = requestAnimationFrame(sample);
+              }}
+              sample();
+            }})()""")
+            if expired:
+                latest = s.server.hold("GET", MESSAGES, before=True, times=1)
+            else:
+                monkeypatch.setattr(bus, "stream", delayed)
+            s.server.cut_streams()
+            await wait_for(lambda: s.server.stream_count == 0)
+            if expired:
+                bus.retention = 1
+                last = bus.replay_after(0)[-1]
+                for _ in range(3):
+                    bus.emit(last.type, last.data)
+                await asyncio.wait_for(latest.reached.wait(), 10)
+                assert any(r.status == 410 and r.path.endswith("/events") for r in s.server.requests)
+                gate.open()
+                await page.shows(TEXT, "새로운답")
+                older = s.server.hold("GET", MESSAGES, before=True, times=1)
+                latest.release()
+                await asyncio.wait_for(older.reached.wait(), 5)
+                await asyncio.sleep(0.3)
+                older.release()
+            else:
+                gate.open()
+                await asyncio.wait_for(blocked.wait(), 10)
+                await page.shows(TEXT, "새로운답")
+            release.set()
+            end.open()
+            await s.server.env.idle()
+            await page.gone(css("composer-stop"))
+            samples = await page.evaluate("cancelAnimationFrame(frame); samples")
+            assert samples and all(count == 1 and abs(y - top) <= 1 for count, y in samples)
+            assert (await page.texts(TEXT)).count("새로운답") == 1
+        finally:
+            for hold in (latest, older):
+                if hold:
+                    hold.release()
+            release.set()
+            gate.open()
+            end.open()
+
+
+@async_test
+async def test_split_frames(browser, hermes_home, monkeypatch):
+    """둘째 신호를 보류하여 두 신호 사이에도 실제로 그린다."""
+    async with opened(browser, hermes_home, before=two_days) as s:
+        page, fake = s.page, s.server.fake
+        gate = Gate()
+        fake.script(HEAD, Delta("앞부분"), Wait(gate), Delta("새로운답"), Complete("새로운답"))
+        await page.type(INPUT, "긴 일")
+        await page.tap(SEND)
+        await page.shows(TEXT, "앞부분")
+        await page.type(INPUT, "새 질문")
+        await page.tap(SEND)
+        await wait_for(lambda: fake.calls_of("steer"))
+        await page.shows(TEXT, "새 질문")
+        await page.evaluate(f"{SCROLLER}.scrollTop = 1000")
+        await page.evaluate(f"""(() => {{
+          const rows = () => [...document.querySelectorAll('{TEXT}')].filter(el => el.innerText.includes('앞부분'));
+          const old = rows()[0];
+          window.samples = [];
+          function sample() {{
+            samples.push([rows().length, {SCROLLER}.scrollTop, !old.isConnected || !old.innerText.includes('앞부분')]);
+            window.frame = requestAnimationFrame(sample);
+          }}
+          sample();
+        }})()""")
+        bus = s.server.env.runtime.bus
+        emit, held = bus.emit, []
+        first = True
+
+        def pause(kind, data, **kwargs):
+            nonlocal first
+            if not first:
+                held.append((kind, data, kwargs))
+                return ""
+            if kind in ("message.created", "message.completed"):
+                first = False
+            return emit(kind, data, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(bus, "emit", pause)
+            gate.open()
+            await page.until(lambda: page.evaluate("samples.filter(s => s[2]).length >= 3"), "분리 중 세 프레임")
+        for kind, data, kwargs in held:
+            emit(kind, data, **kwargs)
+        await page.shows(TEXT, "새로운답")
+        samples = await page.evaluate("cancelAnimationFrame(frame); samples")
+        print("split frames", samples)
+        assert all(count == 1 for count, _, _ in samples)
+        assert max(y for _, y, _ in samples) - min(y for _, y, _ in samples) <= 1
+
+
 @pytest.mark.parametrize("phase", ["terminal", "thinking", "writing", "finishing"])
 @async_test
 async def test_urgent_message_before_work_ends(browser, hermes_home, monkeypatch, phase):

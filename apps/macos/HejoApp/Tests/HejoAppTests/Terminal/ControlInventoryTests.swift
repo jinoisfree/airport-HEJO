@@ -251,6 +251,21 @@ enum RepositoryFiles {
         #expect(login?.json["username"] == .string("user@example.com"))
         #expect(login?.json["password"] == .string("pw_example_1"))
         #expect(await waitUntil { m.phase.isConnected && m.projects.items.count == 2 })
+
+        // DB 번호가 그대로인 재로그인도 앞 사용자의 대화와 작성 중인 내용을 넘기지 않는다.
+        let fake = FakeStudioSessionClient()
+        let job = StudioFixture.leadJob("L")
+        await fake.setJobs([job])
+        await fake.setLead(StudioFixture.leadPerson)
+        if let epoch = m.clients?.health.dbEpoch { await fake.setEpoch(.success(epoch)) }
+        await fake.scriptStatus("L", .success(StudioFixture.status(job, timeline: [(1, "lead_message", "lead", "이전 글")])))
+        let workspace = StudioWorkspaceModel(client: fake)
+        await workspace.configure(developer: "dev", server: "server-1")
+        workspace.text = "이전 초안"
+        #expect(workspace.timeline.count == 1 && workspace.hasUnsentWork)
+        let again = await m.login(provider: "example-password", username: "user@example.com", password: "pw_example_1")
+        #expect(again == nil && workspace.timeline.isEmpty && !workspace.hasUnsentWork)
+
     }
 }
 

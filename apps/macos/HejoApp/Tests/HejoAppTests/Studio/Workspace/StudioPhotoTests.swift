@@ -319,6 +319,17 @@ struct StudioPhotoTests {
         #expect(Set(rows.map(\.id)).count == rows.count, "사진 줄의 id는 메시지 줄과 겹치지 않는다")
     }
 
+    @Test func timelinePhotoCannotCrossConnection() async {
+        let job = F.paseo("j1")
+        let (model, fake) = await make([job])
+        await fake.scriptImage("upload_1", Self.png)
+        let photo = StudioDevTimelineImage(id: "upload_1", name: "image.png", mime: "image/png", size: Self.png.count)
+        #expect(await model.photo(photo, job: job) != nil)
+        await fake.reconnect()
+        #expect(await model.photo(photo, job: job) == nil)
+        #expect(model.photoCache.isEmpty)
+    }
+
     @Test func timelinePhotoIsReadOnceAndCachedInMemory() async {
         let job = F.paseo("j1")
         let (model, fake) = await make([job])

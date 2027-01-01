@@ -207,7 +207,7 @@ class Discovery:
         self.pid_alive = pid_alive
         self.clock = clock
         self.ttl = float(ttl)
-        self._cache: tuple[float, dict] | None = None
+        self._cache: tuple[float, dict, list] | None = None
         self._lock = threading.Lock()
         self._local = threading.local()            # shared() 문맥과 고정한 연결부(스레드별)
 
@@ -315,16 +315,26 @@ class Discovery:
 
     # ---- 준비 상태 ----
 
+    def known_catalog(self):
+        """접속이나 준비 검사 잠금을 기다리지 않고, 이미 확인한 상태와 모델만 돌려준다."""
+        cached = self._cache
+        if cached is not None:
+            return cached[1], cached[2]
+        if not self._installed(self._home()):
+            return status("paseo_missing"), []
+        return None, []
+
     def readiness(self, *, fresh: bool = False) -> dict:
         with self._lock:
             now = self.clock()
             if not fresh and self._cache is not None and now - self._cache[0] < self.ttl:
                 return dict(self._cache[1])
+            models = []
             try:
-                result = status(self._check())
+                result = status(self._check(models))
             except Exception:
                 result = status("daemon_stopped")
-            self._cache = (self.clock(), result)
+            self._cache = (self.clock(), result, models)
             return dict(result)
 
     def _installed(self, home: Path) -> bool:
@@ -337,7 +347,7 @@ class Discovery:
         except Exception:
             return False
 
-    def _check(self) -> str:
+    def _check(self, found: list) -> str:
         home = self._home()
         if not self._installed(home):
             return "paseo_missing"
@@ -363,4 +373,5 @@ class Discovery:
             return "targets_missing"
         if not isinstance(targets, dict) or not targets:
             return "targets_missing"
+        found.extend(models)
         return "ready"

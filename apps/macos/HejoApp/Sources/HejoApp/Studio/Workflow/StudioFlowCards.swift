@@ -513,17 +513,20 @@ struct StudioCoordinationNotice: View {
     }
 }
 
+enum StudioReportContext: Equatable { case standard, record, historical }
+
 /// `<paseo-workflow>` 상태 블록 보고(workflow-card.tsx).
 struct StudioReportCard: View {
     let report: StudioFlowReport
+    var context: StudioReportContext = .standard
     @Environment(\.palette) private var palette
     @Local private var details = false
 
     var body: some View {
         StudioFlowBox(identifier: "studio.flow.report") {
-            Text(verbatim: report.label).font(.caption.bold())
+            Text(verbatim: label).font(.caption.bold())
                 .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(palette.accent.opacity(0.18), in: Capsule())
+                .background((context == .standard ? palette.accent : palette.cardSubtle).opacity(0.18), in: Capsule())
                 .accessibilityIdentifier("studio.flow.report.status")
             if !report.summary.isEmpty {
                 Text(verbatim: report.summary).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -542,6 +545,15 @@ struct StudioReportCard: View {
                     if !report.checks.isEmpty { StudioFlowNote(text: "검증\n" + report.checks.joined(separator: "\n")) }
                 }
             }
+        }
+    }
+
+    private var label: String {
+        guard context != .standard else { return report.label }
+        switch report.status {
+        case "result": return context == .historical ? "지난 실행 결과" : "실행 결과"
+        case "input": return context == .historical ? "지난 답변 요청" : "답변 요청 기록"
+        default: return report.label
         }
     }
 }

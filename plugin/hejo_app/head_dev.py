@@ -69,6 +69,19 @@ class HeadDev:
             self.server_id, head_profile=head_profile, head_topic_id=head_topic_id, origin_key=origin_key,
             instruction=instruction, topic_id=topic_id))
 
+    def close(self, *, head_topic_id: str, origin_key: str, topic_id: str | None = None, force: bool = False) -> dict:
+        head = self.service.head
+
+        def allowed(job):
+            topics = [head_topic_id, job["topic_id"]]
+            if job["head_topic_id"]:
+                topics.append(job["head_topic_id"])
+            return (head.scope.is_managed(job["lead"]) and head.scope.is_managed(job["developer"])
+                    and head.mem.topics_open(topics))
+
+        return self._with_flight(self._jobs().head_close(
+            self.server_id, head_topic_id, origin_key, topic_id, force, allowed))
+
     def ship(self, turn: ShipTurn, do: str, approval_id: str) -> dict:
         """푸시 요청. 편명은 승인 기록에 이미 있다."""
         return self._jobs().ship.ask(turn, do, approval_id)

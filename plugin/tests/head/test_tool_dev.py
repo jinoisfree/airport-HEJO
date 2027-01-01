@@ -61,8 +61,9 @@ START = {"action": "dev_start", "title": "채팅 검색 고치기", "instruction
 TELL = {"action": "dev_tell", "instruction": "시험도 더해 주세요"}
 SHIP = {"action": "dev_ship", "do": "push", "approval_id": "apr_example_1"}
 LIST = {"action": "dev_list"}
-NO_ORIGIN = {"dev_start": DEV_NO_ORIGIN, "dev_tell": DEV_NO_ORIGIN, "dev_ship": DEV_SHIP_NO_ORIGIN}
-RELAY_TURN = {"dev_start": DEV_RELAY_TURN, "dev_tell": DEV_RELAY_TURN, "dev_ship": DEV_SHIP_RELAY_TURN}
+CLOSE = {"action": "dev_close"}
+NO_ORIGIN = {"dev_start": DEV_NO_ORIGIN, "dev_tell": DEV_NO_ORIGIN, "dev_ship": DEV_SHIP_NO_ORIGIN, "dev_close": DEV_NO_ORIGIN}
+RELAY_TURN = {"dev_start": DEV_RELAY_TURN, "dev_tell": DEV_RELAY_TURN, "dev_ship": DEV_SHIP_RELAY_TURN, "dev_close": DEV_RELAY_TURN}
 # 계약 6절 **푸시 검토**의 승인 기록 열네 키
 RECORD = {"approval_id": "apr_example_1", "kind": "push", "job_id": JOB_ID, "developer": "devlead", "flight": "HJ101",
           "topic_id": "topic_example_30", "title": "알림 고치기", "target": "public", "remote": "origin", "branch": "main",
@@ -158,6 +159,10 @@ class FakeDev:
 
         return self._once(head_topic_id, origin_key, ("tell", instruction, topic_id), act)
 
+    def close(self, **fields):
+        self.calls.append(("close", fields))
+        return dict(topic_id="t_lead", flight="HJ008", title="검토", closed=False, reason="질문 대기")
+
     def ship(self, turn, do, approval_id):
         self.calls.append(("ship", turn, do, approval_id))
         if self.error:
@@ -198,7 +203,7 @@ def test_schema_has_no_target_or_decision_fields():
     """AC-08·16: 저장소 선택, 질문 답·검토·부여·동의를 하는 필드나 action이 없다. 시작할 값은 `start` 하나로만 받고, 푸시는 요청만 있다."""
     props = TOOL_SCHEMA["parameters"]["properties"]["command"]["properties"]
     assert set(props) == {
-        "branch_id", "selector", "implementation", "verification", "base", "finish",
+        "branch_id", "selector", "implementation", "verification", "base", "finish", "force",
         "action", "project_id", "query", "refresh", "kind", "include_old", "limit", "memory_id", "topic_id", "seq_from", "seq_to",
         "profile", "title", "memory_ids", "note", "instruction", "file_ids", "path", "name", "file_id", "line", "body", "replaces",
         "remind_at", "requested", "photo", "tab", "prompt", "when", "job_id", "reason", "area", "key", "value", "screen",
@@ -206,7 +211,7 @@ def test_schema_has_no_target_or_decision_fields():
     assert set(props["start"]["type"]) == {"object", "boolean", "string", "null"}
     assert props["to_profile"]["type"] == "string" and props["finance"]["type"] == "boolean"
     assert props["do"]["enum"] == ["push", "release"]
-    assert [a for a in props["action"]["enum"] if a.startswith("dev")] == ["dev_list", "dev_start", "dev_tell", "dev_ship", "dev_branch"]
+    assert [a for a in props["action"]["enum"] if a.startswith("dev")] == ["dev_list", "dev_start", "dev_tell", "dev_ship", "dev_branch", "dev_close"]
 
 
 @pytest.mark.parametrize("field", ["target", "repository", "checkout", "branch", "commit", "method", "build", "model", "answers",
@@ -215,6 +220,13 @@ def test_target_and_decision_fields_are_invalid(d, field):
     for command in (START, TELL, SHIP, LIST):
         assert d.call({**command, field: "public"}) == {"ok": False, "error": INVALID_ARGS}
     assert d.dev.calls == []
+
+
+def test_close_returns_unfinished_work(d):
+    out = d.call(dict(CLOSE, topic_id="t_lead", force=True))
+    assert out["ok"] and not out["rows"][0]["closed"]
+    assert d.dev.calls == [("close", dict(head_topic_id=d.t_head, origin_key=d.origin, topic_id="t_lead", force=True))]
+    assert not d.call(dict(CLOSE, force="true"))["ok"]
 
 
 def test_description_and_guide_explain_the_pair_rule():
@@ -445,7 +457,7 @@ def test_only_the_head_in_its_topic_session(d, command):
     assert d.dev.calls == []
 
 
-@pytest.mark.parametrize("command", [START, TELL, SHIP, LIST], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, LIST, CLOSE], ids=lambda c: c["action"])
 def test_wake_turn_is_refused(d, command):
     d.store.run("UPDATE deliveries SET head_wake = 'wake_0001' WHERE id = ?", (d.delivery,))
     assert refused(d.call(command)) == WAKE_TURN
@@ -457,21 +469,21 @@ class Private:
         return True
 
 
-@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, CLOSE], ids=lambda c: c["action"])
 def test_private_conversation_turn_is_refused(d, command):
     d.ops.external = Private()
     assert refused(d.call(command)) == PRIVATE_SESSION
     assert d.dev.calls == []
 
 
-@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, CLOSE], ids=lambda c: c["action"])
 def test_turn_answering_a_staff_report_is_refused(d, command):
     d.store.run("UPDATE deliveries SET head_relay = 'dg_0001' WHERE id = ?", (d.delivery,))
     assert refused(d.call(command)) == RELAY_TURN[command["action"]]
     assert d.dev.calls == []
 
 
-@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, CLOSE], ids=lambda c: c["action"])
 def test_turn_without_a_user_message_is_refused(d, command):
     turn(d, state="done")
     assert refused(d.call(command)) == NO_ORIGIN[command["action"]]
@@ -480,7 +492,7 @@ def test_turn_without_a_user_message_is_refused(d, command):
     assert d.dev.calls == []
 
 
-@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, CLOSE], ids=lambda c: c["action"])
 def test_follow_up_turn_is_refused(d, command):
     """계약 1.9.1절 **턴 조건**: 후속 답 차례의 전달은 원래 사용자 글을 가리키지만 사용자가 지금 부탁한 것이 아니다."""
     d.dev.add("t_lead", "하던 개발", head=d.t_head if command is TELL else None)
@@ -491,7 +503,7 @@ def test_follow_up_turn_is_refused(d, command):
     assert d.call(command)["ok"] is True
 
 
-@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, CLOSE], ids=lambda c: c["action"])
 def test_turn_that_is_not_writing_an_answer_is_refused(d, command):
     """`settings_set`과 같은 조건: 쓰는 중인 답이 없어 어느 글에 답하는지 분명하지 않은 전달에서는 받지 않는다."""
     turn(d, reply_message_id=None)
@@ -499,7 +511,7 @@ def test_turn_that_is_not_writing_an_answer_is_refused(d, command):
 
 
 @pytest.mark.parametrize("writer", ["head", "system", None])
-@pytest.mark.parametrize("command", [START, TELL, SHIP], ids=lambda c: c["action"])
+@pytest.mark.parametrize("command", [START, TELL, SHIP, CLOSE], ids=lambda c: c["action"])
 def test_turn_answering_text_the_user_did_not_write_is_refused(d, command, writer):
     """계약 10절: 사용자가 직접 쓴 글에만 허용하는 판단은 `messages.written_by`를 본다."""
     d.dev.add("t_lead", "하던 개발", head=d.t_head if command is TELL else None)

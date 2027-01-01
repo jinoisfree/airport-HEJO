@@ -45,7 +45,7 @@ struct DelegationActivityLedger: Equatable {
 
     /// 맡은 주제에서 읽은 답의 활동을 넣는다. 지켜보는 전달의 답이 아니면 무시한다.
     mutating func seed(_ message: Message) {
-        guard let deliveryID = message.deliveryID, var item = watched[deliveryID], !item.ended else { return }
+        guard !message.replyPart, let deliveryID = message.deliveryID, var item = watched[deliveryID], !item.ended else { return }
         let received = item.reply.activities
         // 끝난 답에는 진행 중인 단계가 없다.
         item.reply.state = message.state

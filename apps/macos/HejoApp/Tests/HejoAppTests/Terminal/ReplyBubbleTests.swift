@@ -6,6 +6,183 @@ import Testing
 @testable import HejoApp
 
 @MainActor @Suite struct ReplyBubbleTests {
+    @Test(arguments: ["topic", "session", "stream"])
+    func leavingConversationCancelsRepair(change: String) async throws {
+        let h = await TerminalHarness.make { runningScene($0) }
+        defer { h.cleanup() }
+        let loader = try #require(h.model.messagesLoader)
+        let path = "/topics/topic_a/messages"
+        let before = h.server.sent("GET", path).count
+        let delta = MessageDeltaData(topicID: "topic_a", messageID: "msg_run", deliveryID: "dlv_run",
+                                     authorProfile: "atlas", index: 3, text: "나")
+        await loader.apply(.messageDelta(delta), topicID: "topic_a")
+        // 첫 복구는 즉시 시작한다. 다음 조각이 예약한 3초 뒤 조회만 이탈 시 취소한다.
+        try #require(await waitUntil { h.server.sent("GET", path).count == before + 1 })
+        await loader.apply(.messageDelta(delta), topicID: "topic_a")
+        // 재연결의 정상 목록 조회와 이전 연결의 복구 타이머를 구분한다.
+        let reconnect = change == "stream" ? h.server.gate("GET", "/projects") : nil
+        defer { reconnect?.open() }
+        switch change {
+        case "topic": h.model.selectTopic("topic_b")
+        case "session": h.model.shutdown()
+        default:
+            h.server.endEventStream()
+            try #require(await waitUntil { h.model.eventStream != .live })
+        }
+        try await Task.sleep(for: .milliseconds(3300))
+        #expect(h.server.sent("GET", path).count == before + 1)
+        if let reconnect {
+            reconnect.open()
+            try #require(await waitUntil { h.server.sent("GET", path).count == before + 2 })
+        }
+        // 화면 밖에도 로더를 참조하는 작업이 남아 있을 수 있다.
+        #expect(await loader.state.hasLoadedInitialPage)
+    }
+
+    @Test func fourthBufferedOld() async throws {
+        let h = await TerminalHarness.make { server in
+            runningScene(server)
+            server.plugin("GET","/health",.ok(Fixture.health(epoch:server.epoch,split:true)))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let before = h.server.sent("GET","/projects").count
+        let gate = h.server.gate("GET","/projects")
+        defer { gate.open() }
+        h.server.endEventStream()
+        try #require(await waitUntil(timeout:.seconds(6)) { h.server.sent("GET","/projects").count > before })
+        let running = Fixture.delivery("dlv_run",message:"msg_u1",state:"running",reply:"msg_run")
+        let old = Fixture.message("msg_run",seq:2,text:"",state:"streaming",delivery:"dlv_run")
+        let reset = Fixture.message("msg_run",seq:4,text:"",state:"streaming",delivery:"dlv_run")
+        let question = Fixture.message("b",seq:3,user:true,text:"다음 질문")
+        let part = String(Fixture.message("p",seq:2,text:"옛글",delivery:"dlv_run").dropLast()) + #","reply_part":true}"#
+        let current = Fixture.message("msg_run",seq:4,text:"새",state:"streaming",delivery:"dlv_run")
+        func delta(_ n:Int,_ index:Int,_ text:String) {
+            h.server.emit("message.delta",id:"aa-\(n)",data:#"{"topic_id":"topic_a","message_id":"msg_run","delivery_id":"dlv_run","author_profile":"atlas","index":\#(index),"text":"\#(text)"}"#)
+        }
+        func created(_ n:Int,_ item:String) {
+            h.server.emit("message.created",id:"aa-\(n)",data:#"{"topic_id":"topic_a","message":\#(item),"deliveries":[]}"#)
+        }
+        h.server.emit("message.completed",id:"aa-10",data:EventJSON.completed(topic:"topic_a",message:old,delivery:running))
+        delta(11,0,"옛")
+        delta(12,1,"글")
+        created(13,question)
+        h.server.emit("message.completed",id:"aa-14",data:EventJSON.completed(topic:"topic_a",message:reset,delivery:running))
+        created(15,part)
+        delta(16,0,"새")
+        h.server.plugin("GET","/topics/topic_a/messages",.ok(Fixture.page([Fixture.message("msg_u1",seq:1,user:true,text:"처음 질문"),part,question,current])))
+        gate.open()
+        h.server.emit("message.activity",id:"aa-17",data:EventJSON.activity(message:"msg_run",Fixture.activity("barrier", name:"read_file",state:"running",ended:nil)))
+        try #require(await waitUntil { h.model.messages.items.last?.activities.last?.id == "barrier" })
+        print("BUFFER",h.model.messages.items.map(\.text))
+        #expect(h.model.messages.items.last?.text == "새")
+        delta(18,1,"답")
+        h.server.emit("message.activity",id:"aa-19",data:EventJSON.activity(message:"msg_run",Fixture.activity("second", name:"read_file",state:"running",ended:nil)))
+        try #require(await waitUntil { h.model.messages.items.last?.activities.last?.id == "second" })
+        print("AFTER",h.model.messages.items.map(\.text))
+        #expect(h.model.messages.items.last?.text == "새답")
+        h.server.emit("message.completed",id:"aa-20",data:EventJSON.completed(topic:"topic_a",message:Fixture.message("msg_run",seq:4,text:"새답",delivery:"dlv_run"),delivery:Fixture.delivery("dlv_run",message:"msg_u1",state:"done",reply:"msg_run")))
+        #expect(await waitUntil { h.model.messages.items.last?.text == "새답" })
+    }
+
+    @Test func reconnectOverlapKeepsRepeatedText() async throws {
+        let h = await TerminalHarness.make { runningScene($0) }
+        defer { h.cleanup() }
+        let path = "/topics/topic_a/messages"
+        let before = h.server.sent("GET", path).count
+        let gate = h.server.gate("GET", path)
+        defer { gate.open() }
+        let current = Fixture.message("msg_run", seq: 4, text: "셋", state: "streaming", delivery: "dlv_run")
+        h.server.plugin("GET", path, .ok(Fixture.page([current])))
+        h.server.endEventStream()
+        try #require(await waitUntil { h.server.sent("GET", path).count > before })
+        let reset = Fixture.message("msg_run", seq: 4, text: "", state: "streaming", delivery: "dlv_run")
+        let running = Fixture.delivery("dlv_run", message: "msg_u1", state: "running", reply: "msg_run")
+        h.server.emit("message.completed", id: "aa-10", data: EventJSON.completed(topic: "topic_a", message: reset, delivery: running))
+        func emit(_ index: Int) {
+            h.server.emit("message.delta", id: "aa-\(11 + index)", data:
+                #"{"topic_id":"topic_a","message_id":"msg_run","delivery_id":"dlv_run","author_profile":"atlas","index":\#(index),"text":"셋"}"#)
+        }
+        emit(0)
+        gate.open()
+        emit(1)
+        h.server.emit("message.activity", id: "aa-13", data: EventJSON.activity(message: "msg_run",
+            Fixture.activity("barrier", name: "read_file", state: "running", ended: nil)))
+        try #require(await waitUntil { h.model.messages.items.last?.activities.last?.id == "barrier" })
+        #expect(h.model.messages.items.last?.text == "셋셋")
+    }
+
+    @Test func reconnectMidstreamUsesOneFreshPageForBurst() async throws {
+        let path = "/topics/topic_a/messages"
+        let h = await TerminalHarness.make { runningScene($0) }
+        defer { h.cleanup() }
+        let before = h.server.sent("GET", path).count
+        let gate = h.server.gate("GET", path)
+        defer { gate.open() }
+        func serve(_ text: String) {
+            h.server.plugin("GET", path, .ok(Fixture.page([
+                Fixture.message("msg_run", seq: 2, text: text, state: "streaming", delivery: "dlv_run")])))
+        }
+        serve("가가")
+        h.server.endEventStream()
+        try #require(await waitUntil { h.server.sent("GET", path).count > before })
+        func emit(_ index: Int) {
+            h.server.emit("message.delta", id: "aa-\(10 + index)", data:
+                #"{"topic_id":"topic_a","message_id":"msg_run","delivery_id":"dlv_run","author_profile":"atlas","index":\#(index),"text":"가"}"#)
+        }
+        // 첫 GET은 이미 두 글자 응답을 잡고 있다. 그 요청이 끝나기 전에 세 조각을 모두 보낸다.
+        emit(1)
+        emit(2)
+        emit(3)
+        serve("가가가가")
+        gate.open()
+        let refreshed = await waitUntil(timeout: .seconds(4)) { h.model.messages.items.last?.text == "가가가가" }
+        #expect(refreshed)
+        #expect(h.model.messages.generation == 2)
+        #expect(h.server.sent("GET", path).count == before + 2)
+    }
+
+    @Test func missingSplitRefreshesOnce() async throws {
+        let path = "/topics/topic_a/messages"
+        let old = Fixture.message("msg_run", seq: 2, text: "앞", state: "streaming", delivery: "dlv_run")
+        let h = await TerminalHarness.make { $0.plugin("GET", path, .ok(Fixture.page([old]))) }
+        defer { h.cleanup() }
+        let before = h.server.sent("GET", path).count
+        let part = String(Fixture.message("p", seq: 2, text: "앞", delivery: "dlv_run").dropLast()) + #","reply_part":true}"#
+        let later = Fixture.message("msg_run", seq: 4, text: "뒤뒤", state: "streaming", delivery: "dlv_run")
+        h.server.plugin("GET", path, .ok(Fixture.page([part, later])))
+        for i in 0..<2 {
+            h.server.emit("message.created", id: "aa-\(i+10)", data:
+                #"{"topic_id":"topic_a","message":\#(part),"deliveries":[]}"#)
+        }
+        for i in 0..<2 {
+            h.server.emit("message.delta", id: "aa-\(i+12)", data:
+                #"{"topic_id":"topic_a","message_id":"msg_run","delivery_id":"dlv_run","author_profile":"atlas","index":\#(i),"text":"뒤"}"#)
+        }
+        let synced = await waitUntil(timeout: .seconds(4)) { h.model.messages.items.map(\.text) == ["앞", "뒤뒤"] }
+        #expect(synced)
+        #expect(h.server.sent("GET", path).count == before + 1)
+    }
+
+    @Test func savedPartsStayInOrderAcrossReload() throws {
+        let json = #"{"id":"p","topic_id":"t","seq":2,"author_kind":"agent","delivery_id":"d","author_profile":"atlas","state":"completed","reply_part":true,"text":"하나둘","preludes":[{"index":0,"text":"하나","in_text":true},{"index":1,"text":"둘","in_text":true}],"cleared":false,"created_at":""}"#
+        let part = try JSONDecoder().decode(Message.self, from: Data(json.utf8))
+        func user(_ text: String, _ seq: Int) -> Message {
+            Message(id: text, topicID: "t", seq: seq, authorKind: .user, text: text, state: .completed, createdAt: "")
+        }
+        var final = Message(id: "r", topicID: "t", seq: 5, authorKind: .agent, authorProfile: "atlas", deliveryID: "d",
+                            text: "끝", state: .completed, createdAt: "")
+        final.preludes = try JSONDecoder().decode([MessagePrelude].self, from: Data(#"[{"index":0,"text":"셋","in_text":false}]"#.utf8))
+        let page = [user("A", 1), part, user("B", 3), user("C", 4), final]
+        let saved = try JSONDecoder().decode([Message].self, from: JSONEncoder().encode(page))
+        #expect(saved.flatMap { ReplyBubbles().texts(for: $0) } == ["A", "하나", "둘", "B", "C", "셋", "끝"])
+        #expect(!AnswerRatingModel.canRate(part))
+        var tracker = ReplyReadTracker()
+        tracker.observe(part, projectID: nil)
+        #expect(!tracker.hasUnreadReply("t"))
+        tracker.observe(final, projectID: nil)
+        #expect(tracker.hasUnreadReply("t"))
+    }
+
     @Test func singlePreludeCopiesItsTextAndEmptyReplyDoesNotWrite() async throws {
         let h = await TerminalHarness.make { runningScene($0) }
         defer { h.cleanup() }

@@ -172,6 +172,9 @@ TOOL_SCHEMA = {
         "settings_list의 studio.dev_defaults에 있습니다. 결과의 start가 null이면 사용자가 시작 카드로 시작합니다. "
         "dev_tell {instruction, topic_id?}: 짝인 개발의 팀장에게 이어서 지시합니다. topic_id는 짝이 없는 주제에서 dev_list의 기존 개발을 "
         "골라 짝으로 삼을 때만 줍니다. dev_start와 dev_tell은 사용자 글에 답하는 턴에서만, 글 하나에 한 번만 됩니다. "
+        "dev_close {topic_id?, force?}: 사용자 글에 답할 때 사용자가 닫으라고 한 개발만 보관합니다. 생략하면 현재 짝, "
+        "다른 짝이면 개발실 topic_id를 줍니다. 남은 일을 알린 뒤 사용자가 그래도 닫으라고 해야 force=true입니다. "
+        "ok=true여도 closed=true일 때만 닫혔다고 말합니다. "
         "dev_ship {do, approval_id}: 보여 준 개발의 푸시를 요청합니다. do는 사용자의 글에서 알아들은 동작(push 또는 release)이고 release는 "
         "아직 거절됩니다. approval_id는 그 개발의 offer에 있는 값이고, offer가 없으면 빈 글입니다. ok가 true여도 서명을 기다리는 것이지 "
         "푸시했다는 뜻이 아닙니다. 사용자 글에 답하는 턴에서만 됩니다. "
@@ -237,6 +240,7 @@ TOOL_SCHEMA = {
                     "action": {"type": "string", "enum": ["index", "search", "read", "connect", "photo", "note", "remind", "forget",
                                                           "zone", "files", "file_save", "file_delete",
                                                           "dev_list", "dev_start", "dev_tell", "dev_ship", "dev_branch",
+                                                          "dev_close",
                                                           "schedule_list", "schedule_add", "schedule_change", "schedule_pause",
                                                           "schedule_resume", "schedule_run", "schedule_stop", "schedule_remove",
                                                           "settings_list", "settings_set", "settings_open",
@@ -247,6 +251,7 @@ TOOL_SCHEMA = {
                     "verification": {"type": "string"},
                     "base": {"type": "string"},
                     "finish": {"type": "boolean"},
+                    "force": {"type": "boolean", "description": "dev_close에서 남은 일을 알고도 사용자가 종료를 요청한 경우만 true"},
                     "project_id": {"type": "string"},
                     "query": {"type": "string"},
                     "refresh": {"type": "boolean"},
@@ -439,6 +444,7 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "dev_list": ({}, {}),
     "dev_start": ({"title": str, "instruction": str}, {"start": object}),
     "dev_tell": ({"instruction": str}, {"topic_id": str}),
+    "dev_close": ({}, {"topic_id": str, "force": bool}),
     "dev_ship": ({"do": str, "approval_id": str}, {}),
     "schedule_list": ({}, {"profile": str, "job_id": str}),
     "schedule_add": ({"name": str, "prompt": str, "when": str}, {"profile": str, "topic_id": str, "start": str, "finance": bool}),
@@ -637,7 +643,7 @@ class HeadOps:
                 fields["turn"] = self._direct_turn(flags, session, SETTINGS_NO_ORIGIN, SETTINGS_RELAY_TURN)
             if action == "dev_branch":
                 self._direct_turn(flags, session, DEV_NO_ORIGIN, DEV_RELAY_TURN)
-            if action in ("dev_start", "dev_tell"):
+            if action in ("dev_start", "dev_tell", "dev_close"):
                 fields["turn"] = self._direct_turn(flags, session, DEV_NO_ORIGIN, DEV_RELAY_TURN)
             if action == "dev_ship":
                 fields["turn"] = self._direct_turn(flags, session, DEV_SHIP_NO_ORIGIN, DEV_SHIP_RELAY_TURN)
@@ -1025,6 +1031,16 @@ class HeadOps:
         except ApiError as exc:
             raise Refused(self._dev_tell_refusal(dev, flags, exc, topic_id)) from None
         return [{k: row[k] for k in DEV_TELL_ROW}]
+
+    def _dev_close(self, flags: SessionFlags, turn: AnsweringTurn, topic_id: str | None = None,
+                   force: bool = False) -> list[dict[str, Any]]:
+        if topic_id is not None and not topic_id.strip():
+            raise _BadArgs
+        try:
+            return [self._dev().close(head_topic_id=flags.topic_id, origin_key=turn.message.id,
+                                      topic_id=topic_id, force=force)]
+        except ApiError:
+            raise Refused("닫을 개발을 찾을 수 없거나 관리 범위와 상태를 확인할 수 없습니다.") from None
 
     def _dev_ship(self, flags: SessionFlags, turn: AnsweringTurn, do: str, approval_id: str) -> list[dict[str, Any]]:
         """푸시 요청(계약 1.9.1절 **푸시 요청**). 사용자가 직접 쓴 글인지만 여기서 보고 나머지 조건은 어댑터가 본다."""

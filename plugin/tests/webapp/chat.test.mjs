@@ -189,7 +189,7 @@ function setup(t, { height, now = MESSAGE.created_at, macPreview = { destroy() {
   const unmount = mountChat(root, {
     macPreview,
     store: { get: () => state, subscribe: (fn) => { render = fn; return () => {}; } }, ui: { openDrawer() { drawerCalls++; } }, api: {},
-    session: { onForget: () => () => {}, markSeen: (id) => seenTopics.push(id), currentTopic: () => lab?.unlisted ?? null, loadOlder() { olderCalls++; } },
+    session: { onForget: () => () => {}, setReading() {}, markSeen: (id) => seenTopics.push(id), currentTopic: () => lab?.unlisted ?? null, loadOlder() { olderCalls++; } },
     // 진짜 outbox처럼 바로 대기줄에 넣는다. 화면은 다음 프레임에야 다시 그린다.
     outbox: { send: (topicId, item) => { sent.push([topicId, item]); state = { ...state, sends: [...state.sends, { ...item, topicId, state: 'sending' }] }; } },
     now: () => Date.parse(lab?.now ?? now), timers: { set: () => 1, clear() {} }, window: globalThis.window,

@@ -1268,7 +1268,7 @@ struct HeadDeliveryWatch: Equatable {
         case .messageActivity(let data) where data.authorProfile == profile:
             mark(data.deliveryID, topicID: data.topicID)
             return true
-        case .messageCompleted(let data):
+        case .messageCompleted(let data) where data.message.state != .streaming && !data.message.replyPart:
             running[data.delivery.id] = nil
             if let deliveryID = data.message.deliveryID { running[deliveryID] = nil }
             if data.message.authorProfile == profile || data.delivery.recipientProfile == profile {

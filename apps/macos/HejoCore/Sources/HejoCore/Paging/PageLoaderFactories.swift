@@ -34,9 +34,12 @@ extension PageLoader where Item == Message {
     /// 주제의 메시지 목록(`seq` 오름차순, 최신이 아래). 처음은 가장 최신 페이지이고 위로 스크롤하면 `loadAbove`로 과거를 이어 받는다.
     public static func messages(
         client: PluginClient, topicID: String,
-        configuration: PageLoaderConfiguration = PageLoaderConfiguration(pageSize: ContractConstants.messagesLimitDefault)
+        configuration: PageLoaderConfiguration = PageLoaderConfiguration(pageSize: ContractConstants.messagesLimitDefault),
+        replyClock: ReplyReadClock = .live
     ) -> PageLoader<Message> {
-        PageLoader(configuration: configuration) { request in
+        var clock = replyClock
+        clock.topic = client.core.baseURL.absoluteString + "/" + topicID
+        return PageLoader(configuration: configuration, replyClock: clock) { request in
             try await client.messages(topicID: topicID, limit: request.limit, before: request.before, after: request.after)
         }
     }

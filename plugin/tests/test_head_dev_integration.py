@@ -86,6 +86,474 @@ def job_row(env, head):
     return env.runtime.store.one("SELECT * FROM studio_jobs WHERE head_topic_id = ?", (head,))
 
 
+async def head_request(env, head, text="개발을 닫아 줘"):
+    sent = await send(env, head, text, to=[HEAD_PROFILE])
+    await env.idle()
+    return sent["message"]["id"]
+
+
+@pytest.mark.parametrize("case", ["missing", "before_start", "before_delivery", "wrong_room", "not_user",
+                                  "cleared", "no_delivery", "no_link", "wrong_recipient", "not_to_head",
+                                  "invalid_first", "link_changed", "missing_first_delivery"])
+@async_test
+async def test_close_needs_original_delivery(hermes_home, tmp_path, monkeypatch, case):
+    """이전 판에서 접수 기록이 사라진 글. 이관 후 B가 연결돼도 원래 글의 순서는 그대로다."""
+    async with make_env(hermes_home) as env:
+        service, jobs = await attached(env, tmp_path)
+        head, origin = await asked(env)
+        a = await start(service, head, origin)
+        await env.idle()
+        await settle(env)
+        store = env.runtime.store
+        other = (await new_topic(env))[1]
+        new_origin = await head_request(env, head, "B 개발을 시작해 줘") if case == "before_delivery" else None
+        if case in ("before_start", "before_delivery"):
+            request = await head_request(env, head)
+        store.run("UPDATE studio_jobs SET head_topic_id=? WHERE topic_id=?", (other, a["topic_id"]))
+        b = await start(service, head, new_origin or await head_request(env, head, "B 개발을 시작해 줘"))
+        await env.idle()
+        await settle(env)
+        if case in ("before_start", "before_delivery"):
+            # 원래 전달은 B보다 앞서지만 재전달은 B보다 뒤다.
+            store.run("""INSERT INTO deliveries(id,message_id,topic_id,project_id,recipient_profile,topic_session,state,created_at)
+                         SELECT 'retry',message_id,topic_id,project_id,recipient_profile,topic_session,state,created_at
+                         FROM deliveries WHERE message_id=?""", (request,))
+        elif case == "missing":
+            request = "unknown_request"
+        elif case == "not_to_head":
+            request = (await send(env, head, "개발을 닫아 줘", to=[LEAD]))["message"]["id"]
+            await env.idle()
+        else:
+            request = await head_request(env, other if case == "wrong_room" else head)
+            if case == "not_user":
+                store.run("UPDATE messages SET written_by='system' WHERE id=?", (request,))
+            if case == "cleared":
+                store.run("UPDATE messages SET cleared=1 WHERE id=?", (request,))
+            if case == "no_delivery":
+                store.run("UPDATE deliveries SET head_wake='wake' WHERE message_id=?", (request,))
+            if case == "wrong_recipient":
+                store.run("UPDATE deliveries SET recipient_profile=? WHERE message_id=?", (LEAD, request))
+            if case == "no_link":
+                store.run("UPDATE studio_jobs SET decisions=json_remove(decisions,'$.links') WHERE topic_id=?", (b["topic_id"],))
+            if case == "invalid_first":
+                store.run("UPDATE messages SET cleared=1 WHERE topic_id=? AND seq=1", (b["topic_id"],))
+            if case == "link_changed":
+                store.run("UPDATE studio_jobs SET decisions=json_set(decisions,'$.links[0]',?), head_origin=? WHERE topic_id=?",
+                          (origin, origin, b["topic_id"]))
+            if case == "missing_first_delivery":
+                store.run("UPDATE deliveries SET created_at='2099-01-01T00:00:00Z' WHERE message_id=?", (request,))
+
+        def rows():
+            return [dict(row) for row in store.all(
+                "SELECT topic_id,archived,revision,head_topic_id FROM studio_jobs ORDER BY job_id")]
+
+        before, stopped = rows(), []
+        monkeypatch.setattr(jobs, "_stop_answer", lambda job: stopped.append(job["topic_id"]))
+        for fields in ({}, dict(force=True), dict(force=True, topic_id=b["topic_id"])):
+            with pytest.raises(ApiError):
+                await asyncio.to_thread(service.head_dev.close, head_topic_id=head, origin_key=request, **fields)
+        assert rows() == before and not stopped
+        if case in ("before_start", "before_delivery", "missing"):
+            fresh = await asyncio.to_thread(service.head_dev.close, head_topic_id=head, origin_key=await head_request(env, head))
+            assert fresh["closed"] and fresh["topic_id"] == b["topic_id"] and stopped == [b["topic_id"]]
+
+
+@pytest.mark.parametrize("late", [False, True])
+@async_test
+async def test_close_checks_relinked_job(hermes_home, tmp_path, late):
+    """기존 개발을 다시 연결할 때 원문은 앞섰어도 팀장에게 새 지시를 보내기 전의 닫기는 거절한다."""
+    async with make_env(hermes_home) as env:
+        service, jobs = await attached(env, tmp_path)
+        head, origin = await asked(env)
+        a = await start(service, head, origin)
+        await env.idle()
+        await settle(env)
+        other = (await new_topic(env))[1]
+        env.runtime.store.run("UPDATE studio_jobs SET head_topic_id=NULL WHERE topic_id=?", (a["topic_id"],))
+        tell = await head_request(env, other, "이 개발을 이어 가 줘")
+        if not late:
+            request = await head_request(env, other)
+        await asyncio.to_thread(service.head_dev.tell, head_profile=HEAD_PROFILE, head_topic_id=other, origin_key=tell,
+                                topic_id=a["topic_id"], instruction="검토를 이어가 주세요")
+        await env.idle()
+        await settle(env)
+        if not late:
+            with pytest.raises(ApiError):
+                await asyncio.to_thread(service.head_dev.close, head_topic_id=other, origin_key=request, force=True)
+            assert job_row(env, other)["topic_id"] == a["topic_id"]
+        result = await asyncio.to_thread(service.head_dev.close, head_topic_id=other, origin_key=await head_request(env, other))
+        assert result["closed"] and result["topic_id"] == a["topic_id"]
+
+
+@pytest.mark.parametrize("trace", [True, False])
+@async_test
+async def test_close_without_receipt_after_reopening_mock_db(hermes_home, tmp_path, trace):
+    async with make_env(hermes_home) as env:
+        service, _ = await attached(env, tmp_path)
+        head, origin = await asked(env)
+        a = await start(service, head, origin)
+        await env.idle()
+        await settle(env)
+        stale = await head_request(env, head)
+        moved = (await new_topic(env))[1]
+        env.runtime.store.run("UPDATE studio_jobs SET head_topic_id=? WHERE topic_id=?", (moved, a["topic_id"]))
+        if trace:
+            # 이관이 남기는 이전·다음 주제와 팀장 대화의 연결을 모의 DB에만 재현한다.
+            env.runtime.store.run("INSERT INTO meta(key,value) VALUES (?,?),(?,?),(?,?)",
+                                  ("continuity.next:" + head, moved, "continuity.source:" + moved, head,
+                                   "continuity.lead:" + head, a["topic_id"]))
+        b = await start(service, head, await head_request(env, head, "B를 시작해 줘"))
+        await env.idle()
+        await settle(env)
+
+    async with make_env(hermes_home) as env:
+        service, _ = await attached(env, tmp_path)
+        for force in (False, True):
+            with pytest.raises(ApiError):
+                await asyncio.to_thread(service.head_dev.close, head_topic_id=head, origin_key=stale, force=force)
+        assert job_row(env, head)["topic_id"] == b["topic_id"]
+        assert job_row(env, moved)["topic_id"] == a["topic_id"]
+        if not trace:
+            with pytest.raises(ApiError):
+                await asyncio.to_thread(service.head_dev.close, head_topic_id=moved,
+                                        origin_key=await head_request(env, moved), force=True)
+            assert job_row(env, moved)["topic_id"] == a["topic_id"]
+            return
+        for room, target in ((head, b), (moved, a)):
+            result = await asyncio.to_thread(service.head_dev.close, head_topic_id=room,
+                                             origin_key=await head_request(env, room))
+            assert result["closed"] and result["topic_id"] == target["topic_id"]
+
+
+@pytest.mark.parametrize("other", [False, True])
+@async_test
+async def test_close_from_real_answering_turn(hermes_home, tmp_path, other):
+    async with make_env(hermes_home) as env:
+        service, _ = await attached(env, tmp_path)
+        head, origin = await asked(env)
+        a = await start(service, head, origin)
+        await env.idle()
+        await settle(env)
+        old = await head_request(env, head)
+        moved = (await new_topic(env))[1]
+        env.runtime.store.run("UPDATE studio_jobs SET head_topic_id=? WHERE topic_id=?", (moved, a["topic_id"]))
+
+        async def invoke(room, text, **command):
+            gate = Gate()
+            before = len(turns(env, HEAD_PROFILE))
+            env.fake.script(HEAD_PROFILE, Wait(gate), Complete(text="확인했습니다"))
+            try:
+                await send(env, room, text, to=[HEAD_PROFILE])
+                await wait_for(lambda: len(turns(env, HEAD_PROFILE)) > before)
+                session = turns(env, HEAD_PROFILE)[-1]["session"]
+                out = await asyncio.to_thread(tool, session, HEAD_PROFILE, **command)
+                assert out["ok"], out
+            finally:
+                gate.open()
+            await env.idle()
+            await settle(env)
+            return out["rows"][0]
+
+        b = await invoke(head, "B 개발을 시작해 줘", action="dev_start", title="B", instruction="테스트 계획을 검토해 주세요")
+        with pytest.raises(ApiError):
+            await asyncio.to_thread(service.head_dev.close, head_topic_id=head, origin_key=old, force=True)
+        assert job_row(env, head)["topic_id"] == b["topic_id"]
+        fields = dict(topic_id=b["topic_id"]) if other else {}
+        out = await invoke(moved if other else head, "B 개발을 닫아 줘", action="dev_close", **fields)
+        assert out["closed"] and out["topic_id"] == b["topic_id"]
+        assert job_row(env, head) is None
+        assert job_row(env, moved)["topic_id"] == a["topic_id"]
+
+
+@pytest.mark.parametrize("case", ["running", "question", "approval", "dirty", "commit", "pushing", "checking",
+                                  "held", "worker", "push_flow", "bad_tabs", "offline", "unknown", "no_archive", "secret",
+                                  "secret_pair", "outside", "missing"])
+@async_test
+async def test_close_guards(hermes_home, tmp_path, monkeypatch, case):
+    from hejo_app.studio.development import git
+
+    async with make_env(hermes_home) as env:
+        service, jobs = await attached(env, tmp_path)
+        head, origin = await asked(env)
+        lead = (await start(service, head, origin))["topic_id"]
+        await env.idle()
+        await settle(env)
+        store = env.runtime.store
+        args = dict(head_topic_id=head, origin_key=await head_request(env, head), topic_id=lead)
+        if case in ("secret", "secret_pair", "outside", "missing"):
+            if case == "outside":
+                await env.ok(await env.put(f"/head/scope/{LEAD}", {"managed": False}))
+            elif case == "missing":
+                args["topic_id"] = "absent"
+            else:
+                store.run("UPDATE topics SET secret=1 WHERE id=?", (lead if case == "secret" else head,))
+            with pytest.raises(ApiError):
+                await asyncio.to_thread(service.head_dev.close, force=True, **args)
+            assert not job_row(env, head)["archived"]
+            return
+
+        store.run("UPDATE studio_jobs SET session='main', workspace='work', runtime='paseo' WHERE head_topic_id=?", (head,))
+        if case == "pushing":
+            jobs._pushing.add((SERVER, job_row(env, head)["job_id"]))
+        if case == "checking":
+            store.run("UPDATE studio_jobs SET push_state='unknown' WHERE head_topic_id=?", (head,))
+        if case == "approval":
+            proposal = dict(id="prop_1", kind="trial", title="검토", data={}, state="open")
+            store.run("UPDATE studio_jobs SET proposals=? WHERE head_topic_id=?", (json.dumps([proposal]), head))
+        port = jobs.connector
+        port.snapshot = lambda _: dict(exists=True, status="running" if case == "running" else "idle")
+        port.tabs = lambda *a, **kw: [dict(id="main", state="waiting", pending=int(case == "question"))]
+        port.pending_questions = lambda _: []
+        workflow = {"held": dict(id="flow", heldApproval={"id": 1}, phase="implement", status="paused"),
+                    "worker": dict(id="flow", phase="implement", status="active"),
+                    "push_flow": dict(id="flow", managedPush={"state": "checking"})}.get(case)
+        port.flow_state = lambda _: dict(plugin="running", workflow=workflow)
+        if case == "bad_tabs":
+            port.tabs = lambda *a, **kw: [dict(id="main", state="waiting")]
+        port.archived_of = lambda keys: {keys[0]: None if case == "no_archive" else False}
+        attempts = []
+
+        def archive(target):
+            attempts.append(target)
+            if case == "offline":
+                raise OSError()
+
+        port.archive = archive
+        jobs.read_head = lambda *a: "b" * 40
+        monkeypatch.setattr(git, "dirty", lambda _: case == "dirty")
+        monkeypatch.setattr(jobs, "_address", lambda *_: "example.com")
+        monkeypatch.setattr(jobs, "_there", lambda at: None if case == "unknown" else case != "commit")
+        out = await asyncio.to_thread(service.head_dev.close, **args)
+        assert not out["closed"] and out["reason"] and not job_row(env, head)["archived"]
+        reasons = {"running": "세션 실행 중", "question": "질문 대기", "approval": "승인 대기",
+                   "dirty": "커밋하지 않은 변경", "commit": "미푸시 커밋", "held": "사용자 결정 대기"}
+        if case in reasons:
+            assert out["reason"] == reasons[case]
+        forced = await asyncio.to_thread(service.head_dev.close, force=True, **args)
+        allowed = case in ("running", "question", "approval", "dirty", "commit", "held", "worker")
+        assert forced["closed"] == bool(store.scalar("SELECT archived FROM studio_jobs WHERE topic_id=?", (lead,))) == allowed
+        if case != "offline":
+            assert len(attempts) == int(allowed)
+        else:
+            assert attempts
+
+
+@pytest.mark.parametrize("remote", ["running", "unknown", "offline", "archived", "checking", "lost_reply", "busy", "moved"])
+@async_test
+async def test_close_rechecks_local_archive(hermes_home, tmp_path, monkeypatch, remote):
+    """목록 갱신 전에 Paseo에서 보관이 풀리거나 확인이 끊기면 옛 표시로 성공하지 않는다."""
+    from hejo_app.studio.development import git
+
+    async with make_env(hermes_home) as env:
+        service, jobs = await attached(env, tmp_path)
+        head, origin = await asked(env)
+        lead = (await start(service, head, origin))["topic_id"]
+        await env.idle()
+        await settle(env)
+        store = env.runtime.store
+        store.run("UPDATE studio_jobs SET session='main', workspace='work', runtime='paseo' WHERE topic_id=?", (lead,))
+        port = jobs.connector
+        attempts = []
+        port.archived_of = lambda keys: {keys[0]: False}
+        port.archive = attempts.append
+        port.snapshot = lambda _: dict(exists=True, status="running")
+        port.tabs = lambda *a, **kw: [dict(id="main", state="running", pending=0)]
+        port.pending_questions = lambda _: []
+        port.flow_state = lambda _: dict(plugin="running", workflow=None)
+        jobs.read_head = lambda *a: "b" * 40
+        monkeypatch.setattr(git, "dirty", lambda _: False)
+        monkeypatch.setattr(jobs, "_address", lambda *_: "example.com")
+        monkeypatch.setattr(jobs, "_there", lambda at: True)
+
+        origins = {name: await head_request(env, head) for name in ("first", "fresh", "confirmed")}
+
+        async def close(key, force=False):
+            return await asyncio.to_thread(service.head_dev.close, head_topic_id=head, topic_id=lead,
+                                           origin_key=origins[key], force=force)
+
+        if remote == "lost_reply":
+            def lost_reply(target):
+                attempts.append(target)
+                raise OSError()
+
+            port.archive = lost_reply
+            assert not (await close("first", force=True))["closed"]
+            port.archive = attempts.append
+            port.archived_of = lambda keys: {keys[0]: True}
+            assert (await close("first", force=True))["closed"]
+            port.archived_of = lambda keys: {keys[0]: False}
+            assert not (await close("first", force=True))["closed"]
+            assert attempts == [("workspace", "work")]
+            return
+
+        assert (await close("first", force=True))["closed"]
+        assert attempts == [("workspace", "work")]
+
+        def observed(keys):
+            if remote == "offline":
+                raise OSError()
+            if remote == "moved":
+                store.run("UPDATE studio_jobs SET workspace='new' WHERE topic_id=?", (lead,))
+            return {keys[0]: None if remote == "unknown" else remote == "archived"}
+
+        port.archived_of = observed
+        if remote == "busy":
+            job_id = store.scalar("SELECT job_id FROM studio_jobs WHERE topic_id=?", (lead,))
+            with jobs._lock("job", SERVER, job_id):
+                fresh = await asyncio.wait_for(close("fresh", force=True), timeout=3)
+            assert not fresh["closed"] and fresh["reason"]
+            assert len(attempts) == 1
+            return
+        if remote == "checking":
+            store.run("UPDATE studio_jobs SET push_state='unknown' WHERE topic_id=?", (lead,))
+        fresh = await close("fresh", force=remote != "running")
+        assert fresh["closed"] is (remote == "archived"), fresh
+        assert fresh["reason"]
+        if remote == "running":
+            assert fresh["reason"] == "세션 실행 중"
+            assert not store.scalar("SELECT archived FROM studio_jobs WHERE topic_id=?", (lead,))
+            assert not (await close("first", force=True))["closed"]
+            assert (await close("confirmed", force=True))["closed"]
+        if remote == "archived":
+            assert fresh["reason"] == "이미 닫힘"
+            port.archived_of = lambda keys: {keys[0]: False}
+            assert not (await close("fresh", force=True))["closed"]
+        assert len(attempts) == (2 if remote == "running" else 1)
+
+
+@async_test
+async def test_close_refusal_retry_cannot_archive_new_pair(hermes_home, tmp_path, monkeypatch):
+    """A의 닫기 거절 → 다른 기기에서 A 보관 → B 시작 → 같은 사용자 글 재전달."""
+    async with make_env(hermes_home) as env:
+        service, jobs = await attached(env, tmp_path)
+        head, origin = await asked(env)
+        lead = await start(service, head, origin)
+        await env.idle()
+        await settle(env)
+        old = job_row(env, head)
+        proposal = dict(id="prop_1", kind="trial", title="검토", data={}, state="open")
+        env.runtime.store.run("UPDATE studio_jobs SET proposals=? WHERE job_id=?", (json.dumps([proposal]), old["job_id"]))
+        args = dict(head_topic_id=head, origin_key=await head_request(env, head))
+        refused = await asyncio.to_thread(service.head_dev.close, **args)
+        assert not refused["closed"] and refused["reason"] == "승인 대기"
+        await asyncio.to_thread(jobs.command, Caller(SERVER, frozenset({LEAD})), dict(
+            command="archive", request_id="other_device", job_id=old["job_id"], revision=old["revision"]))
+        new = await start(service, head, await head_request(env, head, "새 개발을 시작해 줘"))
+        await env.idle()
+        await settle(env)
+        before = job_row(env, head)
+        calls = []
+        stop = jobs._stop_answer
+
+        def observe(job):
+            calls.append(job["job_id"])
+            stop(job)
+
+        monkeypatch.setattr(jobs, "_stop_answer", observe)
+        for force in (False, True):
+            retry = await asyncio.to_thread(service.head_dev.close, force=force, **args)
+            assert retry["topic_id"] == lead["topic_id"] and retry["closed"] and not calls
+        after = job_row(env, head)
+        assert after["topic_id"] == new["topic_id"] and not after["archived"]
+        assert after["revision"] == before["revision"]
+
+
+@pytest.mark.parametrize("case", ["secret", "history", "missing", "success_expired"])
+@async_test
+async def test_close_missing_binding_never_selects_new_pair(hermes_home, tmp_path, case):
+    async with make_env(hermes_home) as env:
+        service, jobs = await attached(env, tmp_path)
+        head, origin = await asked(env)
+        store = env.runtime.store
+
+        async def close(key=None, **fields):
+            if key is None:
+                key = original
+            return await asyncio.to_thread(service.head_dev.close, head_topic_id=head, origin_key=key, **fields)
+
+        if case == "missing":
+            original = await head_request(env, head)
+            with pytest.raises(ApiError):
+                await close()
+        else:
+            lead = await start(service, head, origin)
+            await env.idle()
+            await settle(env)
+            old = job_row(env, head)
+            original = await head_request(env, head)
+            if case == "secret":
+                store.run("UPDATE topics SET secret=1 WHERE id=?", (lead["topic_id"],))
+                with pytest.raises(ApiError) as error:
+                    await close()
+                assert lead["title"] not in str(error.value) and lead["topic_id"] not in str(error.value)
+                store.run("UPDATE topics SET secret=0 WHERE id=?", (lead["topic_id"],))
+            elif case == "history":
+                proposal = dict(id="prop_1", kind="trial", title="검토", data={}, state="open")
+                store.run("UPDATE studio_jobs SET proposals=? WHERE job_id=?", (json.dumps([proposal]), old["job_id"]))
+                assert not (await close())["closed"]
+                for i in range(201):
+                    assert not (await close(await head_request(env, head)))["closed"]
+            else:
+                assert (await close())["closed"]
+                store.run("UPDATE studio_jobs SET commands='{}' WHERE job_id=?", (old["job_id"],))
+            if case != "success_expired":
+                await asyncio.to_thread(jobs.command, Caller(SERVER, frozenset({LEAD})), dict(
+                    command="archive", request_id="other_device", job_id=old["job_id"], revision=old["revision"]))
+        new = await start(service, head, await head_request(env, head, "새 개발을 시작해 줘"))
+        await env.idle()
+        await settle(env)
+        before = job_row(env, head)
+        for fields in ({}, dict(force=True, topic_id=new["topic_id"])):
+            with pytest.raises(ApiError):
+                await close(**fields)
+        assert job_row(env, head)["revision"] == before["revision"]
+        fresh = await close(await head_request(env, head))
+        assert fresh["closed"] and fresh["topic_id"] == new["topic_id"]
+
+
+@pytest.mark.parametrize("other", [False, True])
+@async_test
+async def test_close_review_and_restore_or_restart(hermes_home, tmp_path, other):
+    async with make_env(hermes_home) as env:
+        service, jobs = await attached(env, tmp_path)
+        head, origin = await asked(env)
+        lead = await start(service, head, origin)
+        await env.idle()
+        await settle(env)
+        here = (await new_topic(env))[1] if other else head
+        args = dict(head_topic_id=here, origin_key=await head_request(env, here), topic_id=lead["topic_id"] if other else None)
+        seq = env.runtime.bus.last_seq
+        result = await asyncio.to_thread(service.head_dev.close, **args)
+        assert result["closed"] and result["flight"] == lead["flight"] and result["title"] == lead["title"]
+        await settle(env)
+        assert dev_events(env, seq, head)[-1].data["topic"]["dev_link"] is None
+        assert (await topic_of(env, head))["dev_link"] is None
+        row = env.runtime.store.one("SELECT * FROM studio_jobs WHERE topic_id=?", (lead["topic_id"],))
+        assert row["archived"] and row["session"] is None
+        assert (await asyncio.to_thread(service.head_dev.close, **args))["closed"]
+        assert env.runtime.store.scalar("SELECT revision FROM studio_jobs WHERE job_id=?", (row["job_id"],)) == row["revision"]
+        if other:
+            again = await asyncio.to_thread(service.head_dev.close, **dict(args, origin_key=await head_request(env, here)))
+            assert again["closed"] and again["reason"] == "이미 닫힘"
+            await asyncio.to_thread(jobs.command, Caller(SERVER, frozenset({LEAD})), dict(
+                command="unarchive", request_id="restore1", job_id=row["job_id"], revision=row["revision"]))
+            assert (await topic_of(env, head))["dev_link"] is None
+            candidates = await asyncio.to_thread(service.head_dev.jobs, head)
+            assert any(c["topic_id"] == lead["topic_id"] and not c["linked"] for c in candidates)
+        else:
+            new = await start(service, head, await head_request(env, head, "새 개발을 시작해 줘"))
+            assert new["created"]
+            retry = await asyncio.to_thread(service.head_dev.close, **args)
+            assert retry["closed"] and retry["topic_id"] == lead["topic_id"]
+            await asyncio.to_thread(jobs.command, Caller(SERVER, frozenset({LEAD})), dict(
+                command="unarchive", request_id="restore1", job_id=row["job_id"], revision=row["revision"]))
+            retry = await asyncio.to_thread(service.head_dev.close, force=True, **args)
+            assert not retry["closed"] and retry["topic_id"] == lead["topic_id"]
+            with pytest.raises(ApiError):
+                await asyncio.to_thread(service.head_dev.close, force=True, **dict(args, topic_id=new["topic_id"]))
+            assert (await topic_of(env, head))["dev_link"]["topic_id"] == new["topic_id"]
+
+
 def mark_landed(env, head):
     """원격에서 확인하고 푸시 완료로 적은 작업 행."""
     seen = dict(target="public", repository="0" * 64, remote="origin", address_sha256="0" * 64, branch="main", commit="a" * 40)

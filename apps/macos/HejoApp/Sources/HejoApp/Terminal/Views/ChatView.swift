@@ -65,6 +65,7 @@ struct ChatView: View {
                     voiceBar(nil)
                 }
             }
+            .modifier(StudioFlightScope(workspace: side == .dev ? session?.workspace : nil, link: devLink))
         }
         // 카드(질문창 등)가 떠 있는 동안에는 채팅 칸이 놓기를 받지 않는다(질문창의 받는 곳이 따로 있다).
         .chatDrop(enabled: showsTower && model.overlay == nil && (model.selectedTopic.map { !$0.archived } ?? false),
@@ -84,9 +85,17 @@ struct ChatView: View {
             }
         }
         .onChange(of: backReady(session)) { _, ready in if ready { flip.backReady() } }
+        .onChange(of: !inHub && enabled && showsTower && windowVisible && !sheetOpen && model.isHeadSelected,
+                  initial: true) { _, visible in
+            if visible { model.visibleTower = flip }
+            else if model.visibleTower === flip { model.visibleTower = nil }
+        }
         // 채팅 카드는 설정·금융 화면에 가려져도 내려가지 않고 막히기만 하므로(`TerminalRootView`), 막혔거나 창이 가려졌으면 갱신을 멈춘다.
         .task(id: DevWatch(topicID: model.selectedTopic?.id, pair: devPair, watching: enabled && windowVisible)) { await watchDevRoom() }
-        .onDisappear { closeDevRoom() }
+        .onDisappear {
+            if model.visibleTower === flip { model.visibleTower = nil }
+            closeDevRoom()
+        }
         .foregroundStyle(palette.cardInk)
         .shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.18), radius: 24, y: 12)
     }
@@ -938,14 +947,19 @@ struct MessageList: View {
                 followGrowth()
             }
             // 사용자 자신의 새 메시지는 위로 올려 읽는 중이어도 보여 준다. 쓰는 중인 답 앞에 끼어들었으면 마지막 줄이 아니므로 그 글을 따로 맞춘다.
-            .onChange(of: OwnMessageScroll.newestOwnRowID(rows)) { old, id in
+            .onChange(of: OwnMessageScroll.position(rows)) { old, position in
                 // 맞추던 글이 보내지 못해 빠졌으면 그만둔다.
                 if let target = ownTarget, !rows.contains(where: { $0.id == target }) { ownTarget = nil }
-                guard let id, !focus, MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID),
+                guard let id = position?.id, !focus, MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID),
                       let index = rows.lastIndex(where: { $0.id == id }), rows[index].isLocal || !state.hasMoreBelow else { return }
                 // 보내지 못한 글이 빠져 예전 글이 다시 마지막이 된 것이면 그대로 둔다.
-                guard old == nil || rows.contains(where: { $0.id == old }) else { return }
+                guard old == nil || rows.contains(where: { $0.id == old?.id }) else { return }
                 let after = rows[(index + 1)...]
+                if let old, old.id == id {
+                    // 새 답의 시작이나 위쪽 페이지 추가는 건너뛴다. 이미 보인 답이 글 뒤로 옮겨진 경우만 다시 맞춘다.
+                    guard pinnedToBottom || latestRequested,
+                          after.contains(where: { old.writingBefore.contains($0.id) && !$0.message.text.isEmpty }) else { return }
+                }
                 // 위쪽 옛 글을 이어 받아 처음 나온 내 글은 새 글이 아니다.
                 guard after.allSatisfy({ $0.message.state == .streaming || $0.message.authorKind == .user }) else { return }
                 if after.isEmpty || state.hasMoreBelow {

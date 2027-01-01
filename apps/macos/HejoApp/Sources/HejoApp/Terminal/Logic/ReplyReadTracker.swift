@@ -16,7 +16,7 @@ struct ReplyReadTracker: Equatable {
     /// 프로젝트를 모르면(nil) 안 읽음은 주제 기준으로만 기록하고 이미 아는 프로젝트 값은 유지한다.
     /// `quiet`(통화 중인 주제)면 끝난 것만 기록하고 안 읽음은 남기지 않는다.
     mutating func observe(_ message: Message, projectID: String?, quiet: Bool = false) {
-        guard message.authorKind == .agent, message.deliveryID != nil else { return }
+        guard !message.replyPart, message.authorKind == .agent, message.deliveryID != nil else { return }
         let isAnswer = message.state == .completed && !SilentReply.isSilent(message)
         var last = finished[message.topicID] ?? Finished()
         last.endedWithAnswer = isAnswer

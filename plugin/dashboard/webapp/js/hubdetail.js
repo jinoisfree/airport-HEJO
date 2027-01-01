@@ -47,7 +47,7 @@ export const refused = error => [400,401,403,404,409,413,422,429].includes(error
 
 // 모니터와 채팅이 한 번의 읽기를 공유한다. 항목이 달라지면 이전 응답을 버린다.
 export function createHubDetails(api,newId,refresh,now = () => performance.now(), work = {}) {
-  const pages = new Map(), notices = new Map();
+  const pages = new Map(), notices = new Map(), timelines = new Map();
   const { answers = new Map(), locked = new Set() } = work;
   const answerKey = card => JSON.stringify([card.id, card.fingerprint]);
   let dead = false, unsupported = false;
@@ -71,11 +71,16 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
       record.data = await api.devHub({command:'hub_detail',server_id:item.server_id,agent_id:item.agent_id},record.controller.signal);
     } catch (error) {
       if (dead || record.controller.signal.aborted) return;
+      if ([401,403,404].includes(error.status)) timelines.delete(id);
       if ([400,422].includes(error.status)) unsupported = true;
       record.data = {state:error.status === 404 || unsupported ? 'unsupported' : 'disconnected'};
     }
     if (record.data?.state === 'disconnected') record.retryAt = now() + 1500;
     if (dead || pages.get(id) !== record) return;
+    if (record.data?.state === 'connected') timelines.set(id,record.data.timeline);
+    else if (record.data?.state === 'disconnected') {
+      record.data = {state:'disconnected',timeline:timelines.get(id) || [],questions:[]};
+    }
     const drafts = answers.get(id);
     if (drafts && record.data?.state === 'connected') {
       const active = new Set(record.data.questions.map(answerKey));
@@ -172,12 +177,15 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
     const data = page(item), note = notices.get(key(item));
     const output = note ? [h('p',{role:'status',text:note})] : [];
     if (unsupported || data?.state === 'unsupported') return [...output,'상세 내용을 제공하지 않는 서버예요.'];
-    if (data?.state !== 'connected') return [...output,data || item.state === 'disconnected' ? '개발 대화 연결 끊김' : '개발 대화 확인 중'];
+    if (!data) return [...output,item.state === 'disconnected' ? '개발 대화 연결 끊김' : '개발 대화 확인 중'];
     for (const line of data.timeline) {
       const label = (line.kind === 'user_message' ? '나' : item.name) + (line.masked ? ' · 일부 가림' : '') +
         (line.truncated ? ' · 일부 생략' : '');
       output.push(messageRow(line.kind === 'user_message',label,line.text));
     }
+    if (data.state === 'disconnected') {
+      output.push('개발 대화 연결 끊김',button('다시 읽기',() => read(item,true)));
+    } else if (!data.timeline.length && !data.questions.length) output.push('아직 대화가 없어요.');
     if (note) output.push(output.shift());
     for (const card of data.questions) {
       const previous = existing.get(answerKey(card));
@@ -204,6 +212,7 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
     },
     retain(items) {
       const next = new Map(items.map(item => [key(item),stamp(item)]));
+      for (const id of timelines.keys()) if (!next.has(id)) timelines.delete(id);
       const pending = items.find(item => key(item) === answering);
       if (pending && pages.has(answering)) pages.get(answering).item = pending;
       for (const [id,record] of pages) if (record.stamp !== next.get(id)) {
@@ -217,6 +226,7 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
       work.reload = null;
       clearTimeout(timer);
       for (const record of pages.values()) record.controller.abort();
+      timelines.clear();
       pages.clear();
     },
   };

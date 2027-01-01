@@ -26,10 +26,10 @@ import Testing
         let details = HubDetails(), a = try item(), b = try item("new")
         h.server.plugin("POST", "/studio/jobs", .error(503, code: "hermes_unavailable"))
         await details.read(a, client: client)
-        #expect(details.notices[a.id] != nil)
+        #expect(details.notices[a.id] != nil && details.canRetry(a))
         h.server.plugin("POST", "/studio/jobs", .ok(try page()))
         await details.read(a, client: client)
-        #expect(details.notices[a.id] == nil)
+        #expect(details.notices[a.id] == nil && !details.canRetry(a))
         #expect(details.page(b)?.questions.count == 2)
         h.server.plugin("POST", "/studio/jobs", .ok(#"{"state":"disconnected","questions":[],"timeline":[]}"#))
         await details.read(b, client: client)
@@ -37,6 +37,19 @@ import Testing
         await details.read(b, client: client)
         #expect(details.page(b)?.state == "connected")
         #expect(h.server.sent("POST", "/studio/jobs").count == 4)
+    }
+
+    @Test func forbiddenDropsCachedHubPage() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let details = HubDetails(), a = try item()
+        h.server.plugin("POST", "/studio/jobs", .ok(try page()))
+        await details.read(a, client: client)
+        #expect(details.page(a) != nil)
+        h.server.plugin("POST", "/studio/jobs", .error(403, code: "forbidden"))
+        await details.read(a, client: client, force: true)
+        #expect(details.page(a) == nil && details.notices[a.id] != nil)
     }
 
     @Test func nextApprovalCannotReceiveSecondClick() async throws {

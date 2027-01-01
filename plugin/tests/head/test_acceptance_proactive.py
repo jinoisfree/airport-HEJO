@@ -625,7 +625,7 @@ async def test_wake_turn_refuses_entry_points_and_guard_blocks_tools(tmp_path, m
         # 표시가 없어도 DB가 깨우기 턴이라고 하면 막는다(2차 근거)
         rt_mod.wake_exit(HEAD, wake_session)
         assert rt_mod.tool_guard(HEAD, wake_session, "terminal")["action"] == "block"
-        # AC-06: DB 확인이 예외를 내도 표시가 있으면 막고, 표시도 없으면 막지 않으며 예외가 밖으로 나오지 않는다
+        # DB 확인이 실패해도 현재 전달로 깨우기와 보통 사용자 차례를 구별한다.
         rt_mod.wake_enter(HEAD, wake_session)
 
         def broken(profile: str, session: str) -> bool:
@@ -636,7 +636,7 @@ async def test_wake_turn_refuses_entry_points_and_guard_blocks_tools(tmp_path, m
         assert rt_mod.tool_guard(HEAD, others[HEAD], "terminal") is None
         assert rt_mod.dispatch_vault_request(HEAD, wake_session, "atlas") is False
         rt_mod.wake_exit(HEAD, wake_session)
-        assert rt_mod.tool_guard(HEAD, wake_session, "terminal") is None
+        assert rt_mod.tool_guard(HEAD, wake_session, "terminal")["action"] == "block"
         assert rt_mod.tool_guard(None, None, None) is None      # type: ignore[arg-type]
         rt_mod.wake_enter(HEAD, wake_session)
         monkeypatch.undo()

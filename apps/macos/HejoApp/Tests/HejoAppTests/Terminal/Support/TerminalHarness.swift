@@ -97,8 +97,9 @@ enum Fixture {
     static func pendingList(_ items: [String]) -> String { #"{"items":[\#(items.joined(separator: ","))],"count":\#(items.count),"truncated":false}"# }
 
     /// `epoch`가 다르면 앱은 다른 서버로 본다.
-    static func health(epoch: String) -> String {
-        #"{"plugin":"hejo_app","version":"1.0.0","contract_version":"1","schema_version":2,"db_epoch":"\#(epoch)"}"#
+    static func health(epoch: String, split: Bool? = nil) -> String {
+        let flag = split.map { #","supports_reply_split":\#($0)"# } ?? ""
+        return #"{"plugin":"hejo_app","version":"1.0.0","contract_version":"1","schema_version":2,"db_epoch":"\#(epoch)"\#(flag)}"#
     }
 
     /// 기본 장면: 헤드 지정 없음, 프로젝트 2쪽(A·B / C), 프로젝트 A의 주제 둘(첫 주제 topic_a가 선택된다), 주제 A의 대화(사용자 질문 + 도구·스킬을 쓴 직원 답).

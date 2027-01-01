@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
+import { draftKey } from '../../dashboard/webapp/js/newtopic.js';
 import { createStore } from '../../dashboard/webapp/js/store.js';
 import { bindSend } from '../../dashboard/webapp/js/dom.js';
 import {
@@ -338,10 +339,11 @@ function composer({ topic = TOPIC, members = [ATLAS], items = [mine('m1', '첫 �
     store,
     session: {
       currentTopic: () => null,
+      onContinuation(fn) { log.follow = fn; return () => { delete log.follow; }; },
       setDraft: (id, draft) => store.update((state) => ({ ...state, drafts: { ...state.drafts, [id]: draft } })),
     },
-    outbox: { send: (id, { text, offers, mode }) => { log.modes.push(mode); log.sent.push(text); log.offers.push(offers); } },
-    attach: { ready, take: () => [], onRefuse: () => () => {} },
+    outbox: { retry: id => { log.retry = id; }, send: (id, { text, offers, mode }) => { log.modes.push(mode); log.sent.push(text); log.offers.push(offers); } },
+    attach: { ready, add: (id, files) => { log.attached = [id, files.length]; }, take: () => [], onRefuse: () => () => {} },
     commands: { run() {} },
     ui: { open: (name, arg) => log.opened.push([name, arg]) },
     settings: { load: read('load'), loadModels: read('models'), loadContext: read('context') },
@@ -574,4 +576,63 @@ test('받는 직원 고르기, 끼워 넣기, 명령 목록은 더하기 목록�
   assert.ok(get('menu'));
   press(get('composer-plus'));
   assert.deepEqual([get('menu'), list.hidden], [undefined, false]);
+});
+
+for (const side of ['chat', 'new']) {
+  test('관제실 이관 직후 그리기 전에 입력한 글과 첨부가 같은 칸에 남는다 · ' + side, async () => {
+    const { store, log, input, get, view } = composer();
+    const previous = globalThis.matchMedia;
+    globalThis.matchMedia = () => ({ matches: true });
+    try {
+      if (side === 'new') {
+        const find = node => node.tag === 'button' && node.dataset.side === 'new' ? node : node.children.map(find).find(Boolean);
+        find(page.root).click();
+      }
+      const field = side === 'new' ? get('newtopic-input') : input;
+      const key = side === 'new' ? draftKey('p1') : 't2';
+      store.update(state => ({ ...state, topicId: 't2', topics: { ...state.topics, items: [{ ...TOPIC, id: 't2' }] } }));
+      log.follow?.('t1');
+      field.value = '첫';
+      fire(field, 'input', { inputType: 'insertText' });
+      fire(field, 'paste', { clipboardData: { files: [new File(['a'], 'a.txt')], getData: () => '' } });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(store.get().drafts[key]?.text, '첫');
+      assert.deepEqual(log.attached, [key, 1]);
+      assert.equal(get(side === 'new' ? 'newtopic-input' : 'composer-input'), field);
+      assert.equal(field.value, '첫');
+    } finally {
+      globalThis.matchMedia = previous;
+      view.destroy();
+    }
+  });
+}
+
+test('이관 뒤 이전 대화의 전송 실패는 원래 대상으로 재시도한다', async () => {
+  const { store, log, get, view } = composer();
+  try {
+    const send = { id: 'original', topicId: 't1', text: '원본', state: 'sending' };
+    store.update(state => ({ ...state, topicId: 't2', sends: [send] }));
+    log.follow?.('t1');
+    store.update(state => ({ ...state, sends: [{ ...send, state: 'failed', error: { kind: 'network' } }] }));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    get('outbox-retry').click();
+    assert.equal(log.retry, 'original');
+  } finally { view.destroy(); }
+});
+
+test('이관 전에 실패한 글은 후속 입력칸에 본문을 옮기지 않고 이전 대화임을 표시한다', async () => {
+  const { store, log, get, view } = composer();
+  try {
+    const send = { id: 'failed', topicId: 't1', text: '원본 본문', state: 'failed', error: { kind: 'network' } };
+    store.update(state => ({ ...state, sends: [send] }));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.match(get('outbox-item').textContent, /원본 본문/);
+    store.update(state => ({ ...state, topicId: 't2' }));
+    log.follow?.('t1');
+    assert.match(get('outbox-item').textContent, /이전 대화/);
+    assert.doesNotMatch(get('outbox-item').textContent, /원본 본문/);
+    store.update(state => ({ ...state, topicId: 't3' }));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(get('outbox-item'), undefined);
+  } finally { view.destroy(); }
 });

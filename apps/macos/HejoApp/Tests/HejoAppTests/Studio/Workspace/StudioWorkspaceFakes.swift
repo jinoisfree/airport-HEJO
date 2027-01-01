@@ -312,7 +312,20 @@ actor FakeStudioSessionClient: StudioSessionClient {
         return try next("approve_scope")
     }
 
+    private var heldRead: CheckedContinuation<StudioDevStatus, Never>?
+    private var holdNext = false
+    func delayOne() { holdNext = true }
+    func reading() -> Bool { heldRead != nil }
+    func releaseOne(_ j: StudioDevJob) { releaseStatus(StudioFixture.status(j)) }
+    func releaseStatus(_ status: StudioDevStatus) {
+        heldRead?.resume(returning: status)
+        heldRead = nil
+    }
     func status(jobID: String) async throws -> StudioDevStatus {
+        if holdNext {
+            holdNext = false
+            return await withCheckedContinuation { heldRead = $0 }
+        }
         calls.append(Call(command: "status", jobID: jobID))
         await pass("status:" + jobID)
         guard var queue = statuses[jobID], !queue.isEmpty else {

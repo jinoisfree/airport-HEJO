@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 import {
   answerTopic, applyEvent, clearPrivate, createStore, dropRows, hasGap, isAnswerableIn, isReply, isSilent, mergeFound, mergeMessagePage, mergePending,
-  mergeProjects, mergeRecents, mergeTopicPage, removeTopic, waitingCount, waitingTopicIds,
+  holdStreams, mergeProjects, mergeRecents, mergeTopicPage, removeTopic, replayMessages, waitingCount, waitingTopicIds,
 } from '../../dashboard/webapp/js/store.js';
 
 const T = 'topic_example_1';
@@ -31,6 +31,98 @@ function open(items = [], before = null) {
 const apply = (state, ...events) => events.reduce(applyEvent, state);
 const seqs = (state) => state.chat.items.map((item) => item.seq);
 const textOf = (state, seq) => state.chat.items.find((item) => item.seq === seq).text;
+
+test('앞 글과 교체 사이, 재조회와 재전송에도 앞 글은 하나이고 새 조각은 남는다', () => {
+  const old = streaming(1, '앞', { delivery_id: 'd', preludes: [{ text: '앞', in_text: true }],
+    activities: [{ id: 'done' }, { id: 'live' }] });
+  const part = { ...old, id: 'part', state: 'completed', reply_part: true, activities: [old.activities[0]] };
+  const next = streaming(3, '', { id: old.id, delivery_id: 'd', activities: [old.activities[1]] });
+  const before = open([old, message(2)]);
+  const middle = apply(before, created(part));
+  const texts = state => state.chat.items.map(m => m.text).filter(Boolean);
+  assert.deepEqual(texts(middle), ['앞', '글 2']);
+  const live = middle.chat.items.find(m => m.id === old.id);
+  assert.deepEqual(live.activities, next.activities);
+  assert.ok(!live.preludes?.length);
+  const stale = mergeMessagePage(middle, T, page(before.chat.items), 'latest');
+  assert.deepEqual(texts(replayMessages(stale, [created(part)])), ['앞', '글 2']);
+  const fresh = page([part, message(2), { ...next, text: '새' }]);
+  const early = mergeMessagePage(before, T, fresh, 'latest');
+  assert.ok(!early.chat.items.find(m => m.id === old.id).preludes?.length);
+  assert.deepEqual(texts(apply(early, created(part), completed(next))), ['앞', '글 2', '새']);
+  for (const state of [middle, apply(before, completed(next)), apply(middle, completed(next))]) {
+    const recovered = mergeMessagePage({ ...state, chat: holdStreams(state.chat) }, T, fresh, 'latest');
+    assert.deepEqual(texts(recovered), ['앞', '글 2', '새']);
+  }
+  const writing = apply(middle, created(part), completed(next), delta(1, 0, '새'));
+  const replayed = apply(writing, created(part), completed(next), delta(1, 1, ' 답'));
+  assert.deepEqual(texts(replayed), ['앞', '글 2', '새 답']);
+  const second = created({ ...next, id: 'part2', text: '새 답', reply_part: true, state: 'completed' });
+  const twice = apply(replayed, second, completed({ ...next, seq: 5 }), delta(1, 0, '끝'), created(part), second);
+  assert.deepEqual(texts(twice), ['앞', '글 2', '새 답', '끝']);
+});
+
+for (const timing of ['분리 전', '사이', '분리 후', '앞 글 없는 쪽']) {
+  test(`답 분리 중 ${timing} 목록을 읽어도 순번별 본문과 활동이 섞이지 않는다`, () => {
+    const old = streaming(1, '', { delivery_id: 'd' });
+    const user = message(2, { author_kind: 'user' });
+    const front = { ...old, text: '앞부분' };
+    const start = activity(1, 'tool', 'running'), end = activity(1, 'tool', 'done');
+    const prelude = { index: 0, text: front.text, in_text: true };
+    Object.assign(start.data, { delivery_id: 'd', prelude });
+    end.data.delivery_id = 'd';
+    const part = { ...front, id: 'part', state: 'completed', reply_part: true, activities: [end.data.activity], preludes: [prelude] };
+    const reset = { ...old, seq: 3 };
+    const next = { ...reset, text: '뒤' };
+    const items = { '분리 전': [front, user], '사이': [part, user, reset],
+      '분리 후': [part, user, next], '앞 글 없는 쪽': [user, next] }[timing];
+    const events = [created(part), completed(reset), delta(1, 0, '뒤')];
+    for (let at = 0; at <= events.length; at++) {
+      let state = apply(open([old, user]), delta(1, 0, '앞부분'), start, end);
+      for (let i = 0; i <= events.length; i++) {
+        if (i === at) {
+          const result = page(items, items[0] === user ? 'cursor' : null);
+          state = replayMessages(mergeMessagePage(state, T, result, 'latest'), [start, end, ...events.slice(0, i)]);
+          assert.equal(state.chat.items.filter(m => m.text === '앞부분').length, 1);
+          assert.equal(state.chat.items.flatMap(m => m.preludes ?? []).length, 1);
+          assert.equal(state.chat.items.flatMap(m => m.activities).length, 1);
+        }
+        if (events[i]) state = apply(state, events[i]);
+        assert.equal(state.chat.items.filter(m => m.text === '앞부분').length, 1);
+      }
+      assert.deepEqual(state.chat.items, [part, user, next]);
+    }
+  });
+}
+
+for (const running of [true, false]) test(`분리 전 조회가 늦게 끝나도 앞말과 활동을 새 순번에 재생하지 않는다 (진행 중 ${running})`, () => {
+  const old = streaming(1, '', { delivery_id: 'd' });
+  const start = activity(1, 'tool', 'running'), end = activity(1, 'tool', 'done');
+  const prelude = { index: 0, text: '앞말', in_text: false };
+  Object.assign(start.data, { delivery_id: 'd', prelude });
+  end.data.delivery_id = 'd';
+  const part = { ...old, id: 'part', reply_part: true, state: 'completed', activities: running ? [] : [end.data.activity], preludes: [prelude] };
+  const reset = { ...old, seq: 2, activities: running ? [start.data.activity] : [] };
+  const events = [start, ...(running ? [] : [end]), created(part), completed(reset), delta(1, 0, '뒤')];
+  const live = apply(open([old]), ...events);
+  const replay = replayMessages(mergeMessagePage(live, T, page([old]), 'latest'), events);
+  assert.deepEqual(replay.chat.items, live.chat.items);
+});
+
+test('앞 글 생성이 빠진 뒤 재연결해도 이전 순번의 앞말과 활동은 앞 글에만 남는다', () => {
+  const old = streaming(1, '', { delivery_id: 'd' });
+  const start = activity(1, 'tool', 'running');
+  const prelude = { index: 0, text: '앞말', in_text: false };
+  Object.assign(start.data, { delivery_id: 'd', prelude });
+  const part = { ...old, id: 'part', state: 'completed', reply_part: true, activities: [start.data.activity], preludes: [prelude] };
+  const reset = { ...old, seq: 2 };
+  const events = [start, completed(reset), delta(1, 0, '뒤')];
+  const live = apply(open([old]), ...events);
+  const late = replayMessages(mergeMessagePage(live, T, page([old]), 'latest'), events);
+  const server = [part, { ...reset, text: '뒤' }];
+  const recovered = mergeMessagePage({ ...late, chat: holdStreams(late.chat) }, T, page(server), 'latest');
+  assert.deepEqual(recovered.chat.items, server);
+});
 
 test('같은 조각이 반복돼도 번호대로 한 번씩만 붙는다', () => {
   const state = apply(open(), created(streaming(1)), delta(1, 0, '하'), delta(1, 1, '하'), delta(1, 1, '하'), delta(1, 2, '하'), delta(1, 0, '하'));

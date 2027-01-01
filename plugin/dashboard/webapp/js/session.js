@@ -9,7 +9,7 @@ import { openSmsSeq } from './smscards.js';
 import {
   advanceDeliveries, answerTopic, applyChatEvent, applyDeliveryEvent, applyEvent, clearPrivate, dropOrigins, dropRows, emptyChat, forgetMessages, hasGap,
   holdStreams, isReply, isSilent, mergeFound, mergeMessagePage, mergePending, mergeProjects, mergeRecents, mergeTopicPage, putProject, recordDeliveries,
-  removeTopic, replayMessages,
+  needsReplyPage, removeTopic, replayMessages,
 } from './store.js';
 
 /** 최신 페이지에 이어 더 읽는 이전 페이지 수. 이만큼 읽어도 끊긴 동안의 빈틈이 남으면 최신 페이지로 바꾼다. */
@@ -80,6 +80,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   const forgetListeners = new Set();
   const farewellListeners = new Set();
   const goneListeners = new Set();
+  const continuationListeners = new Set();
   const acting = new Map();  // 두 번 보내면 안 되는 동작 중 지금 보내고 있는 것
   let booting = null;
   let leaving = null;        // 진행 중인 로그아웃
@@ -97,12 +98,15 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   let openTopic = null;      // 열린 주제. 목록의 첫 쪽에 없어도 제목과 받는 직원을 보인다.
   let recent = new Map();    // 최근에 본 주제: id → {topic, chat}. 뒤가 최근이다. 이벤트를 계속 반영해 다시 열면 바로 보인다.
   let deleted = new Set();   // 지워진 주제. 늦게 온 목록이 되살리지 못하게 한다.
+  const continuations = new Set(); // 같은 생성 이벤트로 사용자의 이후 선택을 바꾸지 않는다.
+  let topicSelection = 0;
   let replies = new Map();   // 주제 id → {latest, read}. 이벤트나 목록으로 안 마지막 새 글과 이 화면이 아는 읽은 자리의 순번
   let rated = new Map();     // 평가 저장이 끝난 글 → 그때의 rateTime. 그 뒤에 요청한 페이지만 저장한 값을 대신한다.
   let rateTime = 0;
   let retried = new Set();   // 다시 시도한 전달. 두 번 누르면 답이 둘 생긴다.
   let unsureRetries = new Map(); // 응답을 잃은 다시 시도 → 그때 마지막 글의 순번과 가진 글의 id
   let messageRun = null;
+  let reading = null; // 맨 아래를 따라가지 않을 때 화면 위에서 읽던 줄
   let seenRefresh = 0;
   let pendingRun = 0;
   let unreadRetry = null;
@@ -241,11 +245,13 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     openTopic = null;
     recent = new Map();
     deleted = new Set();
+    continuations.clear();
     replies = new Map();
     rated = new Map();
     retried = new Set();
     unsureRetries = new Map();
     messageRun = null;
+    reading = null;
     seenRefresh = 0;
     pendingRun += 1;
     topicsRun += 1;
@@ -467,6 +473,9 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     if (type === 'topic.updated') {
       const { topic, previous_status: previous, reason } = data;
       keepTopic(topic);
+      if (reason === 'created' && previous === null && data.takeoff === false && topic.continued_from) {
+        void followContinuation(topic);
+      }
       // 보관하면서 뺀 새 글이 아직 새 글인지는 서버가 안다.
       if (reason === 'unarchived') queueList(loadUnread);
       // 프로젝트의 요약 상태와 주제 수에는 이벤트가 없다(계약 8절).
@@ -801,28 +810,27 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   }
 
   /**
-   * 최신 페이지. 가진 대화와 사이가 비거나 상태가 바뀔 카드가 더 앞에 있으면 이전 페이지를 이어 읽는다.
+   * 최신 페이지. 가진 대화와 사이가 비거나 분리된 앞 답이나 상태가 바뀔 카드가 더 앞에 있으면 이전 페이지를 이어 읽는다.
    * 빈틈을 끝내 못 메우면 mergeMessagePage가 교체한다.
    */
   async function latestPage(run) {
     const { topicId, replace, reach } = run;
-    const isShort = (page) => {
-      const state = store.get();
-      if (messageRun !== run || state.chat.topicId !== topicId) return false;
-      if (hasGap(state.chat.items, page)) return true;
-      return page.page.before !== null && page.items[0]?.seq > Math.min(reach, openSeq(state));
-    };
     let page = await api.messages(topicId, { limit: LIMITS.messages });
-    for (let count = 0; isShort(page); count += 1) {
-      // 빈틈을 메우는 한도와 별개로 화면에 남은 대기 중인 고르기 카드까지는 확인한다.
-      const needsChoice = page.page.before && page.items[0]?.seq > openChoiceSeq(store.get().chat.items);
-      if (!needsChoice && (replace || count >= GAP_PAGES)) break;
+    for (let count = 0; page.page.before && page.items.length; count += 1) {
+      const state = store.get();
+      if (messageRun !== run || state.chat.topicId !== topicId) break;
+      const first = page.items[0].seq;
+      // 화면에 보이는 앞 답과 대기 중인 고르기 카드는 일반 빈틈의 한도와 관계없이 함께 읽는다.
+      // 교체할 때 읽던 줄이 첫 줄이 되면 그 위로 걸쳐 보이던 내용도 빠진다.
+      const atEdge = replace && reading?.topicId === topicId && first >= reading.seq && first > state.chat.items[0]?.seq;
+      const required = atEdge || first > openChoiceSeq(state.chat.items) || needsReplyPage(state.chat.items, page, replace);
+      const short = hasGap(state.chat.items, page) || first > Math.min(reach, openSeq(state));
+      if (!required && (!short || replace || count >= GAP_PAGES)) break;
       let older;
       try {
         older = await api.messages(topicId, { before: page.page.before, limit: LIMITS.messages });
       } catch (error) {
-        // 카드를 확인하지 못했으면 단추가 잠긴 채로 남으므로 대화 재조회를 제공한다.
-        if (needsChoice || toInfo(error).kind === 'unauthorized') throw error;
+        if (required || toInfo(error).kind === 'unauthorized') throw error;
         break;
       }
       if (!older.items.length || older.items[0].seq >= page.items[0]?.seq) break;
@@ -1006,6 +1014,32 @@ export function createSession({ api, store, ui, window, createEventStream }) {
 
   // ---- 선택 ----
 
+  /** 새 주제를 읽는 동안에도 원래 화면을 남긴다. 중간에 다른 주제를 다녀왔다면 그 선택이 우선이다. */
+  async function followContinuation(topic) {
+    const { id, project_id: project, continued_from: source } = topic;
+    if (continuations.has(id) || !id || id === source || topic.archived || topic.secret) return;
+    continuations.add(id);
+    const current = topicSelection;
+    function watching() {
+      const state = store.get();
+      return topicSelection === current && state.phase === 'ready' && !state.expired && !isHidden() && state.stream === 'live'
+        && !state.sheet && !state.drawer && !state.confirm && !state.artifact && !state.secureScreen
+        && !IN_CALL.includes(state.voice.phase) && state.head.state === 'ready' && state.head.projectId === project
+        && state.projectId === project && state.topicId === source && state.chat.topicId === source
+        && temporaryTopic !== source && confirmedTopic === source && openTopic?.id === source && openTopic.project_id === project
+        && !openTopic.archived && !openTopic.secret && !state.chat.error && !state.chat.loading
+        && !state.drafts[source]?.text && !state.uploads[source]?.length;
+    }
+    if (!watching()) return;
+    const since = rateTime;
+    const result = await request(() => api.messages(id, { limit: LIMITS.messages }));
+    if (!result.ok || result.stale || !watching() || deleted.has(id)) return;
+    const updated = topicOf(id) ?? topic;
+    if (updated.archived || updated.secret || updated.project_id !== project) return;
+    temporaryTopic = null;
+    await openChat(id, null, updated, { result, since, source });
+  }
+
   /** 열린 대화를 메모리에 두고 비운다. 아직 읽지 못한 대화는 두지 않는다. */
   function keepChat() {
     const { topicId, chat } = store.get();
@@ -1039,6 +1073,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   /** 주제를 연다. 상태는 부른 즉시 바뀌고, 돌려주는 값은 대화를 읽은 결과다. */
   async function selectTopic(id, { focusPending = false, known, temporary = false } = {}) {
     if (deleted.has(id)) return { ok: false, error: GONE };
+    topicSelection += 1; // 서랍에서 지금 보는 주제를 다시 고른 경우도 대기 중인 자동 이동보다 우선한다.
     temporaryTopic = temporary ? id : null;
     const focus = focusPending ? id : null;
     if (id === store.get().topicId) {
@@ -1054,7 +1089,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     return { ok: error === null, error };
   }
 
-  async function openChat(id, focusPending, known = topicOf(id)) {
+  async function openChat(id, focusPending, known = topicOf(id), firstPage = null) {
     const { pending, projectId } = store.get();
     const kept = recent.get(id);
     recent.delete(id);
@@ -1063,6 +1098,17 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     confirmedTopic = null;
     openTopic = known?.isPartial ? null : known;
     patch({ topicId: id, chat: kept?.chat || emptyChat(id), focusPending, notices: {}, artifact: null });
+    if (firstPage) {
+      messageRun = null;
+      seenRefresh = 0;
+      takeMessages(id, 'replace', firstPage.result, firstPage.since);
+      confirmedTopic = id;
+      rememberHead();
+      // 다음 프레임 전에 도착하는 입력과 붙여넣기도 같은 주제에서 받는다.
+      notify(continuationListeners, firstPage.source);
+      if (store.get().chat.refresh !== 0) await readMessages();
+      return;
+    }
     const jobs = [readMessages({ restart: true })];
     // 대기가 생긴 직원 주제를 바로 열 수도 있으므로 답할 주제와 함께 찾는다.
     const waiting = pending.find((item) => item.topic_id === id);
@@ -1544,6 +1590,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
 
   return {
     boot, login, logout, onUnauthorized, request, reload,
+    setReading(topicId, seq) { reading = seq == null ? null : { topicId, seq }; },
     selectProject, selectTopic, openFromLink, clearFocus, refreshHead, loadMoreTopics, loadOlder, setDraft,
     renameTopic, pinTopic, archiveTopic, deleteTopic, interrupt, retryDelivery, rate, skipSetting, answerSettingCard, undoSetting, answerSmsCard, answerChoiceCard, markSeen,
     noteDeliveries: (deliveries) => putDeliveries(deliveries),
@@ -1571,5 +1618,6 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     onForget: listen(forgetListeners),
     onBeforeLogout: listen(farewellListeners),
     onTopicGone: listen(goneListeners),
+    onContinuation: listen(continuationListeners),
   };
 }

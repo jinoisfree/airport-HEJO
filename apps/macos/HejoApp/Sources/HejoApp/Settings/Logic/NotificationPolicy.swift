@@ -82,7 +82,7 @@ enum NotificationEventMapper {
                 id: questionPrefix + pending.id, kind: .question, title: "\(pending.profile) · 질문이 있어요",
                 body: pending.flightCode, topicID: Pending.question(pending).answerTopicID)
         case .messageCompleted(let data):
-            guard !SilentReply.isSilent(data.message) else { return nil }
+            guard !data.message.replyPart, !SilentReply.isSilent(data.message) else { return nil }
             let profile = data.message.authorProfile ?? data.delivery.recipientProfile
             switch data.message.state {
             case .completed:

@@ -636,6 +636,23 @@ struct MessagePlacementTests {
         #expect(await loader.state.generation == 2)
     }
 
+    @Test("새로 고침 도중 나눈 답은 원래 자리와 새 자리의 본문이 다르다")
+    func staleReloadKeepsSplitText() async {
+        let stale = message(1, nil, "먼저", .streaming)
+        let gate = FakeMessages(1...1, pageSize: 10)
+        let loader = PageLoader<Message> { request in
+            _ = await gate.fetch(request)
+            return Page(items: [stale], page: PageInfo(limit: 10))
+        }
+        await loader.loadInitial()
+        await during(gate, { await loader.reload() }) {
+            await loader.place(message(1, 3, "", .streaming), moved: [])
+            await loader.place(message(4, 1, "먼저", .completed), moved: [])
+            await loader.modify(id: "m1") { $0.text += "다음" }
+        }
+        #expect(await loader.state.items.map(\.text) == ["먼저", "다음"])
+    }
+
     @Test("새로 고침 중 답이 끝났으면 진행 중이던 페이지 내용으로 되돌리지 않는다")
     func staleReloadKeepsFinishedAnswer() async {
         let stale = message(1, nil, "쓰는 중", .streaming)

@@ -17,6 +17,7 @@ final class SendConversation: @unchecked Sendable {
         var text: String
         var state: String
         var delivery: String?
+        var nextDelta = 0
     }
 
     /// 저장된 내 글 하나: 전송 응답과 `message.created` 이벤트.
@@ -62,7 +63,8 @@ final class SendConversation: @unchecked Sendable {
     private func add(_ text: String, id: String, isUser: Bool, state: String) -> String {
         lock.withLock {
             lastSeq += 1
-            entries.append(Entry(id: id, seq: lastSeq, isUser: isUser, text: text, state: state, delivery: isUser ? nil : "dlv_\(id)"))
+            entries.append(Entry(id: id, seq: lastSeq, isUser: isUser, text: text, state: state, delivery: isUser ? nil : "dlv_\(id)",
+                                 nextDelta: text.isEmpty ? 0 : 1))
         }
         return id
     }
@@ -86,12 +88,15 @@ final class SendConversation: @unchecked Sendable {
     func extend(_ id: String, by piece: String = "·") -> (event: String, text: String) {
         lock.withLock {
             var text = ""
+            var deltaIndex = 0
             for index in entries.indices where entries[index].id == id {
+                deltaIndex = entries[index].nextDelta
+                entries[index].nextDelta += 1
                 entries[index].text += piece
                 text = entries[index].text
             }
             return (
-                #"{"topic_id":"\#(topicID)","message_id":"\#(id)","delivery_id":"dlv_\#(id)","author_profile":"\#(profile)","index":\#(eventCount),"text":"\#(Self.escaped(piece))"}"#,
+                #"{"topic_id":"\#(topicID)","message_id":"\#(id)","delivery_id":"dlv_\#(id)","author_profile":"\#(profile)","index":\#(deltaIndex),"text":"\#(Self.escaped(piece))"}"#,
                 text)
         }
     }
@@ -239,13 +244,15 @@ struct SendRig {
 
     func emitCreated(_ stored: SendConversation.Stored) { talk.emit("message.created", stored.event, to: h.server) }
 
-    /// 앞서 보낸 이벤트가 모두 처리될 때까지 기다린다: 이벤트는 차례로 처리되므로 뒤에 보낸 한 글자가 닿으면 끝난 것이다.
+    /// 앞선 이벤트가 처리될 때까지 기다린다. 완료된 답에도 늦은 활동은 합쳐지지만 본문 조각은 붙지 않는다.
     func fence() async throws {
         let id = try #require(talk.lastReplyID)
-        let mark = talk.extend(id)
-        talk.emit("message.delta", mark.event, to: h.server)
+        let mark = UUID().uuidString
+        let event = EventJSON.activity(topic: talk.topicID, message: id, delivery: "dlv_\(id)",
+                                       Fixture.activity(mark, name: "read_file", state: "done"))
+        talk.emit("message.activity", event, to: h.server)
         let model = model
-        try #require(await waitUntil { model.messages.items.first { $0.id == id }?.text == mark.text }, "이벤트가 처리되지 않았다")
+        try #require(await waitUntil { model.messages.items.first { $0.id == id }?.activities.contains { $0.id == mark } == true }, "이벤트가 처리되지 않았다")
     }
 
     /// 조건이 참이 될 때까지 그 글의 줄 수를 계속 센다(두 줄이 되거나 사라지는 순간을 잡는다).
@@ -265,9 +272,25 @@ struct SendRig {
 @Suite(.serialized) @MainActor struct InstantSendTests {
     // MARK: AC-01 끼어든 글의 순서
 
-    // 한 번 끼어들면 첫 글·둘째 글·답, 두 번이면 첫 글·둘째 글·셋째 글·답이다. 보내는 중, 응답 뒤, 이벤트 뒤, 다시 읽은 목록이 모두 같다.
+    @Test func legacyMovedWithDefaultMode() async throws {
+        let rig = await SendRig.make()
+        defer { rig.close() }
+        let send = try await rig.press("새 질문")
+        #expect(await send.value)
+        try #require(await waitUntil { rig.isConfirmed("새 질문") })
+        #expect(rig.postedModes == ["queue"])
+        #expect(rig.order == ["첫글", "msg_run", "새 질문"])
+        let explicit = try await rig.press("직접 끼움", mode: .steer)
+        #expect(await explicit.value)
+        try #require(await waitUntil { rig.isConfirmed("직접 끼움") })
+        #expect(rig.postedModes == ["queue", "steer"])
+        #expect(rig.order == ["첫글", "새 질문", "직접 끼움", "msg_run"])
+        #expect(rig.model.chatRows.map(\.message.seq) == [1, 3, 4, 5])
+    }
+
+    // 0.8.20의 moved가 오면 그때 이동한다. 응답 뒤, 이벤트 뒤, 다시 읽은 목록이 같다.
     @Test(arguments: [(count: 1, seqs: [1, 3, 4]), (count: 2, seqs: [1, 3, 5, 6])])
-    func ac01_steeredTextsStayAboveTheRunningReply(count: Int, seqs: [Int]) async throws {
+    func ac01_onlyServerMoveRepositionsPublishedReply(count: Int, seqs: [Int]) async throws {
         let rig = await SendRig.make()
         defer { rig.close() }
         let model = rig.model
@@ -276,7 +299,7 @@ struct SendRig {
             let expected: [String] = ["첫글"] + Array(texts.prefix(index + 1)) + ["msg_run"]
             let gate = rig.holdPosts()
             let send = try await rig.press(text, mode: .steer)
-            #expect(rig.order == expected, "보내는 중 순서")
+            #expect(rig.order == ["첫글"] + Array(texts.prefix(index)) + ["msg_run", text], "응답 전에는 이미 보인 글을 옮기지 않는다")
             gate.open()
             #expect(await send.value)
             try #require(await waitUntil { rig.isConfirmed(text) })
@@ -495,13 +518,14 @@ struct SendRig {
     }
 
     // 서버는 저장했는데 응답만 잃었다. 그 사이 답이 끝나 전송 방식이 달라져도 같은 키로 다시 보내 한 번만 저장된다.
-    @Test func ac07_resendingAfterATimeoutStoresTheTextOnce() async throws {
-        let rig = await SendRig.make()
+    @Test(arguments: [SendMode.queue, .steer])
+    func ac07_resendingAfterATimeoutStoresTheTextOnce(_ mode: SendMode) async throws {
+        let rig = await SendRig.make(isCurrent: false)
         defer { rig.close() }
         let model = rig.model
         rig.talk.script(.failure(.timedOut))
         let gate = rig.holdPosts()
-        let first = try await rig.press("다시보낼글")
+        let first = try await rig.press("다시보낼글", mode: mode)
         try #require(await waitUntil { rig.posts.count == 1 })
         rig.talk.commit(rig.posts[0])
         gate.open()
@@ -513,7 +537,7 @@ struct SendRig {
         let second = try await rig.press("다시보낼글")
         #expect(await second.value)
         #expect(rig.postedIDs == ["cmid_1", "cmid_1"])
-        #expect(rig.postedModes == ["queue", nil])
+        #expect(rig.postedModes == [mode.rawValue, nil])
         #expect(rig.talk.storedCount("다시보낼글") == 1)
         try #require(await waitUntil { rig.isConfirmed("다시보낼글") })
         #expect(rig.order == ["첫글", "msg_run", "다시보낼글"])

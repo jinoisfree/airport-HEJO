@@ -456,47 +456,62 @@ def wake_exit(profile: str, session_id: str) -> None:
         _waking.discard((profile, session_id))
 
 
-def _wake_turn(profile: Any, session_id: Any) -> bool:
-    """그 (프로필, Hermes 세션)에서 깨우기 턴이 도는 중인가. 1차 근거는 메모리의 깨우기 세션 표시(DB를 읽지 않는다)이고,
-    표시가 없으면 지금 실행 환경의 DB(`wake_turn`)를 본다. DB 확인이 실패하면 표시 확인 결과(거짓)만으로 판정한다.
-    예외를 내지 않는다."""
-    try:
-        if not (isinstance(profile, str) and profile and isinstance(session_id, str) and session_id):
-            return False
-        with _guard_lock:
-            if (profile, session_id) in _waking:
-                return True
-    except Exception:  # noqa: BLE001
+def _wake_status(profile: Any, session_id: Any) -> bool | None:
+    """깨우기 여부. 조회 오류로 불명확한 경우(None)는 기기 도구의 예외도 허용하지 않는다."""
+    if not (isinstance(profile, str) and profile and isinstance(session_id, str) and session_id):
+        return False
+    with _guard_lock:
+        if (profile, session_id) in _waking:
+            return True
+    with _lock:
+        current = _current
+    if current is None or current.head is None:
         return False
     try:
-        with _lock:
-            current = _current
-        if current is None or current.head is None:
-            return False
         return bool(current.head.mem.wake_turn(profile, session_id))
-    except Exception:  # noqa: BLE001 - 보통 턴을 깨뜨리지 않는다(막지 않는다)
-        return False
+    except Exception:  # 깨우기 표시는 후속 차례까지 남지 않는다. 같은 세션의 현재 전달을 다시 확인한다.
+        try:
+            turn = current.store.executing_turn_of(profile, session_id)
+            if turn and not (turn.wake_id or turn.follow_up_of or turn.relay_id):
+                if current.store.scalar("SELECT written_by FROM messages WHERE id=?", (turn.message_id,)) == "user":
+                    return False
+        except Exception:
+            pass
+        return None
+
+
+def _wake_turn(profile: Any, session_id: Any) -> bool:
+    return _wake_status(profile, session_id) is not False
+
+
+def _device_turn(current, profile, session_id, *, waking):
+    turn = current.store.executing_turn_of(profile, session_id)
+    if turn and (waking or turn.wake_id or turn.follow_up_of):
+        # 자동 차례의 예외는 그 차례에서 직접 접수한 사용자 글의 맥에만 적용한다.
+        if not current.engine.devices.has_accepted_channel(turn.id):
+            return None
+    return turn
 
 
 def tool_guard(profile: str, session_id: str, tool_name: str) -> dict | None:
-    """`pre_tool_call` 훅의 판정 함수. 깨우기 턴에서 `hejo_head`가 아닌 도구 호출은 거부하고, 그 밖에는 아무것도 막지 않는다.
+    """`pre_tool_call` 훅. 깨우기 턴에서는 헤드 도구와 사용자가 직접 이은 기기 도구만 허용한다.
     Hermes는 훅의 예외를 거부로 보지 않으므로 어떤 경우에도 예외를 밖으로 내지 않는다."""
     try:
         from .constants import HEAD_TOOLSET
 
         if tool_name == HEAD_TOOLSET:
             return None  # action별 거절은 헤드 도구가 한다
-        if _wake_turn(profile, session_id):
-            return {"action": "block", "message": WAKE_TOOL_BLOCKED}
-        return None
-    except Exception:  # noqa: BLE001
-        try:
-            with _guard_lock:
-                if (profile, session_id) in _waking:
-                    return {"action": "block", "message": WAKE_TOOL_BLOCKED}
-        except Exception:  # noqa: BLE001
-            pass
-        return None
+        waking = _wake_status(profile, session_id)
+        if waking is False:
+            return None
+        if waking is True and tool_name == "hejo_device":
+            with _lock:
+                current = _current
+            if current and _device_turn(current, profile, session_id, waking=True):
+                return None
+    except Exception:  # 훅의 예외를 Hermes에 넘기면 호출이 허용된다.
+        pass
+    return {"action": "block", "message": WAKE_TOOL_BLOCKED}
 
 
 def _attach_local_studio(runtime: Runtime) -> None:
@@ -741,12 +756,16 @@ def dispatch_device(profile: str, session_id: str, args: dict) -> str:
     with _lock:
         current = _current
     unavailable = '{"ok":false,"error":"unavailable"}'
-    if _wake_turn(profile, session_id):  # 깨우기 턴: 기기에 요청을 보내지 않는다
-        return unavailable
     if (not current or current.owner_pid != os.getpid() or not valid(args)
             or not profile or not session_id or os.getenv("HEJO_DISABLE_DEVICE") == "1"):
         return unavailable
-    turn = current.store.executing_turn_of(profile, session_id)  # 후속 전달은 기기에 묶이지 않아 unavailable이 된다
+    waking = _wake_status(profile, session_id)
+    if waking is None:
+        return unavailable
+    try:
+        turn = _device_turn(current, profile, session_id, waking=waking)
+    except Exception:
+        return unavailable
     if turn is None:
         return unavailable
     return json.dumps(current.engine.devices.dispatch(turn.id, args), ensure_ascii=False)

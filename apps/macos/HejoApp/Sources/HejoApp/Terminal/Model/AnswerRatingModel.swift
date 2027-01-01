@@ -8,7 +8,7 @@ final class AnswerRatingModel {
     private(set) var failed = false
 
     static func canRate(_ message: Message) -> Bool {
-        message.authorKind == .agent && message.state != .streaming
+        !message.replyPart && message.authorKind == .agent && message.state != .streaming
     }
 
     func toggle(_ choice: AnswerRating, for message: Message, in model: TerminalModel) async {

@@ -71,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             financeProjectID: { await MainActor.run { model.financeProject?.id } })
         let pet = self.pet
         // 앱 자체 업데이트(정보 탭·메뉴 막대). 터미널의 연결·창·보내기 상태를 보고 확인·받기·설치한다.
-        let store = SettingsStore()
+        let store = model.settingsStore
         let updater = AppUpdater.live(store: store, logFolder: AppInfo.defaultLogFolder)
         self.updater = updater
         updateMenu = UpdateMenuItems(updater: updater)

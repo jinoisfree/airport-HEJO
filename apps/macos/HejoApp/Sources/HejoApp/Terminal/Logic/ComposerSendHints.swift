@@ -3,9 +3,9 @@ import Foundation
 import HejoCore
 
 enum ComposerSendHints {
-    /// 보내기 버튼을 눌렀을 때 쓸 mode. 진행 중일 때만 뜻이 있고(아니면 모델이 mode를 보내지 않는다) 설정의 기본(대기·끼워 넣기)을 따른다.
+    /// 보내기 버튼을 눌렀을 때 쓸 mode. 분할 지원 서버에서는 첫 목록 전에도 설정의 기본(대기·끼워 넣기)을 따른다.
     static func buttonMode(_ preferences: ChatPreferences, running: Bool) -> SendMode {
-        running ? preferences.defaultSendMode : .queue
+        running || preferences.supportsSplitReplies ? preferences.defaultSendMode : .queue
     }
 
     /// 보내기 키를 글로 쓴 것(`↩` 또는 `⌘↩`).

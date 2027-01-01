@@ -31,7 +31,7 @@ class Announcer:
             snap["waiting_on"] = topic_view["waiting_on"]
         return snap
 
-    def topic(self, topic_id: str, *, takeoff_allowed: bool = True) -> bool:
+    def topic(self, topic_id: str, *, takeoff_allowed: bool = True, continued_from: str | None = None) -> bool:
         """주제의 상태·보관·`default_recipient`·`pending_count`·`agents`·`waiting_on`이 마지막으로 알린 값과 다르면 `topic.updated`를 낸다.
 
         `takeoff_allowed=False`(고객 채널 가져오기 경로, 자동 보관 해제 포함): `DEPARTED`로 바뀌어도 이륙이 아니다
@@ -68,6 +68,8 @@ class Announcer:
         self.bus.emit(
             "topic.updated",
             {"topic": current, "previous_status": previous_status, "reason": reason, "takeoff": takeoff},
+            live_topic=(lambda view: dict(view, continued_from=continued_from))
+            if continued_from and reason == "created" else None,
         )
         return True
 

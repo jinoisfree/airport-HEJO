@@ -42,6 +42,85 @@ def result(request, channel=A):
             "ok": True, "output": "done", "error": ""}
 
 
+def test_pending_steer_waits_for_acceptance(broker):
+    relay, pool = broker
+    relay.reserve_steer("child", "phone", "topic", "atlas", A, "auto", seq=1)
+    for delivery in ("phone", "child"):
+        assert pool.submit(relay.dispatch, delivery, ARGS).result(1)["error"] == "unavailable"
+    relay.resolve_steer("child", accepted=True)
+    future = pool.submit(relay.dispatch, "phone", ARGS)
+    request = receive(relay)
+    assert request["delivery_id"] == "phone"
+    assert relay.exchange(result(request)) == {"accepted": True}
+    assert future.result(1)["ok"]
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize("withdraw", ["close", "profile", "workspace"])
+def test_withdrawal_during_steer_cannot_be_undone_by_a_late_result(broker, accepted, withdraw):
+    relay, pool = broker
+    relay.reserve_steer("child", "phone", "topic", "atlas", A, "auto", seq=1)
+    if withdraw == "close":
+        relay.exchange({"action": "close", "channel": A})
+    elif withdraw == "profile":
+        relay.exchange(dict(POLL, profiles=[]))
+    else:
+        relay.exchange(dict(POLL, workspace="desktop"))
+    relay.resolve_steer("child", accepted=accepted)
+    for delivery in ("phone", "child"):
+        assert pool.submit(relay.dispatch, delivery, ARGS).result(1)["error"] == "unavailable"
+
+
+def test_late_receipt_cannot_restore_an_older_channel_after_close(broker):
+    relay, pool = broker
+    relay.reserve_steer("older", "phone", "topic", "atlas", A, "auto", seq=1)
+    relay.reserve_steer("newer", "phone", "topic", "atlas", B, "auto", seq=2)
+    relay.resolve_steer("newer", accepted=True)
+    relay.exchange(dict(action="close", channel=B))
+    relay.resolve_steer("older", accepted=True)
+    assert pool.submit(relay.dispatch, "phone", ARGS).result(1)["error"] == "unavailable"
+
+
+def test_same_channel_cannot_upgrade_a_running_workspace(broker):
+    relay, pool = broker
+    relay.bind("primary", "topic", "atlas", A, "auto")
+    relay.reserve_steer("child", "primary", "topic", "atlas", A, "desktop", seq=1)
+    relay.resolve_steer("child", accepted=True)
+    assert pool.submit(relay.dispatch, "primary", GUI).result(1)["error"] == "unavailable"
+
+
+def test_replacing_a_channel_never_replays_a_dispatched_request(broker):
+    relay, pool = broker
+    work = pool.submit(relay.dispatch, "one", ARGS)
+    old = receive(relay)
+    relay.reserve_steer("child", "one", "topic_one", "atlas", B, "auto", seq=1)
+    assert relay.exchange(dict(POLL, channel=B)) == EMPTY
+    relay.resolve_steer("child", accepted=True)
+    assert work.result(1)["error"] == "cancelled"
+    assert relay.exchange(result(old)) == {"accepted": False}
+    assert relay.exchange(dict(POLL, channel=B)) == EMPTY
+    new_work = pool.submit(relay.dispatch, "one", ARGS)
+    new = receive(relay, B)
+    assert new["id"] != old["id"]
+    assert relay.exchange(result(new, B)) == {"accepted": True}
+    assert new_work.result(1)["ok"]
+
+
+def test_unapproved_profile_and_revocation_block_only_device_requests(broker):
+    relay, pool = broker
+    relay.reserve_steer("child", "phone", "topic", "atlas", A, "auto", seq=1)
+    relay.resolve_steer("child", accepted=True)
+    assert relay.exchange(dict(POLL, profiles=["mira"])) == EMPTY
+    assert pool.submit(relay.dispatch, "phone", ARGS).result(1)["error"] == "unavailable"
+    relay.reserve_steer("later", "phone", "topic", "atlas", B, "auto", seq=2)
+    relay.resolve_steer("later", accepted=True)
+    work = pool.submit(relay.dispatch, "phone", ARGS)
+    request = receive(relay, B)
+    assert relay.exchange(dict(POLL, channel=B, profiles=[])) == EMPTY
+    assert work.result(1)["error"] == "cancelled"
+    assert relay.exchange(result(request, B)) == {"accepted": False}
+
+
 def test_channel_isolation_and_concurrent_replies(broker):
     relay, pool = broker
     relay.bind("one", "topic_two", "atlas", B)

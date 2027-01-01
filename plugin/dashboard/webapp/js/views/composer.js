@@ -3,7 +3,7 @@
 import { parseCommand } from '../commands.js';
 import { LIMITS, errorText } from '../contract.js';
 import { bindSend, h, icon, setText } from '../dom.js';
-import { countChars, draftKey, hasContent } from '../newtopic.js';
+import { countChars, draftKey, hasContent, isEditable } from '../newtopic.js';
 import { canRetry } from '../outbox.js';
 import { bindComposerSwipe } from '../swipe.js';
 import { mountStrip } from './attachments.js';
@@ -188,11 +188,12 @@ export function createTyping(field) {
 
 // -- 화면 ----------------------------------------------------------------------------------------------------------
 
-function outboxItem(send, outbox) {
+function outboxItem(send, outbox, previous) {
   const failed = send.state === 'failed';
   const count = send.attachments?.length;
   return h('li', { class: 'composer-item', testid: 'outbox-item', data: { state: send.state } },
-    send.maybeDelivered ? null : h('p', { class: 'composer-item-text' }, send.text),
+    previous && h('p', { class: 'composer-item-note' }, '이전 대화 전송 실패 · 다시 보내면 이전 대화로 전송됩니다.'),
+    previous || send.maybeDelivered ? null : h('p', { class: 'composer-item-text' }, send.text),
     h('div', { class: 'composer-item-row' },
       h('div', { class: 'composer-item-state', role: 'status' },
         send.maybeDelivered && h('p', { class: 'composer-item-note' }, '전달 확인 중'),
@@ -227,6 +228,7 @@ export function mountComposer(root, deps) {
   let press = null;
   let seen = [];
   let shownSends = null;
+  const previousSends = new Set();
   let shownMembers = null;
   let shownMenu = [];
   const items = new Map();  // 보내기 id → {send, node}
@@ -555,13 +557,18 @@ export function mountComposer(root, deps) {
   function renderSends(state) {
     if (state.sends === shownSends) return;
     shownSends = state.sends;
-    const mine = state.sends.filter((send) => send.topicId === topicId);
+    for (const id of previousSends) if (!state.sends.some(send => send.id === id)) previousSends.delete(id);
+    const mine = state.sends.filter(send => send.topicId === topicId || (previousSends.has(send.id) && send.state === 'failed'));
     const added = mine.some((send) => !items.has(send.id));
     if (!mine.length && !items.size) return;
     const scrollTop = list.scrollTop;
     for (const id of [...items.keys()]) if (!mine.some((send) => send.id === id)) items.delete(id);
     for (const send of mine) {
-      if (items.get(send.id)?.send !== send) items.set(send.id, { send, node: outboxItem(send, outbox) });
+      const previous = send.topicId !== topicId;
+      const cached = items.get(send.id);
+      if (cached?.send !== send || cached.previous !== previous) {
+        items.set(send.id, { send, previous, node: outboxItem(send, outbox, previous) });
+      }
     }
     list.replaceChildren(...mine.map((send) => items.get(send.id).node));
     list.hidden = !mine.length;
@@ -618,14 +625,19 @@ export function mountComposer(root, deps) {
   }
 
   /** 열린 주제나 사용자가 바뀌었으면 입력칸을 그 주제의 초안으로 바꾼다. @returns {boolean} 바뀌었는지 */
-  function follow() {
+  function follow(source) {
     const state = store.get();
     if (state.epoch === epoch && state.topicId === topicId) return false;
     swipe?.cancel();
     // 새 주제 응답을 기다리는 동안 다른 곳으로 옮긴 초점은 빼앗지 않는다.
     const keepTyping = inline?.keepTyping && state.epoch === epoch && state.topicId !== null &&
       document.activeElement === start.querySelector('textarea') && !state.drafts[draftKey(topic?.project_id)];
-    leaveStart();
+    const continuing = source && source === topicId && state.epoch === epoch;
+    if (continuing) {
+      for (const send of state.sends) if (send.topicId === source) previousSends.add(send.id);
+    } else previousSends.clear();
+    // 같은 관제실의 새 주제 작성칸은 프로젝트 소속이다. 편집 중인 노드와 초점을 유지한다.
+    if (!continuing || !isEditable(state, topic?.project_id)) leaveStart();
     if (state.epoch !== epoch) {
       topicId = null; // 이전 사용자의 조합 중 글자가 새 초안에 저장되지 않게 먼저 끊는다.
       owners.clear();
@@ -638,7 +650,7 @@ export function mountComposer(root, deps) {
     popup = null;
     shownSends = null;
     typing.write(draftOf(store.get()).text);
-    if (keepTyping) input.focus({ preventScroll: true });
+    if (!inline && keepTyping) input.focus({ preventScroll: true });
     return true;
   }
 
@@ -807,6 +819,10 @@ export function mountComposer(root, deps) {
     phone, read: swipeState, previewSide, flip: () => switchTo(inline ? 'chat' : 'new'), releaseHold: release,
   });
   render();
+  const stopContinuation = session.onContinuation?.(source => {
+    follow(source);
+    render();
+  });
   const unsubscribe = store.subscribe(refresh); // 아래 부품들보다 먼저 그려 그들이 새 view를 읽게 한다.
   const turned = () => {
     render();
@@ -836,6 +852,7 @@ export function mountComposer(root, deps) {
       swipe?.destroy();
       leaveStart();
       phone?.removeEventListener('change', turned);
+      stopContinuation?.();
       unsubscribe();
       release();
       menu.destroy();

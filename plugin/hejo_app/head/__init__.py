@@ -87,7 +87,9 @@ class Head:
         self.worker.consolidator = self.consolidator
         self.claude = ClaudeMemoryReader(self.mem, clock, private_root.parent)
         self.claude_api = ClaudeMemoryApi(self.mem, self.claude)
-        self.recall = Recall(self.mem, self.scope, self.search, self.claude, external=self.external)
+        from .continuity import handoff
+        self.recall = Recall(self.mem, self.scope, self.search, self.claude, external=self.external,
+                             source_guide=lambda topic, included: handoff(self.mem, topic, scope=self.scope, included=included))
         self.connector = Connector(self.mem, self.scope, send, finance_lead=finance_lead, mask=screen.mask,
                                    files=self.files, claude=self.claude, external=self.external, dev=dev)
         self.connector.finance.create_topic = lambda project_id: self.finance_topic(project_id)
@@ -623,12 +625,17 @@ class HeadDesk:
             delegation = mem.delegation_by_target(target_delivery_id)
             if delegation is None:
                 head = self.head.scope.head()
-                answered = mem.answered_by(head, head_topic_id, head_message_id) if head else None
+                from .continuity import result_destination
+                destination = result_destination(svc.store, head_topic_id, head_message_id, target_topic_id, head)
+                if destination is None:
+                    return False
+                source, head_topic_id, anchor, session = destination
+                answered = mem.answered_by(head, source, head_message_id) if head else None
                 if answered is None or mem.delivery_state(target_delivery_id) is None:
                     return False
                 delegation = mem.delegation_add(
-                    head_profile=head, origin_topic_id=head_topic_id, origin_message_id=head_message_id,
-                    origin_delivery_id=answered[0], origin_session_id=answered[1], target_profile=target_profile,
+                    head_profile=head, origin_topic_id=head_topic_id, origin_message_id=anchor,
+                    origin_delivery_id=answered[0], origin_session_id=session or answered[1], target_profile=target_profile,
                     target_topic_id=target_topic_id, target_message_id=target_message_id,
                     target_delivery_id=target_delivery_id, created_topic=False,
                     digest=hashlib.sha256(target_delivery_id.encode("utf-8")).hexdigest(), round=1)

@@ -282,25 +282,28 @@ struct StudioPaseoRows: View {
 
     var body: some View {
         ForEach(rows) { row in
-            switch row {
-            case .message(_, let actor, let text): StudioPaseoMessage(actor: actor, text: text)
-            case .reasoning(_, let text): StudioPaseoReasoning(text: text)
-            case .tools(_, let lines): StudioPaseoTools(lines: lines)
-            case .event(_, let kind, let text): StudioPaseoEvent(kind: kind, text: text)
-            case .card(_, let card): StudioFlowCardView(card: card, job: job, actions: workspace)
-            case .lead(_, let actor, let text):
-                StudioPaseoMessage(actor: actor, text: text, name: actor == "user" ? nil : job.lead?.displayName ?? "개발팀장")
-            case .relay(let item): StudioRelayLine(item: item)
-            case .paseo(_, let actor, let text): StudioPaseoFolded(actor: actor, text: text)
-            case .fromPaseoApp(_, let text): StudioPaseoMessage(actor: "user", text: text, source: StudioPaseoMessage.paseoAppLabel)
-            case .instruction(_, let text):
-                StudioPaseoFolded(actor: "user", text: text, title: StudioPaseoFolded.instructionHeading,
-                                  identifier: "studio.paseo.instruction")
-            case .fromLead(_, let text):
-                StudioPaseoMessage(actor: "lead", text: text,
-                                   name: (job.lead?.displayName ?? "개발팀장") + StudioPaseoMessage.leadToPaseoSuffix)
-            case .photos(_, let images): StudioTimelinePhotos(workspace: workspace, job: job, images: images)
+            Group {
+                switch row {
+                case .message(_, let actor, let text): StudioPaseoMessage(actor: actor, text: text)
+                case .reasoning(_, let text): StudioPaseoReasoning(text: text)
+                case .tools(_, let lines): StudioPaseoTools(lines: lines)
+                case .event(_, let kind, let text): StudioPaseoEvent(kind: kind, text: text)
+                case .card(_, let card): StudioFlowCardView(card: card, job: job, actions: workspace)
+                case .lead(_, let actor, let text):
+                    StudioPaseoMessage(actor: actor, text: text, name: actor == "user" ? nil : job.lead?.displayName ?? "개발팀장")
+                case .relay(let item): StudioRelayLine(item: item)
+                case .paseo(_, let actor, let text): StudioPaseoFolded(actor: actor, text: text)
+                case .fromPaseoApp(_, let text): StudioPaseoMessage(actor: "user", text: text, source: StudioPaseoMessage.paseoAppLabel)
+                case .instruction(_, let text):
+                    StudioPaseoFolded(actor: "user", text: text, title: StudioPaseoFolded.instructionHeading,
+                                      identifier: "studio.paseo.instruction")
+                case .fromLead(_, let text):
+                    StudioPaseoMessage(actor: "lead", text: text,
+                                       name: (job.lead?.displayName ?? "개발팀장") + StudioPaseoMessage.leadToPaseoSuffix)
+                case .photos(_, let images): StudioTimelinePhotos(workspace: workspace, job: job, images: images)
+                }
             }
+            .background(StudioHistoryMarker(id: row.id))
         }
     }
 }

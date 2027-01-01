@@ -597,7 +597,9 @@ def test_notify_failure_does_not_stop_the_work(dev):
 def test_head_methods_cannot_decide_for_the_user(dev):
     assert {n for n in dir(JobService) if "head" in n and not n.startswith("_")} == \
         {"head_jobs", "head_live", "head_start", "head_tell", "head_view", "head_waits", "unlink_head",
-         "unlink_head_project"}
+         "unlink_head_project", "head_close"}
+    assert set(inspect.signature(JobService.head_close).parameters) == \
+        {"self", "server_id", "head_topic_id", "origin_key", "topic_id", "force", "allowed"}
     assert set(inspect.signature(JobService.head_start).parameters) == \
         {"self", "server_id", "head_profile", "head_topic_id", "origin_key", "title", "instruction", "start"}
     assert set(inspect.signature(JobService.head_tell).parameters) == \

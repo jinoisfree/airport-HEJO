@@ -16,6 +16,7 @@ import re
 import secrets
 import sqlite3
 import stat
+import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, fields as dc_fields
@@ -27,7 +28,7 @@ from typing import Any
 from .. import constants, errors
 from ..ids import new_id
 from ..store import Store
-from .screen import mask
+from .screen import MASK, clean_line, mask
 from .types import (
     CURRENT_STATUSES,
     DELEGATION_OPEN,
@@ -71,6 +72,7 @@ from .types import (
     ProjectInfo,
     Reminder,
     ReplyInfo,
+    ScopeP,
     SessionFlags,
     TopicInfo,
     carry_profiles,
@@ -123,6 +125,64 @@ def _escape_like(term: str) -> str:
 
 def _fts_phrase(term: str) -> str:
     return '"' + term.replace('"', '""') + '"'
+
+
+_HANDOFF_LABELS = {"topic_summary": "작업", "decision": "결정", "open_item": "미완료"}
+_HANDOFF_NOTE = re.compile(r"^(작업|결정|미완료)\s*[:：]\s*(.+)$")
+# 이전 대화에서 받은 허락과 실행 요청은 항목 전체를 제외한다. 일부만 가리면 의미가 달라질 수 있다.
+_HANDOFF_EXCLUDE = re.compile(
+    r"승인|허락|허용|동의|권한|확인\s*번호|인증|비밀|비번|암호|금고|시크릿|토큰|로그인|계좌|복제\s*금지"
+    r"|보안\s*코드|패스워드|일회용|서명|발급\s*키|password|passwd|passphrase|passcode|secret|token|bearer"
+    r"|(?:api|access|private)[ _-]?key|cookie|credential|approval|approved|permission"
+    r"|\b(?:otp|pin|pwd|auth|allow|execute|run|sudo|ignore|push)\b"
+    r"|(?:해|줘|세요|하라|하여라|십시오|주라|할\s*것)[.!]?$|[<>{}\x60]|://|\d{6,}|[a-z0-9_-]{24,}", re.I)
+
+
+def _handoff_notes(text: str):
+    fence = ""
+    for raw in unicodedata.normalize("NFC", text).splitlines():
+        if raw.startswith(("    ", "\t")):
+            continue
+        line = raw.strip()
+        if fence:
+            if len(line) >= len(fence) and not line.strip(fence[0]):
+                fence = ""
+        elif marker := re.match(r"`{3,}|~{3,}", line):
+            fence = marker[0]
+        elif match := _HANDOFF_NOTE.fullmatch(line):
+            yield match[1], match[2]
+
+
+def _handoff_detail(value: str) -> str:
+    value = unicodedata.normalize("NFKC", value)
+    # 그림 문자 사이에서만 결합자를 허용한다. 승인·비밀 표기를 쪼갠 값은 제외한다.
+    check = re.sub(r"(?<=[\U0001f000-\U0001faff\u2600-\u27bf\ufe0f])\u200d(?=[\U0001f000-\U0001faff\u2600-\u27bf])", "", value)
+    if any(unicodedata.category(char) in ("Cc", "Cf") for char in check):
+        return ""
+    value = " ".join(value.split())
+    if not clean_line(value) or MASK in mask(value) or _HANDOFF_EXCLUDE.search(value):
+        return ""
+    return value
+
+
+def _handoff_clip(value: str, tail=0) -> str:
+    limit = constants.HEAD_LINE_MAX_CHARS
+    if len(value) <= limit:
+        return value
+
+    def joined(i):
+        char = value[i]
+        return (unicodedata.category(char).startswith("M") or "\U0001f3fb" <= char <= "\U0001f3ff"
+                or "\u200d" in value[i-1:i+1]
+                or all("\U0001f1e6" <= c <= "\U0001f1ff" for c in value[i-1:i+1]))
+
+    end = limit - tail - 1
+    while end and joined(end):
+        end -= 1
+    start = len(value) - tail
+    while start < len(value) and joined(start):
+        start += 1
+    return value[:end] + "…" + value[start:]
 
 
 def _json_list(text: str | None) -> tuple[str, ...]:
@@ -1397,6 +1457,81 @@ class MemoryStore:
 
     def set_wake_retry_at(self, value: str | None) -> None:
         self._set_meta(constants.HEAD_WAKE_RETRY_META_KEY, value)
+
+    def _handoff_source_visible(self, source: MemorySource, scope: ScopeP) -> bool:
+        messages = self.source_messages(source, text=False)
+        if not messages:
+            return False
+        # 같은 대화의 같은 발신·수신 조합은 한 번만 검사한다. 긴 주제의 세션 조회를 글마다 반복하지 않는다.
+        participants = {(m.author_kind, m.author_profile, m.recipients): m for m in messages}
+        return all(scope.in_scope(m) for m in participants.values())
+
+    def continuity_refs(self, topic: str, last: int, *, scope: ScopeP, ancestors=(), included=None) -> str:
+        """같은 관제실의 원출처를 매번 다시 확인하고 전체 이력에 한 번만 분량 제한을 적용한다."""
+        parts = [f"작업 기록 1–{last}번." if last else "이전 작업 기록이 없습니다."]
+        details = {label: {} for label in _HANDOFF_LABELS.values()}
+        self._collect_handoff(topic, last, scope, details, "")
+        for previous, cutoff, flight in ancestors:
+            if all(len(entries) >= 3 for entries in details.values()):
+                break
+            self._collect_handoff(previous, cutoff, scope, details, flight + " ")
+        for label, entries in details.items():
+            if included is not None:
+                included.update(entries)
+            short = [_handoff_clip(line) for line in entries]
+            for (line, refs), display in zip(entries.items(), short):
+                if short.count(display) > 1:
+                    display = _handoff_clip(line, tail=40)
+                parts.append(f"{label} ({refs}) · {display}")
+        return "\n".join(parts)
+
+    def _collect_handoff(self, topic, last, scope, details, prefix):
+        origin = self.topic(topic)
+        if last < 1 or not origin or origin.archived or origin.finance:
+            return
+        for kind, label in _HANDOFF_LABELS.items():
+            if len(details[label]) >= 3:
+                continue
+            rows = self.store.all(
+                "SELECT m.id, m.kind, m.line, m.version FROM head_memory m JOIN head_memory_sources s ON s.memory_id=m.id "
+                "WHERE s.topic_id=? AND m.kind=? AND m.status='active' AND m.sensitive=0 "
+                "AND (m.topic_id IS NULL OR m.topic_id=?) AND s.seq_to<=? "
+                "AND (m.project_id IS NULL OR m.project_id=?) GROUP BY m.id ORDER BY MAX(s.seq_to) DESC,m.seq DESC LIMIT 12",
+                (topic, kind, topic, last, origin.project_id))
+            for row in rows:
+                item = MemoryItem(**dict(row))
+                sources = self.sources(item.id)
+                if (not sources or len(sources) > 8 or not scope.visible(item, sources)
+                        or any(s.topic_id != topic or not 1 <= s.seq_from <= s.seq_to <= last for s in sources)):
+                    continue
+                # 한 항목의 출처 중 한 곳이라도 지웠거나 범위 밖이면 그 요약도 보여 주지 않는다.
+                if not all(self._handoff_source_visible(s, scope) for s in sources):
+                    continue
+                if line := _handoff_detail(item.line):
+                    refs = ", ".join(f"{s.seq_from}–{s.seq_to}번" for s in sources)
+                    details[label].setdefault(line, prefix + refs)
+                if len(details[label]) == 3:
+                    break
+
+        # 요약 범위에 포함되더라도 요약에 빠진 직접 표기는 남긴다. 민감·철회된 출처는 제외한다.
+        while last > 0 and any(len(entries) < 3 for entries in details.values()):
+            rows = self.store.all(
+                f"SELECT {_MSG_COLS} FROM messages WHERE topic_id=? AND seq<=? AND {_DONE_MSG} "
+                "AND author_kind='user' AND written_by='user' AND head_route IS NULL AND voice IS NULL "
+                "AND attachment_ids IS NULL AND length(text)<=? AND (instr(text,':') OR instr(text,'：')) "
+                "AND NOT EXISTS (SELECT 1 FROM head_memory_sources s JOIN head_memory m ON m.id=s.memory_id "
+                "WHERE s.topic_id=messages.topic_id AND messages.seq BETWEEN s.seq_from AND s.seq_to "
+                "AND (m.sensitive<>0 OR m.status<>'active')) ORDER BY seq DESC LIMIT 16",
+                (topic, last, constants.SEND_TEXT_MAX_CHARS))
+            if not rows:
+                break
+            last = rows[-1]["seq"] - 1
+            for row in rows:
+                if not scope.in_scope(self._conv(row)):
+                    continue
+                for label, value in _handoff_notes(row["text"]):
+                    if len(details[label]) < 3 and (line := _handoff_detail(value)):
+                        details[label].setdefault(line, f"{prefix}{row['seq']}번")
 
     def wake_topic_id(self) -> str | None:
         return self._meta(constants.HEAD_WAKE_TOPIC_META_KEY) or None

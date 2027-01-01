@@ -148,7 +148,14 @@ export function applyChatEvent(chat, { type, data }, replay = false) {
   if (type === 'message.created') return applyMoved(addCreated(chat, data.message), data.moved);
   if (type === 'message.delta') return addDelta(chat, data);
   if (type === 'message.activity') return addActivity(chat, data, replay);
-  if (type === 'message.completed') return putMessage(dropStream(chat, data.message.id), data.message);
+  if (type === 'message.completed') {
+    const message = data.message;
+    const live = chat.items.find(item => item.id === message.id);
+    const segment = replySegment(live, message, chat.items);
+    if (segment === 'past' || (segment === 'same' && live && !isFinished(message) && !message.voice
+        && !message.text && (live.text || live.preludes?.length))) return chat;
+    return putMessage(dropStream(chat, message.id), message);
+  }
   if (type === 'setting.changed') return putAttached(chat, 'setting_changes', data.changes);
   if (type === 'sms.changed') return putAttached(chat, 'sms_cards', [data.card]);
   if (type === 'choice.changed') return putAttached(chat, 'choice_cards', [data.card]);
@@ -173,6 +180,34 @@ function keepClosedChoices(local, incoming) {
 }
 
 const isFinished = (message) => message.state !== 'streaming';
+
+// 진행 중인 답의 id는 분리 뒤에도 같다. 앞 글이 조회 범위 밖이면 옛 순번까지 읽어 함께 반영한다.
+function outsideReplyPage(local, message, page) {
+  return page.page.before && local && !isFinished(local) && !local.voice && local.delivery_id
+    && (local.text.trim() || local.preludes?.length) && local.seq < page.items[0].seq
+    && local.id === message.id && local.delivery_id === message.delivery_id && local.seq < message.seq;
+}
+
+export function needsReplyPage(items, page, replace) {
+  if (!page.page.before || !page.items.length) return false;
+  // 410 뒤 목록을 교체할 때는 분리 신호가 먼저 와서 이미 저장된 앞 답도 같은 전달까지 다시 읽는다.
+  if (replace) {
+    const deliveries = new Set(page.items.map(m => m.delivery_id).filter(Boolean));
+    if (items.some(m => m.reply_part && !m.voice && m.seq < page.items[0].seq && deliveries.has(m.delivery_id))) return true;
+  }
+  return items.some(local => !isFinished(local) && page.items.some(message => outsideReplyPage(local, message, page)));
+}
+
+// 일반 답은 id를 재사용한다. 한 순번의 본문·앞말·활동·조각만 서로 합칠 수 있다.
+function replySegment(local, message, items, activityId) {
+  if (!local || message.voice || isFinished(message) || !message.delivery_id
+      || message.delivery_id !== local.delivery_id) return 'same';
+  if (isFinished(local) || message.seq < local.seq) return 'past';
+  if (message.seq > local.seq) return 'next';
+  if (items.some(part => part.reply_part && part.delivery_id === message.delivery_id
+      && (part.seq === message.seq || (activityId && part.activities.some(a => a.id === activityId))))) return 'past';
+  return 'same';
+}
 const isKnown = (state, message) => state.chat.topicId === message.topic_id && state.chat.items.some((item) => item.id === message.id);
 const streamsOf = (chat) => chat.streams || {};
 const askRefresh = (chat) => ({ ...chat, refresh: (chat.refresh || 0) + 1 });
@@ -225,6 +260,13 @@ function putMessage(chat, received) {
 /** 재생된 생성 이벤트가 이미 가진(끝났을 수 있는) 메시지를 처음으로 되돌리지 않게 한다. */
 function addCreated(chat, message) {
   const known = chat.items.find((item) => item.id === message.id);
+  if (!known && message.reply_part && message.delivery_id && !message.voice) {
+    const live = chat.items.find(item => !isFinished(item) && item.delivery_id === message.delivery_id && item.seq === message.seq);
+    if (live) {
+      const activities = live.activities.filter(a => !message.activities.some(moved => moved.id === a.id));
+      chat = putMessage(dropStream(chat, live.id), { ...live, text: '', preludes: undefined, [bubbleEnds]: undefined, activities });
+    }
+  }
   if (!known) return putMessage(chat, message);
   return message.seq > known.seq ? putMessage(chat, withSeq(known, message.seq)) : chat;
 }
@@ -288,6 +330,8 @@ function addActivity(chat, { message_id: id, delivery_id: delivery, activity, pr
   const at = chat.items.findIndex((item) => item.id === id);
   if (at < 0) return chat;
   const message = chat.items[at];
+  // 활동에는 순번이 없다. 이미 앞 글에 속한 활동이면 그 앞말도 같은 구간에 남긴다.
+  if (replay && replySegment(message, message, chat.items, activity.id) === 'past') return chat;
   const activities = message.activities || [];
   const index = activities.findIndex((item) => item.id === activity.id);
   if (index >= 0 && activity.state === 'running' && activities[index].state !== 'running') return chat;
@@ -296,7 +340,8 @@ function addActivity(chat, { message_id: id, delivery_id: delivery, activity, pr
   const next = index >= 0 ? activities.with(index, activity) : [...activities, activity].slice(-ACTIVITIES_MAX);
   const updated = { ...message, activities: next };
   const preludes = message.preludes ?? [];
-  if (prelude && message.state === 'streaming' && message.author_kind === 'agent' && delivery && message.delivery_id === delivery
+  // 계속 실행 중인 활동은 새 순번에도 남지만, 이미 반영한 시작 신호의 앞말은 따라가지 않는다.
+  if (prelude && (!replay || index < 0) && message.state === 'streaming' && message.author_kind === 'agent' && delivery && message.delivery_id === delivery
     && Array.isArray(preludes) && prelude.index === preludes.length) {
     updated.preludes = [...preludes, prelude];
   }
@@ -556,7 +601,17 @@ export function mergeMessagePage(state, topicId, page, mode) {
   // 이어 읽는 사이 답이 옮겨지면 한 글이 두 번 들어 있을 수 있어 id로 한 번만 둔다.
   const incoming = new Map();
   for (const message of page.items) {
-    const local = incoming.get(message.id) || known.get(message.id);
+    let local = incoming.get(message.id) || known.get(message.id);
+    const segment = replySegment(local, message, chat.items);
+    if (segment === 'past' || outsideReplyPage(local, message, page)) {
+      incoming.set(message.id, local);
+      continue;
+    }
+    // 재연결 전의 앞말·활동은 이미 다른 순번으로 옮겨졌을 수 있다. 조회 중 온 이벤트는 뒤에서 재생한다.
+    if (segment === 'next' || (streams[message.id]?.waiting && local && !isFinished(local) && !isFinished(message) && !message.voice)) {
+      if (!streams[message.id]?.waiting) delete streams[message.id];
+      local = undefined;
+    }
     const reply = keepBubbleEnds(local, mergeMessage(local, message, streams));
     const merged = withSeq(reply, Math.max(message.seq, local?.seq ?? 0));
     // 옮겨지기 전에 읽은 페이지는 옮겨진 자리의 앞이 이어졌는지 알려 주지 않는다.

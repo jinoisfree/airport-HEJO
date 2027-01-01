@@ -363,3 +363,44 @@ def test_real_connector_unsupported_and_stopped(setup, token):
     finally:
         daemon.stop()
     assert discovery.readiness(fresh=True)["state"] == "daemon_stopped"
+
+
+def test_list_does_not_wait_for_discovery_or_repeat_its_catalog(setup):
+    import threading
+    import time
+    from hejo_app.studio.development import Caller
+    from hejo_app.studio.service import build_jobs
+
+    setup.install()
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    class SlowConnection:
+        def catalog(self):
+            calls.append(True)
+            started.set()
+            assert release.wait(5)
+            return setup.result
+
+    discovery = setup.discovery(connect=lambda *_: SlowConnection())
+    service = build_jobs(setup.tmp / "jobs.db", lambda *_: False, {}, discovery=discovery)
+    caller = Caller("local", frozenset({"atlas"}))
+
+    def listed():
+        return service.command(caller, {"command": "list", "developer": "atlas"})
+
+    try:
+        first = listed()
+        assert started.wait(2)
+        assert first["models"] == [] and "readiness" not in first
+        assert listed() == first
+    finally:
+        release.set()
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        page = listed()
+        if page["models"]:
+            break
+        time.sleep(0.01)
+    assert page["models"] == setup.result and page["readiness"]["state"] == "ready"
+    assert calls == [True]

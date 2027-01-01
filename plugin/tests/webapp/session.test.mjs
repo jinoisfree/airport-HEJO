@@ -276,6 +276,56 @@ test('이어받은 뒤에는 열린 대화와 대기를 다시 읽어 멈춘 답
   assert.equal(env.count('topics'), topics + 1, '삭제는 이벤트로 오지 않아 목록도 다시 읽는다');
 });
 
+for (const state of ['streaming', 'completed']) {
+  test(`재연결 때 앞 답이 페이지 밖이면 두 구간을 함께 읽는다 (${state})`, async () => {
+    const old = message('t1', 2, { delivery_id: 'd', text: '앞부분', state: 'streaming' });
+    const part = { ...old, id: 'part', reply_part: true, state: 'completed' };
+    const next = { ...old, seq: 32, text: '뒤', state };
+    const middle = range('t1', 3, 31);
+    const env = await setup({ messages: () => page([old, ...middle]) }).ready();
+    await env.session.selectTopic('t1');
+    const older = deferred();
+    env.on.messages = (_, { before }) => before ? older.promise : page([...middle, next], { before: 'c3' });
+    const reads = env.count('messages');
+    await env.live(true);
+    assert.equal(env.count('messages') - reads, 2);
+    const texts = () => env.state.chat.items.filter(m => m.delivery_id === 'd').map(m => m.text);
+    assert.deepEqual(texts(), ['앞부분']);
+    older.resolve(page([part]));
+    await settle();
+    assert.deepEqual(texts(), ['앞부분', '뒤']);
+    env.emit(...created(part));
+    assert.deepEqual(texts(), ['앞부분', '뒤']);
+  });
+}
+
+test('410 뒤 분리 신호가 먼저 오면 앞 답까지 다시 읽은 뒤 한꺼번에 교체한다', async () => {
+  const old = message('t1', 2, { delivery_id: 'd', text: '앞부분', state: 'streaming' });
+  const part = { ...old, id: 'part', reply_part: true, state: 'completed' };
+  const next = { ...old, seq: 32, text: '뒤' };
+  const middle = range('t1', 3, 31);
+  const env = await setup({ messages: () => page([message('t1', 1), old, ...middle]) }).ready();
+  await env.session.selectTopic('t1');
+  const latest = deferred(), older = deferred();
+  env.on.messages = (_, { before }) => before ? older.promise : latest.promise;
+  env.stream.handlers.onReady({ resumed: false });
+  env.stream.handlers.onReset();
+  await settle();
+  env.emit(...created(part));
+  env.emit('message.completed', { topic_id: 't1', message: { ...next, text: '' } });
+  env.emit(...delta('t1', 2, 0, '뒤'));
+  const texts = () => env.state.chat.items.filter(m => m.delivery_id === 'd').map(m => m.text);
+  assert.deepEqual(texts(), ['앞부분', '뒤']);
+  latest.resolve(page([...middle, next], { before: 'c3' }));
+  await settle();
+  assert.deepEqual(texts(), ['앞부분', '뒤']);
+  older.resolve(page([part])); // 서버에서 지워진 1번은 남기지 않는다.
+  await settle();
+  assert.deepEqual(texts(), ['앞부분', '뒤']);
+  assert.equal(seqs(env)[0], 2);
+  assert.equal(env.state.chat.before, null);
+});
+
 test('끊긴 동안의 빈틈은 이전 페이지로 메우고, 너무 크면 교체한다', async () => {
   const env = await setup({ messages: (id) => page(range(id, 1, 3)) }).ready();
   await env.session.selectTopic('t1');

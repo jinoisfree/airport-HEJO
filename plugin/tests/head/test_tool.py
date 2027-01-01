@@ -242,6 +242,7 @@ def test_schema_is_one_command_object():
     assert command["properties"]["action"]["enum"] == [
         "index", "search", "read", "connect", "photo", "note", "remind", "forget", "zone", "files", "file_save", "file_delete",
         "dev_list", "dev_start", "dev_tell", "dev_ship", "dev_branch",
+        "dev_close",
         "schedule_list", "schedule_add", "schedule_change", "schedule_pause", "schedule_resume", "schedule_run", "schedule_stop",
         "schedule_remove", "settings_list", "settings_set", "settings_open",
         "sms_chats", "sms_read", "sms_search", "sms_send", "sms_remind"]

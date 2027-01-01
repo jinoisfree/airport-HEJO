@@ -36,7 +36,7 @@ enum DevPassMetrics {
 enum DevPassPresentation {
     /// 진행 선 한 칸의 모양.
     enum Segment: Equatable {
-        case done, now, todo
+        case done, now, todo, unknown, skipped
     }
 
     static let flipHelp = "눌러서 뒤집기"
@@ -161,6 +161,7 @@ struct DevPassHeader: View {
     let side: DevSide
     let onFlip: () -> Void
     @Environment(\.palette) private var palette
+    @Environment(\.flightDisplay) private var flight
 
     init(link: DevLink, side: DevSide, onFlip: @escaping () -> Void) {
         self.link = link
@@ -180,14 +181,14 @@ struct DevPassHeader: View {
 
     private var ticket: some View {
         HStack(spacing: 0) {
-            DevPassInfo(link: link)
+            DevPassInfo(link: link, flight: flight)
                 .padding(.horizontal, BoardingPassMetrics.bodyHorizontalPadding)
                 .padding(.vertical, DevPassMetrics.bodyVerticalPadding)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .help(link.title)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(DevPassPresentation.accessibilityLabel(link))
+                .accessibilityLabel(flight?.ticketLabel(link) ?? DevPassPresentation.accessibilityLabel(link))
             DevPassStub(
                 side: side, showsDot: DevPassPresentation.showsDot(side: side, attention: link.attention), onFlip: onFlip)
         }
@@ -195,8 +196,13 @@ struct DevPassHeader: View {
         .clipShape(RoundedRectangle(cornerRadius: BoardingPassMetrics.cornerRadius))
         .overlay(
             RoundedRectangle(cornerRadius: BoardingPassMetrics.cornerRadius)
-                .strokeBorder(DevPassPresentation.border(link.status, isDark: palette.isDark), lineWidth: 1)
+                .strokeBorder(border, lineWidth: 1)
                 .allowsHitTesting(false))
+    }
+
+    private var border: Color {
+        if let flight, flight.board == nil { return palette.cardBorder }
+        return DevPassPresentation.border(flight?.board ?? link.status, isDark: palette.isDark)
     }
 
     /// 펀치 구멍 중심이 절취선 위에 오도록 오른쪽에서 들인 거리(기본 탑승권과 같다).
@@ -210,10 +216,13 @@ struct DevPassHeader: View {
 /// 표 본문 세 줄. 상태판과 단계 이름은 줄지 않고 제목만 말줄임된다.
 struct DevPassInfo: View {
     let link: DevLink
+    var flight: StudioFlightDisplay? = nil
     @Environment(\.palette) private var palette
 
     var body: some View {
-        let tint = DevPassPresentation.tint(link.status, isDark: palette.isDark)
+        let status = flight?.board ?? link.status
+        let neutral = flight != nil && flight?.board == nil
+        let tint = neutral ? palette.cardSubtle : DevPassPresentation.tint(status, isDark: palette.isDark)
         VStack(alignment: .leading, spacing: 0) {
             Text(DevPassPresentation.codeLine(flight: link.flight))
                 .font(.mono(BoardingPassMetrics.codeFontSize, .medium))
@@ -229,7 +238,8 @@ struct DevPassInfo: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 FlapTiles(
-                    cells: Array(DevPassPresentation.statusWord(link.status)), ink: DevPassPresentation.tileInk(link.status),
+                    cells: Array(flight?.word ?? DevPassPresentation.statusWord(status)),
+                    ink: neutral ? .white : DevPassPresentation.tileInk(status),
                     size: BoardingPassMetrics.flapCellSize, fontSize: BoardingPassMetrics.flapFontSize)
                     .fixedSize()
                     .layoutPriority(1)
@@ -237,8 +247,8 @@ struct DevPassInfo: View {
             .frame(height: DevPassMetrics.titleLineHeight)
             .padding(.top, DevPassMetrics.codeToTitle)
             HStack(spacing: DevPassMetrics.progressSpacing) {
-                DevPassProgressLine(stage: link.stage, status: link.status, tint: tint)
-                Text(DevPassPresentation.stageName(link.stage))
+                DevPassProgressLine(stage: link.stage, status: status, tint: tint, steps: flight?.steps)
+                Text(flight?.title ?? DevPassPresentation.stageName(link.stage))
                     .font(.system(size: DevPassMetrics.stageFontSize, weight: .semibold))
                     .foregroundStyle(tint)
                     .lineLimit(1)
@@ -257,16 +267,21 @@ struct DevPassProgressLine: View {
     let stage: DevStage
     let status: DevStatus
     let tint: Color
+    var steps: [DevPassPresentation.Segment]? = nil
     @Environment(\.palette) private var palette
     @EffectiveReduceMotion private var reduceMotion
 
     var body: some View {
         HStack(spacing: DevPassMetrics.segmentSpacing) {
-            ForEach(Array(DevPassPresentation.segments(stage).enumerated()), id: \.offset) { _, segment in
+            ForEach(Array((steps ?? DevPassPresentation.segments(stage)).enumerated()), id: \.offset) { _, segment in
                 switch segment {
-                case .done: bar(palette.cardInk.opacity(0.44))
-                case .todo: bar(palette.cardInk.opacity(0.11))
-                case .now: current
+                case .done: bar(steps == nil ? palette.cardInk.opacity(0.44) : palette.ok.opacity(0.65))
+                case .todo, .skipped: bar(palette.cardInk.opacity(0.11))
+                case .unknown:
+                    FlightUnknownLine().stroke(palette.cardSubtle, style: FlightUnknownLine.dash)
+                        .frame(height: DevPassMetrics.segmentHeight)
+                case .now:
+                    if steps == nil { current } else { bar(tint) }
                 }
             }
         }

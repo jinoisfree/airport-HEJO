@@ -229,6 +229,24 @@ private func temporarySettings() -> (PetSettings, UserDefaults, () -> Void) {
 // MARK: P3 바로 답하기
 
 @Suite @MainActor struct PetP3Tests {
+    @Test func p3_runningReplyUsesSteerAndKeepsClientID() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/health", .ok(Fixture.health(epoch: $0.epoch, split: true)))
+            runningScene($0)
+            $0.plugin("POST", "/topics/topic_a/messages", .created(Fixture.sendResult(
+                message: Fixture.message("msg_u9", seq: 9, user: true, text: "추가"),
+                deliveries: [Fixture.delivery("dlv_s", message: "msg_u9", state: "running", reply: "msg_run")])))
+        }
+        defer { h.cleanup() }
+        #expect(h.model.chatPreferences.defaultSendMode == .steer)
+        let actions = TerminalModelPetActions(model: h.model, plugin: { h.model.pluginClient })
+        #expect(await actions.sendReply(topicID: "topic_a", text: "추가", to: ["atlas"], clientMessageID: "cmid_1"))
+        let posts = h.server.sent("POST", "/topics/topic_a/messages")
+        #expect(posts.count == 1)
+        #expect(posts.first?.json["mode"] == .string("steer"))
+        #expect(posts.first?.json["client_message_id"] == .string("cmid_1"))
+    }
+
     private func rig(plugin: Bool = true, ids: [String] = []) async throws -> (PetScriptedServer, TerminalModel, PetActionRunner) {
         let server = PetScriptedServer()
         let model = try await petConnectedModel(server)

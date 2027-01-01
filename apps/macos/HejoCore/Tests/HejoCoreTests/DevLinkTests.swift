@@ -63,6 +63,9 @@ struct DevLinkTests {
 
     @Test("AC-10 모르는 값은 intake·boarding·other, 없거나 null인 값은 intake·boarding·nil로 읽는다")
     func unknownAndMissingValues() throws {
+        #expect(try decode(DevLink.self, linkJSON()).reportedStage == nil)
+        #expect(try decode(DevLink.self, linkJSON(#","stage":"future""#)).reportedStage == nil)
+        #expect(try decode(DevLink.self, linkJSON(#","stage":"intake""#)).reportedStage == .intake)
         let unknown = try decode(DevLink.self, linkJSON(#","attention":"future","stage":"future","status":"future","hold":null"#))
         #expect(unknown.attention == .other && unknown.stage == .intake && unknown.status == .boarding)
         // 모르는 결정 대기도 다시 내보내고 읽으면 결정 대기로 남는다.

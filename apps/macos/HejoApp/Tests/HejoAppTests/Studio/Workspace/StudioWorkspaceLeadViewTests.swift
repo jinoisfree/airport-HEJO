@@ -10,6 +10,23 @@ import Testing
     typealias F = StudioFixture
     typealias Item = StudioDevTimelineItem
 
+    @Test func failedReadShowsRetryUntilConversationArrives() async throws {
+        let job = F.leadJob("L")
+        let studio = try await StudioHost(jobs: [job]) { fake in
+            await fake.setLead(F.leadPerson)
+            await fake.scriptStatus("L", .failure(F.lost))
+            await fake.scriptStatus("L", .success(F.status(job, timeline: [(1, "lead_message", "user", "새 지시")])))
+        }
+        defer { studio.close() }
+        await studio.settle { studio.labels.contains("다시 읽기") }
+        #expect(studio.labels.contains("다시 읽기"))
+        #expect(!studio.labels.contains { $0.contains("다시 보내면") })
+        await studio.workspace.tick()
+        await studio.settle { studio.labels.contains { $0.contains("새 지시") } }
+        #expect(studio.labels.contains { $0.contains("새 지시") })
+        #expect(!studio.labels.contains("다시 읽기"))
+    }
+
     @Test func leadChatMergesBubblesRelaysAndFoldedPaseo() async throws {
         let job = F.leadJob("L", title: "엑셀 분석 도구", session: "ses-1")
         let studio = try await StudioHost(jobs: [job]) { fake in

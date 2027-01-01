@@ -22,6 +22,7 @@ import Testing
     let window: NSWindow
     let probe: LatestGlideProbe
     private var events = 0
+    private var nextDelta: [String: Int] = [:]
 
     private init(h: TerminalHarness, window: NSWindow, probe: LatestGlideProbe) {
         self.h = h
@@ -262,7 +263,15 @@ import Testing
         func length() -> Int? { model.messages.items.first { $0.id == id }?.text.count }
         let start = try #require(length(), "조각을 받을 답 \(id)이 없다")
         let expected = start + text.count
-        emit("message.delta", #"{"topic_id":"topic_a","message_id":"\#(id)","delivery_id":"dlv_\#(id)","author_profile":"atlas","index":\#(events),"text":"\#(MessageFollowScrollTests.jsonEscaped(text))"}"#)
+        // 조각 번호는 SSE 사건 번호와 별개다. 목록에 먼저 온 본문도 0번부터 재생한다.
+        func delta(_ piece: String) {
+            let index = nextDelta[id, default: 0]
+            nextDelta[id] = index + 1
+            emit("message.delta", #"{"topic_id":"topic_a","message_id":"\#(id)","delivery_id":"dlv_\#(id)","author_profile":"atlas","index":\#(index),"text":"\#(MessageFollowScrollTests.jsonEscaped(piece))"}"#)
+        }
+        if nextDelta[id] == nil, let existing = model.messages.items.first(where: { $0.id == id })?.text,
+           !existing.isEmpty { delta(existing) }
+        delta(text)
         try #require(await waitUntil { length() == expected }, "조각이 모델에 반영되지 않았다(길이 \(length() ?? -1), 기대 \(expected))")
     }
 }

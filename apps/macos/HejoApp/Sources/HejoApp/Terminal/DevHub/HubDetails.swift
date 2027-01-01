@@ -58,6 +58,10 @@ extension HubItem {
         let attempt: Int
     }
 
+    func canRetry(_ item: HubItem) -> Bool {
+        !unsupported && item.state != "disconnected" && failures[item.id] != nil && loading[item.id] == nil
+    }
+
     func key(_ item: HubItem) -> ReadKey {
         ReadKey(item: item, attempt: retry[item.id] ?? 0)
     }
@@ -115,9 +119,11 @@ extension HubItem {
         } catch HejoError.invalidRequest, HejoError.invalidValue {
             guard !Task.isCancelled, loading[id] == token else { return }
             unsupported = true
-        } catch HejoError.notFound {
+        } catch HejoError.unauthorized, HejoError.forbidden, HejoError.notFound {
             guard !Task.isCancelled, loading[id] == token else { return }
-            failures[id] = "상세 내용을 불러올 수 없어요. 이전 서버에서는 일반 지시만 보낼 수 있어요."
+            pages[id] = nil
+            if pinned?.id == id { pinned = nil }
+            failures[id] = "이 개발 대화를 볼 수 없어요."
         } catch {
             guard !Task.isCancelled, loading[id] == token else { return }
             failures[id] = "개발 대화 연결 끊김"

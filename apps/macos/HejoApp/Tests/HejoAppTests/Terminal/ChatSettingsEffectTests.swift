@@ -18,10 +18,141 @@ private let running = ComposerKeyContext(mentionOpen: false, running: true, draf
 private let mention = ComposerKeyContext(mentionOpen: true, running: false, draftIsEmpty: false, browsingHistory: false)
 
 @Suite @MainActor struct ChatSettingsEffectTests {
-    // 기본값(설정을 건드리지 않음)은 6단계의 `ComposerKeyPolicy`와 같은 결정을 낸다.
-    @Test func defaultsDecideExactlyLikeComposerKeyPolicy() async {
+    @Test(arguments: [0,1,2]) func fourthFirstSend(kind:Int) async throws {
+        var gate:MockGate?
+        let path = "/topics/topic_a/messages"
+        let h = await TerminalHarness.make(ready:kind != 0) { server in
+            server.plugin("GET","/health",.ok(Fixture.health(epoch:server.epoch,split:kind == 1 ? nil : true)))
+            runningScene(server)
+            if kind == 0 { gate = server.gate("GET",path) }
+            server.plugin("POST",path,.created(Fixture.sendResult(message:Fixture.message("u",seq:9,user:true,text:"확인"),deliveries:[Fixture.delivery("d",message:"u",state:"queued")])))
+        }
+        let m = h.model
+        defer { gate?.open(); m.shutdown(); h.cleanup() }
+        if kind == 0 {
+            try #require(await waitUntil { h.server.sent("GET",path).count == 1 && m.selectedTopicID == "topic_a" })
+            #expect(!m.messages.hasLoadedInitialPage)
+            #expect(m.settingsStore.supportsSplitReplies)
+            #expect(m.selectedTopic?.status == .boarding)
+        } else {
+            let before = m.messages.generation
+            h.server.plugin("GET","/health",.ok(Fixture.health(epoch:h.server.epoch,split:kind == 1 ? true : nil)))
+            h.server.endEventStream()
+            try #require(await waitUntil(timeout:.seconds(7)) { m.eventStream == .live && m.messages.generation > before })
+        }
+        m.setDraftText("확인")
+        try #require(m.canSendDraft)
+        try #require(await m.sendDraft())
+        let modes = h.server.sent("POST",path).map { $0.json["mode"] }
+        print("FIRSTSEND",kind,m.settingsStore.supportsSplitReplies,m.messages.hasLoadedInitialPage,h.server.sent("GET","/health").count,modes)
+        #expect(modes == [.string(kind == 2 ? "queue" : "steer")])
+    }
+
+    @Test(arguments: [nil,false,true] as [Bool?]) func fourthStartup(flag: Bool?) async throws {
+        var gate: MockGate?
+        let h = await TerminalHarness.make(ready:false) { server in
+            server.plugin("GET","/health",.ok(Fixture.health(epoch:server.epoch,split:flag)))
+            gate = server.gate("GET","/health")
+            runningScene(server)
+            server.plugin("POST","/topics/topic_a/messages",.created(Fixture.sendResult(message:Fixture.message("u",seq:9,user:true,text:"확인"),deliveries:[Fixture.delivery("d",message:"u",state:"queued")])))
+        }
+        let m = h.model
+        defer { gate?.open(); m.shutdown(); h.cleanup() }
+        try #require(await waitUntil { h.server.sent("GET","/health").count == 1 })
+        #expect(!m.settingsStore.supportsSplitReplies)
+        #expect(m.chatPreferences.defaultSendMode == .queue)
+        #expect(m.selectedTopicID == nil)
+        m.setDraftText("대기")
+        #expect(await m.sendDraft() == false)
+        #expect(h.server.sent("POST","/topics/topic_a/messages").isEmpty)
+        gate?.open()
+        await h.waitReady()
+        m.setDraftText("확인")
+        #expect(await m.sendDraft())
+        let modes = h.server.sent("POST","/topics/topic_a/messages").map { $0.json["mode"] }
+        print("STARTUP",flag as Any,modes)
+        #expect(modes == [.string(flag == true ? "steer" : "queue")])
+        #expect(h.server.sent("GET","/health").count == 1)
+    }
+
+    @Test func splitBeforeListUsesTheSameKeysAndButton() async {
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/health", .ok(Fixture.health(epoch: $0.epoch, split: true)))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        #expect(m.chatPreferences.resolve(event(.returnKey), context: idle) == .send(.steer))
+        #expect(ComposerSendHints.buttonMode(m.chatPreferences, running: false) == .steer)
+        #expect(m.chatPreferences.resolve(event(.returnKey, option: true), context: idle) == .send(.queue))
+        h.change(ChatPreferences.Keys.defaultSendMode, to: "queue")
+        #expect(m.chatPreferences.resolve(event(.returnKey), context: idle) == .send(.queue))
+        #expect(ComposerSendHints.buttonMode(m.chatPreferences, running: false) == .queue)
+    }
+
+    @Test func reconnectHealthFailurePreservesSupportAndSpacesRetries() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/health", .ok(Fixture.health(epoch: $0.epoch, split: true)))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let server = h.server
+        server.plugin("GET", "/health", .failure(.timedOut))
+        server.endEventStream()
+        try #require(await waitUntil(timeout: .seconds(7)) {
+            server.sent("GET", "/health").count == 2 && h.model.eventStream == .live
+        })
+        let checked = ContinuousClock.now
+        #expect(h.model.settingsStore.supportsSplitReplies)
+        server.plugin("GET", "/health", .ok(Fixture.health(epoch: server.epoch, split: false)))
+        server.endEventStream()
+        try #require(await waitUntil(timeout: .seconds(7)) {
+            server.sent("GET", "/health").count == 3 && h.model.eventStream == .live
+        })
+        #expect(ContinuousClock.now - checked >= .milliseconds(1700))
+        #expect(!h.model.settingsStore.supportsSplitReplies)
+    }
+
+    @Test func splitHealthAcrossConnections() async throws {
+        let h = await TerminalHarness.make { server in
+            server.plugin("GET", "/health", .ok(Fixture.health(epoch: server.epoch, split: true)))
+        }
+        let m = h.model
+        defer { m.shutdown(); h.cleanup() }
+        #expect(m.chatPreferences.defaultSendMode == .steer)
+        #expect(h.server.sent("GET", "/health").count == 1)
+        h.server.plugin("GET", "/health", .failure(.timedOut))
+        await m.connectAndLoad()
+        #expect(m.settingsStore.supportsSplitReplies)
+        for flag in [false, true, nil] as [Bool?] {
+            h.server.plugin("GET", "/health", .ok(Fixture.health(epoch: h.server.epoch, split: flag)))
+            await m.connectAndLoad()
+            #expect(m.settingsStore.supportsSplitReplies == (flag == true))
+        }
+        await h.waitReady()
+        let current = Fixture.message("msg_run", seq: 3, text: "", state: "streaming", delivery: "dlv_run")
+        let running = Fixture.delivery("dlv_run", message: "msg_u1", state: "running", reply: "msg_run")
+        h.server.emit("message.completed", id: "aa-1", data: EventJSON.completed(message: current, delivery: running))
+        try #require(await waitUntil { m.messages.items.contains { $0.id == "msg_run" } })
+        #expect(m.chatPreferences.defaultSendMode == .queue)
+        #expect(h.server.sent("GET", "/health").count == 5)
+
+        let other = MockHejoServer()
+        Fixture.installStandard(other)
+        other.plugin("GET", "/health", .ok(Fixture.health(epoch: "b2c3", split: true)))
+        let connector = HejoConnector(baseURL: URL(string: "http://127.0.0.1:9120")!, transport: other,
+                                      credentialStore: InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1")))
+        m.adopt(await connector.connect())
+        #expect(m.settingsStore.supportsSplitReplies)
+        #expect(other.sent("GET", "/health").count == 1)
+        await m.connectAndLoad()
+        #expect(!m.settingsStore.supportsSplitReplies)
+    }
+
+    // 대기 설정은 6단계의 `ComposerKeyPolicy`와 같은 결정을 낸다.
+    @Test func queueDecidesExactlyLikeComposerKeyPolicy() async {
         let h = await TerminalHarness.make(ready: false)
         defer { h.cleanup() }
+        #expect(h.model.chatPreferences.defaultSendMode == .queue)
+        h.change(ChatPreferences.Keys.defaultSendMode, to: "queue")
         let prefs = h.model.chatPreferences
         #expect(prefs.sendKey == .enter && prefs.defaultSendMode == .queue && prefs.toolDisplay == .detailed && prefs.showsMessageButtons)
         let keys: [ComposerKey] = [.returnKey, .escape, .up, .down, .tab, .slash, .other]
@@ -98,6 +229,7 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
             message: Fixture.message("msg_u9", seq: 9, user: true, text: "안녕"),
             deliveries: [Fixture.delivery("dlv_9", message: "msg_u9", state: "queued")])
         let h = await TerminalHarness.make {
+            $0.plugin("GET", "/health", .ok(Fixture.health(epoch: $0.epoch, split: true)))
             runningScene($0)
             $0.plugin("POST", "/topics/topic_a/messages", .created(reply))
         }
@@ -105,14 +237,15 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
         let m = h.model
         func sentModes() -> [JSONValue?] { h.server.sent("POST", "/topics/topic_a/messages").map { $0.json["mode"] } }
 
+        #expect(m.chatPreferences.defaultSendMode == .steer)
         m.setDraftText("하나")
         #expect(await m.sendDraft() == true)
-        h.change(ChatPreferences.Keys.defaultSendMode, to: "steer")
+        h.change(ChatPreferences.Keys.defaultSendMode, to: "queue")
         m.setDraftText("둘")
         #expect(await m.sendDraft() == true)
         m.setDraftText("셋")
-        #expect(await m.sendDraft(mode: .queue) == true)            // 명시한 mode가 우선
-        #expect(sentModes() == [.string("queue"), .string("steer"), .string("queue")])
+        #expect(await m.sendDraft(mode: .steer) == true)            // 명시한 mode가 우선
+        #expect(sentModes() == [.string("steer"), .string("queue"), .string("steer")])
     }
 
     // S14: 진행 중이 아니면 설정이 steer여도 mode를 보내지 않는다(서버 규칙에 맡긴다).

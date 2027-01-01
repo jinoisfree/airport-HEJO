@@ -405,6 +405,17 @@ struct StudioWorkspaceModelTests {
         #expect(empty.drafts.count == 1)
     }
 
+    @Test func emptyWorkspaceReceivesBackgroundModelsWithoutChangingDraft() async {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake, jobs: [])
+        startDraft(model)
+        #expect(model.availableModels.isEmpty)
+        await fake.setListModels([F.modelA])
+        for _ in 0..<4 { await model.tick() }
+        #expect(model.availableModels == [F.modelA])
+        #expect(model.text == "엑셀 분석 도구를 만들어 줘")
+    }
+
     @Test func draftNeedsBeneficiaryAndUsesCatalog() async {
         let model = await make(FakeStudioSessionClient())
         model.newProject()

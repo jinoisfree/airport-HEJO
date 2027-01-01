@@ -422,9 +422,12 @@ enum FinanceScene {
         desk.ask(FinanceFocus(kind: .movement, id: "mv-1", label: "자금 이동 · 2026-01-02"))
         desk.ask(FinanceFocus(kind: .transaction, id: "tx-1", label: "거래 · 2026-01-03 · 카페"))
         #expect(desk.focus?.id == "tx-1")
+        model.settingsStore.supportsSplitReplies = true
+        #expect(model.chatPreferences.defaultSendMode == .queue)
         model.setDraftText("이거 분류 맞아?")
         #expect(await model.sendDraft())
         let first = try #require(server.sent("POST", path).last)
+        #expect(first.json["mode"] == nil)
         #expect(first.json["text"] == .string("이거 분류 맞아?"))
         #expect(first.json["finance_context"] == .object([
             "month": .string(month), "page": .string("ledger"),

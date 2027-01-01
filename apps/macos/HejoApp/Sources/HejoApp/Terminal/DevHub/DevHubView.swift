@@ -100,6 +100,9 @@ private struct HubConversation: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if let page = hub.details.page(item) {
+                            if page.timeline.isEmpty && page.questions.isEmpty {
+                                Text("아직 대화가 없어요.")
+                            }
                             ForEach(page.timeline.indices, id: \.self) { i in
                                 let line = page.timeline[i]
                                 let mine = line.kind == "user_message"
@@ -108,6 +111,17 @@ private struct HubConversation: View {
                             }
                             ForEach(page.questions, id: \.fingerprint) { request in
                                 HubRequestView(request: request, item: item, details: hub.details, client: client)
+                            }
+                        } else if hub.details.unsupported {
+                            Text("상세 내용을 제공하지 않는 서버예요.")
+                        } else if item.state == "disconnected" {
+                            Text("개발 대화 연결 끊김")
+                        } else if hub.details.notices[item.id] == nil {
+                            Text("대화를 읽는 중이에요.")
+                        }
+                        if hub.details.canRetry(item) {
+                            Button("다시 읽기") {
+                                Task { await hub.details.read(item, client: client, force: true) }
                             }
                         }
                         ForEach(Array(hub.messages.enumerated()), id: \.offset) { _, line in

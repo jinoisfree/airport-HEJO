@@ -29,6 +29,13 @@ class _Binding:
 
 
 @dataclass(repr=False)
+class _PendingSteer:
+    primary: str
+    seq: int
+    binding: _Binding | None
+
+
+@dataclass(repr=False)
 class _Run:
     binding: _Binding
     request: dict
@@ -76,6 +83,8 @@ class DeviceBroker:
     def __init__(self):
         self._lock = Lock()
         self._bindings: dict[str, _Binding] = {}
+        self._pending: dict[str, _PendingSteer] = {}
+        self._latest: dict[str, int] = {}  # 채널이 폐기돼도 차례가 끝날 때까지 마지막 접수 글의 순번을 유지한다.
         self._runs: dict[str, _Run] = {}
         self._stopped = False
 
@@ -84,6 +93,41 @@ class DeviceBroker:
         with self._lock:
             if not self._stopped and delivery_id and topic_id and profile and valid_channel(channel):
                 self._bindings.setdefault(delivery_id, _Binding(topic_id, profile, channel, workspace))
+
+    def reserve_steer(self, delivery: str, primary: str, topic: str, profile: str, channel: str,
+                      workspace: str | None, *, seq: int) -> None:
+        """거래가 끝난 뒤 보관한다. 아직 어느 차례에서도 이 예약으로 기기를 쓸 수 없다."""
+        with self._lock:
+            if not self._stopped and valid_channel(channel):
+                self._pending[delivery] = _PendingSteer(primary, seq, _Binding(topic, profile, channel, workspace))
+
+    def resolve_steer(self, delivery: str, *, accepted: bool) -> None:
+        with self._lock:
+            pending = self._pending.pop(delivery, None)
+            if pending is None:
+                return
+            binding = pending.binding
+            if not accepted:  # 거절된 글은 자기 차례의 채널만 갖는다.
+                if binding is not None:
+                    self._bindings.setdefault(delivery, binding)
+                return
+            primary = pending.primary
+            if pending.seq <= self._latest.get(primary, 0):
+                return
+            self._latest[primary] = pending.seq
+            old = self._bindings.get(primary)
+            if old and binding and old.channel == binding.channel:
+                if old.workspace == binding.workspace:
+                    return
+                # 작업 위치 변경은 새 채널을 사용한다. 같은 채널로 권한을 바꾸지 않는다.
+                binding = None
+            self._cancel(primary)  # 배포된 요청도 옛 id로 끝낸다. 새 채널에는 재배포하지 않는다.
+            if binding is not None:
+                self._bindings[primary] = binding
+
+    def has_accepted_channel(self, delivery_id: str) -> bool:
+        with self._lock:
+            return delivery_id in self._latest and delivery_id in self._bindings
 
     def dispatch(self, delivery_id: str, args: dict) -> dict:
         if not valid(args):
@@ -106,6 +150,17 @@ class DeviceBroker:
             self._runs.pop(key, None)
             return run.result or _error("timeout")
 
+    def inherit_batch(self, primary: str, topic: str, profile: str, earlier: list[str]) -> None:
+        """직접 쓴 대기 글을 묶을 때 아직 유효한 가장 최근 연결을 작업 위치 그대로 옮긴다."""
+        with self._lock:
+            if self._stopped or primary in self._bindings:
+                return
+            for delivery in reversed(earlier):
+                binding = self._bindings.get(delivery)
+                if binding and binding.topic == topic and binding.profile == profile:
+                    self._bindings[primary] = self._bindings.pop(delivery)
+                    return
+
     def _finish(self, run: _Run, result: dict) -> None:
         del self._runs[run.request["id"]]
         run.result = result
@@ -119,11 +174,15 @@ class DeviceBroker:
 
     def cancel(self, delivery_id: str) -> None:
         with self._lock:
+            self._pending.pop(delivery_id, None)
+            self._latest.pop(delivery_id, None)
             self._cancel(delivery_id)
 
     def shutdown(self) -> None:
         with self._lock:
             self._stopped = True
+            self._pending.clear()
+            self._latest.clear()
             for delivery in list(self._bindings):
                 self._cancel(delivery)
 
@@ -144,10 +203,17 @@ class DeviceBroker:
 
             allowed = set(body.get("profiles", []))
             workspace = body.get("workspace")
-            for delivery, binding in list(self._bindings.items()):
-                if binding.channel == channel and (
+
+            def withdrawn(binding: _Binding) -> bool:
+                return binding.channel == channel and (
                     binding.profile not in allowed or binding.workspace not in (None, workspace)
-                ):
+                )
+
+            for pending in self._pending.values():
+                if pending.binding is not None and withdrawn(pending.binding):
+                    pending.binding = None
+            for delivery, binding in list(self._bindings.items()):
+                if withdrawn(binding):
                     self._cancel(delivery)
             if body["action"] == "close":
                 return {"accepted": not self._stopped}

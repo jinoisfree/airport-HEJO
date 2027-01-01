@@ -327,6 +327,20 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         #expect(rig.notifications.openedSettings == 2)
     }
 
+    @Test func voicePartsNotifyOnlyOnce() async {
+        let (defaults, cleanup) = makeDefaults()
+        defer { cleanup() }
+        let rig = SettingsRig(defaults: defaults)
+        let dispatcher = NotificationDispatcher(
+            store: rig.store, notifications: rig.notifications, activity: rig.activity, wait: {}, showInApp: { _, _ in })
+        for id in ["final", "part1", "part2"] {
+            guard case .messageCompleted(var data) = completedEvent(id: id, state: .completed) else { return }
+            data.message.replyPart = id != "final"
+            await dispatcher.handle(.messageCompleted(data))
+        }
+        #expect(rig.notifications.posted.map(\.id) == ["completed:final"])
+    }
+
     // S11: 종류를 켜 둔 이벤트가 오면 알림이 게시되고, 끄면 게시하지 않는다. 같은 이벤트는 한 번만. 본문은 알림에 담지 않는다.
     @Test func S11_perKindToggleDecidesWhetherEventPosts() async throws {
         let (defaults, cleanup) = makeDefaults(); defer { cleanup() }

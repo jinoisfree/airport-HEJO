@@ -24,7 +24,7 @@ import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_groups, topic_title, workspace as workspace_mod
 from . import agent_grants, agent_photo, builtin_space, dev_announce, finance_guide, finance_lead, hire_template, reads, secret as secret_mod, toolset_guide, voice_guide
-from . import choice_cards
+from . import choice_cards, head_space
 from .finance_store import state_for
 from .artifacts import guide as artifact_guide
 from .artifacts.repo import ArtifactContext, ArtifactRepo
@@ -260,6 +260,7 @@ class Service:
         self.store, self.bus, self.views, self.runner, self.admin = store, bus, views, runner, admin
         self.engine, self.announcer, self.templates, self.clock = engine, announcer, templates, clock
         self.control = NaturalControl()
+        self.live_moves: set[str] = set()
         self.head = None       # `head.Head`(runtime이 만든 뒤 넣는다). 없으면 헤드 기능 전체가 없다
         self.groups = topic_groups.TopicGroups(store, bus, lambda: self.head)
         self.artifacts: ArtifactRepo | None = None  # runtime이 만든 뒤 넣는다
@@ -367,6 +368,11 @@ class Service:
     def _is_control(self, topic_id: str, profile: str, text: str, recipients: list[str]) -> bool:
         if recipients != [profile]:
             return False
+        from .head import continuity
+        if continuity.command(text) and self.store.scalar(
+                "SELECT 1 FROM topics t JOIN projects p ON p.id=t.project_id "
+                "WHERE t.id=? AND p.kind=? AND t.secret=0 AND t.archived=0", (topic_id, HEAD_PROJECT_KIND)):
+            return True
         topic = self.store.one("SELECT origin, archived, secret FROM topics WHERE id=?", (topic_id,))
         return bool(topic and not (topic["origin"] or topic["archived"] or topic["secret"])
                     and self.control.intent(self, topic_id, profile, text) is not None)
@@ -389,6 +395,10 @@ class Service:
                           "기사나 뉴스는 웹 검색 도구로 확인하고 날짜와 출처 링크를 함께 요약하세요. "
                           "검색에 실패하면 실패를 알리고 추측하지 마세요.")
         self._require_member(topic["project_id"], profile)
+        from .head import continuity
+        if (continuity.command(text) and not message["voice"] and not message["head_route"]
+                and topic["project_id"] == head_space.project_id(self.store)):
+            return continuity.move(self, topic, profile, message), ""
         result = await self.control.handle(self, topic["id"], profile, text)
         if result is None and re.search(r"검색|뉴스|기사|예약|도구", text):
             try:
@@ -456,6 +466,7 @@ class Service:
             "plugin": "hejo_app",
             "version": self.plugin_version,
             "contract_version": self.contract_version,
+            "supports_reply_split": True,
             "schema_version": self.store.schema_version,
             "db_epoch": self.store.epoch,
             "hermes": self.hermes_status() if self.hermes_status else {"status": "unknown", "version": None, "missing": []},
@@ -1183,6 +1194,8 @@ class Service:
             mark_deleted_messages(self.store, topic_id, row["origin_session_id"])
         topic_title.clear_pending(self.store, topic_id)
         self.engine.forget_rotated(topic_id=topic_id)
+        from .head.continuity import forget
+        forget(self.store, topic_id)
         self._forget_topic_start(row["project_id"], topic_id)
         self.bus.forget_topic(topic_id)
         self.store.run("DELETE FROM topic_departures WHERE topic_id = ?", (topic_id,))
@@ -1247,7 +1260,8 @@ class Service:
         return rows
 
     def send_message(self, topic_id: str, body: Any, *, device_channel: str | None = None,
-                     device_workspace: str | None = None, written_by: str | None = None) -> dict[str, Any]:
+                     device_workspace: str | None = None, written_by: str | None = None,
+                     direct_input: bool = False) -> dict[str, Any]:
         topic = self._topic_row(topic_id)
         project = self._project_row(topic["project_id"])
         body = _require_object(body)
@@ -1302,6 +1316,10 @@ class Service:
         recipients, rule = routing.resolve_recipients(self.store, topic, project, to)  # 실패하면 아무것도 저장하지 않는다
         if voice is not None and recipients != [head]:
             raise voice_guide.wrong_target()
+        from .head import continuity
+        direct_move = (direct_input and written_by == "user" and project["kind"] == HEAD_PROJECT_KIND
+                       and not topic["secret"] and not attachment_ids and not voice and not artifact_context and continuity.command(text)
+                       and not self._topic_busy(topic_id))
         with self.store.txn():  # 사용자 메시지 한 줄 + 수신자마다 전달 한 줄 + (주제, 직원) 세션 행: 한 트랜잭션
             message_id, delivery_ids = self._insert_user_message(
                 topic_id, project["id"], text, recipients, attachment_ids, mode, now, finance_context=finance_context, voice=voice,
@@ -1314,10 +1332,18 @@ class Service:
                     "INSERT INTO client_messages(topic_id, client_message_id, response, created_at) VALUES (?, ?, ?, ?)",
                     (topic_id, client_message_id, json.dumps(response, ensure_ascii=False), now),
                 )
-        if device_channel and mode == "queue":
-            for delivery in delivery_ids:
-                profile = self.store.scalar("SELECT recipient_profile FROM deliveries WHERE id = ?", (delivery,))
-                self.engine.devices.bind(delivery, topic_id, profile, device_channel, device_workspace)
+        if direct_move:
+            self.live_moves.add(message_id)
+        if device_channel and written_by == "user":
+            # 거래가 성공한 새 글만 처리한다. 끼워 넣기는 접수 결과가 나오기 전까지 예약만 한다.
+            for row in self.store.all(
+                "SELECT id, seq, recipient_profile, steer_of FROM deliveries WHERE message_id = ?", (message_id,),
+            ):
+                if row["steer_of"]:
+                    self.engine.devices.reserve_steer(row["id"], row["steer_of"], topic_id, row["recipient_profile"],
+                                                      device_channel, device_workspace, seq=row["seq"])
+                else:
+                    self.engine.devices.bind(row["id"], topic_id, row["recipient_profile"], device_channel, device_workspace)
         self.engine.schedule_after_send(message_id, delivery_ids, client_message_id)  # 이벤트와 전달 실행은 응답 직후
         return response
 

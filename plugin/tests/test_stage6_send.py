@@ -302,7 +302,32 @@ async def test_steer_injects_into_the_running_reply_and_shares_its_message(herme
         assert {e["data"]["message"]["id"] for e in completed} == {reply_id}
         created_agent = [e for e in stored_events(env, "message.created") if e["data"]["message"]["author_kind"] == "agent"]
         assert len(created_agent) == 2  # 앞글 사본과 진행 중인 답
+        replacement = next(e for e in stored_events(env, "message.completed")
+                           if e["data"]["message"]["state"] == "streaming" and e["data"]["message"]["seq"] == reply["seq"])
+        assert created_agent[-1]["data"]["message"]["id"] == front["id"]
+        assert created_agent[-1]["seq"] < replacement["seq"]
         assert events.count("event: message.completed") >= 2
+
+
+@async_test
+async def test_message_page_contains_each_delta_before_publication(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        _, topic = await new_topic(env)
+        seen = []
+        emit = env.runtime.bus.emit
+
+        def observe(kind, data, **kwargs):
+            if kind == "message.delta":
+                rows = env.runtime.service.list_messages(topic, {})["items"]
+                row = next(item for item in rows if item["id"] == data["message_id"])
+                seen.append((data["index"], data["text"], row["text"]))
+            return emit(kind, data, **kwargs)
+
+        monkeypatch.setattr(env.runtime.bus, "emit", observe)
+        env.fake.script("mira", Delta("가"), Delta("나"), Complete())
+        await ok_message(env, topic, text="확인", to=["mira"])
+        await env.idle()
+        assert seen == [(0, "가", "가"), (1, "나", "가나")]
 
 
 @async_test
@@ -335,6 +360,54 @@ async def test_steer_decision_is_per_recipient(hermes_home):
         assert [c["profile"] for c in fake.calls_of("steer")] == ["mira"]
         assert [c["profile"] for c in fake.calls_of("run_turn")] == ["mira", "atlas"]
         assert all(delivery_state(env, d["id"]) == "done" for d in both["deliveries"])
+
+
+@pytest.mark.parametrize("case", ["none", "close", "profile", "workspace", "all", "system", "primary"])
+@async_test
+async def test_group_keeps_latest_available_user_device(hermes_home, case):
+    import secrets
+
+    async with make_env(hermes_home) as env:
+        _, topic = await new_topic(env)
+        _, _, gate = await streaming(env, topic, "먼저", "mira")
+        finish = Gate()
+        env.fake.script("mira", Wait(finish), Complete())
+        broker = env.runtime.engine.devices
+        first, last, own = (secrets.token_hex(32) for _ in range(3))
+        ids = []
+        try:
+            for text, channel in [("첫째", first), ("둘째", last), ("셋째", own if case == "primary" else None)]:
+                if text == "둘째" and case == "system":
+                    env.runtime.service.send_message(topic, dict(text=text, to=["mira"]), written_by="system",
+                                                     device_channel=channel, device_workspace="desktop")
+                    continue
+                options = dict(device_channel=channel, device_workspace="desktop", device_version=2) if channel else {}
+                sent = await ok_message(env, topic, text=text, to=["mira"], mode="queue", **options)
+                ids.append(sent["deliveries"][0]["id"])
+            if case in ("close", "all"):
+                broker.exchange(dict(action="close", channel=last))
+            if case == "all":
+                broker.exchange(dict(action="close", channel=first))
+            if case in ("profile", "workspace"):
+                broker.exchange(dict(action="poll", channel=last, profiles=[] if case == "profile" else ["mira"],
+                                     workspace="desktop" if case == "profile" else "isolated"))
+            gate.open()
+            await wait_running(env, ids[-1])
+            await wait_for(lambda: len(env.fake.calls_of("run_turn")) == 2)
+            expected = "첫째\n\n셋째" if case == "system" else "첫째\n\n둘째\n\n셋째"
+            assert env.fake.calls_of("run_turn")[-1]["text"] == expected
+            assert all(key not in broker._bindings for key in ids[:-1])
+            if case == "all":
+                assert ids[-1] not in broker._bindings
+            else:
+                binding = broker._bindings[ids[-1]]
+                assert binding.channel == {"none": last, "primary": own}.get(case, first)
+                assert (binding.topic, binding.profile, binding.workspace) == (topic, "mira", "desktop")
+        finally:
+            gate.open()
+            finish.open()
+        await env.idle()
+        assert not broker._bindings
 
 
 @async_test

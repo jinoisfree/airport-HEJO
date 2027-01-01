@@ -79,3 +79,111 @@ async def test_what_the_user_writes_in_the_development_room_is_the_users(w):
     await w.run(job_id, "message", to="lead", text="이 부분은 이렇게 해 줘")
     await w.env.idle()
     assert written(w, w.job(job_id)["topic_id"], "이 부분은 이렇게 해 줘") == ["user"]
+
+
+@world
+async def test_lead_status_before_order_does_not_wait_for_paseo_models(w):
+    """발주 전 팀장 대화는 목록에서 읽은 모델을 쓰고, 답변 중에도 바로 읽는다."""
+    from fake_hermes import Complete, Gate, Wait
+    from harness import wait_for
+
+    gate = Gate()
+    instruction, answer, more = "요청 사항 " * 500, "긴 답입니다. " * 2000, "추가 " * 1000
+    w.env.fake.script(LEAD, Complete(text=answer))
+    _, started = await w.ask("개발", action="dev_start", title="알림", instruction=instruction)
+    assert started["ok"]
+    await w.env.idle()
+    w.env.fake.script(LEAD, Wait(gate), Complete(text="끝"))
+    try:
+        _, told = await w.ask("추가", action="dev_tell", instruction=more)
+        assert told["ok"]
+        await wait_for(lambda: len(turns(w.env, LEAD)) >= 2)
+        models = w.paseo.catalog()
+        calls = []
+        w.paseo.catalog = lambda: calls.append(True) or models
+        response = await w.env.post("/studio/jobs", dict(command="status", job_id=w.pair()["job_id"]))
+        data = await w.env.ok(response)
+        assert not calls
+        assert data["job"]["session"] is None and data["job"]["busy"]
+        assert data["job"]["models"] == models
+        texts = [line["text"] for line in data["timeline"] if line["text"]]
+        assert len(texts) == 3 and instruction.strip() in texts[0] and answer.strip() in texts[1] and more.strip() in texts[2]
+    finally:
+        gate.open()
+        await w.env.idle()
+
+
+@world
+async def test_model_check_does_not_block_conversation_or_sequence_numbers(w):
+    import asyncio
+    import threading
+    from test_devroom_finish import CREATE
+
+    _, started = await w.ask("개발", action="dev_start", title="조회", instruction="조회 확인")
+    assert started["ok"]
+    await w.env.idle()
+    job = w.pair()["job_id"]
+    direct = (await w.do(w.jobs.command, w.caller, dict(CREATE, developer="mira", target="public",
+                                                       beneficiary=LEAD)))["job"]["job_id"]
+    original = w.paseo.catalog
+    checking, release = threading.Event(), threading.Event()
+
+    def catalog():
+        checking.set()
+        assert release.wait(10)
+        return original()
+
+    async def post(command, **body):
+        return await w.env.ok(await w.env.post("/studio/jobs", dict(command=command, **body)))
+
+    w.paseo.catalog = catalog
+    try:
+        before = await asyncio.wait_for(post("status", job_id=job), 3)
+        await asyncio.wait_for(post("list", developer=LEAD), 3)
+        await asyncio.wait_for(post("message", job_id=job, revision=before["job"]["revision"], to="lead",
+                                    text="추가 요청", request_id="req_extra_1"), 3)
+        await w.env.idle()
+        placing = asyncio.create_task(w.do(w.jobs.lead_order, job, title="조회", target="public", brief="조회 확인"))
+        assert await w.do(checking.wait, 3)
+        during = await asyncio.wait_for(post("status", job_id=job), 3)
+        assert during["timeline"][0]["seq"] == before["timeline"][0]["seq"]
+        assert not placing.done()
+    finally:
+        release.set()
+    await placing
+    release.clear()
+    try:
+        after = await asyncio.wait_for(post("status", job_id=job), 3)
+        assert after["timeline"][0]["seq"] == before["timeline"][0]["seq"]
+        await asyncio.wait_for(post("status", job_id=job, tab=after["job"]["session"]), 3)
+        await asyncio.wait_for(post("list", developer=LEAD), 3)
+        await asyncio.wait_for(post("status", job_id=direct), 3)
+    finally:
+        release.set()
+
+
+@world
+async def test_direct_status_while_send_checks_models(w):
+    import asyncio
+    import threading
+    from test_devroom_finish import CREATE
+
+    job = (await w.do(w.jobs.command, w.caller, dict(CREATE, developer="mira", target="public",
+                                                    beneficiary=LEAD)))["job"]
+    original = w.paseo.catalog
+    checking, release = threading.Event(), threading.Event()
+
+    def catalog():
+        checking.set()
+        assert release.wait(10)
+        return original()
+
+    w.paseo.catalog = catalog
+    sending = asyncio.create_task(w.run(job["job_id"], "message", text="모델 확인", model="model-example"))
+    try:
+        assert await w.do(checking.wait, 3)
+        shown = await asyncio.wait_for(w.status(job["job_id"]), 3)
+        assert shown["revision"] == job["revision"] and not sending.done()
+    finally:
+        release.set()
+        await sending

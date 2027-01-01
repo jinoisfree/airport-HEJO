@@ -265,8 +265,10 @@ def test_empty_catalog_blocks_create_and_message(env):
     env.connector.models = FakeConnector().models
     job = create(env)
     env.connector.models = []
-    assert job["models"] and env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]["models"] == []
+    # 화면에는 직전 확인값이 남아도 보내기에서는 새로 확인해 막는다.
+    assert job["models"] and env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]["models"] == job["models"]
     denied(503, control, env, job, "message", "msg_1", text="계속")
+    assert env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]["models"] == []
     assert len(env.connector.sent) == 1
     env.connector.models = FakeConnector().models
     denied(422, create, env, request_id="req_x", model="not-in-catalog")
@@ -772,6 +774,7 @@ def test_list_includes_readiness(chat_env):
     for broken, state in (({"state": "fine"}, "daemon_stopped"), (None, "daemon_stopped"),
                           ({"state": "paseo_denied", "message": 3, "guide_url": "http://example.com"}, "paseo_denied")):
         env.ready[0] = broken
+        env.service.readiness()  # 목록은 마지막으로 확인된 상태를 표시한다.
         readiness = env.service.command(DEV, dict(command="list", developer="dev"))["readiness"]
         assert readiness["state"] == state and readiness["guide_url"] in (None, STOPPED["guide_url"])
         assert isinstance(readiness["message"], str) and readiness["message"]
@@ -780,6 +783,7 @@ def test_list_includes_readiness(chat_env):
         raise RuntimeError("secret " + SECRET)
 
     env.service._readiness = boom
+    env.service.readiness()
     readiness = env.service.command(DEV, dict(command="list", developer="dev"))["readiness"]
     assert readiness["state"] == "daemon_stopped" and SECRET not in json.dumps(readiness)
     assert env.calls == []
@@ -860,3 +864,35 @@ def test_schema_migration_from_old_table(tmp_path, env):
     assert item["runtime"] == "isolated"                              # 이 열 이전의 develop 행은 격리 실행 작업이다
     assert item["access"] == "approve" and item["scope"]["state"] == "none"
     assert set(item) == JOB_KEYS
+
+
+def test_list_returns_before_first_readiness_check_and_shares_refresh(env):
+    from time import monotonic, sleep
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def readiness():
+        calls.append(True)
+        started.set()
+        assert release.wait(5)
+        return READY
+
+    env.service._readiness = readiness
+    body = dict(command="list", developer="dev")
+    try:
+        first = env.service.command(DEV, body)
+        assert started.wait(2)
+        assert "readiness" not in first and first["models"] == []
+        assert env.service.command(DEV, body) == first
+        assert calls == [True]
+    finally:
+        release.set()
+    deadline = monotonic() + 3
+    while monotonic() < deadline:
+        shown = env.service.command(DEV, body)
+        if shown["models"]:
+            break
+        sleep(0.01)
+    assert shown["readiness"] == READY and shown["models"][0]["id"] == "model-example"
+    assert calls == [True]

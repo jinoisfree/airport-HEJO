@@ -189,7 +189,9 @@ struct ComposerView: View {
 
     /// 방금 보낸 메시지의 전달 상태(대기·끼워 넣음·진행 중). 끝나면 사라진다.
     @ViewBuilder private var deliveryLines: some View {
-        let lines = DeliveryStatusText.lines(deliveries: draft.deliveries, mode: draft.deliveryMode, members: model.crew)
+        let deliveries = draft.deliveryMode == .steer && !topic.isCustomer
+            ? draft.deliveries.filter { $0.state == .failed } : draft.deliveries
+        let lines = DeliveryStatusText.lines(deliveries: deliveries, mode: draft.deliveryMode, members: model.crew)
         ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
             Text(line).font(.system(size: 11)).foregroundStyle(palette.composerDim)
                 .accessibilityLabel("전달 상태 \(line)")

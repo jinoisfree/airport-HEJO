@@ -310,6 +310,12 @@ private final class SendStage {
     /// 내 말풍선이 화면 위쪽에 온전히 보인다.
     var isNearTop: Bool { wholeBubble.map { Self.topBand.contains($0.lowerBound) } ?? false }
 
+    /// 서버가 순번을 옮기기 전에는 이미 보인 답 다음에 내 글이 보인다.
+    var isBelowReply: Bool {
+        guard let bubble = wholeBubble, let now = metrics() else { return false }
+        return now.distance <= Self.tolerance && now.visibleHeight - bubble.upperBound < Self.replyHeight
+    }
+
     /// 맨 아래를 보고 있고, 내 말풍선 아래에 답 행이 들어갈 자리가 있다.
     var isAboveReply: Bool {
         guard let bubble = wholeBubble, let now = metrics() else { return false }
@@ -318,6 +324,96 @@ private final class SendStage {
 }
 
 @Suite(.serialized, .oneWindow) @MainActor struct InstantSendWindowTests {
+    @Test func recoveryKeepsHistoryPosition() async throws {
+        try await SendStage.run(.full) { stage in
+            let rig = stage.rig, model = stage.model
+            let loader = try #require(model.messagesLoader)
+            let path = rig.talk.route
+            @Sendable func page(_ start: Int, _ tail: String) -> MockReply {
+                let rows = (start..<(start + 20)).map { i in
+                    Fixture.message("row_\(i)", seq: i, text: i == 60 ? tail : "읽던 글 \(i)",
+                                    state: i == 60 ? "streaming" : "completed", delivery: "dlv_\(i)")
+                }
+                return .ok(Fixture.page(rows, before: start == 1 ? nil : "\(start - 20)"))
+            }
+            func serve(_ tail: String) {
+                rig.h.server.plugin("GET", path) { request in
+                    page(Int(request.query["before"] ?? "") ?? 41, tail)
+                }
+            }
+            serve("가")
+            await loader.reload()
+            await loader.loadAbove()
+            await loader.loadAbove()
+            try #require(await waitUntil { model.messages.items.count == 60 })
+            let gate = rig.holdPosts()
+            defer { gate.open() }
+            try await stage.press("보내는 글")
+            try #require(await waitUntil { !rig.posts.isEmpty })
+            model.setDraftText("아직 쓰는 글")
+            let bottom = try await stage.settledAtBottom("과거 두 쪽을 읽은 뒤")
+            let base = try await stage.scrollUp(by: bottom.distance + bottom.visibleTop * 0.7)
+            serve("가나다")
+            let before = rig.h.server.sent("GET", path).count
+            for (index, part) in [(1, "나"), (2, "다")] {
+                rig.talk.emit("message.delta", #"{"topic_id":"topic_a","message_id":"row_60","delivery_id":"dlv_60","author_profile":"atlas","index":\#(index),"text":"\#(part)"}"#, to: rig.h.server)
+            }
+            let shift = try await stage.worstShift(from: base, for: .seconds(2))
+            print("history visibleTop", base.visibleTop, "max shift (pt)", shift, "rows", model.messages.items.count)
+            #expect(model.messages.items.first?.id == "row_1")
+            #expect(model.messages.items.last?.text == "가나다")
+            #expect(rig.h.server.sent("GET", path).count == before + 1)
+            #expect(model.draft.text == "아직 쓰는 글")
+            #expect(model.isSending && rig.rows(of: "보내는 글").count == 1)
+            #expect(shift <= SendStage.tolerance)
+        }
+    }
+
+    @Test func partFirstKeepsOneBubbleAndHistoryPosition() async throws {
+        try await SendStage.run(.full) { stage in
+            let rig = stage.rig, model = stage.model
+            let loader = try #require(model.messagesLoader)
+            rig.h.server.plugin("GET", rig.talk.route) { request in
+                let start = Int(request.query["before"] ?? "") ?? 41
+                let rows = (start..<(start + 20)).map { i in
+                    Fixture.message("row_\(i)", seq: i, text: i == 60 ? "앞 답" : "읽던 글 \(i)",
+                                    state: i == 60 ? "streaming" : "completed", delivery: "dlv_\(i)")
+                }
+                return .ok(Fixture.page(rows, before: start == 1 ? nil : "\(start - 20)"))
+            }
+            await loader.reload()
+            await loader.loadAbove()
+            await loader.loadAbove()
+            try #require(await waitUntil { model.messages.items.count == 60 })
+            let bottom = try await stage.settledAtBottom("분할 전")
+            let base = try await stage.scrollUp(by: bottom.distance + bottom.visibleTop * 0.7)
+            let part = Fixture.message("part", seq: 60, text: "앞 답", delivery: "dlv_60")
+                .replacingOccurrences(of: #""id":"part""#, with: #""id":"part","reply_part":true"#)
+            let created = #"{"topic_id":"topic_a","message":\#(part),"deliveries":[]}"#
+            let reads = rig.h.server.sent("GET", rig.talk.route).count
+            rig.talk.emit("message.created", created, to: rig.h.server)
+            try #require(await waitUntil { model.messages.items.contains { $0.id == "part" } })
+            rig.talk.emit("message.created", created, to: rig.h.server)
+            var shift: CGFloat = 0
+            for _ in 0..<6 {
+                #expect(model.messages.items.filter { $0.text == "앞 답" }.count == 1)
+                let now = try #require(stage.metrics())
+                shift = max(shift, abs(now.visibleTop - base.visibleTop))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let fresh = Fixture.message("row_60", seq: 62, text: "", state: "streaming", delivery: "dlv_60")
+            let delivery = Fixture.delivery("dlv_60", message: "a", state: "running", reply: "row_60")
+            rig.talk.emit("message.completed", #"{"topic_id":"topic_a","message":\#(fresh),"delivery":\#(delivery)}"#, to: rig.h.server)
+            rig.talk.emit("message.delta", #"{"topic_id":"topic_a","message_id":"row_60","delivery_id":"dlv_60","author_profile":"atlas","index":0,"text":"새 답"}"#, to: rig.h.server)
+            try #require(await waitUntil { model.messages.items.last?.text == "새 답" })
+            shift = max(shift, try await stage.worstShift(from: base))
+            print("part-first max shift (pt)", shift, "extra reads", rig.h.server.sent("GET", rig.talk.route).count - reads)
+            #expect(shift <= SendStage.tolerance)
+            #expect(rig.h.server.sent("GET", rig.talk.route).count == reads)
+            #expect(model.messages.items.suffix(2).map(\.text) == ["앞 답", "새 답"])
+        }
+    }
+
     // MARK: AC-03
 
     // 응답을 막아 둔 채 엔터를 두 번 치면 말풍선 둘이 맨 아래에 보이고 입력칸이 비어 있다.
@@ -382,7 +478,7 @@ private final class SendStage {
 
             let gate = stage.rig.holdPosts()
             try await stage.press("긴 답에 끼어든 글", .steer)
-            try #require(await waitUntil { stage.isNearTop }, "보낸 직후: \(stage.place)")
+            try #require(await waitUntil { stage.isBelowReply }, "보낸 직후: \(stage.place)")
             gate.open()
             try #require(await waitUntil { stage.rig.isConfirmed("긴 답에 끼어든 글") })
             stage.rig.emitCreated(stage.rig.talk.commit(stage.rig.posts[0]))
@@ -401,7 +497,7 @@ private final class SendStage {
             _ = try await stage.startReply("짧은 답")
             let gate = stage.rig.holdPosts()
             try await stage.press("짧은 답에 끼어든 글", .steer)
-            try #require(await waitUntil { stage.isAboveReply }, "보낸 직후: \(stage.place)")
+            try #require(await waitUntil { stage.isBelowReply }, "보낸 직후: \(stage.place)")
             gate.open()
             try #require(await waitUntil { stage.rig.isConfirmed("짧은 답에 끼어든 글") })
             stage.rig.emitCreated(stage.rig.talk.commit(stage.rig.posts[0]))
@@ -433,10 +529,10 @@ private final class SendStage {
             } else {
                 try await stage.press("이어지는 답에 끼어든 글", .steer)
             }
-            try #require(await waitUntil { stage.isNearTop }, "끼어든 직후: \(stage.place)")
+            try #require(await waitUntil { fromOtherDevice ? stage.isNearTop : stage.isBelowReply }, "끼어든 직후: \(stage.place)")
             // 맞추기가 끝난 뒤에도 답은 이어지고, 맞춘 자리는 그대로다.
             try await Task.sleep(for: .milliseconds(500))
-            #expect(stage.isNearTop, "답이 이어지는 동안: \(stage.place)")
+            #expect(fromOtherDevice ? stage.isNearTop : stage.isBelowReply, "답이 이어지는 동안: \(stage.place)")
             // 다음에 보낸 글은 맨 아래에 보인다. 앞의 맞추기가 남아 있으면 이 이동이 일어나지 않는다.
             try await stage.press("맨 아래로 갈 글")
             try #require(await waitUntil { (stage.metrics()?.distance ?? .infinity) <= SendStage.tolerance }, "다음 글: \(stage.place)")

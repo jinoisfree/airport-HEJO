@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from itertools import zip_longest
+import unicodedata
 
 from ..clock import in_zone, parse_ts
 from ..errors import ApiError
@@ -46,6 +47,8 @@ DEV_GUIDE = (
     "다른 개발이면 짝이 끝났을 때(ended가 true)는 이 대화에서 dev_start로 새로 맡기고, 아직 진행 중이면 새 헤드 주제에서 "
     "시작하라고 사용자에게 알립니다. "
     "짝이 없으면 이어 갈 기존 작업이 후보에 있을 때 그 topic_id로 dev_tell, 없으면 dev_start를 씁니다. "
+    "dev_close는 사용자가 닫으라고 한 개발만 보관합니다. 다른 짝은 개발실 topic_id를 지정합니다. "
+    "남은 일을 알리고도 닫아 달라고 할 때만 force=true로 요청하고, ok여도 closed=true일 때만 닫혔다고 말합니다. "
     "고르기 어려우면 사용자에게 묻습니다."
 )
 DEV_DECISION_GUIDE = (
@@ -218,9 +221,10 @@ def _claude_index(items: list[ClaudeMemory]) -> str:
 
 class Recall:
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, search: SearchP, claude: ClaudeMemoryP | None = None,
-                 external=None):
+                 external=None, source_guide=None):
         self._mem, self._scope, self._search = mem, scope, search
         self._external = external
+        self.source_guide = source_guide
         self._claude = claude
         self._indexes: dict[str, tuple[int, dict[str, int]]] = {}
 
@@ -235,7 +239,9 @@ class Recall:
             return RecallPlan("", False, False, ())
         guide = flags.guide_sent_at is None and not secret
         index = self._index(flags.index_sent_at)
-        recall, ids = self._recall(flags, user_text)
+        included = set()
+        source = self.source_guide(flags.topic_id, included) if guide and self.source_guide else ""
+        recall, ids = self._recall(flags, user_text, included)
         revision, snapshot = None, None
         enabled, extra_index = False, ""
         folders = []
@@ -269,6 +275,8 @@ class Recall:
                 conversations = []
         extra_recall, extra_ids = self._claude_recall(flags, folders, conversations)
         intro = GUIDE_TEXT + (CLAUDE_GUIDE if enabled else "") if guide else ""
+        if source:
+            intro += "\n" + source
         parts = (intro, index, extra_index, recall, export_notice, extra_recall)
         full = bool(index or extra_index) and flags.index_sent_at is None
         return RecallPlan("\n\n".join(filter(None, parts)), guide, full, ids, extra_ids, revision, snapshot)
@@ -395,7 +403,7 @@ class Recall:
             return user_text
         return " ".join((user_text, *summary.keywords))
 
-    def _recall(self, flags: SessionFlags, user_text: str) -> tuple[str, tuple[str, ...]]:
+    def _recall(self, flags: SessionFlags, user_text: str, included=()) -> tuple[str, tuple[str, ...]]:
         if not user_text.strip():
             return "", ()
         turn = flags.turn_no + 1
@@ -407,6 +415,8 @@ class Recall:
         for item in found:
             if len(ids) >= HEAD_RECALL_MAX_ITEMS:
                 break
+            if included and " ".join(unicodedata.normalize("NFKC", item.line).split()) in included:
+                continue
             last = flags.recall.get(item.id)
             if item.id in ids or (last is not None and turn - last < HEAD_RECALL_REPEAT_TURNS):
                 continue

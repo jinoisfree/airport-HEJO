@@ -196,15 +196,16 @@ final class TerminalModelPetActions: PetActions {
     }
 
     func sendReply(topicID: String, text: String, to recipients: [String]?, clientMessageID: String) async -> Bool {
+        let mode = model.replyMode(topicID: topicID)
         guard let client = plugin() else {
             // 클라이언트를 얻을 수 없으면 지금 선택한 주제에만 보낸다(이전 동작).
             guard model.selectedTopicID == topicID else { return false }
-            return await model.send(text: text, to: recipients)
+            return await model.send(text: text, to: recipients, mode: mode, clientMessageID: clientMessageID)
         }
         do {
             let questions = QuestionAnswers.answeredByReply(model.pending.items, topicID: topicID, recipients: recipients ?? [])
             let result = try await client.sendMessage(
-                topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID, mode: questions.isEmpty ? nil : .steer)
+                topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID, mode: questions.isEmpty ? mode : .steer)
             await model.closeQuestions(questions, text: text, after: result.deliveries)
             return true     // 목록 반영은 서버가 내는 `message.created` 이벤트가 한다
         } catch {

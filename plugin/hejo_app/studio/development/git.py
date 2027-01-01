@@ -43,6 +43,11 @@ def _run(checkout: str, *args: str) -> str | None:
     return out.decode("utf-8", "replace") if out is not None else None
 
 
+def dirty(checkout: str) -> bool | None:
+    status = _exec(checkout, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+    return None if status is None else bool(status)
+
+
 def head(checkout: str, branch: str | None = None) -> str | None:
     """브랜치가 가리키는 커밋. 브랜치를 주지 않으면 작업 사본의 HEAD다. 없거나 읽을 수 없으면 None."""
     ref = "HEAD" if branch is None else f"refs/heads/{branch}"

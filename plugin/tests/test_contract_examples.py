@@ -80,7 +80,7 @@ SECURE_EXAMPLE_CARDS = {"secure-input-picture.json": "picture", "secure-input-su
                         "secure-input-picture-image.json": "wait-image", "secure-input-picture-not-found.json": None,
                         "secure-inputs-list-auth.json": "list-auth"}
 # 11종 표의 대표 11개 + 변형 13개(도구 앞말, 고르기 카드가 있는 예약 글과 선택 전달의 완료·주제 갱신 포함)
-EXPECTED_EVENT_EXAMPLES = 24
+EXPECTED_EVENT_EXAMPLES = 25
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -1341,6 +1341,13 @@ def _compare(ex: dict[str, Any], response: Any) -> list[str]:
             problems.append("본문이 준비한 가짜 PNG 바이트와 다르다")
         return problems
     body = response.json()
+    if ex["path"] == MOUNT_PREFIX + "/health":
+        if ex["status"] == 503 and body != ex["response"]:
+            return ["health 503 body differs"]
+        if ex["status"] == 200:
+            for data in (ex["response"], body):
+                if data.get("supports_reply_split") is not True or data.get("contract_version") != "1":
+                    return ["health must advertise reply splitting under contract version 1"]
     if ex["status"] >= 400:
         want = ex["response"]["error"]["code"]
         got = body.get("error", {}).get("code") if isinstance(body.get("error"), dict) else None

@@ -123,7 +123,8 @@ export function errorText(error) {
  * @typedef {{id: string, project_id: string, title: string, flight_code: string, status: string, archived: boolean,
  *   default_recipient: {profile: string, reason: string}|null, pending_count: number, created_at: string, updated_at: string,
  *   last_message_at: string|null, origin: {kind: string}|null, pin_order?: number, setting_waiting?: boolean, group_id?: string|null, isPartial?: true, secret?: true, offers?: PushRecord[],
- *   sign_request?: {message_id: string, approval_id: string}}} Topic
+ *   continued_from?: string, sign_request?: {message_id: string, approval_id: string}}} Topic
+ *   continued_from은 소유자에게 실시간으로 오는 후속 주제 생성 이벤트에만 있는 관제실 원본 주제 ID다.
  *   offers는 이 대화에 보여 준 유효한 푸시 승인 기록, sign_request는 그 글로 지시한 푸시가 서명을 기다린다는 뜻이다.
  * @typedef {{approval_id: string, kind: 'push', job_id: string, developer: string, flight: string|null, topic_id: string|null, title: string,
  *   target: string, remote: string, branch: string, commit: string, base: string|null, checks_sha256: string, shown_at: number}} PushRecord

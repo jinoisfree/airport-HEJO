@@ -460,23 +460,28 @@ public struct PluginHealth: Sendable, Equatable, Codable {
     public var plugin: String
     public var version: String
     public var contractVersion: String
+    /// 계약 6절. 옛 서버는 이 필드를 보내지 않으며 재인코딩할 때도 생략한다.
+    public var supportsReplySplit: Bool?
     public var schemaVersion: Int
     public var dbEpoch: String
     /// Hermes 호환 확인 결과(계약 6절, hejo-v1-5). 이 필드가 없는 옛 플러그인이면 `nil`.
     public var hermes: HermesCompatibility?
 
-    public init(plugin: String, version: String, contractVersion: String, schemaVersion: Int, dbEpoch: String, hermes: HermesCompatibility? = nil) {
+    public init(plugin: String, version: String, contractVersion: String, schemaVersion: Int, dbEpoch: String,
+                hermes: HermesCompatibility? = nil, supportsReplySplit: Bool? = nil) {
         self.plugin = plugin
         self.version = version
         self.contractVersion = contractVersion
         self.schemaVersion = schemaVersion
         self.dbEpoch = dbEpoch
         self.hermes = hermes
+        self.supportsReplySplit = supportsReplySplit
     }
 
     enum CodingKeys: String, CodingKey {
         case plugin, version, hermes
         case contractVersion = "contract_version"
+        case supportsReplySplit = "supports_reply_split"
         case schemaVersion = "schema_version"
         case dbEpoch = "db_epoch"
     }
@@ -486,6 +491,7 @@ public struct PluginHealth: Sendable, Equatable, Codable {
         plugin = try c.decode(String.self, forKey: .plugin)
         version = try c.decode(String.self, forKey: .version)
         contractVersion = try c.decode(String.self, forKey: .contractVersion)
+        supportsReplySplit = try c.decodeIfPresent(Bool.self, forKey: .supportsReplySplit)
         schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
         dbEpoch = try c.decode(String.self, forKey: .dbEpoch)
         hermes = try c.decodeIfPresent(HermesCompatibility.self, forKey: .hermes)

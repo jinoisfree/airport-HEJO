@@ -235,6 +235,7 @@ async def test_detail_recovery_and_hidden_poll(browser, hermes_home):
         await page.tap(".hub-wall button")
         await page.shows(".hub-log", "개발 대화 연결 끊김")
         assert calls.count("hub_detail") == 1
+        await page.shows(".hub-log button", "다시 읽기")
         await asyncio.sleep(1.6)
         await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         await page.shows(".hub-request")
@@ -513,3 +514,37 @@ async def test_guard_tracks_all_displayed_cards(browser, hermes_home, width, bef
         await page.tap(target)
         await page.shows(".hub-request:nth-of-type(2)", "답변을 전달했어요")
         assert answers == ["req"+after[1]]
+
+
+@async_test
+async def test_detail_retry_keeps_only_previous_lines(browser, hermes_home):
+    async with opened(browser, hermes_home, screen={"width": 390, "height": 852}) as room:
+        page, route = room.page, room.server._route
+        item = dict(server_id="demo", agent_id="11111111-1111-4111-8111-111111111111", name="복구",
+                    state="running", permissions=0, questions=0, updated_at="2026-12-30T11:30:00Z")
+        calls = []
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            command = json.loads(body)["command"]
+            if command == "hub_list":
+                return await _json(send, 200, dict(state="connected", items=[item]))
+            assert command == "hub_detail"
+            calls.append(command)
+            lines = [dict(kind="user_message", text="이전 지시")] if len(calls) == 1 else []
+            state = "disconnected" if len(calls) == 2 else "connected"
+            return await _json(send, 200, dict(state=state, questions=[], timeline=lines))
+
+        room.server._route = fake
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.tap(".hub-wall button")
+        await page.shows(".hub-log", "이전 지시")
+        item["updated_at"] = "2026-12-30T11:31:00Z"
+        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        await page.shows(".hub-log button", "다시 읽기")
+        await page.shows(".hub-log", "이전 지시")
+        await page.tap(".hub-log button")
+        await page.shows(".hub-log", "아직 대화가 없어요.")
+        assert not await page.evaluate("document.querySelector('.hub-log').textContent.includes('연결 끊김')")

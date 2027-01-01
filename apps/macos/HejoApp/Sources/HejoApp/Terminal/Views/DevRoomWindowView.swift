@@ -68,11 +68,10 @@ enum DevRoomWindow {
 
     /// 그릴 행이 없을 때의 한 줄 글.
     @MainActor static func placeholder(in workspace: StudioWorkspaceModel, for link: DevLink) -> String {
-        if workspace.error != nil { return failedText }
+        if workspace.statusError != nil || workspace.listError != nil { return failedText }
         guard workspace.selectedJob?.jobID == link.jobID else { return loadingText }
         // `changes`와 `tabTimelineID`는 상태 응답을 한 번 받은 뒤에만 값이 있다.
-        let loaded = workspace.otherTab == nil ? workspace.changes != nil : workspace.tabTimelineID == workspace.selectedTab
-        return loaded ? emptyText : loadingText
+        return workspace.hasReadTimeline ? emptyText : loadingText
     }
 }
 

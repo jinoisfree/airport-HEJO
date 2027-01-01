@@ -5,7 +5,7 @@ import Foundation
 
 extension PageLoader where Item == Message {
     /// 메시지 이벤트를 이 주제(`topicID`)의 메시지 목록에 반영한다.
-    /// - `message.created`: 옮겨진 답(`moved`)을 먼저 옮기고 `seq` 자리에 추가(이미 있으면 내용은 그대로 둔다).
+    /// - `message.created`: 옮겨진 답(`moved`)을 먼저 옮기고 `seq` 자리에 추가(통화 첫 공개 시각도 갱신).
     /// - `message.delta`: 그 메시지 본문에 조각을 이어 붙인다.
     /// - `message.activity`: 그 메시지의 활동에 id로 합친다(`ActivityMerge`, 최대 50개). 목록에 없는 메시지면 무시한다.
     /// - `message.completed`: 전체 본문·상태로 바꾸고, 목록에 없으면 `seq` 자리에 추가한다.
@@ -15,14 +15,21 @@ extension PageLoader where Item == Message {
         switch event {
         case .messageCreated(let data) where data.topicID == topicID:
             var message = data.message
+            if message.replyPart {
+                placePart(message)
+                return
+            }
             if var known = held(id: message.id) {
                 // 늦거나 다시 온 시작 이벤트가 이미 받은 본문을 지우지 않게 번호만 넘긴다.
+                if known.state == .streaming, message.seq >= known.seq, message.createdAt > known.createdAt {
+                    known.createdAt = message.createdAt
+                }
                 known.seq = message.seq
                 message = known
             }
             place(message, moved: data.moved ?? [])
         case .messageDelta(let data) where data.topicID == topicID:
-            modify(id: data.messageID) { $0.text += data.text }
+            appendDelta(data)
         case .messageActivity(let data) where data.topicID == topicID:
             modify(id: data.messageID) { message in
                 if let part = data.prelude, message.state == .streaming, message.authorKind == .agent,
@@ -33,15 +40,76 @@ extension PageLoader where Item == Message {
             }
         case .messageCompleted(let data) where data.topicID == topicID:
             var completed = data.message
+            let current = held(id: completed.id)
+            // 첫 공개·분할은 같은 id를 다시 쓴다. 재생된 빈 스냅숏으로 이후 조각이나 최종 답을 지우지 않는다.
+            if completed.state == .streaming, var known = current {
+                guard known.state == .streaming else { return }
+                guard completed.seq >= known.seq else {
+                    if state.items.contains(where: { $0.isPart(of: completed) }) { return }
+                    replyCursor[completed.id] = (-1, 0)
+                    refreshRepliesSoon()
+                    return
+                }
+                if completed.seq == known.seq {
+                    if replyCursor[completed.id]?.next == -1 { replyCursor[completed.id] = nil }
+                    guard completed.createdAt > known.createdAt else { return }
+                    known.createdAt = completed.createdAt
+                    place(known, moved: [])
+                    return
+                }
+            }
+            if let old = current, completed.seq > old.seq, old.state == .streaming,
+               !old.text.isEmpty || old.preludes?.isEmpty == false {
+                refreshRepliesSoon(awaitingPart: true)
+            }
+            if completed.state != .streaming, current == nil || current?.state == .streaming {
+                finishReply(completed)
+            }
+            replyCursor[completed.id] = nil
             // 평가를 싣지 않는 완료 이벤트의 재전송으로 기존 선택·취소를 잃지 않는다.
             if !completed.ratingProvided,
-               let previous = held(id: completed.id), previous.ratingProvided {
+               let previous = current, previous.ratingProvided {
                 completed.rating = previous.rating
             }
             place(completed, moved: [])
         default:
             break
         }
+    }
+
+    private func appendDelta(_ data: MessageDeltaData) {
+        let id = data.messageID
+        guard data.index >= 0, data.index < Int.max else { return }
+        guard !readingReplies, let message = held(id: id) else {
+            replyCursor[id] = (-1, 0)
+            refreshRepliesSoon()
+            return
+        }
+        guard message.state == .streaming else { return }
+        // 같은 순번의 0번부터 빠짐없이 받은 경우에만 위치를 안다. 끊긴 구간의 본문은 목록에서만 얻는다.
+        // 새 질문 다음의 0번은 이전 순번을 이어 쓰는 조각으로 볼 수 없다.
+        if data.index == 0, state.items.contains(where: { $0.authorKind == .user && $0.seq > message.seq }) {
+            replyCursor[id] = (-1, 0)
+            refreshRepliesSoon()
+            return
+        }
+        let cursor = replyCursor[id] ?? (next: 0, bytes: 0)
+        guard data.index == cursor.next else {
+            if data.index > cursor.next || data.index == 0 {
+                replyCursor[id] = (-1, 0)
+                refreshRepliesSoon()
+            }
+            return
+        }
+        let end = cursor.bytes + data.text.utf8.count
+        let covered = message.text.utf8.count
+        guard cursor.bytes == covered || end <= covered else {
+            replyCursor[id] = (-1, 0)
+            refreshRepliesSoon()
+            return
+        }
+        replyCursor[id] = (data.index + 1, end)
+        if end > covered { modify(id: id) { $0.text += data.text } }
     }
 }
 

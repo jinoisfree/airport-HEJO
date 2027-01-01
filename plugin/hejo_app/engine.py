@@ -401,6 +401,8 @@ class Engine:
                 self.store.run(
                     "UPDATE deliveries SET state='running', started_at=?, reply_message_id=?, steer_of=? WHERE id=?",
                     (reply["created_at"], reply["id"], d["id"], member["id"]))
+        if batch:  # _next_group이 직접 쓴 글만 전달 순서대로 골랐다.
+            self.devices.inherit_batch(d["id"], d["topic_id"], d["recipient_profile"], [m["id"] for m in batch])
         for member in batch:
             self.devices.cancel(member["id"])
         self.bus.emit("message.created", {"topic_id": d["topic_id"], "message": self.views.message(reply), "deliveries": []})
@@ -1316,9 +1318,9 @@ class Engine:
             self.bus.emit("message.created", {"topic_id": st.topic_id, "message": self.views.message_by_id(st.reply_id),
                                               "deliveries": []})
             return
-        self._snapshot(d, st.reply_id)
         if saved:
             self.bus.emit("message.created", {"topic_id": st.topic_id, "message": self.views.message_by_id(saved), "deliveries": []})
+        self._snapshot(d, st.reply_id)
 
     def _emit_delta(self, d: Any, st: _ReplyStream, text: str) -> None:
         if st.split_pending:
@@ -1992,6 +1994,7 @@ class Engine:
             return
         self._settle_steer(d["id"])
         self._steer_accepted.discard(d["id"])
+        self.devices.cancel(d["id"])
         self.bus.emit(
             "message.completed",
             {"topic_id": d["topic_id"], "message": self.views.message_by_id(d["reply_message_id"]),
@@ -2020,6 +2023,7 @@ class Engine:
             self.store.run("UPDATE deliveries SET state = 'queued', reply_message_id = NULL, started_at = NULL, steer_of = ? WHERE id = ?",
                            (after, delivery_id))
             self.store.run("DELETE FROM meta WHERE key=?", (_STEER_RECEIPT + delivery_id,))
+        self.devices.resolve_steer(delivery_id, accepted=False)
 
     async def _run_steer(self, delivery_id: str) -> None:
         """진행 중인 답에 사용자 메시지를 끼워 넣는다. 그 답이 끝나면 `_finish`가 이 전달도 같은 결과로 닫는다.
@@ -2096,6 +2100,8 @@ class Engine:
                     log.warning("끼워 넣기 접수 확인을 저장하지 못했습니다. delivery=%s", delivery_id)
             primary = self.store.one("SELECT * FROM deliveries WHERE id = ?", (primary_id,))
             d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
+            if d["state"] == "running" and primary["state"] == "running":
+                self.devices.resolve_steer(delivery_id, accepted=True)
             if d["state"] == "running" and primary["state"] in ("done", "failed"):
                 # 보내는 사이에 앞 답이 끝났다: 그 결과를 따라 닫는다.
                 self._close_steered(d, primary["state"], primary["error_code"], primary["error_message"])

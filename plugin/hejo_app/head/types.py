@@ -1041,6 +1041,9 @@ class DevP(Protocol):
         ...
     def tell(self, *, head_profile: str, head_topic_id: str, origin_key: str, instruction: str,
              topic_id: str | None = None) -> dict[str, Any]: ...
+    def close(self, *, head_topic_id: str, origin_key: str, topic_id: str | None = None,
+              force: bool = False) -> dict[str, Any]: ...
+
     def ship(self, turn: ShipTurn, do: str, approval_id: str) -> dict[str, Any]:
         """푸시 요청 하나. 실행이 아니라 사용자 기기의 서명을 기다리는 요청이다. 거절의 문장은 헤드에게 그대로 간다.
         `approval_id`가 빈 글이면 유효하지 않은 기록과 같다(다시 검사해 보여 주고 거절한다)."""
@@ -1218,6 +1221,7 @@ class RelayP(Protocol):
 #                         "ended":bool,"offer"?:{"approval_id","commit","branch","shown_at"}}]
 #   dev_start → {title, instruction, start?}  rows: [{"topic_id","flight","title","created":bool,"start":시작할 값|null}]
 #   dev_tell  → {instruction, topic_id?}  rows: [{"topic_id","flight","title","reopened":bool}] (topic_id는 팀장 대화 주제)
+#   dev_close → {topic_id?, force?}  rows: [{"topic_id","flight","title","closed":bool,"reason":str|null}]
 #   dev_ship  → {do, approval_id}  rows: [{"state":"waiting","approval_id","flight","title","commit","branch"}]와 최상위 note(아직 푸시 전)
 #   note    → rows: [{"memory_id","kind","line"}]
 #   forget  → rows: [{"memory_id","status":"removed"}]
