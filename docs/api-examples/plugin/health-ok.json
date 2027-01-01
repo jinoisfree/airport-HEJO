@@ -12,6 +12,7 @@
     "plugin": "hejo_app",
     "version": "1.0.0",
     "contract_version": "1",
+    "supports_reply_split": true,
     "schema_version": 4,
     "db_epoch": "a1b2",
     "hermes": {
