@@ -1,6 +1,8 @@
 """실제 Hermes 없이 학습 실측 판정과 공개되는 줄만 검사한다."""
 import io
 import json
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -138,6 +140,21 @@ class LearningTests(unittest.TestCase):
         ):
             with self.subTest(values=values), redirect_stdout(io.StringIO()):
                 self.assertTrue(report(probe, {**OBSERVATIONS[probe], **values}.items))
+
+
+class ShellArgumentTests(unittest.TestCase):
+    def test_learning_without_cost_passes_no_extra_argument_under_nounset(self):
+        # macOS의 bash 3.2는 set -u에서 빈 배열 전개를 미정의 변수로 본다. 검사기의 호출 구간만 떼어 대역으로 돌린다.
+        source = (Path(__file__).resolve().parent / "check-compat.sh").read_text(encoding="utf-8")
+        block = re.search(r"^ *LEARNING_ARGS=\(\)\n.*?\|\| CHECK_RC=1\n", source, re.MULTILINE | re.DOTALL).group(0)
+        setup = ("set -uo pipefail\nENVV=(env); VPY=py ROOT=r SRC=s HERMES_BIN=h GP=1 T=t HH=hh H=h PLUGIN=p CHECK_RC=0\n"
+                 "run_check() { printf '%s\\n' \"$@\"; }\n")
+        for cost, extra in (("0", []), ("1", ["--cost"])):
+            with self.subTest(cost=cost):
+                done = subprocess.run(["/bin/bash", "-c", setup + f"LEARNING_COST={cost}\n" + block],
+                                      capture_output=True, text=True, timeout=10, env=dict(PATH="/usr/bin:/bin"))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(done.stdout.splitlines()[-2 - len(extra):], ["--plugin-root", "p", *extra])
 
 
 class DriverTests(unittest.TestCase):

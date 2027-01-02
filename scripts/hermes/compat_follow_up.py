@@ -29,6 +29,7 @@ import urllib.request
 from pathlib import Path
 
 from check_compat import PLUGIN_PREFIX, Api, wait_until
+from compat_learning import isolated_root
 from fake_model_server import follow_question
 
 SCENES = {"F1": "뒤늦은 완료", "F2": "겹친 질문", "F3": "알림 합치기", "F4": "침묵", "F5": "재시작", "F6": "출력 무늬 알림",
@@ -1074,8 +1075,7 @@ def main():
     for name in ("--src", "--home", "--work", "--signals", "--model-log"):
         parser.add_argument(name, required=True, type=Path)
     args = parser.parse_args()
-    if (args.home.resolve() != Path(os.environ["HERMES_HOME"]).resolve() or args.src.name != "hermes"
-            or not re.fullmatch(r"hcc\.[a-zA-Z0-9]{6}", args.src.resolve().parent.name)):
+    if args.src.name != "hermes" or not isolated_root(args.home, args.src, args.work, args.signals, args.model_log):
         report("준비", False, "격리 경로가 아님")
         return 1
     return 0 if run(args) else 1

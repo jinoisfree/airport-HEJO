@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 업데이트 전 Hermes 호환 검사기(계약 1.7절, REQ-HV15-06).
 #
-#   bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그> [--hermes-src <폴더>] [--static-only] [--report <파일>] [--log-dir <폴더>]
+#   bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그> [--static-only [--hermes-src <폴더>]] [--report <파일>] [--log-dir <폴더>]
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 추가 검사는 한 번에 하나만 고른다. 공식 복제본의 격리 실행이라 --hermes-ref와 --report만 함께 쓸 수 있다.
@@ -18,7 +18,7 @@
 #   --secret-rpc-only 는 시크릿 대화가 기대는 Hermes 동작(도구 제한·검색 제외·삭제)을 게이트웨이에 직접 물어 확인한다.
 #   --secret 은 시크릿 대화를 HEJO의 REST 경로로 확인한다(시크릿 주제가 구현된 플러그인이 필요하다).
 #
-# 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
+# 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다. --static-only와만 함께 쓴다).
 # 2. 정적 검사(check_compat.py static): 선언 파일(plugin/hejo_app/hermes_surface.json) 대 후보의 공개 API·OpenRPC·메서드 장부·소스.
 # 3. 실제 시험(정적 통과 뒤, --static-only가 아닐 때): 후보를 임시 가상 환경에 설치하고 임시 HOME·HERMES_HOME에서 가짜 모델 서버와
 #    공유 게이트웨이(임의 루프백 포트, 비밀번호 로그인)를 띄운 뒤, 옛 경로 세션 연속성 → 헤드 전달 → HEJO 시나리오 → 웹앱 →
@@ -76,6 +76,11 @@ fi
 if [ -n "$MODE" ] && { [ $((VAULT + AGENT_TOOLS + BRIDGE + DEVROOM + LEARNING + SKILLS + FOLLOW + SCHEDULE + SECRET + SECRET_RPC)) -gt 1 ] ||
      [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ]; }; then
   echo "$MODE 검사는 --hermes-src, --static-only, --log-dir나 다른 추가 검사와 함께 쓸 수 없습니다" >&2
+  exit 2
+fi
+# 실제 시험은 후보 폴더에 설치하고 그 안의 hermes를 실행한다. 받은 폴더(설치본일 수 있다)는 읽기만 하는 정적 검사에만 쓴다.
+if [ -n "$SRC" ] && [ "$STATIC_ONLY" != 1 ]; then
+  echo "--hermes-src는 --static-only와만 함께 쓸 수 있습니다" >&2
   exit 2
 fi
 if [ -n "$PLUGIN_SRC" ]; then
@@ -483,7 +488,7 @@ if [ "$LEARNING" = 1 ]; then
   if [ "$LEARNING_COST" = 1 ]; then LEARNING_ARGS+=(--cost); fi
   run_check learning "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_learning.py" \
     --src "$SRC" --hermes-bin "$HERMES_BIN" --base "http://127.0.0.1:$GP" --password-file "$T/pw" \
-    --home "$HH" --work "$H/work" --model-log "$T/model.log" --plugin-root "$PLUGIN" "${LEARNING_ARGS[@]}" || CHECK_RC=1
+    --home "$HH" --work "$H/work" --model-log "$T/model.log" --plugin-root "$PLUGIN" ${LEARNING_ARGS[@]+"${LEARNING_ARGS[@]}"} || CHECK_RC=1
   grep -E '^(PASS|OBSERVED) learning ' "$T/items" || true
 elif [ "$DEVROOM" = 1 ]; then
   # 판정(PASS/FAIL)은 프로필 대조와, 그 뒤 팀장의 읽기와 기억 확인 9줄이다(닿지 못한 확인은 미실행으로 FAIL).

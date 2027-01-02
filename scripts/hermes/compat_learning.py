@@ -425,6 +425,17 @@ def run_learning(driver, *, cost=False):
     return 0 if all(passed) else 1
 
 
+def isolated_root(home, *inside):
+    """check-compat.sh가 만든 임시 루트. 임시 홈이 HERMES_HOME이 아니거나 넘긴 경로가 루트 밖이면 None."""
+    home = home.resolve()
+    root = home.parent.parent
+    if (root.parent == Path("/tmp").resolve() and re.fullmatch(r"hcc\.[A-Za-z0-9]{6}", root.name)
+            and home == root / "h/.hermes" == Path(os.environ["HERMES_HOME"]).resolve()
+            and all(path.resolve().is_relative_to(root) for path in inside)):
+        return root
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser()
     for option in ("src", "hermes-bin", "password-file", "home", "work", "model-log", "plugin-root"):
@@ -433,10 +444,7 @@ def main():
     parser.add_argument("--cost", action="store_true")
     args = parser.parse_args()
     args.home = args.home.resolve()
-    root = args.home.parent.parent
-    if not (root.parent == Path("/tmp").resolve() and re.fullmatch(r"hcc\.[A-Za-z0-9]{6}", root.name)
-            and args.home == root / "h/.hermes" == Path(os.environ["HERMES_HOME"]).resolve()
-            and args.work.resolve().is_relative_to(root)):
+    if not isolated_root(args.home, args.work):
         return 2
     sys.dont_write_bytecode = True
     sys.path[:0] = [str(args.plugin_root), str(args.src)]

@@ -305,5 +305,22 @@ for first in --vault --vault-rpc-only --agent-tools --bridge-events --skills --f
   fi
 done
 
+# --static-only 없는 --hermes-src는 그 폴더에 설치하고 그 안의 hermes를 실행하게 되므로 작업 폴더를 만들기 전에 거절한다.
+for ref in "" v1.0.6; do
+  args=(--hermes-src "$T/cand")
+  [ -z "$ref" ] || args+=(--hermes-ref "$ref")
+  (
+    mktemp() { echo unexpected-mktemp >&2; return 1; }
+    export -f mktemp
+    HERMES_HOME="$T/home" bash "$HERE/check-compat.sh" "${args[@]}"
+  ) > "$T/conflict.out" 2>&1
+  RC=$?
+  if [ "$RC" -eq 2 ] && grep -q '^--hermes-src' "$T/conflict.out" && ! grep -q unexpected-mktemp "$T/conflict.out"; then
+    pass "--static-only 없는 --hermes-src${ref:+(--hermes-ref 동반)}: 임시 폴더 생성과 Hermes 실행 전 종료 2"
+  else
+    fail "--static-only 없는 --hermes-src${ref:+(--hermes-ref 동반)} 처리 실패(종료 $RC)"
+  fi
+done
+
 if [ "$FAILS" -eq 0 ]; then echo "check-compat self-test 통과"; exit 0; fi
 echo "check-compat self-test 실패 ${FAILS}건" >&2; exit 1

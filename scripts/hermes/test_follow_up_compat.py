@@ -1,11 +1,13 @@
 """실제 Hermes 없이 후속 답 검사의 판정·관측 정리·가짜 모델 각본·인자 거절만 시험한다."""
 import copy
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -498,6 +500,44 @@ class ModelTests(unittest.TestCase):
         (self.signals / "f3-turn.go").touch()
         with patch.object(model.time, "sleep", side_effect=AssertionError):
             model._hold("f3-turn")
+
+
+class IsolationTests(unittest.TestCase):
+    """직접 실행은 check-compat.sh가 만든 임시 루트 안에서만 받는다. 판정만 보므로 경로를 만들지 않는다."""
+
+    ROOT = Path("/tmp/hcc.Ab12Cd")
+
+    def launch(self, **changed):
+        root = self.ROOT
+        paths = dict(src=root / "hermes", home=root / "h/.hermes", work=root / "h/work", signals=root / "signals",
+                     model_log=root / "model.log")
+        hermes_home = changed.pop("hermes_home", None)
+        paths.update(changed)
+        argv = ["compat_follow_up.py"]
+        for name, path in paths.items():
+            argv += ["--" + name.replace("_", "-"), str(path)]
+        with patch.object(sys, "argv", argv), patch.dict(os.environ, HERMES_HOME=str(hermes_home or paths["home"])), \
+                patch.object(follow, "run", return_value=True) as run, redirect_stdout(io.StringIO()):
+            return follow.main(), run.called
+
+    def test_isolated_layout_runs(self):
+        self.assertEqual(self.launch(), (0, True))
+
+    def test_paths_outside_the_temporary_root_are_refused(self):
+        root, outside = self.ROOT, Path("/nonexistent")
+        cases = dict(
+            real_home=dict(home=outside / ".hermes"),
+            other_home_in_root=dict(home=root / "other/.hermes"),
+            environment_differs=dict(hermes_home=outside / ".hermes"),
+            src=dict(src=Path("/tmp/hcc.Zz99Yy/hermes")),
+            src_outside_tmp=dict(src=outside / "hcc.Ab12Cd/hermes"),
+            work=dict(work=outside / "work"),
+            signals=dict(signals=root / "../signals"),
+            model_log=dict(model_log=outside / "model.log"),
+        )
+        for name, changed in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.launch(**changed), (1, False))
 
 
 class ArgumentTests(unittest.TestCase):

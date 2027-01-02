@@ -144,6 +144,10 @@ def run(args):
     policy = parse_policy(json_file(args.policy))
     document, input_issue = read_input(args.input)
     bindings = policy_bindings(policy) if args.input_format == "paseo-usage" else None
+    # 관문은 상태보다 잠금 파일을 먼저 만든다. 짝이 없으면 관문의 상태가 아니므로 옮기지도 덮어쓰지도 않는다.
+    # 동시에 도는 첫 실행을 잘못 거절하지 않도록 상태를 먼저 보고 잠금을 본다.
+    if os.path.lexists(path) and not os.path.lexists(path.with_name(path.name + ".lock")):
+        raise ValueError("상태 파일의 짝 잠금 파일이 없습니다. --state 경로를 확인하세요")
     with lock_state(path):
         now = fixed_now or datetime.now(timezone.utc)
         if bindings and input_issue is None:

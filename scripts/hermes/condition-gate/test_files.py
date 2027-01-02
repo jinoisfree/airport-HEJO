@@ -267,6 +267,18 @@ class StateFileTest(unittest.TestCase):
                     saved, = self.directory.glob(self.state.name + ".damaged.*")
                     self.assertEqual(saved.read_bytes(), damaged)
 
+    def test_unrelated_file_given_as_state_is_neither_moved_nor_overwritten(self):
+        self.state = self.directory / "hejo.db"
+        original = b"SQLite format 3\x00" + bytes(range(256))
+        self.state.write_bytes(original)
+        self.state.chmod(0o600)
+        before = sorted(path.name for path in self.directory.iterdir())
+        for options in ((), (), ("--init",)):
+            with self.subTest(options=options):
+                self.assertIn("잠금 파일", self.invoke("normal", *options, code=1))
+                self.assertEqual(self.state.read_bytes(), original)
+                self.assertEqual(sorted(path.name for path in self.directory.iterdir()), before)
+
 
 if __name__ == "__main__":
     unittest.main()
