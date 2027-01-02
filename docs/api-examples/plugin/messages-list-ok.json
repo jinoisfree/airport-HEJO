@@ -7,11 +7,13 @@
       "Cookie": "hermes_session_at=tok_example_1"
     },
     "query": {
-      "limit": 3
+      "limit": 3,
+      "include_queue": "1"
     }
   },
   "status": 200,
   "response": {
+    "delivery_queue": [],
     "items": [
       {
         "id": "msg_example_11",

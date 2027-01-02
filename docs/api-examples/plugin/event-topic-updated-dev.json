@@ -51,7 +51,8 @@
           "model": "Opus 5.6",
           "reasoning": "high",
           "started_at": "2026-01-01T00:08:00Z",
-          "instructed_at": "2026-01-01T00:09:00Z"
+          "instructed_at": "2026-01-01T00:09:00Z",
+          "instruction_id": "instruction_example_7"
         },
         {
           "id": "br_22222222222222222222222222222222",

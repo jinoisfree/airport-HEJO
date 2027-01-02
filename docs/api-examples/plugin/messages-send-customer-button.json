@@ -8,7 +8,8 @@
       "Content-Type": "application/json"
     },
     "body": {
-      "text": "승인"
+      "text": "승인",
+      "customer_card_id": "msg_example_42"
     }
   },
   "status": 201,

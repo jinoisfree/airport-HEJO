@@ -16,6 +16,18 @@
   "response": {
     "job": {
       "job_id": "job_example_1",
+      "execution": {
+        "provider": "example",
+        "model": "example-main",
+        "reasoning": "high",
+        "source": "primary_turn"
+      },
+      "usage_gauge": {
+        "product": "example",
+        "remaining_percent": 65,
+        "observed_at": "2026-01-01T00:10:00Z",
+        "resets_at": "2026-01-02T00:00:00Z"
+      },
       "request_id": "req_example_1",
       "revision": 1,
       "developer": "dev",
