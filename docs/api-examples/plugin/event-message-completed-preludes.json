@@ -22,8 +22,8 @@
           "id": "act_example_1",
           "kind": "tool",
           "name": "web_search",
-          "label": "web_search",
-          "context": "프리뷰 페이지 비교용 레퍼런스 검색",
+          "label": "웹 검색",
+          "context": null,
           "state": "done",
           "started_at": "2026-01-01T00:11:00Z",
           "ended_at": "2026-01-01T00:14:00Z"
