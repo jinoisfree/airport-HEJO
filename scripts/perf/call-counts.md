@@ -35,14 +35,14 @@ python3 -B scripts/perf/call_counts.py count row-updates < synthetic-counts.json
 2. 임시 출력 폴더에 빌드 경로와 로그를 각각 둔다. 두 작업트리의 루트에서 아래 명령 중 해당하는 것을 실행한다. 같은 Swift 도구로 실행한 명령, 각 Git 커밋, 시험 파일 지문과 종료 코드 0을 남긴다.
 
    ```sh
-   HERMES_HOME="$N19_TEMP/base-home" swift test --disable-sandbox --jobs 2 --package-path apps/macos/HejoApp --scratch-path "$N19_TEMP/base-build" --filter N19IsolatedWindowTests -Xswiftc -DN19_BASELINE
-   HERMES_HOME="$N19_TEMP/candidate-home" swift test --disable-sandbox --jobs 2 --package-path apps/macos/HejoApp --scratch-path "$N19_TEMP/candidate-build" --filter N19IsolatedWindowTests
+   HERMES_HOME="${N19_TEMP:?}/base-home" bash scripts/test-app.sh --disable-sandbox --jobs 2 --scratch-path "${N19_TEMP:?}/base-build" --filter N19IsolatedWindowTests -Xswiftc -DN19_BASELINE
+   HERMES_HOME="${N19_TEMP:?}/candidate-home" bash scripts/test-app.sh --disable-sandbox --jobs 2 --scratch-path "${N19_TEMP:?}/candidate-build" --filter N19IsolatedWindowTests
    ```
 
 3. 각 명령의 표준 출력과 표준 오류를 서로 다른 로그로 저장하고 시험이 통과한 로그를 비교한다. 검산 뒤 임시 작업트리와 출력 폴더를 정리한다. 남길 증거는 비식별 로그·지문·실행 정보만 복사한다.
 
    ```sh
-   python3 -B scripts/perf/call_counts.py compare-isolated "$N19_TEMP/base.log" "$N19_TEMP/candidate.log"
+   python3 -B scripts/perf/call_counts.py compare-isolated "${N19_TEMP:?}/base.log" "${N19_TEMP:?}/candidate.log"
    ```
 
 | 관측 지점 | 기준 기대 | 후보 기대 |
