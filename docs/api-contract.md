@@ -79,6 +79,10 @@
 
 예시는 `plugin/event-topic-updated-dev.json`, `plugin/messages-list-ok.json`, `plugin/messages-send-customer-button.json`, `plugin/studio-jobs-post-status-flow.json`, `plugin/event-message-activity.json`을 따른다. 구판에는 추가 키가 없으며, 흐름 교체와 접수 결과 불명 시 기존 충돌·조회 실패 응답을 사용한다.
 
+**§6·8·10 중복 방지 기록의 수명.** 본문이 없는 자동 답을 사용자가 중단하면 개인 DB의 `stopped_follow_inputs`에 세션과 원본 입력 번호만 보관한다. 화면에 나타나지 않은 전달 행을 정리하는 거래에서 함께 기록하며 세션 삭제 때 함께 사라진다. 원본 일반 전달이 확인되고 입력 번호가 있는 새 자동 답은 초 단위 시각이 원본과 같아도 복구한다. 번호 불명인 기존 자동 완료의 시간 경계는 유지한다.
+
+**§5·6·8·10 고객 버튼과 일반 큐의 경계.** 버튼 글의 `messages.customer_card_id`와 멱등 영수증의 `client_messages.customer_card_id`는 각각 원본 글과 영수증의 수명을 따른다. 해당 키는 개인 DB에서만 대조하고 응답에는 넣지 않는다. 구판 행은 null을 유지한다. 여러 문의를 함께 지정한 버튼은 거절한다. 직접 선택한 버튼 전달은 일반 재시도 대상에서 제외한다(기존 409 delivery_not_retryable). 일반 대기열에는 위임 보고·깨우기·선택 카드 전달을 넣지 않는다.
+
 ## 1. Hermes 사용 범위 (소스·실행 확인 결과)
 
 기준 Hermes는 **공식 정식 릴리스 `v1.0.2`(커밋 `750c82d8c6`) 이상**이고 수정본에 기대지 않는다. HEJO는 Hermes의 **문서화된 공개 표면**만 쓴다. 공개 표면은 둘이다.
