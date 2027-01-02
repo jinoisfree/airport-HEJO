@@ -29,6 +29,7 @@ import urllib.request
 from pathlib import Path
 
 from check_compat import PLUGIN_PREFIX, Api, wait_until
+from fake_model_server import follow_question
 
 SCENES = {"F1": "뒤늦은 완료", "F2": "겹친 질문", "F3": "알림 합치기", "F4": "침묵", "F5": "재시작", "F6": "출력 무늬 알림",
           "F7": "겹친 질문의 보안 입력", "F8": "꺼진 사이 완료", "F9": "질문 중 재시작", "F10": "듣지 못한 허락"}
@@ -44,6 +45,8 @@ NOTICE_SECONDS = 45   # 명령 종료 → 알림(Hermes가 5초마다 확인) �
 SHOW_SECONDS = 10     # 원본 완료 → HEJO 표시
 SETTLE_SECONDS = 2    # 늦은 중복이 없는지 더 보는 시간
 UNMET = "조건 미발생: "
+F2_MARKS = ["HEJO_F2_SECOND", "HEJO_F2_THIRD"]
+F2_MODEL = re.compile(r" POST /(?:v1/)?chat/completions scenario=(follow_f2b|follow_f2c|follow_f2_bundle|follow_f2_invalid) ")
 
 
 class ProbeFailure(Exception):
@@ -112,7 +115,7 @@ def _agent(rec):
     return [m for m in rec["messages"] if m["author"] == "agent"]
 
 
-def _answered(rec, delivery, mark):
+def _answered(rec, delivery, *expected_marks):
     """내 질문의 전달이 자기 답으로 끝났는가. 어긋난 이유 또는 None."""
     row = rec["deliveries"].get(delivery)
     if row is None:
@@ -122,7 +125,7 @@ def _answered(rec, delivery, mark):
     replies = [m for m in _agent(rec) if m["delivery"] == delivery]
     if len(replies) != 1 or replies[0]["state"] != "completed":
         return "완료된 답이 하나가 아님"
-    if replies[0]["marks"] != [mark]:
+    if replies[0]["marks"] != list(expected_marks):
         return "다른 답이 붙음" if replies[0]["marks"] else "빈 답으로 닫힘"
     return None
 
@@ -164,7 +167,7 @@ def judge_f1(rec):
 
 def judge_f2(rec):
     auto, times = _auto(rec, "HEJO_F2_AUTO"), rec["times"]
-    if (not auto or not auto["tool"] or "sent2" not in times or "sent3" not in times
+    if (not auto or not auto["tool"] or len(rec["sent"]) != 3 or "sent2" not in times or "sent3" not in times
             or not auto["start"] < times["sent2"] < times["sent3"] < auto["done"]):
         return False, UNMET + "도구를 부른 자동 차례가 도는 동안 질문 둘을 보내지 못함"
     first, second, third = rec["sent"]
@@ -174,11 +177,81 @@ def judge_f2(rec):
         late = "후속 전달 행이 없음"
     elif min(row["seen"] for row in follow) >= auto["tool"]:
         late = "후속 전달 행이 첫 tool.start보다 늦음"
+    second_row = rec["deliveries"].get(second) or {}
+    if second_row.get("steer_of") == third:
+        return _verdict(_answered(rec, first, "HEJO_F2_FIRST"), _f2_batch(rec, auto, first, second, third),
+                        _followed(rec, "HEJO_F2_AUTO", first), late, _count(rec, 3, 3))
     cancelled = any(t["outcome"] in ("cancelled", "steered") for t in turns(rec["raw"]))
     return _verdict(*(why and f"질문 {n}: {why}" for n, why in (
         (2, _answered(rec, second, "HEJO_F2_SECOND")), (3, _answered(rec, third, "HEJO_F2_THIRD")))),
+        _answered(rec, first, "HEJO_F2_FIRST"),
         "취소되거나 합쳐진 접수가 있음" if cancelled else None,
         _followed(rec, "HEJO_F2_AUTO", first), late, _count(rec, 3, 4))
+
+
+def _f2_batch(rec, auto, first, second, third):
+    """Tie one Hermes turn and one visible reply to the two accepted user deliveries."""
+    expected = (first, second, third)
+    deliveries = rec["deliveries"]
+    member, representative = deliveries[second], deliveries.get(third) or {}
+    reply = representative.get("reply_message_id")
+    admissions = rec.get("f2_admissions", [])
+    admission = admissions[0][0] if len(admissions) == 1 else None
+    original = turns(rec["raw"])
+    own = _own(rec, "HEJO_F2_FIRST")
+    after = [t for t in original if (t["start"] or t["done"] or 0) > auto["done"]]
+    event_types = [e["type"] for e in rec["raw"] if e["admission_id"] == admission
+                   and e["type"] in ("message.start", "message.complete")]
+    accepted = (admission and own and own["done"] < auto["start"] and len(original) == 3
+                and admissions == [(admission, third, [third])] and event_types == ["message.start", "message.complete"]
+                and len(after) == 1 and after[0]["id"] == admission and after[0]["start"] and after[0]["done"]
+                and auto["done"] < after[0]["start"] < after[0]["done"] and after[0]["marks"] == F2_MARKS
+                and after[0]["outcome"] in (None, "completed") and after[0]["status"] in (None, "complete")
+                and (after[0]["outcome"] == "completed" or after[0]["status"] == "complete")
+                and not any(t["outcome"] in ("cancelled", "steered") for t in original))
+    ledger = (reply and member.get("reply_message_id") == reply and member["state"] == "done" and not member["error"]
+              and not representative.get("steer_of") and all(not (deliveries.get(key) or {}).get("follow_up_of") for key in expected)
+              and len(deliveries) == 4 and rec.get("gone") == 0)
+    messages = sorted(rec["messages"], key=lambda m: m["seq"])
+    users = [m for m in messages if m["author"] == "user"]
+    shown = [m for m in messages if m["id"] == reply and m["delivery"] == third]
+    follow = [m for m in _agent(rec) if m["marks"] == ["HEJO_F2_AUTO"]]
+    follow_row = (deliveries.get(follow[0]["delivery"]) or {}) if len(follow) == 1 else {}
+    follow_bound = (len(follow) == 1 and follow_row.get("state") == "done" and not follow_row.get("error")
+                    and follow_row.get("reply_message_id") == follow[0]["id"] and follow[0].get("flag") is True
+                    and len(shown) == 1 and follow[0]["seq"] < shown[0]["seq"])
+    ordered = ([m["id"] for m in users] == [(deliveries.get(key) or {}).get("message_id") for key in expected]
+               and [m.get("question") for m in users] == ["f2", "f2b", "f2c"]
+               and len(shown) == 1 and users[-1]["seq"] < shown[0]["seq"]
+               and len({m["id"] for m in messages}) == len({m["seq"] for m in messages}) == len(messages))
+    # 공유 말풍선은 하나지만 대표와 앞 전달은 각각 별도로 닫힌다.
+    lifecycle = [(e["type"], e.get("delivery")) for e in rec["sse"]
+                 if e["message"] == reply and e["type"] in ("message.created", "message.completed")]
+    rendered = len(shown) == 1 and lifecycle == [
+        ("message.created", None), ("message.completed", third), ("message.completed", second)]
+    return _verdict(
+        None if rec.get("f2_model") == ["follow_f2_bundle"] else "두 질문 본문이 순서대로 한 모델 요청에 한 번씩 들어갔다는 관측이 없음",
+        None if accepted else "원본 묶음 접수와 대표 전달 또는 두 답 표식이 일치하지 않음",
+        None if ledger else "묶음 전달이 대표 및 공유 답 ID와 일치하지 않음",
+        _answered(rec, third, *F2_MARKS),
+        None if follow_bound else "후속 답이 자기 답 ID와 상태에 결속되지 않음",
+        None if ordered else "사용자 글 순서 또는 대표 답 위치가 다름",
+        None if rendered else "대표 답 생성·완료 순서 또는 전달별 완료 횟수가 다름",
+    )[1]
+
+
+def f2_admissions(snapshot, user_deliveries):
+    """Read submission binding from the public Hermes transcript without retaining text."""
+    found = []
+    for row in snapshot.get("messages") or ():
+        meta = row.get("display_metadata") or {}
+        if row.get("role") != "user" or meta.get("model_only"):
+            continue
+        submission = meta.get("submission_id")
+        ids = meta.get("submission_ids", [submission])
+        if submission in user_deliveries or (isinstance(ids, list) and any(key in user_deliveries for key in ids)):
+            found.append((row.get("message_id"), submission, ids))
+    return found
 
 
 def judge_f3(rec):
@@ -489,6 +562,8 @@ class Ledger:
                     have = self.rows.setdefault(row["id"], {"seen": at, "closed": None})
                     # 옛 플러그인에는 follow_up_of 열이 없다
                     have.update(topic=row["topic_id"], state=row["state"], error=row["error_code"], gone=False,
+                                message_id=row["message_id"], reply_message_id=row["reply_message_id"],
+                                steer_of=row["steer_of"] if "steer_of" in row.keys() else None,
                                 follow_up_of=row["follow_up_of"] if "follow_up_of" in row.keys() else None)
                     if have["closed"] is None and row["state"] in ("done", "failed"):
                         have["closed"] = at
@@ -616,6 +691,7 @@ class Hejo:
                 message = data.get("message") or {}
                 with self.lock:
                     self.events.append({"type": event.get("event"),
+                                        "delivery": (data.get("delivery") or {}).get("id") if event.get("event") == "message.completed" else None,
                                         "topic": data.get("topic_id") or (data.get("pending") or {}).get("topic_id"),
                                         "message": message.get("id") or data.get("message_id")})
                 event = {}
@@ -653,7 +729,7 @@ class Probe:
     def begin(self, name, employee=EMPLOYEE, project=None, observer=None):
         """새 주제에서 질문을 보내고 그 세션의 원본 이벤트를 듣는다."""
         observer = observer or self.observer
-        started = self.post(f"/projects/{project or self.project}/topics/start", {"text": f"시험 질문 [[follow:{name}]]", "to": [employee]})
+        started = self.post(f"/projects/{project or self.project}/topics/start", {"text": follow_question(name), "to": [employee]})
         topic = started["topic"]["id"]
         stored = wait_until(lambda: self.ledger.session(topic), 60, 0.05)
         if not stored:
@@ -662,7 +738,7 @@ class Probe:
                 "sent": [started["deliveries"][0]["id"]], "times": {}}
 
     def ask(self, rec, name):
-        sent = self.post(f"/topics/{rec['topic']}/messages", {"text": f"시험 질문 [[follow:{name}]]", "to": [rec["employee"]]})
+        sent = self.post(f"/topics/{rec['topic']}/messages", {"text": follow_question(name), "to": [rec["employee"]]})
         rec["sent"].append(sent["deliveries"][0]["id"])
         return time.monotonic()
 
@@ -688,13 +764,21 @@ class Probe:
         rec["messages"] = [{"id": m["id"], "seq": m["seq"], "author": m["author_kind"], "delivery": m["delivery_id"],
                             "state": m["state"], "marks": marks(m["text"]),
                             **({"flag": m["follow_up"]} if "follow_up" in m else {})} for m in page["items"]]
+        if "f2_admissions" in rec:
+            known = {follow_question(name): name for name in ("f2", "f2b", "f2c")}
+            for row, message in zip(rec["messages"], page["items"]):
+                if row["author"] == "user":
+                    row["question"] = known.get(message["text"])
         if "pending" in rec:
             rec["pending_left"] = len(self.approvals(rec))
         if "also" in rec:
             self.read(rec["also"])
         rec["deliveries"], rec["gone"] = self.ledger.topic(rec["topic"]), len(self.ledger.topic(rec["topic"], gone=True))
         rec["sse"], rec["raw"] = self.hejo.sse(rec["topic"]), rec["observer"].raw(rec["session"])
-        rec["silent_served"] = " scenario=follow_f4_auto " in self.args.model_log.read_text(encoding="utf-8")
+        model_log = self.args.model_log.read_text(encoding="utf-8")
+        rec["silent_served"] = " scenario=follow_f4_auto " in model_log
+        if "f2_admissions" in rec:
+            rec["f2_model"] = F2_MODEL.findall(model_log)
         return rec
 
     def approvals(self, rec):
@@ -749,6 +833,12 @@ class Probe:
         self.auto_done(rec, "HEJO_F2_AUTO")
         for delivery in rec["sent"][1:]:
             self.closed(rec, delivery)
+        if len(rec["sent"]) == 3:
+            second, third = rec["sent"][1:]
+            row = self.ledger.topic(rec["topic"]).get(second) or {}
+            if row.get("steer_of") == third:
+                snapshot = rec["observer"].call("session.resume", session_id=rec["session"], omit_messages=False)
+                rec["f2_admissions"] = f2_admissions(snapshot, (second, third))
         return rec
 
     def f3(self):
@@ -926,6 +1016,9 @@ def observe(scene, rec):
     say(f"{scene} order {order(rec['raw'])}")
     if rec.get("note"):
         say(f"{scene} {rec['note']}")
+    if scene == "F2" and "f2_admissions" in rec:
+        say(f"F2 묶음 요청={rec['f2_model'].count('follow_f2_bundle')}개 "
+            f"질문 2·3 모델 요청 합계={len(rec['f2_model'])}개 원본 접수={len(rec['f2_admissions'])}개")
     if "calls" in rec:
         say(f"{scene} 연결 함수 {len(rec['calls'])}회 질문 2의 전달={sum(c['delivery'] in rec['sent'][1:] for c in rec['calls'])}"
             f" 권한 살아 있음={sum(c['live'] is True for c in rec['calls'])}")

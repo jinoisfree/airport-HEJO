@@ -117,6 +117,50 @@ class JudgeTests(unittest.TestCase):
             with self.subTest(scene):
                 self.assertEqual(follow.JUDGES[scene](rec), (True, ""))
 
+    def test_f2_user_batch_requires_original_request_and_both_visible_answers(self):
+        rec = copy.deepcopy(GOOD["F2"])
+        rec["raw"][-4:] = [start(10, "c"), complete(11, "c", "HEJO_F2_SECOND", "HEJO_F2_THIRD")]
+        rec["f2_model"] = ["follow_f2_bundle"]
+        rec["f2_admissions"] = [("c", "d3", ["d3"])]
+        rec["gone"] = 0
+        for message, label, seq in zip(rec["messages"], ("f2", "f2b", "f2c"), (1, 3, 4)):
+            message.update(question=label, seq=seq)
+        rec["messages"][3]["seq"] = 2
+        rec["messages"][4]["seq"] = 5
+        rec["messages"].pop(5)
+        rec["messages"][-1].update(seq=6, marks=["HEJO_F2_SECOND", "HEJO_F2_THIRD"])
+        rec["sse"] = [event for event in rec["sse"] if event["message"] != "m2"]
+        rec["sse"][-1]["delivery"] = "d3"
+        rec["sse"].append({"type": "message.completed", "message": "m3", "delivery": "d2"})
+        rec["deliveries"]["d1"].update(message_id="u0", reply_message_id="m0")
+        rec["deliveries"]["d2"].update(message_id="u1", reply_message_id="m3", steer_of="d3")
+        rec["deliveries"]["d3"].update(message_id="u2", reply_message_id="m3")
+        rec["deliveries"]["d4"].update(reply_message_id="m1")
+        self.assertEqual(follow.judge_f2(rec), (True, ""))
+        for change, reason in (
+            (lambda r: r.update(f2_model=["follow_f2c"]), "한 모델 요청"),
+            (lambda r: r.update(f2_model=["follow_f2_invalid"]), "한 모델 요청"),
+            (lambda r: r["f2_model"].append("follow_f2_bundle"), "한 모델 요청"),
+            (lambda r: r.update(f2_admissions=[("c", "d2", ["d2", "d3"])]), "원본 묶음 접수"),
+            (lambda r: r.update(f2_admissions=[("d", "d3", ["d3"])]), "원본 묶음 접수"),
+            (lambda r: r["raw"].append(complete(12, "c", "HEJO_F2_SECOND", "HEJO_F2_THIRD")), "원본 묶음 접수"),
+            (lambda r: r["raw"][-1].update(marks=["HEJO_F2_THIRD"]), "원본 묶음 접수"),
+            (lambda r: r["deliveries"]["d4"].update(follow_up_of="d2"), "후속 전달에 있지 않음"),
+            (lambda r: r["deliveries"]["d2"].update(reply_message_id="elsewhere"), "공유 답 ID"),
+            (lambda r: r["messages"][1].update(seq=7), "사용자 글 순서"),
+            (lambda r: r["messages"][-1]["marks"].reverse(), "다른 답이 붙음"),
+            (lambda r: r["sse"].append(r["sse"][-1]), "대표 답 생성·완료"),
+            (lambda r: r["sse"].pop(), "대표 답 생성·완료"),
+            (lambda r: r["sse"][-1].update(delivery="d3"), "대표 답 생성·완료"),
+            (lambda r: r["sse"][-2].update(message="m1"), "대표 답 생성·완료"),
+        ):
+            with self.subTest(reason=reason):
+                changed = copy.deepcopy(rec)
+                change(changed)
+                passed, message = follow.judge_f2(changed)
+                self.assertFalse(passed)
+                self.assertIn(reason, message)
+
     def test_missing_condition_is_failure_even_when_screen_looks_right(self):
         def drop(key):
             return lambda rec: rec.update(raw=[e for e in rec["raw"] if e["admission_id"] != key])
@@ -314,6 +358,16 @@ class JudgeTests(unittest.TestCase):
 
 
 class ObservationTests(unittest.TestCase):
+    def test_f2_admissions_reads_public_submission_ids_without_text(self):
+        snapshot = {"messages": [
+            {"role": "user", "message_id": "first", "display_metadata": {"submission_id": "d1"}},
+            {"role": "user", "message_id": "batch", "content": "omit", "display_metadata": {"submission_id": "d3"}},
+            {"role": "user", "message_id": "copy", "display_metadata": {"submission_id": "d2", "model_only": True}},
+        ]}
+        self.assertEqual(follow.f2_admissions(snapshot, ("d2", "d3")), [("batch", "d3", ["d3"])])
+        snapshot["messages"][1]["display_metadata"]["submission_ids"] = ["d2", "d3"]
+        self.assertEqual(follow.f2_admissions(snapshot, ("d2", "d3")), [("batch", "d3", ["d2", "d3"])])
+
     def test_trim_keeps_no_text(self):
         event = follow.trim({"type": "message.complete", "seq": 3, "replay_epoch": "e", "admission_id": "adm",
                              "payload": {"text": "비밀 HEJO_F3_OWN", "status": "complete"}}, 1.0)
@@ -391,6 +445,21 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.plan("HEJO_BG_f2", 1)[1], {"text": "HEJO_F2_AUTO", "hold": "f2-auto"})
         self.assertEqual(self.plan("[[follow:f6]]")[1]["tool"][1]["watch_patterns"], ["HEJO_BG_f6"])
         self.assertEqual(self.plan("[[follow:f3]]", tools=())[0], "follow_aux")
+
+    def test_f2_batch_answers_only_exact_ordered_question_bodies(self):
+        second, third = (model.follow_question(name) for name in ("f2b", "f2c"))
+        self.assertEqual(self.plan(second), ("follow_f2b", {"text": "HEJO_F2_SECOND"}))
+        self.assertEqual(self.plan(third), ("follow_f2c", {"text": "HEJO_F2_THIRD"}))
+        self.assertEqual(self.plan(second + "\n\n" + third),
+                         ("follow_f2_bundle", {"text": "HEJO_F2_SECOND\n\nHEJO_F2_THIRD"}))
+        for parts in (("[[follow:f2b]]", third), (third, second), (second, second, third),
+                      (second, third, third), (second + "\n" + third,)):
+            with self.subTest(parts=parts):
+                self.assertEqual(self.plan("\n\n".join(parts))[0], "follow_f2_invalid")
+        older = {"role": "user", "content": second}
+        current = {"role": "user", "content": third}
+        self.assertEqual(model._follow_plan({"tools": [{"function": {"name": "terminal"}}],
+                                            "messages": [older, current]})[0], "follow_f2c")
 
     def test_scenes_with_hejo_down(self):
         self.assertEqual([self.plan(f"HEJO_BG_{name}")[1]["text"] for name in ("f8a", "f8b")], ["HEJO_F8_ONE", "HEJO_F8_TWO"])

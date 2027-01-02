@@ -798,6 +798,10 @@ def _follow_command(name: str) -> str:
             f"echo HEJO_BG_{name}")
 
 
+def follow_question(name: str) -> str:
+    return f"시험 질문 [[follow:{name}]]"
+
+
 def _follow_plan(body: dict) -> tuple[str, dict]:
     messages = body.get("messages") or []
     names = {(item.get("function") or {}).get("name") for item in body.get("tools") or [] if isinstance(item, dict)}
@@ -806,6 +810,11 @@ def _follow_plan(body: dict) -> tuple[str, dict]:
     last = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "user"), -1)
     text = _message_text(messages[last]) if last >= 0 else ""
     asked = re.findall(r"\[\[follow:(\w+)\]\]", text)
+    if len(asked) > 1 and {"f2b", "f2c"}.intersection(asked):
+        combined = "\n\n".join(follow_question(name) for name in ("f2b", "f2c"))
+        if asked == ["f2b", "f2c"] and text.count(combined) == 1:
+            return "follow_f2_bundle", {"text": "HEJO_F2_SECOND\n\nHEJO_F2_THIRD"}
+        return "follow_f2_invalid", {"text": "시험 질문 묶음이 다릅니다."}
     # 명령마다 각본이 따로 있으면 그것을, 없으면 장면의 각본을 쓴다(f3a·f3b는 합쳐져 f3 하나로 답한다)
     ended = [scene + part if scene + part in FOLLOW_AUTO else scene for scene, part in re.findall(r"HEJO_BG_(f\d+)([a-z]?)", text)]
     if asked and asked[-1] in FOLLOW_ASK:
