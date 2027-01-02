@@ -152,6 +152,7 @@ class Learning:
         from hejo_app.hermes_admin import HermesAdminAdapter
 
         self.home = args.home
+        self.source = args.src
         self.work = args.work
         self.log = args.model_log
         self.runner = GatewayRunner()
@@ -172,10 +173,11 @@ class Learning:
     def profile(self, name):
         return self.home / "profiles" / name
 
-    def open_session(self, profile):
+    def open_session(self, profile, label=None, **options):
         from hejo_app.runner import SessionRef
 
-        opened = self.runner.open_session(profile, idempotency_key="open-" + profile, cwd=str(self.work))
+        key = "open-" + profile if label is None else f"open-{profile}-{label}"
+        opened = self.runner.open_session(profile, idempotency_key=key, cwd=str(self.work), **options)
         return SessionRef(profile, opened.hermes_session_id)
 
     def turn(self, session, text):
@@ -241,7 +243,7 @@ class Learning:
         yield f"{key}_enabled", ",".join(sorted(t.name for t in tools if t.enabled)) or "none"
         yield f"{key}_needs_connection", ",".join(sorted(t.name for t in tools if not t.configured)) or "none"
 
-    def prepare(self, profile):
+    def prepare(self, profile, *, sections=None):
         import yaml
 
         self.admin.create_profile(profile, description=None)
@@ -262,6 +264,9 @@ class Learning:
         elif profile == AUTO:
             config.setdefault("memory", {})["nudge_interval"] = 0
             config.setdefault("skills", {})["creation_nudge_interval"] = 0
+        if sections is not None:
+            for section, values in sections.items():
+                config.setdefault(section, {}).update(values)
         path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
     def wait_review(self, before):
@@ -408,11 +413,24 @@ class Learning:
         yield "provider_other_homes", len(rows) - len(own)
 
 
+def run_learning(driver, *, cost=False):
+    # M3의 추가 턴이 스킬 목록에 영향을 주기 전에 M2 결과를 관측한다.
+    probes = {"M1": driver.fresh, "M2": driver.review, "M4": driver.skill,
+              "M3": driver.compression, "M5": driver.provider, "M6": driver.automatic_compression}
+    passed = [report(probe, run) for probe, run in probes.items()]
+    if cost:
+        from compat_cost import run_cost
+
+        passed.append(run_cost(driver))
+    return 0 if all(passed) else 1
+
+
 def main():
     parser = argparse.ArgumentParser()
     for option in ("src", "hermes-bin", "password-file", "home", "work", "model-log", "plugin-root"):
         parser.add_argument("--" + option, required=True, type=Path)
     parser.add_argument("--base", required=True)
+    parser.add_argument("--cost", action="store_true")
     args = parser.parse_args()
     args.home = args.home.resolve()
     root = args.home.parent.parent
@@ -424,11 +442,7 @@ def main():
     sys.path[:0] = [str(args.plugin_root), str(args.src)]
     driver = Learning(args)
     try:
-        # M3의 추가 턴이 스킬 목록에 영향을 주기 전에 M2 결과를 관측한다.
-        probes = {"M1": driver.fresh, "M2": driver.review, "M4": driver.skill,
-                  "M3": driver.compression, "M5": driver.provider, "M6": driver.automatic_compression}
-        passed = [report(probe, run) for probe, run in probes.items()]
-        return 0 if all(passed) else 1
+        return run_learning(driver, cost=args.cost)
     finally:
         driver.runner.pool.close()
 

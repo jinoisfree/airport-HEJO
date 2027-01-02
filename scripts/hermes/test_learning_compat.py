@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compat_learning import Learning, ProbeFailure, report
+from compat_learning import Learning, ProbeFailure, report, run_learning
 from check_compat import Report, run_static
 
 
@@ -156,6 +156,26 @@ class DriverTests(unittest.TestCase):
         self.driver.turns = 0
         self.driver.review_rows = []
         self.driver.skill_events = []
+
+    def test_cost_runs_after_all_original_probes_and_affects_exit_code(self):
+        driver = Mock()
+        sequence = []
+
+        def check(probe, _measure):
+            sequence.append(probe)
+            return True
+
+        def cost(bound_driver):
+            self.assertIs(bound_driver, driver)
+            sequence.append("cost")
+            return False
+
+        with patch("compat_learning.report", side_effect=check), patch("compat_cost.run_cost", side_effect=cost):
+            self.assertEqual(run_learning(driver), 0)
+            self.assertEqual(sequence, ["M1", "M2", "M4", "M3", "M5", "M6"])
+            sequence.clear()
+            self.assertEqual(run_learning(driver, cost=True), 1)
+        self.assertEqual(sequence, ["M1", "M2", "M4", "M3", "M5", "M6", "cost"])
 
     def test_toolsets_separate_connection_and_enabled(self):
         self.driver.admin.list_toolsets.return_value = [

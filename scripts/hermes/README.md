@@ -53,7 +53,8 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 ```
 
 - **추가 검사 고르기:** `--vault`(또는 `--vault-rpc-only`)·`--agent-tools`·`--bridge-events`·`--devroom-profile`·`--learning`·`--skills`·`--follow-up`·`--schedule`·`--secret`(또는 `--secret-rpc-only`)은 한 번에 하나만 고른다.
-  공식 복제본의 격리 실행이라 `--hermes-ref`와 `--report`만 함께 쓸 수 있다(`--plugin-src`는 `--follow-up`에서만). `--hermes-src`·`--static-only`·`--log-dir`나 다른 추가 검사와 함께 주면
+  공식 복제본의 격리 실행이라 `--hermes-ref`와 `--report`를 함께 쓴다. `--plugin-src`는 `--follow-up`에서, `--learning-cost`는 `--learning`에서만 쓴다.
+  `--hermes-src`·`--static-only`·`--log-dir`나 다른 추가 검사와 함께 주면
   임시 폴더를 만들기 전에 종료 2로 끝난다.
 - **학습 실측**은 `--learning`을 지정한다.
   정적 검사 뒤 임시 홈에 관측 플러그인 두 개를 복사하고 가짜 모델과 게이트웨이를 띄운다.
@@ -63,6 +64,9 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
   M6은 별도 프로필에서 도구 호출 사용량을 높게 모사한다. 같은 턴의 후속 모델 입력에서 요약 표식을 확인할 때만
   `auto_compaction=yes`를 기록한다. `unobserved`는 미관측이다. 훅 수신 여부와 세션 일치 여부는 따로 기록한다.
   값을 정할 수 없는 탐침은 `FAIL learning`으로 기록하며 후속 탐침과 외부 호출 검사를 계속한다. 실제 모델의 판단은 평가하지 않는다.
+- **학습 비용 대조**는 `--learning --learning-cost`를 지정한다. 기준·후보 양쪽에 같은 Hermes 태그, 대역 코드 및 입력을 쓴다.
+  주·보조 요청, 토큰·캐시, 복습, 세션 제목 및 압축을 `OBSERVED learning cost_`에 기록한다. 관리 세션 접점이 없는 판은 해당 관측을 미확인과 종료 1로 남긴다.
+  가짜 모델의 계수와 Hermes 훅의 추정치는 운영 사용량과 별도로 기록한다.
 - **스킬 장터 종단 시험**은 `--skills`를 지정한다.
   격리한 직원에게 공식 스킬을 설치해 새 세션에서 쓰고, 다른 직원의 스킬·키·설정이 그대로인지, 공개 원문만 AI로 가는지, 플러그인을 교체해도 스킬과 설명이 남는지 본다.
   앱의 설치 판정은 같은 규칙을 시험 도우미로 옮긴 것이라 앱 시험을 대신하지 않는다. 외부 출처 설치는 네트워크를 막아 확인하지 않는다.
@@ -158,6 +162,42 @@ bash scripts/hermes/check-compat.sh --hermes-ref v1.0.6 --schedule --report <저
 - 보고서는 항목마다 `PASS|FAIL <항목>: <이유>`이고 비밀·토큰·실제 경로는 쓰지 않는다. 하나라도 실패하면 종료 1, 사용법 오류는 2. 임시 폴더와 프로세스는 `trap`으로 지운다.
 - `--log-dir`에 남기는 `diagnostics.log`에는 보고서와 파일별 오류·경고·시간 초과 건수를 담는다. 후보 프로그램의 표준 출력과 오류 원문은 보관하지 않는다.
 - 설치 단계(의존성·도구 내려받기)는 네트워크를 쓴다. Hermes 실행 중의 외부 호출만 막고 센다.
+
+### 고정 자료로 호환 및 갱신 검토하기
+
+`update_report.py`는 호출자가 제공한 검사 기록과 기능 목록을 판정하는 오프라인 도구다.
+`summarize`에 검사별 `Check`, 후보 태그와 커밋을 담은 `Version`, 전체 정상 종료와 금고 범위 준수 여부를 넘긴다.
+`CHECKS`는 추가 옵션 없는 `base`와 셸 진입점의 11개 추가 옵션 이름이다.
+동일 후보에 대해 이름마다 정확히 한 건이 실행되어 정수 0으로 종료했고 중단 사유가 없어야 통과한다.
+`Summary.rows`에 입력을 보존하며 `issues`에 실패, 중복, 누락 이름과 전체 보류 사유를 표시한다.
+두 판의 `Summary`에 사용한 시험 묶음 지문을 같은 `fixture` 값으로 기록하고 `compare_checks`에 넘기면 이름별 전후 결과가 나온다.
+검사 미지원 또는 폐기가 별도 근거로 확인된 때만 `Check.availability`에 `unsupported` 또는 `retired`를 넣는다. 입력 행 자체가 없으면 `missing`이다.
+셸 보고서의 검사 이름, 전체 커밋, 정적 전용 여부와 프로세스 종료 코드를 함께 확인한다. 정적 전용 보고서의 `RESULT PASS`는 실행 검사 기록에 포함하지 않는다.
+`--vault`와 `--vault-rpc-only`를 함께 쓰면 인자 순서와 관계없이 RPC만 실행하고 `vault-rpc-only`로 기록한다. `vault` 검사 기록은 `--vault` 단독 실행에서 얻는다.
+
+`recommend`는 기준과 후보 지문이 같으면 `unnecessary`를 반환한다. 새 후보는 숫자로 비교할 수 있는 상위 정식 태그,
+동일한 시험 묶음으로 두 판에서 모두 통과한 호환 검사 장부, 경계 준수, 전후 공개 기능 목록과 대응표,
+같은 자료로 이전 판을 기동해 읽기와 중복 없음을 확인한 복구 기록이 필요하다.
+기능의 입력·출력·권한·효과는 같은 기준으로 기술하고, 확인할 수 없는 값은 `None`으로 넘긴다.
+각 기존 기능에는 같은 이름, 명시한 대응, 또는 미사용 후보 중 서로 유일한 의미 일치가 필요하다.
+다른 이름의 대응은 `comparisons=(("read", "read_more"),)`처럼 명시한다.
+명시할 추가 대응이 없으면 `comparisons=()`를 넘긴다. 생략, 누락, 중복, 불명확한 대응은 `hold`다.
+`Recommendation.new_features`에는 기존 기능과 대응하지 않는 후보 기능이 표시된다. `duplicates`는 입출력·권한·효과 기술이 일치하는 재사용 후보 목록이다.
+갱신 검토에는 `baseline_checks`와 `(기준 결과 목록, 후보 결과 목록)` 형태의 `scenarios`가 모두 필요하다.
+`ScenarioResult`에 같은 정상·실패·복구 시험 자료의 식별자와 결과·품질·권한·자료에 대한 정규화된 관측을 적고 기대 충족 여부를 기록한다.
+`Recommendation.scenarios`는 같은 버전·입력을 기준으로 세 경우별 동등성 및 차이를 표시한다.
+어느 장부든 빠지거나 시험 묶음 지문이 다르면 `hold`다. 대응 기능의 정상·실패·복구 중 하나라도 빠졌거나 양쪽 결과가 동등하지 않으면 `hold`다.
+`review`는 사람이 검토할 수 있다는 판정이며 실제 조회·설치·복구는 운영자 절차에서 따로 수행한다.
+
+정적 시험은 가짜 후보 소스로 공개 선언·정의, 메서드 장부와 파라미터, CLI 항목 및 금고 경계를 확인한다.
+파이썬 구문에서 정해진 프로토콜·capability·CLI 문자열의 일치를 확인한다. 주석, 설명문, 접두어 일치는 증거에서 제외한다.
+실제 등록과 기능 동작은 같은 후보 커밋의 실행 검사에서 확인한다.
+저장소 루트에서 오프라인 시험만 지정해 실행한다.
+
+```sh
+PYTHONPATH=scripts/hermes python3 -B -m unittest test_static_surface test_static_surface.known_gaps \
+  test_compat_summary test_update_report test_cost_compat test_learning_compat test_fake_model_learning test_schedule_compat
+```
 
 ### Hermes 업데이트 절차(운영자)
 

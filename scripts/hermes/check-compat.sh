@@ -11,7 +11,7 @@
 #   --bridge-events 는 격리 직원에서 대행 도구 tool_call 호출의 게이트웨이 이벤트 순서만 관측한다.
 #   --devroom-profile 은 공유 게이트웨이에서 개발팀장의 hejo_devroom 호출이 프로필 대조로 거절되는지 관측하고,
 #     이어 같은 팀장으로 읽기(knowledge·material)와 기억·자동 기억 검토·세션 교체를 확인한다.
-#   --learning 은 학습 동작을 관측한다.
+#   --learning 은 학습 동작을 관측한다. --learning-cost를 함께 주면 비용 실측도 돕는다.
 #   --skills 는 격리 직원으로 스킬 장터 종단 시험(T7)을 돈다.
 #   --follow-up [--plugin-src <HEJO 저장소>] 는 백그라운드 완료 뒤의 후속 답(F1~F10)만 검사한다. --plugin-src는 여기서만 쓴다.
 #   --schedule 은 예약(플러그인의 HermesCron·Schedules, 앱이 쓰는 웹앱의 /api/cron)만 검사한다. 실제 예정 시각을 기다려 15분 넘게 걸린다.
@@ -36,6 +36,7 @@ REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" PLUGIN_SRC=""
 MODE=""   # 처음 고른 추가 검사의 이름
 VAULT=0 AGENT_TOOLS=0 BRIDGE=0 DEVROOM=0 LEARNING=0 SKILLS=0 FOLLOW=0 SCHEDULE=0 SECRET=0 SECRET_RPC=0
+LEARNING_COST=0
 VAULT_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,6 +51,7 @@ while [ $# -gt 0 ]; do
     --bridge-events) BRIDGE=1; MODE="${MODE:-$1}"; shift ;;
     --devroom-profile) DEVROOM=1; MODE="${MODE:-$1}"; shift ;;
     --learning) LEARNING=1; MODE="${MODE:-$1}"; shift ;;
+    --learning-cost) LEARNING_COST=1; shift ;;
     --skills) SKILLS=1; MODE="${MODE:-$1}"; shift ;;
     --follow-up) FOLLOW=1; MODE="${MODE:-$1}"; shift ;;
     --schedule) SCHEDULE=1; MODE="${MODE:-$1}"; shift ;;
@@ -65,6 +67,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
+if [ "$LEARNING_COST" = 1 ] && [ "$LEARNING" != 1 ]; then
+  echo "--learning-cost는 --learning과 함께 써야 합니다" >&2
+  exit 2
+fi
 
 # 추가 검사는 가짜 모델의 각본과 임시 홈의 구성이 서로 달라 한 번에 하나만 돈다. 원문 기록을 남기지 않는 새 복제본에서만 돈다.
 if [ -n "$MODE" ] && { [ $((VAULT + AGENT_TOOLS + BRIDGE + DEVROOM + LEARNING + SKILLS + FOLLOW + SCHEDULE + SECRET + SECRET_RPC)) -gt 1 ] ||
@@ -149,16 +155,38 @@ run_check() {
     note "FAIL $stage: 검사 중단(종료 $rc)"
     return 1
   fi
+  if [ "$stage" = learning ]; then
+    local probe count
+    for probe in M1 M2 M3 M4 M5 M6; do
+      count="$(grep -Ec "^PASS learning $probe(: |$)" "$T/items")"
+      if [ "$count" -ne 1 ]; then
+        note "FAIL $stage: $probe 결과 누락 또는 중복"
+        return 1
+      fi
+    done
+  fi
 }
 
 note "check-compat: static_only=$STATIC_ONLY"
+CHECK_NAME="${MODE#--}"
+if [ "${#VAULT_ARGS[@]}" -gt 0 ]; then CHECK_NAME=vault-rpc-only; fi
+note "INFO 검사: ${CHECK_NAME:-base}"
+if [ "$LEARNING_COST" = 1 ]; then note "INFO learning 비용 실측 포함"; fi
 if [ -z "$SRC" ]; then
   if ! git clone --quiet --depth 1 --branch "$REF" "$REPO_URL" "$T/hermes" 2>"$T/clone.err"; then
     note "FAIL 후보 받기: git clone 실패"; finish 1
   fi
   SRC="$T/hermes"
 fi
-note "PASS 후보 받기: $(git -C "$SRC" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+commit=""
+if [ -e "$SRC/.git" ]; then
+  commit="$(git -C "$SRC" rev-parse --verify HEAD 2>/dev/null || true)"
+fi
+if [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+  note "PASS 후보 받기: $commit"
+else
+  note "INFO 후보 커밋 미확인"
+fi
 
 run_check "정적 검사" python3 -I "$ROOT/scripts/hermes/check_compat.py" static --hermes-src "$SRC" --surface "$SURFACE" ||
   { note "정적 검사 실패: 실제 시험을 건너뜁니다"; finish 1; }
@@ -451,9 +479,11 @@ stop_web() {
 
 CHECK_RC=0
 if [ "$LEARNING" = 1 ]; then
+  LEARNING_ARGS=()
+  if [ "$LEARNING_COST" = 1 ]; then LEARNING_ARGS+=(--cost); fi
   run_check learning "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_learning.py" \
     --src "$SRC" --hermes-bin "$HERMES_BIN" --base "http://127.0.0.1:$GP" --password-file "$T/pw" \
-    --home "$HH" --work "$H/work" --model-log "$T/model.log" --plugin-root "$PLUGIN" || CHECK_RC=1
+    --home "$HH" --work "$H/work" --model-log "$T/model.log" --plugin-root "$PLUGIN" "${LEARNING_ARGS[@]}" || CHECK_RC=1
   grep -E '^(PASS|OBSERVED) learning ' "$T/items" || true
 elif [ "$DEVROOM" = 1 ]; then
   # 판정(PASS/FAIL)은 프로필 대조와, 그 뒤 팀장의 읽기와 기억 확인 9줄이다(닿지 못한 확인은 미실행으로 FAIL).

@@ -73,6 +73,16 @@ class Chat:
         return True
 
 
+class LeadAdmin:
+    def check_lead(self, profile, db=None):
+        # 시험에는 헤드로 지정된 직원이 없고 고용한 시험 팀장만 있다.
+        if profile != LEAD:
+            raise AssertionError("unexpected lead profile")
+
+    def display_name(self, profile):
+        return LEAD if profile == LEAD else None
+
+
 def turn(home, relay, session=SESSION, *, tools=(model.DEVROOM_TOOL,), wrap=str):
     """가짜 모델 각본과 실제 처리기를 이어 한 턴을 돌리고 분류 두 개를 돌려준다."""
     handler = make_handler(SimpleNamespace(profile_name=LEAD), home, relay)
@@ -95,7 +105,7 @@ def turn(home, relay, session=SESSION, *, tools=(model.DEVROOM_TOOL,), wrap=str)
 class DevroomTests(unittest.TestCase):
     def jobs(self, folder, *, seed=True):
         service = JobService(Path(folder) / "hejo.db", connector=SimpleNamespace(), targets=dict, inspect=None,
-                             consent=None, pusher=None, guest_tool=None, chat=Chat("topic-1"))
+                             consent=None, pusher=None, guest_tool=None, chat=Chat("topic-1"), admin=LeadAdmin())
         service.adopt_hired_lead("local", LEAD)
         if seed:
             devroom.seed_lead_job(service.db_path, LEAD, "topic-1")
@@ -200,11 +210,11 @@ class LeadTests(unittest.TestCase):
         rows = [devroom._insert("projects", dict(id="p1", name="시험", created_at=now, updated_at=now))]
         for n, topic in enumerate(("topic-1", "loose"), 1):
             rows += [devroom._insert("topics", dict(id=topic, project_id="p1", flight_no=n, title="시험", created_at=now, updated_at=now)),
-                     devroom._insert("messages", dict(id=f"m{n}", topic_id=topic, seq=1, author_kind="user", text="시험", state="completed",
-                                                      created_at=now))]
+                     devroom._insert("messages", dict(id=f"m{n}", topic_id=topic, seq=1, author_kind="user", recipients=json.dumps([LEAD]),
+                                                      text="시험", state="completed", created_at=now))]
         devroom.write_db(self.db_path, *rows)
         self.service = JobService(self.db_path, connector=SimpleNamespace(), targets=evidence.load_targets, inspect=None, consent=None,
-                                  pusher=None, guest_tool=None, chat=Chat("topic-1"))
+                                  pusher=None, guest_tool=None, chat=Chat("topic-1"), admin=LeadAdmin())
         self.service.adopt_hired_lead("local", LEAD)
         devroom.seed_lead_job(self.db_path, LEAD, "topic-1", **devroom.PUBLIC_JOB)
         mem = MemoryStore(store)

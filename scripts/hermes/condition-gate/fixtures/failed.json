@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "collected_at": "2030-01-01T00:00:00Z",
+  "items": [{"key": "dev", "kind": "development", "state": "failed", "observed_at": "2030-01-01T00:00:00Z", "evidence": "fixture/dev"}],
+  "errors": []
+}

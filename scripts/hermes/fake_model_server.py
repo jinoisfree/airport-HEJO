@@ -484,6 +484,139 @@ def _learning_result(text: str) -> str:
 AUTO_SUMMARY = "hejo-auto-checkpoint"
 
 
+COST_SKILL = "hejo-cost-skill"
+COST_SKILL_BODY = "HEJO_COST_SKILL_FULL"
+COST_SKILL_CONTENT = (COST_SKILL_BODY + " Synthetic index entry with stable content.\n") * 20
+COST_SKILL_DOCUMENT = f"---\nname: {COST_SKILL}\ndescription: Synthetic reference material\n---\n\n" + COST_SKILL_CONTENT
+COST_REVIEW_PREFIXES = {
+    "memory": "Review the conversation above and consider saving to memory",
+    "skills": "Review the conversation above and update the skill library",
+    "combined": "Review the conversation above and update two things:",
+}
+COST_MARKER = re.compile(r"\[\[cost:([a-z][a-z0-9_]*):([0-9]{1,3})\]\]")
+COST_HEJO_TURN = re.compile(r"(?:^|\n)\[\[cost:hejo:([0-9]{1,3})\]\] Budget observation fixture \1\.\s*\Z")
+COST_LOAD = re.compile(r"\[\[cost-load\]\](x*)(y*)\[\[/cost-load\]\]")
+COST_LOAD_SCALE = 256
+COST_COMPACTION = frozenset({"claude", "gpt6", "codex900", "compare20", "reserve", "target"})
+COST_MAINTENANCE = ("maint_dedicated", "maint_fallback")
+COST_MAIN = COST_COMPACTION | {"memory", "skills", "manual", "usage", "usagewrite", "readonly", "hejo", *COST_MAINTENANCE}
+
+
+def cost_load_tokens(texts) -> int:
+    """Scale the synthetic text that actually survived in the request. One x represents 256 tokens."""
+    return sum(len(large) * COST_LOAD_SCALE + len(small)
+               for text in texts for large, small in COST_LOAD.findall(text))
+
+
+def cost_skill_reference(index):
+    return f"{COST_SKILL_BODY}\nFixture {index}\n"
+
+
+def _cost_plan(body, messages, texts, user_index, functions):
+    if user_index < 0:
+        return None
+    text = texts[user_index]
+    active = COST_MARKER.match(text)
+    hejo = COST_HEJO_TURN.search(text)
+    # The review/summary can carry several earlier turns. Its last fixture marker
+    # identifies the input without logging or echoing any of that history.
+    markers = [(scene, stage) for item in texts for scene, stage in COST_MARKER.findall(item)
+               if scene in COST_MAIN]
+    if not markers:
+        return None
+    scene, stage = markers[-1]
+    systems = [item for row, item in zip(messages, texts) if row.get("role") == "system"]
+    title_schema = ((body.get("response_format") or {}).get("json_schema") or {}).get("name")
+    if title_schema == "session_title" or any("You name chat sessions." in item for item in systems):
+        task, response = "title_generation", '{"title":"Synthetic fixture result"}'
+    elif text.startswith("Review the conversation above"):
+        task, response = "background_review", "Nothing to save."
+    elif any("summarization agent creating a context checkpoint" in item for item in systems):
+        task, response = "compression", "## Completed Actions\nSynthetic conversation checkpoint."
+    elif (active and active.groups() == (scene, stage)) or (scene == "hejo" and hejo and hejo.group(1) == stage):
+        task, response = "main", "Synthetic fixture completed."
+    else:
+        task, response = "unclassified", "Unexpected fixture request."
+
+    plan = {"text": response}
+    fields = {"scene": scene, "stage": stage, "review_memory": int("memory" in functions),
+              "review_skills": int("skill_manage" in functions)}
+    if task == "background_review":
+        fields["review_scope"] = next((scope for scope, prefix in COST_REVIEW_PREFIXES.items()
+                                       if text.startswith(prefix)), "unobserved")
+    if scene in COST_MAINTENANCE:
+        fields["tool_count"] = len(body.get("tools") or [])
+    if task == "main" and (scene == "skills" or scene in COST_COMPACTION):
+        results = [item for message, item in zip(messages[user_index + 1:], texts[user_index + 1:])
+                   if message.get("role") == "tool"]
+        # Explicitly count model tool requests. One successful main-model iteration
+        # that finishes a turn does not count as a skill tool use.
+        test_stage = int(stage)
+        reference_start = 0 if test_stage == 1 else 49
+        if scene == "skills":
+            expected = {1: 49, 2: 1}.get(test_stage, 0)
+        else:
+            expected = int(test_stage in (1, 2, 8) or 10 <= test_stage < 80)
+        fields.update(tool_requested=0, tool_result="none", tool_results=len(results), tool_chars=0)
+        if results:
+            latest = results[-1]
+            fields["tool_chars"] = len(latest)
+            try:
+                view = json.loads(latest)
+            except ValueError:
+                view = {}
+            if not isinstance(view, dict):
+                view = {}
+            content = view.get("content")
+            reference = reference_start + len(results)
+            file = f"references/step-{reference:02}.md" if scene == "skills" else "SKILL.md"
+            full = ((cost_skill_reference(reference),) if scene == "skills" else (COST_SKILL_CONTENT, COST_SKILL_DOCUMENT))
+            fields["tool_result"] = "other"
+            if view.get("success") is True and view.get("name") == COST_SKILL:
+                reported_file = view.get("file")
+                main_document = (file == "SKILL.md" and reported_file in (None, file)
+                                 and view.get("path") in (None, f"{COST_SKILL}/SKILL.md"))
+                if content in full and (main_document if file == "SKILL.md" else reported_file == file):
+                    fields["tool_result"] = "full"
+                elif (reported_file == file and view.get("status") == "unchanged" and view.get("dedup") is True
+                      and view.get("content_returned") is False and content in (None, "")):
+                    fields["tool_result"] = "short"
+        if "skill_view" in functions and len(results) < expected:
+            args = {"name": COST_SKILL}
+            if scene == "skills":
+                args["file_path"] = f"references/step-{reference_start + len(results) + 1:02}.md"
+            plan["tool"] = ("skill_view", args)
+            plan["call_id"] = f"call_cost_{scene}_{stage}_{len(results)}"
+            fields["tool_requested"] = 1
+
+    # The scaled synthetic payload is used only for the compression trials. The
+    # token values for the metering workloads depend on the request/response lengths.
+    scaled = cost_load_tokens(texts)
+    if task == "main" and scene in COST_COMPACTION:
+        input_tokens = max(1, scaled)
+    else:
+        prompt = json.dumps({"messages": messages, "tools": body.get("tools") or []}, ensure_ascii=False)
+        input_tokens = max(1, (len(prompt.encode("utf-8")) + 3) // 4)
+    output_tokens = max(1, (len(json.dumps(plan.get("tool", response))) + 3) // 4)
+    plan["usage"] = {"prompt_tokens": input_tokens, "completion_tokens": output_tokens,
+                     "total_tokens": input_tokens + output_tokens}
+    cache = {}
+    if task == "main" and scene in {"usage", "usagewrite"}:
+        if stage in ("1", "2"):
+            cache["cached_tokens"] = input_tokens // 4 if scene == "usage" and stage == "1" else 0
+            cache["cache_write_tokens"] = input_tokens // 4 if scene == "usagewrite" and stage == "1" else 0
+    if task == "main" and scene == "readonly":
+        cache["cached_tokens"] = input_tokens // 4 if stage == "1" else 0
+    if cache:
+        plan["usage"]["prompt_tokens_details"] = cache
+    limit = body.get("max_tokens") or body.get("max_completion_tokens")
+    fields.update(input_tokens=input_tokens, output_tokens=output_tokens,
+                  cache_read_tokens=cache.get("cached_tokens", "none"),
+                  cache_write_tokens=cache.get("cache_write_tokens", "none"),
+                  max_output=limit if type(limit) is int and limit > 0 else "none")
+    return "cost_" + task, plan, " ".join(f"{key}={value}" for key, value in fields.items())
+
+
 def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
     messages = body.get("messages") or []
     texts = [_message_text(message) for message in messages]
@@ -493,6 +626,8 @@ def _learning_plan(body: dict, authorization: str) -> tuple[str, dict, str]:
     fields = f"auth={auth} chars={sum(map(len, texts))}"
     functions = {tool["function"]["name"]: tool["function"] for tool in body.get("tools") or []
                  if "function" in tool}
+    if cost := _cost_plan(body, messages, texts, user_index, functions):
+        return cost
     calls = []
     if any(m.get("role") == "system" and "summarization agent creating a context checkpoint" in t
            for m, t in zip(messages, texts)) and "[[learn:seed]]" in text:
@@ -988,6 +1123,8 @@ def _plan(body: dict) -> tuple[str, dict]:
 
 
 def _usage(plan: dict) -> dict:
+    if "usage" in plan:
+        return plan["usage"]
     prompt = plan.get("prompt_tokens", 120)
     return {"prompt_tokens": prompt, "completion_tokens": 12, "total_tokens": prompt + 12}
 

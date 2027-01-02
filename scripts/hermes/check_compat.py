@@ -150,6 +150,17 @@ def _first_text(call: ast.Call) -> Any:
     return call.args[0].value if call.args and isinstance(call.args[0], ast.Constant) else None
 
 
+def _source_literals(path: Path) -> set[str]:
+    """Read exact Python string literals, excluding comments and standalone prose."""
+    if not path.is_file():
+        return set()
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    prose = {node.value for node in ast.walk(tree) if isinstance(node, ast.Expr)
+             and isinstance(node.value, ast.Constant)}
+    return {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+            and isinstance(node.value, str) and node not in prose}
+
+
 def _machines_json_commands(src: Path) -> set[str]:
     """후보의 `hermes machines` 하위 명령 중 `--json`을 받는 이름. 실행하지 않고 AST만 읽으며, 확인하지 못하면 빈 집합이다."""
     trees = []
@@ -198,7 +209,10 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
         defined = path is not None and (name is None or _defines(path, name))
         ok = public and defined
         reason = "" if ok else ("공개 API 목록(plugin_api.json)에 없음" if not public else "후보 소스에 정의가 없음")
-        report.add(ok or not item.get("required", True), label, reason if not ok else "")
+        required = item.get("required", True)
+        if not ok and not required:
+            reason = "선택 표면 미지원: " + reason
+        report.add(ok or not required, label, reason, always=not required)
     context = surface.get("plugin_context")
     if context:
         source = _module_file(src, "hermes_cli.plugins_context")
@@ -229,7 +243,7 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
         name, required = method["name"], bool(method["required"])
         spec = canonical.get(name) or legacy.get(name)
         if spec is None:
-            report.add(not required, f"method {name} 명세", "OpenRPC 명세에 없음" + ("" if required else "(선택 표면: 그 기능만 지원 안 함)"))
+            report.add(not required, f"method {name} 명세", "OpenRPC 명세에 없음" + ("" if required else "(선택 표면: 그 기능만 지원 안 함)"), always=not required)
             continue
         params_schema = spec["params"][0]["schema"] if spec.get("params") else {"type": "object", "additionalProperties": False}
         errors = validate(method["sample_params"], params_schema, openrpc)
@@ -239,17 +253,16 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
             report.add(decision in DECIDED, f"method {name} 장부", "authority·keep-host-wide 결정 없음")
         else:
             report.add(True, f"method {name} 장부", "선택 표면, " + ("결정됨" if decision in DECIDED else "미결정"), always=True)
-    gateway_src = "\n".join(p.read_text(encoding="utf-8", errors="replace") for folder in ("gateway", "tui_gateway")
-                            for p in (src / folder).rglob("*.py"))
+    gateway_literals = set().union(*(_source_literals(path) for folder in ("gateway", "tui_gateway")
+                                    for path in (src / folder).rglob("*.py")))
     for capability in surface["gateway"]["required_capabilities"]:
-        report.add(f'"{capability}"' in gateway_src or f"'{capability}'" in gateway_src, f"capability {capability}", "후보 소스에 없음")
+        report.add(capability in gateway_literals, f"capability {capability}", "후보 소스에 없음")
     protocol = surface["gateway"]["protocol"]
-    report.add(f'"{protocol}"' in gateway_src or f"'{protocol}'" in gateway_src, f"protocol {protocol}", "후보 소스에 없음")
-    gateway_cli = (src / "hermes_cli" / "subcommands" / "gateway.py")
-    cli_text = gateway_cli.read_text(encoding="utf-8") if gateway_cli.is_file() else ""
-    report.add('"attach"' in cli_text and "--json" in cli_text, "cli gateway attach --json", "후보 CLI에 없음")
-    memory_cli = src / "hermes_cli" / "subcommands" / "memory.py"
-    memory_text = memory_cli.read_text(encoding="utf-8") if memory_cli.is_file() else ""
+    report.add(protocol in gateway_literals, f"protocol {protocol}", "후보 소스에 없음")
+    subcommands = src / "hermes_cli" / "subcommands"
+    cli_literals = _source_literals(subcommands / "gateway.py")
+    report.add({"attach", "--json"} <= cli_literals, "cli gateway attach --json", "후보 CLI에 없음")
+    memory_literals = _source_literals(subcommands / "memory.py")
     machines = _machines_json_commands(src)
     for item in surface.get("cli", []):
         if item["argv"][0] == "machines":
@@ -257,7 +270,7 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
             optional = "" if item["required"] else "(선택)"
             report.add(ok or not item["required"], f"cli {item['name']}", ("있음" if ok else "없음") + optional, always=True)
         elif item["argv"][0] == "memory":
-            report.add(f'"{item["argv"][1]}"' in memory_text, f"cli {item['name']}", "후보 CLI에 없음")
+            report.add(item["argv"][1] in memory_literals, f"cli {item['name']}", "후보 CLI에 없음")
     chat_launch = _module_file(src, "hermes_cli.chat_launch")
     report.add(chat_launch is not None and _defines(chat_launch, "hermes_command"), "cli hermes_command(argv)", "공개 hermes_command가 없음")
 

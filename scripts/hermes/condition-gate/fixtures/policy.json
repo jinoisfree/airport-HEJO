@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "max_age_seconds": 300,
+  "delivery_grace_seconds": 30,
+  "max_retries": 1,
+  "items": {
+    "dev": {"kind": "development", "idle_seconds": 120}
+  }
+}

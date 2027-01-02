@@ -51,6 +51,21 @@ REVIEW = "Review the conversation above."
 
 
 class LearningTests(unittest.TestCase):
+    def test_maintenance_request_classifies_turn_review_and_title_separately(self):
+        for scene in model.COST_MAINTENANCE:
+            with self.subTest(scene=scene):
+                turn = {"role": "user", "content": f"[[cost:{scene}:1]] Synthetic fixture"}
+                reply, line = post([turn], stream=True)
+                self.assertEqual(reply, "Synthetic fixture completed.")
+                self.assertIn("scenario=cost_main ", line)
+                self.assertIn("tool_count=0", line)
+                _, line = post([turn, {"role": "user", "content": REVIEW}], [MEMORY, SKILL])
+                self.assertIn("scenario=cost_background_review ", line)
+                self.assertIn("tool_count=2", line)
+                _, line = post([{"role": "system", "content": "You name chat sessions."}, turn])
+                self.assertIn("scenario=cost_title_generation ", line)
+                self.assertNotIn("Synthetic fixture", line)
+
     def test_auto_summary_marker_is_only_returned_for_checkpoint_requests(self):
         summary, line = post([{"role": "system", "content": "You are a summarization agent creating a context checkpoint."},
                               {"role": "user", "content": "[[learn:plain]] [[learn:seed]]"}])
