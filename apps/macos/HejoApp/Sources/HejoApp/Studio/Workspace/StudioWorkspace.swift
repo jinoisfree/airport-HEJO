@@ -187,8 +187,8 @@ struct StudioWorkspaceChat: View {
                                 loaded: workspace.hasReadTimeline, failure: workspace.statusError)
                     .id(job.jobID)
             } else {
-                if workspace.otherTab == nil, let job = workspace.paseoJob, job.flow != nil || job.flowNote?.isEmpty == false {
-                    StudioPaseoFlowHeader(job: job)
+                if workspace.otherTab == nil, let job = workspace.paseoJob {
+                    StudioPaseoFlowHeader(job: job, evidence: workspace.currentModelEvidence)
                     Divider()
                 }
                 StudioTimelineView(workspace: workspace)
@@ -557,7 +557,9 @@ struct StudioTimelineView: View {
         let empty = (paseo != nil || tab != nil) ? rows.isEmpty : items.isEmpty
         let failure = workspace.statusError ?? (workspace.selectedID == nil ? workspace.listError : nil)
         StudioHistoryScroll(rows: rows, row: \.self, paged: tab == nil && paseo?.isLead == true,
-                            growth: growth(items, rows)) { visible in
+                            growth: growth(items, rows),
+                            position: workspace.readingPositions.position(generation: workspace.generation,
+                                job: workspace.selectedID, tab: workspace.selectedTab)) { visible in
             if empty && failure == nil {
                 Text(emptyText).font(.callout).foregroundStyle(palette.dim)
                     .frame(maxWidth: .infinity, alignment: .center).padding(.top, 24)

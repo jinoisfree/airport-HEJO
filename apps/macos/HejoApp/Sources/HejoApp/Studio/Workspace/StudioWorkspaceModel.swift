@@ -38,6 +38,16 @@ enum StudioPickerKind: String, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+struct StudioModelEvidence: Equatable {
+    let execution: StudioDevExecution?
+    let usageGauge: StudioDevUsageGauge?
+
+    init(execution: StudioDevExecution? = nil, usageGauge: StudioDevUsageGauge? = nil) {
+        self.execution = execution
+        self.usageGauge = usageGauge
+    }
+}
+
 /// AI 개발실 화면 모델. 서버의 /studio/jobs만 `StudioSessionClient`로 부른다.
 /// 모델·추론·사용률·허용 동작은 모두 서버 응답에서만 오고, 앱이 대신 채우지 않는다.
 @Observable @MainActor
@@ -65,9 +75,40 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 생성 응답 대신 목록에서 작업을 찾아도 처음 보낸 글과 사진만 초안에서 뺀다.
     @ObservationIgnored private var pendingCreates: [String: (requestID: String, body: String, photoIDs: Set<String>)] = [:]
     @ObservationIgnored private var ticks = 0
+    @ObservationIgnored private var linkedRoom: HeadDevRoomIdentity?
+    private var linkedJobID: String? { linkedRoom?.jobID }
+    /// 화면을 닫아도 연결과 초안은 남는다. 이전 노출에서 시작한 읽기는 이 값으로 걸러낸다.
+    @ObservationIgnored private var roomScope: UUID?
+    private struct DetailRead: Equatable {
+        let room: UUID?
+        let connectionGeneration: UUID
+        let selection: UUID
+        let jobID: String
+        let session: String?
+        let tab: String?
+    }
+    private struct PrimaryModelObservation: Equatable {
+        let read: DetailRead
+        let revision: Int?
+        let workflow: String?
+        let flowID: String?
+        let value: StudioModelEvidence
+
+        func matches(_ job: StudioDevJob?) -> Bool {
+            guard let job else { return false }
+            return !job.isArchived && job.jobID == read.jobID && job.session == read.session
+                && job.reportedRevision == revision && job.workflow == workflow && job.flow?.workflowID == flowID
+        }
+    }
+    @ObservationIgnored private var modelEvidenceSelection = UUID()
+    @ObservationIgnored private var latestModelEvidenceRequest: UInt64 = 0
+    private var primaryModelObservation: PrimaryModelObservation?
+    @ObservationIgnored private var roomDetail: (read: DetailRead, request: UInt64, task: Task<Void, Never>)?
+    @ObservationIgnored private var roomOverview: (scope: UUID, generation: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private var connectionID: UUID?
     /// 같은 DB에 다시 연결해도 읽은 대화와 아직 오지 않은 읽기 응답은 공유하지 않는다.
     private(set) var readGeneration = UUID()
+    let readingPositions = StudioReadingPositions()
     @ObservationIgnored private var readingConnection: UUID?
     /// connectionID로 확인한 서버의 DB 번호. 다시 연결한 곳이 같은 서버인지 이 값으로 정한다.
     @ObservationIgnored private(set) var dbEpoch: String?
@@ -80,13 +121,20 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 담당·서버가 바뀌면 새 값이 된다. 이전 값으로 시작한 응답은 버린다.
     private(set) var generation = UUID()
     @ObservationIgnored private var responseOrder = StudioJobResponseOrder()
-    private(set) var jobs: [StudioDevJob] = []
+    private(set) var jobs: [StudioDevJob] = [] {
+        didSet {
+            if let observation = primaryModelObservation, !observation.matches(selectedJob) {
+                primaryModelObservation = nil
+            }
+        }
+    }
     private(set) var drafts: [StudioDraftTopic] = []
     private(set) var selectedID: String? {
         didSet {
             if oldValue != selectedID {
                 if let selectedID, selectedJob != nil { responseOrder.beginSelection(selectedID) }
-                statusError = nil
+                clearModelEvidenceSelection()
+                statusFailure = nil
                 flightDisclosure = StudioFlightDisclosure()
             }
         }
@@ -102,7 +150,21 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 일지에는 별도의 주제별 글 사본을 두지 않는다. 권한 회수와 복원은 timeline과 함께 일어난다.
     var flightEntries: [StudioFlightEntry] { StudioFlightEntry.entries(timeline) }
 
-    private(set) var statusError: String?
+    private enum StatusFailure {
+        case transient(String), unavailable(String)
+
+        var message: String {
+            switch self {
+            case .transient(let message), .unavailable(let message): message
+            }
+        }
+    }
+    private var statusFailure: StatusFailure?
+    var statusError: String? { statusFailure?.message }
+    var transientStatusFailure: String? {
+        if case .transient(let message)? = statusFailure { return message }
+        return nil
+    }
     private(set) var listError: String?
     var hasReadTimeline: Bool {
         otherTab == nil ? changes != nil : tabTimelineID == selectedTab
@@ -172,7 +234,17 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 열려 있는 등록·부여 시트의 제안.
     var granting: StudioDevProposal?
     /// 개발실 화면이 떠 있는 중인가. 창이 가려지거나 최소화돼도 참이다.
-    var visible = true
+    var visible = true {
+        didSet {
+            if roomScope != nil, !visible, oldValue {
+                roomScope = UUID()
+                loading = false
+            }
+        }
+    }
+    /// 현재 개발 입력칸에서 한글 등의 입력기 조합을 하는 중이다.
+    var inputComposing = false
+    @ObservationIgnored private var inputCompositionOwner: UUID?
     /// 사용자가 창을 보고 있는가(맨 앞). `visible`과 함께 참일 때만 고른 주제의 주의 변화를 알리지 않는다.
     @ObservationIgnored var windowSeen: @MainActor () -> Bool = { true }
     /// 작업마다 마지막으로 본 attention(""은 없음). 처음 본 값은 기준으로만 쓰고 알리지 않는다.
@@ -199,6 +271,16 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     }
 
     // MARK: 담당·서버
+
+    func bindRoom(to identity: HeadDevRoomIdentity) {
+        guard linkedRoom == nil else { return }
+        linkedRoom = identity
+        roomScope = UUID()
+    }
+
+    private func canReadRoom(_ scope: UUID?) -> Bool {
+        scope == nil || (visible && roomScope == scope)
+    }
 
     private func observeConnection(_ id: UUID?) {
         guard id != readingConnection else { return }
@@ -232,8 +314,9 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 연결만 바뀌었으면 비울지는 `reload()`가 정한다.
     func configure(developer: String?, server: String, client: (any StudioSessionClient)? = nil) async {
         let token = readGeneration
+        let room = roomScope
         let id = await (client ?? self.client).deletionConnectionID()
-        guard token == readGeneration, !Task.isCancelled else { return }
+        guard token == readGeneration, canReadRoom(room), !Task.isCancelled else { return }
         if let client { self.client = client }
         if developer != self.developer || server != self.server {
             self.developer = developer
@@ -251,6 +334,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     func dropWork() {
         generation = UUID()
         responseOrder = StudioJobResponseOrder()
+        latestModelEvidenceRequest = 0
         readGeneration = UUID()
         readingConnection = nil
         connectionID = nil
@@ -270,11 +354,32 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         search = ""; filter = .all; loading = false; reviewing = nil
         lead = nil; leadSetupDismissed = false; leadBusy = false; recipients = [:]; granting = nil; attentions = [:]
         tabChoices = [:]; clearTabTimeline(); composingTab = nil; archiveConfirmation = nil; pinCandidate = nil
+        inputCompositionOwner = nil
+        inputComposing = false
+    }
+
+    /// 입력칸이 먼저 조합 내용을 초안에 남기고 자기 보호를 해제한다. 옛 입력칸의 해제는 새 입력칸에 적용하지 않는다.
+    func updateInputComposition(owner: UUID, composing: Bool) {
+        if composing {
+            guard visible else { return }
+            inputCompositionOwner = owner
+            if !inputComposing { inputComposing = true }
+        } else if inputCompositionOwner == owner {
+            inputCompositionOwner = nil
+            inputComposing = false
+        }
     }
 
     var hasUnsentWork: Bool {
         texts.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             || photoDrafts.values.contains { !$0.isEmpty } || !cardDrafts.isEmpty
+    }
+
+    var protectsRoom: Bool {
+        visible || inputComposing || composingTab != nil || reviewing != nil || granting != nil
+            || archiveConfirmation != nil || !inFlight.isEmpty
+            || texts.values.contains { !$0.isEmpty } || photoDrafts.values.contains { !$0.isEmpty }
+            || !cardDrafts.isEmpty
     }
 
     // MARK: 목록
@@ -302,22 +407,53 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     var selectedJob: StudioDevJob? { jobs.first { $0.jobID == selectedID } }
     var selectedDraft: StudioDraftTopic? { drafts.first { $0.id == selectedID } }
 
+    /// 상세만 주는 값은 같은 작업·선택·주 세션의 목록 갱신 동안 유지한다.
+    var currentModelEvidence: StudioModelEvidence {
+        guard let observation = primaryModelObservation, observation.read == detailRead else { return StudioModelEvidence() }
+        let evidence = observation.value
+        let gauge = evidence.usageGauge.flatMap { $0.canDisplay(at: now()) ? $0 : nil }
+        return StudioModelEvidence(execution: evidence.execution, usageGauge: gauge)
+    }
+
     /// 목록을 다시 받는다. 연결이 바뀌었으면 먼저 DB 번호로 같은 서버인지 본다. 같으면 쓰던 것을 그대로 두고 다르면 비운다.
     /// 읽지 못하면 연결 번호도 그대로 두어 다음에 다시 확인한다.
     func reload() async {
-        guard let developer else { return }
+        guard let room = roomScope else {
+            await fetchOverview(room: nil)
+            return
+        }
+        let generation = generation
+        while canReadRoom(room), let pending = roomOverview {
+            let joins = pending.scope == room && pending.generation == generation
+            await pending.task.value
+            guard !joins, !Task.isCancelled, generation == self.generation else { return }
+        }
+        guard canReadRoom(room) else { return }
+        let task = Task {
+            defer { roomOverview = nil }
+            guard generation == self.generation else { return }
+            await fetchOverview(room: room)
+        }
+        roomOverview = (room, generation, task)
+        await task.value
+    }
+
+    private func fetchOverview(room: UUID?) async {
+        guard let developer, canReadRoom(room) else { return }
         var token = readGeneration
+        var evidenceRead: DetailRead?
+        var overviewRequest: UInt64?
         loading = true
         do {
             let current = await client.deletionConnectionID()
-            guard token == readGeneration else { return }
+            guard token == readGeneration, canReadRoom(room) else { return }
             observeConnection(current)
             token = readGeneration
             loading = true
             let reconnecting = current != connectionID
             if reconnecting {
                 let epoch = try await client.dbEpoch()
-                guard token == readGeneration else { return }
+                guard token == readGeneration, canReadRoom(room) else { return }
                 if let dbEpoch, dbEpoch != epoch {
                     dropWork()
                     observeConnection(current)
@@ -331,9 +467,11 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             let requested = Set(jobs.map(\.jobID))
             // 목록·모델·준비 상태를 한 번의 list로 받는다.
             let request = responseOrder.issue()
+            evidenceRead = detailRead
+            overviewRequest = request
             let overview = try await client.overview(developer: developer)
             let latest = await client.deletionConnectionID()
-            guard token == readGeneration else { return }
+            guard token == readGeneration, canReadRoom(room) else { return }
             loading = false
             guard latest == connectionID else {
                 observeConnection(latest)
@@ -342,10 +480,16 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             listError = nil
             readiness = overview.readiness
             lead = overview.lead
-            // 목록은 이 담당의 보관 작업까지 전부 포함한다. 요청 뒤 새로 생긴 작업은 비교에서 뺀다.
-            let returned = Set(overview.jobs.map(\.jobID))
+            let listed = linkedJobID.map { id in overview.jobs.filter { $0.jobID == id } } ?? overview.jobs
+            if linkedRoom != nil, !listed.allSatisfy(validateRoomJob) { return }
+            let returned = Set(listed.map(\.jobID))
+            if let evidenceRead, !returned.contains(evidenceRead.jobID) {
+                applyModelEvidence(nil, read: evidenceRead, request: request)
+            }
+            // 연결된 방에서는 일시적인 목록 누락만으로 짝을 삭제하지 않는다. 삭제와 접근 거부는 별도로 반영한다.
             let missing = jobs.filter {
-                requested.contains($0.jobID) && !returned.contains($0.jobID) && !responseOrder.superseded($0.jobID, request: request)
+                $0.jobID != linkedJobID && requested.contains($0.jobID) && !returned.contains($0.jobID)
+                    && !responseOrder.superseded($0.jobID, request: request)
             }
             let lostSelection = missing.contains { $0.jobID == selectedID }
             for job in missing {
@@ -357,7 +501,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             // 삭제 후 재조회하는 사이 만든 작업은 이 응답보다 새롭다. 선택과 입력 중인 글도 함께 지킨다.
             let created = jobs.filter { !returned.contains($0.jobID) }
             let previousJobs = Dictionary(jobs.map { ($0.jobID, $0) }, uniquingKeysWith: { a, _ in a })
-            let refreshed = overview.jobs.compactMap { job -> StudioDevJob? in
+            let refreshed = listed.compactMap { job -> StudioDevJob? in
                 guard !wasDeleted(job) else { return nil }
                 return responseOrder.accept(job, request: request) ? job : previousJobs[job.jobID]
             }
@@ -368,6 +512,19 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             if first || ((reconnecting || lostSelection) && selectedJob != nil) { await refreshStatus() }
         } catch {
             guard token == readGeneration else { return }
+            if let id = linkedJobID {
+                let latest = await client.deletionConnectionID()
+                guard token == readGeneration else { return }
+                guard latest == readingConnection else {
+                    observeConnection(latest)
+                    return
+                }
+                if revokeRoomAccess(error, jobID: id) { return }
+            }
+            guard canReadRoom(room) else { return }
+            if let evidenceRead, let overviewRequest {
+                applyModelEvidence(nil, read: evidenceRead, request: overviewRequest)
+            }
             loading = false
             listError = "개발 작업 목록을 읽지 못했어요."
         }
@@ -410,6 +567,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     }
 
     func select(_ id: String) async {
+        guard linkedJobID == nil || id == linkedJobID else { return }
         guard id != selectedID, rows.contains(where: { $0.id == id }) else { return }
         selectedID = id
         timeline = []
@@ -454,6 +612,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     private func delete(_ job: StudioDevJob, connection: UUID) async {
         let id = job.jobID
+        guard canReadRoom(roomScope) else { return }
         guard !inFlight.contains(id), compaction[id]?.pending != true, reviewing?.jobID != id,
               !job.busy, !["queued", "running", "unknown"].contains(job.state), !job.isCheckingPush,
               job.questions.isEmpty, job.tabs?.contains(where: { $0.isRunning || $0.pending > 0 || $0.state == "unknown" }) != true,
@@ -480,6 +639,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             try await client.delete(requestID: makeID(), job: job, connectionID: connection)
         } catch {
             guard token == generation, !wasDeleted(job) else { return }
+            if revokeRoomAccess(error, jobID: id, reading: false) { return }
             // 응답을 잃거나 이미 없는 작업이면 삭제를 다시 보내지 않고 같은 연결의 전체 목록을 확인한다.
             switch error as? HejoError {
             case nil, .connectionFailed?, .decoding?, .unexpected?, .notFound?, .internalError?, .http(404, _)?, .http(500..., _)?:
@@ -814,7 +974,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     // MARK: 전송
 
     func send() async {
-        guard let topic = selectedID, let slot = textKey, let developer, sendBlocker == nil else { return }
+        guard canReadRoom(roomScope), let topic = selectedID, let slot = textKey, let developer, sendBlocker == nil else { return }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let sentPhotos = photos
@@ -822,7 +982,9 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         let uploads = sentPhotos.map(\.upload)
         if let job = selectedJob {
             // 상태를 읽는 동안 다시 눌러도 또 보내지 않게 글을 먼저 비운다.
-            guard let answer = await perform(slot, job: job, request(body, images: uploads, to: job)) else { return }
+            let token = generation
+            guard let answer = await perform(slot, job: job, request(body, images: uploads, to: job)),
+                  token == generation else { return }
             clearPhotos(slot, sent: sentPhotos)
             if texts[slot]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[slot] = nil }
             if let tab = answer.tab {
@@ -917,12 +1079,13 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 담당·서버가 바뀐 뒤의 응답은 버린다.
     private func perform(_ key: String, job: StudioDevJob,
                          _ call: @escaping @MainActor (String) async throws -> Answer) async -> Answer? {
-        guard !inFlight.contains(job.jobID) else { return nil }
+        let room = roomScope
+        guard canReadRoom(room), !inFlight.contains(job.jobID) else { return nil }
         let token = generation
         let send = pendingSends[key] ?? { [requestID = makeID()] in try await call(requestID) }
         pendingSends[key] = send
         inFlight.insert(job.jobID)
-        guard await confirmServer() else {
+        guard await confirmServer(), canReadRoom(room) else {
             if token == generation { inFlight.remove(job.jobID) }
             return nil
         }
@@ -932,6 +1095,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             let answer = try await send()
             guard token == generation else { return nil }
             guard answer.job.jobID == job.jobID else { throw HejoError.decoding("보낸 작업과 다른 작업의 응답") }
+            guard validateRoomJob(answer.job) else { return nil }
             pendingSends[key] = nil
             inFlight.remove(job.jobID)
             replace(answer.job, request: request)
@@ -971,7 +1135,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     }
 
     private func control(_ command: StudioJobControl, _ job: StudioDevJob) async {
-        guard job.can(command.rawValue), !inFlight.contains(job.jobID) else { return }
+        guard canReadRoom(roomScope), job.can(command.rawValue), !inFlight.contains(job.jobID) else { return }
         let token = generation
         let key = "\(command.rawValue)|\(job.jobID)|\(job.revision)"
         let requestID = pendingIDs[key] ?? makeID()
@@ -1102,7 +1266,8 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     }
 
     private func clearTabTimeline() {
-        statusError = nil
+        clearModelEvidenceSelection()
+        statusFailure = nil
         tabTimeline = []
         tabQuestions = []
         tabTimelineID = nil
@@ -1116,35 +1281,36 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     }
 
     /// 다른 탭의 기록. 다른 주제·탭을 고르거나 담당·서버가 바뀐 뒤 도착한 응답은 버린다.
-    private func refreshTab(_ jobID: String, tab: String) async {
-        let token = readGeneration
-        let request = responseOrder.issue()
+    private func refreshTab(_ read: DetailRead, tab: String, request: UInt64) async -> Bool {
+        let jobID = read.jobID
         do {
             let status = try await client.status(jobID: jobID, tab: tab)
-            guard await acceptsRead(token), selectedID == jobID, selectedTab == tab, status.job.jobID == jobID else { return }
-            guard replace(status.job, request: request) else { return }
-            guard selectedTab == tab else { return }
-            statusError = nil
+            guard await acceptsRead(read.connectionGeneration), canReadRoom(read.room),
+                  selectedID == jobID, selectedTab == tab, status.job.jobID == jobID else { return false }
+            guard replace(status.job, request: request), selectedTab == tab else { return false }
+            statusFailure = nil
             tabTimeline = status.timeline
             tabQuestions = status.tabQuestions ?? []
             tabTimelineID = tab
             cardDrafts.settle(tabQuestions, job: jobID, tab: tab)
         } catch {
-            guard await acceptsRead(token) else { return }
+            guard await acceptsRead(read.connectionGeneration), !revokeRoomAccess(error, jobID: jobID),
+                  canReadRoom(read.room) else { return false }
             // 그 탭이 서버 목록에 없으면(404) 주 탭으로 돌아가 다시 읽는다.
             if case .notFound? = error as? HejoError {
-                guard selectedID == jobID, selectedTab == tab, !responseOrder.superseded(jobID, request: request) else { return }
+                guard selectedID == jobID, selectedTab == tab, !responseOrder.superseded(jobID, request: request) else { return false }
                 tabChoices[jobID] = nil
                 clearTabTimeline()
-                await refreshStatus()
+                return true
             } else {
                 handleReadFailure(error, jobID: jobID, request: request, tab: tab)
             }
         }
+        return false
     }
 
     func compact() async {
-        guard let job = selectedJob, compactBlocker == nil else { return }
+        guard canReadRoom(roomScope), let job = selectedJob, compactBlocker == nil else { return }
         let token = generation
         let key = "compact|\(job.jobID)|\(job.revision)"
         let requestID = pendingIDs[key] ?? makeID()
@@ -1170,11 +1336,15 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     }
 
     private func failed(_ failure: Error, key: String, jobID: String) async {
+        let answered = Self.answered(failure)
+        if answered {
+            pendingIDs[key] = nil
+            // 503이면 보낸 글이 접수됐는지 모르므로 남긴다.
+            if !Self.isUnavailable(failure) { pendingSends[key] = nil }
+        }
+        if revokeRoomAccess(failure, jobID: jobID, reading: false) { return }
         error = Self.message(failure)
-        guard Self.answered(failure) else { return }
-        pendingIDs[key] = nil
-        // 503이면 보낸 글이 접수됐는지 모르므로 남긴다.
-        if !Self.isUnavailable(failure) { pendingSends[key] = nil }
+        guard answered else { return }
         if Self.isConflict(failure), selectedID == jobID { await refreshStatus() }
         // 개발 세션 연결 불가(503)면 준비 상태가 바뀌었을 수 있어 목록을 다시 받는다.
         if Self.isUnavailable(failure) { await reload() }
@@ -1209,6 +1379,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     /// 권한 칩 선택. 새 주제는 다음 create에 싣고, 작업은 서버 access 명령으로 바꾼다(확정된 범위는 그대로다).
     func chooseAccess(_ access: String) async {
+        guard canReadRoom(roomScope) else { return }
         guard Self.accessOptions.contains(where: { $0.id == access }), accessBlocker == nil else { return }
         if let draft = selectedDraft {
             accessChoices[draft.id] = access
@@ -1273,7 +1444,8 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     /// "이 파일들로 개발 시작" 버튼을 누른 직후에만 부른다. 제안 지문은 서버가 준 값 그대로 보낸다.
     func approveScope() async {
-        guard let job = selectedJob, approveBlocker == nil, let proposal = job.scope.proposalSHA256 else { return }
+        guard canReadRoom(roomScope), let job = selectedJob, approveBlocker == nil,
+              let proposal = job.scope.proposalSHA256 else { return }
         let token = generation
         let key = "approve_scope|\(job.jobID)|\(job.revision)|\(proposal)"
         let requestID = pendingIDs[key] ?? makeID()
@@ -1328,7 +1500,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     /// 카드 버튼을 누른 직후에만 부른다. 결과를 모르면 같은 조작을 다시 누를 때 같은 request_id를 쓴다(자동 재전송 없음).
     func flow(_ action: String, input: [String: JSONValue]) async -> StudioDevFlowResult? {
-        guard let job = selectedJob else { return nil }
+        guard canReadRoom(roomScope), let job = selectedJob else { return nil }
         if let blocker = flowBlocker("flow") { error = blocker; return nil }
         let token = generation
         let key = "flow|\(job.jobID)|\(job.revision)|\(action)|\(Self.canonical(input))"
@@ -1343,6 +1515,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
             replace(answer.job, request: request)
+            guard token == generation else { return nil }
             // 플러그인이 받지 않은 조작은 서버가 준 한 줄을 그대로 보인다.
             if !answer.result.ok { error = answer.result.detail }
             if selectedID == answer.job.jobID { await refreshStatus() }
@@ -1369,6 +1542,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             return options
         } catch {
             guard token == generation else { return nil }
+            if revokeRoomAccess(error, jobID: job.jobID) { return nil }
             self.error = Self.message(error)
             return nil
         }
@@ -1379,7 +1553,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     /// 세션의 질문·권한 요청에 답한다. answers와 actionID 중 하나만 보낸다.
     func answer(questionID: String, answers: [String: String]?, actionID: String?) async -> Bool {
-        guard let job = selectedJob else { return false }
+        guard canReadRoom(roomScope), let job = selectedJob else { return false }
         if let blocker = flowBlocker("question") { error = blocker; return false }
         guard (answers == nil) != (actionID == nil) else {
             error = "답이나 허용 여부 중 하나만 골라 주세요."
@@ -1407,6 +1581,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
             replace(updated, request: request)
+            guard token == generation else { return false }
             if selectedID == updated.jobID { await refreshStatus() }
             return true
         } catch {
@@ -1486,7 +1661,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     /// 팀장 제안 카드의 수락·닫기(계약 proposal). 버튼을 누른 직후에만 부르고 스스로 다시 보내지 않는다.
     func proposal(_ proposalID: String, action: String) async -> Bool {
-        guard let job = selectedJob, ["accept", "dismiss"].contains(action) else { return false }
+        guard canReadRoom(roomScope), let job = selectedJob, ["accept", "dismiss"].contains(action) else { return false }
         guard job.proposals.contains(where: { $0.id == proposalID && $0.isOpen }) else {
             error = "이미 처리된 제안이에요."
             return false
@@ -1506,6 +1681,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
             replace(updated, request: request)
+            guard token == generation else { return false }
             if selectedID == updated.jobID { await refreshStatus() }
             return true
         } catch {
@@ -1518,23 +1694,67 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     // MARK: 상태 갱신
 
-    private static func readMessage(_ error: Error) -> String {
+    private static func readFailure(_ error: Error) -> StatusFailure {
         switch error as? HejoError {
-        case .connectionFailed(.timeout): return "서버 응답이 늦어 대화를 읽지 못했어요."
-        case .connectionFailed: return "서버에 연결하지 못해 대화를 읽지 못했어요."
-        case .decoding: return "서버가 보낸 대화 형식을 읽지 못했어요."
-        case .notAMember: return "이 대화를 볼 권한이 없어요."
-        case .conflict(.topicDeleted, _): return "삭제된 주제예요."
-        case .unauthorized, .forbidden, .notFound: return message(error)
-        default: return "개발 대화를 읽지 못했어요."
+        case .connectionFailed(.timeout): .transient("서버 응답이 늦어 대화를 읽지 못했어요.")
+        case .connectionFailed: .transient("서버에 연결하지 못해 대화를 읽지 못했어요.")
+        case .hermesUnavailable, .databaseUnavailable, .http(503, _): .transient("개발 대화를 읽지 못했어요.")
+        case .decoding: .unavailable("서버가 보낸 대화 형식을 읽지 못했어요.")
+        case .notAMember: .unavailable("이 대화를 볼 권한이 없어요.")
+        case .conflict(.topicDeleted, _): .unavailable("삭제된 주제예요.")
+        case .http(404, _): .unavailable("작업을 찾지 못했어요.")
+        case .unauthorized, .forbidden, .notFound: .unavailable(message(error))
+        default: .unavailable("개발 대화를 읽지 못했어요.")
         }
+    }
+
+    private func revokeRoomAccess(_ error: Error, jobID: String, reading: Bool = true) -> Bool {
+        guard linkedJobID == jobID else { return false }
+        switch error as? HejoError {
+        case .unauthorized, .forbidden, .http(401, _), .http(403, _): break
+        case .notAMember where reading: break
+        default: return false
+        }
+        lockRoom(jobID, message: "이 대화를 볼 권한이 없어요.")
+        return true
+    }
+
+    private func validateRoomJob(_ job: StudioDevJob) -> Bool {
+        guard let room = linkedRoom else { return true }
+        guard job.jobID == room.jobID, job.developer == room.lead, job.topicID == room.leadTopicID else {
+            lockRoom(room.jobID, message: "연결된 개발 작업을 확인할 수 없어요.")
+            return false
+        }
+        return true
+    }
+
+    private func lockRoom(_ jobID: String, message: String) {
+        readGeneration = UUID()
+        generation = UUID()
+        responseOrder.beginSelection(jobID)
+        jobs = []
+        selectedID = nil
+        inFlight = []
+        timeline = []
+        changes = nil
+        leadHistory = [:]
+        photoCache = [:]
+        reviewing = nil
+        granting = nil
+        archiveConfirmation = nil
+        clearTabTimeline()
+        loading = false
+        commandError = nil
+        listError = message
     }
 
     // 다른 주제를 보는 중에도 접근이 끊긴 작업의 저장 글은 지운다.
     private func handleReadFailure(_ error: Error, jobID: String, request: UInt64, tab: String? = nil) {
         switch error as? HejoError {
-        case .notFound where responseOrder.superseded(jobID, request: request): return
-        case .unauthorized, .forbidden, .notAMember, .notFound, .conflict(.topicDeleted, _):
+        case .notFound, .http(404, _), .pluginNotEnabled:
+            guard !responseOrder.superseded(jobID, request: request) else { return }
+            fallthrough
+        case .unauthorized, .forbidden, .notAMember, .conflict(.topicDeleted, _):
             leadHistory[jobID] = nil
             guard selectedID == jobID else { return }
             flightDisclosure = StudioFlightDisclosure()
@@ -1548,24 +1768,80 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             }
         }
         responseOrder.recordFailure(jobID, request: request)
-        statusError = Self.readMessage(error)
+        statusFailure = Self.readFailure(error)
     }
 
     /// 고른 작업의 상태. 주제 전환 뒤에는 접근 거절만 반영하고 담당·서버 전환 뒤에는 모든 응답을 버린다.
     func refreshStatus() async {
-        guard let jobID = selectedJob?.jobID else { return }
-        if let tab = otherTab {
-            await refreshTab(jobID, tab: tab.id)
-            expireCompaction()
+        guard let read = detailRead else { return }
+        if read.room == nil {
+            await fetchDetail(read, request: responseOrder.issue())
             return
         }
-        let token = readGeneration
+
+        // 연결된 방의 상세 요청은 같은 선택이면 합류하고, 탭이나 노출이 바뀌면 앞선 요청이 끝난 뒤 읽는다.
+        while let pending = roomDetail {
+            let joins = pending.read == read && !responseOrder.superseded(read.jobID, request: pending.request)
+            await pending.task.value
+            guard !joins, !Task.isCancelled, detailRead == read else { return }
+        }
         let request = responseOrder.issue()
+        let task = Task {
+            defer { roomDetail = nil }
+            guard detailRead == read else { return }
+            await fetchDetail(read, request: request)
+        }
+        roomDetail = (read, request, task)
+        await task.value
+    }
+
+    private var detailRead: DetailRead? {
+        guard let job = selectedJob, canReadRoom(roomScope) else { return nil }
+        return DetailRead(room: roomScope, connectionGeneration: readGeneration, selection: modelEvidenceSelection,
+                          jobID: job.jobID, session: job.session, tab: otherTab?.id)
+    }
+
+    private func clearModelEvidenceSelection() {
+        modelEvidenceSelection = UUID()
+        primaryModelObservation = nil
+    }
+
+    private func applyModelEvidence(_ job: StudioDevJob?, read: DetailRead, request: UInt64) {
+        guard read.tab == nil, read == detailRead, request >= latestModelEvidenceRequest else { return }
+        latestModelEvidenceRequest = request
+        guard let job, let session = read.session, !session.isEmpty, job.session == session, !job.isArchived,
+              job.execution != nil || job.usageGauge != nil else {
+            primaryModelObservation = nil
+            return
+        }
+        primaryModelObservation = PrimaryModelObservation(
+            read: read, revision: job.reportedRevision, workflow: job.workflow, flowID: job.flow?.workflowID,
+            value: StudioModelEvidence(execution: job.execution, usageGauge: job.usageGauge))
+    }
+
+    private func fetchDetail(_ read: DetailRead, request: UInt64) async {
+        if let tab = read.tab {
+            if await refreshTab(read, tab: tab, request: request), let lead = detailRead,
+               lead.room == read.room, lead.connectionGeneration == read.connectionGeneration,
+               lead.jobID == read.jobID, lead.tab == nil {
+                _ = await refreshLead(lead, request: responseOrder.issue())
+            }
+            expireCompaction()
+        } else {
+            if await refreshLead(read, request: request) { expireCompaction() }
+        }
+    }
+
+    private func refreshLead(_ read: DetailRead, request: UInt64) async -> Bool {
+        let jobID = read.jobID
         do {
             let status = try await client.status(jobID: jobID)
-            guard await acceptsRead(token), selectedID == jobID, otherTab == nil, status.job.jobID == jobID else { return }
-            guard replace(status.job, request: request) else { return }
-            statusError = nil
+            guard await acceptsRead(read.connectionGeneration), canReadRoom(read.room),
+                  selectedID == jobID, otherTab == nil, status.job.jobID == jobID else { return false }
+            let sameSelection = read == detailRead
+            guard replace(status.job, request: request) else { return false }
+            if sameSelection { applyModelEvidence(status.job, read: read, request: request) }
+            statusFailure = nil
             timeline = status.timeline
             if status.job.isLead {
                 leadHistory[jobID] = timeline.filter { $0.kind == "lead_message" }
@@ -1575,11 +1851,13 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             resolveCompaction(status)
             syncRunner()
         } catch {
-            guard await acceptsRead(token) else { return }
+            guard await acceptsRead(read.connectionGeneration), !revokeRoomAccess(error, jobID: jobID),
+                  canReadRoom(read.room) else { return false }
+            applyModelEvidence(nil, read: read, request: request)
             handleReadFailure(error, jobID: jobID, request: request)
-            guard selectedID == jobID, otherTab == nil else { return }
+            guard selectedID == jobID, otherTab == nil else { return false }
         }
-        expireCompaction()
+        return true
     }
 
     /// 주기 갱신 한 번. 고른 작업(다른 탭을 보고 있으면 그 탭)은 매번, 진행 중인 다른 작업은 네 번에 한 번 목록으로 확인한다.
@@ -1588,15 +1866,22 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     func tick() async {
         // 주소와 담당이 그대로여도 재인증으로 연결이 교체될 수 있다.
         let token = generation
+        let room = roomScope
+        guard canReadRoom(room) else { return }
         let current = await client.deletionConnectionID()
-        guard token == generation, !Task.isCancelled else { return }
+        guard token == generation, canReadRoom(room), !Task.isCancelled else { return }
         if current != connectionID {
             // 목록 재설정으로 현재 선택의 폴링이 취소돼도 다시 연결한 목록은 끝까지 받는다.
-            await Task { await reload() }.value
+            if room != nil {
+                await reload()
+            } else {
+                await Task { await reload() }.value
+            }
             return
         }
         ticks += 1
         if selectedJob?.isArchived != true { await refreshStatus() }
+        guard token == generation, canReadRoom(room) else { return }
         // 첫 목록은 서버의 준비 검사보다 먼저 올 수 있다. 작업이 없어도 초안에 쓸 모델을 다시 받는다.
         let waitingForModels = catalog.isEmpty && !notReady
         if ticks % 4 == 0, waitingForModels || jobs.contains(where: Self.needsPolling) { await reload() }
@@ -1661,7 +1946,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     @discardableResult
     private func replace(_ job: StudioDevJob, request: UInt64? = nil) -> Bool {
         let order = request ?? responseOrder.issue()
-        guard !wasDeleted(job), responseOrder.accept(job, request: order) else { return false }
+        guard validateRoomJob(job), !wasDeleted(job), responseOrder.accept(job, request: order) else { return false }
         observeAttention(job)
         pruneTab(job)
         cardDrafts.settle(job)

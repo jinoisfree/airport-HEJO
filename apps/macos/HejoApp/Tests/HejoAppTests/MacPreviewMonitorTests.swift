@@ -81,7 +81,7 @@ struct MacPreviewMonitorTests {
     @Test("보이는 일반 채팅은 창이 앞에 있는지와 관계없이 가려짐을 관측한다")
     func visibleBehindOtherWindows() throws {
         // 실제 창을 띄우지 않고 개발실과 짝이 없는 채팅에 관측 뷰가 들어가는지 확인한다.
-        let card = DevFlipCard(flip: DevFlipModel(), active: false) { Color.clear.frame(height: 80) }
+        let card = DevFlipCard { Color.clear.frame(height: 80) }
         let host = ViewProbe.host(card, width: 400)
         func observesVisibility(_ view: NSView) -> Bool {
             if view is DevFlipAnchorView { return true }

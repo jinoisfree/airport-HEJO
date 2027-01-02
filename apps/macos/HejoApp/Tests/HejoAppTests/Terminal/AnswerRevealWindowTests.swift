@@ -138,17 +138,24 @@ private final class Arrivals: @unchecked Sendable {
     let entrance = BubbleEntranceProbe()
     private let engines: Engines
     private var events = 0
+    /// 먼저 읽은 페이지에도 있고 뒤이어 구독으로도 도착하는 진행 중 답의 첫 조각.
+    private let pagePrefixes: [String: String]
+    private var deltaIndices: [String: Int] = [:]
     /// 새 글의 순번. 완료해도 처음 순번을 지킨다.
     private var seqs: [String: Int] = [:]
 
     var model: TerminalModel { h.model }
 
-    private init(h: TerminalHarness, engines: Engines) {
+    private init(h: TerminalHarness, engines: Engines, pagePrefixes: [String: String], tower: Bool) {
         self.h = h
         self.engines = engines
+        self.pagePrefixes = pagePrefixes
         NSApplication.shared.finishLaunching()
-        window = NSWindow(
-            contentRect: NSRect(x: 60, y: 60, width: 1280, height: 768), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let bounds = NSRect(x: 60, y: 60, width: 1280, height: 768)
+        // 관제실의 짝 감시는 명시적으로 창이 보일 때 열린다.
+        window = tower
+            ? CoverableWindow(contentRect: bounds, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            : NSWindow(contentRect: bounds, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: TerminalRootView(model: h.model)
             .environment(\.answerRevealProbe, probe)
@@ -162,11 +169,24 @@ private final class Arrivals: @unchecked Sendable {
 
     /// `last`는 지난 대화 끝에 이미 있는 글이다. 맨 아래에 정착한 뒤 `body`를 부른다.
     static func run(
-        last: [String] = [], install: (MockHejoServer) -> Void = { _ in }, _ body: (RevealScene) async throws -> Void
+        last: [String] = [], tower: Bool = false, install: (MockHejoServer) -> Void = { _ in },
+        _ body: (RevealScene) async throws -> Void
     ) async throws {
         try #require(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "이 기기의 '동작 줄이기'가 켜져 있어 흐르는 글을 볼 수 없다")
         let engines = Engines()
+        var pagePrefixes: [String: String] = [:]
+        for json in last {
+            let message = try JSONDecoder().decode(Message.self, from: Data(json.utf8))
+            if message.state == .streaming, !message.text.isEmpty { pagePrefixes[message.id] = message.text }
+        }
         let h = await TerminalHarness.make { server in
+            if tower {
+                let project = ControlRoomScene.projectID
+                let headTopic = Fixture.topic(topic, project: project, title: "헤드라인 후보", no: 1, status: "BOARDING", recipient: "default")
+                ControlRoomScene.install(server)
+                server.plugin("GET", "/projects/\(project)/topics", .ok(Fixture.page([headTopic])))
+                server.plugin("GET", "/topics/\(topic)", .ok(headTopic))
+            }
             server.plugin("GET", "/topics/\(topic)/messages", .ok(Fixture.page(history + last)))
             install(server)
         } makeVoiceEngine: {
@@ -174,12 +194,27 @@ private final class Arrivals: @unchecked Sendable {
             engines.made.append(engine)
             return engine
         }
-        let scene = RevealScene(h: h, engines: engines)
+        let settings = tower ? makeDefaults() : nil
+        let context = settings.map { navigationFixture($0.0) }
+        defer {
+            h.model.shutdown()
+            h.cleanup()
+            withExtendedLifetime(context) {}
+            settings?.1()
+        }
+        if let context {
+            h.model.navigation.context = context
+            try #require(await h.model.enterHead(topic: topic), "관제실의 지정 주제를 열지 못했다")
+        }
+        let scene = RevealScene(h: h, engines: engines, pagePrefixes: pagePrefixes, tower: tower)
         defer {
             scene.window.orderOut(nil)
             scene.window.contentView = nil
-            h.model.shutdown()
-            h.cleanup()
+        }
+        if tower {
+            try #require(await waitUntil {
+                h.model.isHeadSelected && h.model.selectedTopic?.id == topic && h.model.visibleTower != nil
+            }, "관제실 앞면이 짝을 감시할 수 있는 상태가 아니다")
         }
         try #require(await waitUntil(timeout: .seconds(5)) { scene.isAtBottom }, "맨 아래에 정착하지 않았다: \(scene.state)")
         // 정착 보정(60ms × 최대 6회)이 끝나 정착으로 표시될 때까지.
@@ -222,8 +257,18 @@ private final class Arrivals: @unchecked Sendable {
     }
 
     func delta(_ id: String, _ text: String) {
+        var index = deltaIndices[id, default: 0]
+        if index == 0, let prefix = pagePrefixes[id] {
+            emitDelta(id, prefix, index: index)
+            index += 1
+        }
+        emitDelta(id, text, index: index)
+        deltaIndices[id] = index + 1
+    }
+
+    private func emitDelta(_ id: String, _ text: String, index: Int) {
         let escaped = MessageFollowScrollTests.jsonEscaped(text)
-        emit("message.delta", #"{"topic_id":"\#(Self.topic)","message_id":"\#(id)","delivery_id":"dlv_\#(id)","author_profile":"atlas","index":\#(events),"text":"\#(escaped)"}"#)
+        emit("message.delta", #"{"topic_id":"\#(Self.topic)","message_id":"\#(id)","delivery_id":"dlv_\#(id)","author_profile":"atlas","index":\#(index),"text":"\#(escaped)"}"#)
     }
 
     /// 조각을 `gap`마다 하나씩 보낸다.
@@ -409,16 +454,21 @@ private final class Arrivals: @unchecked Sendable {
             try #require(call.lastEnded?.topicID == Self.topic && !call.phase.isInCall)
         case .devRoom:
             let client = FakeStudioSessionClient()
-            await client.setJobs([StudioFixture.leadJob("L")])
+            await client.setJobs([StudioFixture.leadJob("L", topicID: "topic_dev")])
             let session = HeadDevSession(client: client, server: { "server-1" })
-            _ = model.devRooms.session(topicID: Self.topic, jobID: "L") { session }
-            let topic = String(Fixture.topic(Self.topic, title: "헤드라인 후보", no: 1, status: "BOARDING").dropLast())
+            let link = DevLink(jobID: "L", topicID: "topic_dev", flight: "HJ042", title: "답 복사 버튼 추가", lead: "dev", stage: .build)
+            try #require(model.devRooms.session(topicID: Self.topic, link: link) { session } === session)
+            let topic = String(Fixture.topic(Self.topic, project: ControlRoomScene.projectID, title: "헤드라인 후보",
+                                             no: 1, status: "BOARDING", recipient: "default").dropLast())
                 + #","dev_link":{"job_id":"L","topic_id":"topic_dev","flight":"HJ042","title":"답 복사 버튼 추가","lead":"dev","attention":null,"hold":null,"stage":"build","status":"boarding"}}"#
             emit("topic.updated", #"{"topic":\#(topic),"previous_status":"BOARDING","reason":"status","takeoff":false}"#)
-            try #require(await waitUntil { model.selectedTopic?.devLink != nil })
-            // 개발 정보가 오면 입력창 위에 줄이 하나 생겨 보이는 영역이 준다. 목록은 그 변화를 따라가지 않으므로 끝까지 내려 둔다.
-            _ = await waitUntil(timeout: .seconds(5)) { (self.metrics?.visible ?? 0) < before.visible }
-            try await Task.sleep(for: .milliseconds(300))
+            try #require(await waitUntil {
+                model.selectedTopic?.devLink == link && session.workspace.visible &&
+                    HubPairedMonitor.matchingJob(link: link, workspace: session.workspace)?.jobID == link.jobID
+            }, "관제실의 짝 감시가 이 작업의 개발실을 열지 않았다")
+            try #require(await waitUntil(timeout: .seconds(5)) {
+                (self.metrics?.height ?? 0) - before.height >= DevRoomWindow.bodyHeight
+            }, "개발실 창 본문이 대화 목록 아래에 놓이지 않았다: \(before) → \(state)")
             if !isAtBottom { try scrollToEnd() }
         }
         try #require(await waitUntil(timeout: .seconds(5)) { (self.metrics?.height ?? 0) - before.height >= 15 },
@@ -497,6 +547,8 @@ private final class Arrivals: @unchecked Sendable {
             let known = scene.records("running").count
             let more = plain(160)
             scene.delta("running", more)
+            try #require(await waitUntil { scene.model.messages.items.last?.text == opening + more },
+                         "페이지의 첫 조각이 한 번만 남고 새 조각이 이어져야 한다")
             #expect(await scene.revealed("running", opening.count + more.count))
             let later = scene.records("running").dropFirst(known)
             #expect((later.first?.shown ?? .max) < opening.count + 40, "이어 온 조각이 한꺼번에 나타났다")
@@ -829,7 +881,7 @@ private final class Arrivals: @unchecked Sendable {
     // 글 아래에 다른 줄이 있는데 글만 밀어 겹치는 결함과, 밀지 않느라 따라가기까지 놓치는 결함을 잡는다.
     // 같은 창에서 그 줄이 없을 때는 미는지 먼저 본다(밀기 값이 늘 0이어서 통과하는 일을 막는다).
     @Test(arguments: RevealScene.Below.allCases) fileprivate func rowsBelowTheReplyAreNotPushedOver(below: RevealScene.Below) async throws {
-        try await RevealScene.run(install: { if below == .callEnded { RevealScene.installCall($0) } }) { scene in
+        try await RevealScene.run(tower: below == .devRoom, install: { if below == .callEnded { RevealScene.installCall($0) } }) { scene in
             let free = try await pushes(scene, "free")
             try #require(free.travelled > 0, "아래에 아무것도 없는데 밀지 않았다")
             try await scene.place(below)

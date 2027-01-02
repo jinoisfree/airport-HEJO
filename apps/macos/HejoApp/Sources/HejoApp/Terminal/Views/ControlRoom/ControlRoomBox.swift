@@ -150,6 +150,7 @@ private struct ControlRoomLiveScene: View {
     let isAssigned: Bool
     let onMotion: (OfficeMotion) -> Void
     @EffectiveReduceMotion private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.officeRenderProbe) private var probe
     @Environment(\.officeSceneClock) private var clock
     @Local private var visible = false
@@ -162,7 +163,7 @@ private struct ControlRoomLiveScene: View {
             let interval = reduced ? ControlRoomBox.reducedFrameInterval : ControlRoomBox.frameInterval
             let signals = PetSignals(model.petSnapshot)
             let height = proxy.size.height
-            SceneCanvas(running: visible, interval: interval) { layer, date, size, scale in
+            SceneCanvas(running: visible && enabled, interval: interval) { layer, date, size, scale in
                 let frame = tracker.frame(signals: signals, reduceMotion: reduced)
                 probe?.record(.tick)
                 tracker.report(frame.motion, to: onMotion)

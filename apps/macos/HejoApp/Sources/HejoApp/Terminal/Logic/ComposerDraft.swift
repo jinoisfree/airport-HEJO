@@ -37,8 +37,29 @@ struct TopicDraft: Equatable, Sendable {
     var attachments: [AttachmentChip] = []
     var tracker = SubmissionTracker()
     /// 마지막으로 보낸 메시지의 전달들(상태 표시용). 끝난 전달은 지운다.
-    var deliveries: [Delivery] = []
+    var deliveries: [Delivery] = [] {
+        didSet {
+            if !unconfirmedDeliveryIDs.isEmpty {
+                unconfirmedDeliveryIDs.formIntersection(deliveries.lazy.filter { $0.state == .queued || $0.state == .running }.map(\.id))
+            }
+        }
+    }
     var deliveryMode: SendMode?
+    private(set) var unconfirmedDeliveryIDs: Set<String> = []
+
+    mutating func markDeliveriesUnconfirmed(_ deliveries: [Delivery]) {
+        unconfirmedDeliveryIDs.formUnion(deliveries.lazy.filter { $0.state == .queued || $0.state == .running }.map(\.id))
+    }
+
+    mutating func confirmDeliveryStarted(_ deliveryID: String, recipient: String) -> Bool {
+        guard let index = deliveries.firstIndex(where: { $0.id == deliveryID && $0.recipientProfile == recipient }),
+              deliveries[index].state == .queued || deliveries[index].state == .running else { return false }
+        let wasUnconfirmed = unconfirmedDeliveryIDs.remove(deliveryID) != nil
+        if deliveries[index].state == .running { return wasUnconfirmed }
+        deliveries[index].state = .running
+        return true
+    }
+
     /// 지난 메시지를 불러와 보는 중이면 끝에서부터의 위치(1 = 가장 최근). 아니면 `nil`.
     private(set) var historyOffset: Int?
     private var stashed = ""
@@ -57,10 +78,15 @@ struct TopicDraft: Equatable, Sendable {
     var isEmpty: Bool { text.isEmpty && attachments.isEmpty && deliveries.isEmpty }
 
     /// 사용자가 글을 고쳤다. 불러온 지난 메시지에서 벗어나면 히스토리 보기를 끝낸다.
-    mutating func edit(_ newText: String, history: [String]) {
-        if let offset = historyOffset, !(history.indices.contains(history.count - offset) && history[history.count - offset] == newText) {
-            historyOffset = nil
-            stashed = ""
+    /// 현재 페이지와 전송 중인 글의 이력은 보기를 이어갈지 판정할 때만 만든다.
+    mutating func edit(_ newText: String, history: @autoclosure () -> [String]) {
+        if let offset = historyOffset {
+            let sent = history()
+            let index = sent.count - offset
+            if !sent.indices.contains(index) || sent[index] != newText {
+                historyOffset = nil
+                stashed = ""
+            }
         }
         text = newText
     }

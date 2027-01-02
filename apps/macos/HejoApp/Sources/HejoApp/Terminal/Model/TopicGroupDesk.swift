@@ -32,6 +32,12 @@ enum TopicTab: Hashable {
     private(set) var tab = TopicTab.all
     private(set) var search = ""
     var isSearching = false
+    private(set) var searchFocusRequest = 0
+
+    func requestSearchFocus() {
+        isSearching = true
+        searchFocusRequest += 1
+    }
     /// 다 읽었거나 읽는 중인 주제. 보관한 것은 없다.
     private(set) var rows: [String: Topic] = [:]
     private(set) var isComplete = false
@@ -217,7 +223,6 @@ enum TopicTab: Hashable {
 
     func select(_ new: TopicTab) {
         tab = new
-        (search, isSearching) = ("", false)
         if isNarrowed { readRows() }
     }
 

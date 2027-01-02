@@ -36,10 +36,15 @@ struct SubtaskFold: Equatable {
 
     var summary: String {
         let items = tasks.items
-        let blocked = items.filter { $0.state == .blocked }.count
-        let count = items.filter { $0.state == .working }.count
-        let status = items.allSatisfy { $0.state == .done } ? "모두 끝남" : "진행 \(count)"
-        return "작업 \(items.count) · " + status + (blocked > 0 ? " · 막힘 \(blocked)" : "")
+        let counts = [
+            ("진행", items.filter { $0.state == .working }.count),
+            ("대기", items.filter { $0.state == .waiting }.count),
+            ("막힘", items.filter { $0.state == .blocked }.count),
+            ("끝남", items.filter { $0.state == .done }.count),
+            ("상태 미확인", items.filter { $0.state == .unknown }.count),
+        ]
+        let states = counts.compactMap { title, count in count > 0 ? "\(title) \(count)" : nil }
+        return (["작업 \(items.count)"] + states).joined(separator: " · ")
     }
 }
 

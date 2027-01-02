@@ -484,21 +484,21 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
     @Test func S15_toolDisplayChangesWorkLineAndUsageList() throws {
         let (defaults, cleanup) = makeDefaults(); defer { cleanup() }
         let store = SettingsStore(defaults: defaults, center: NotificationCenter())
-        let tool = activity(.tool, name: "terminal", context: "ls -la", state: .running)
+        let tool = activity(.tool, name: "browser_exec", context: "날짜 고르기", state: .running)
         let skill = activity(.skill, name: "notes")
         let thinking = activity(.thinking, name: "thinking")
         let all = [thinking, skill, tool]
 
         #expect(store.chat.toolDisplay == .detailed)
-        #expect(store.chat.workLine(activities: all, hasText: false) == "도구 사용 중 · terminal · ls -la")
+        #expect(store.chat.workLine(activities: all, hasText: false) == "브라우저 조작 중 · 브라우저 명령 실행")
         #expect(store.chat.usageLine(all) == "도구 1개 · 스킬 1개 사용")
         #expect(store.chat.listedActivities(all).count == 3)
-        #expect(store.chat.activityLine(for: tool) == "도구 사용 중 · terminal · ls -la")
+        #expect(store.chat.activityLine(for: tool) == "브라우저 조작 중 · 브라우저 명령 실행")
 
         store.toolDisplay = .summary
         #expect(defaults.string(forKey: ChatPreferences.Keys.toolDisplay) == "summary")
-        #expect(store.chat.workLine(activities: all, hasText: false) == "도구 사용 중 · terminal")
-        #expect(store.chat.activityLine(for: tool) == "도구 사용 중 · terminal")
+        #expect(store.chat.workLine(activities: all, hasText: false) == "브라우저 조작 중")
+        #expect(store.chat.activityLine(for: tool) == "브라우저 조작 중")
         #expect(store.chat.usageLine(all) == "도구 1개 · 스킬 1개 사용")
         #expect(store.chat.listedActivities(all).map(\.kind) == [.skill, .tool])
 

@@ -8,6 +8,7 @@ import Testing
 struct HeadDevSessionTests {
     typealias F = StudioFixture
     typealias Item = StudioDevTimelineItem
+    private var linkedJob: StudioDevJob { F.leadJob("L", topicID: "topic-L") }
 
     @MainActor final class Server {
         var id = "server-1"
@@ -25,10 +26,13 @@ struct HeadDevSessionTests {
     }
 
     @Test func attachSelectsLinkedJobOnItsOwnSilentInstance() async throws {
-        let session = await make(FakeStudioSessionClient(), jobs: [F.leadJob("a"), F.leadJob("L")])
+        let fake = FakeStudioSessionClient()
+        let session = await make(fake, jobs: [F.leadJob("a"), linkedJob])
         #expect(session.leadName == "")
         await session.attach(link())
         #expect(session.workspace.selectedID == "L")                         // 목록의 첫 작업이 아니라 짝이다
+        let calls = await fake.calls
+        #expect(calls.filter { $0.command == "status" }.map(\.jobID) == ["L"])
         #expect(session.workspace.developer == "dev" && session.workspace.server == "server-1")
         #expect(session.workspace.visible)
         #expect(session.leadName == "개발자")
@@ -38,7 +42,7 @@ struct HeadDevSessionTests {
     }
 
     @Test func leadNameWithoutRosterUsesServedNameOrProfile() async throws {
-        let session = await make(FakeStudioSessionClient(), jobs: [F.leadJob("L")], agents: [])
+        let session = await make(FakeStudioSessionClient(), jobs: [linkedJob], agents: [])
         await session.attach(link())
         #expect(session.leadName == F.leadPerson.displayName)
         let plain = await make(FakeStudioSessionClient(), jobs: [], agents: [])
@@ -48,7 +52,7 @@ struct HeadDevSessionTests {
 
     @Test func attachingSameLinkAgainDoesNothing() async throws {
         let fake = FakeStudioSessionClient()
-        let session = await make(fake, jobs: [F.leadJob("a"), F.leadJob("L")])
+        let session = await make(fake, jobs: [F.leadJob("a"), linkedJob])
         await session.attach(link())
         session.workspace.text = "쓰다 만 글"
         let calls = await fake.calls, generation = session.workspace.generation
@@ -65,7 +69,7 @@ struct HeadDevSessionTests {
         let session = await make(fake, jobs: [F.leadJob("a")])
         await session.attach(link())
         #expect(session.workspace.selectedID != "L")
-        await fake.setJobs([F.leadJob("a"), F.leadJob("L")])
+        await fake.setJobs([F.leadJob("a"), linkedJob])
         let loop = Task { await session.run() }
         #expect(await waitFor { session.workspace.selectedID == "L" })
         loop.cancel()
@@ -74,7 +78,7 @@ struct HeadDevSessionTests {
 
     @Test func serverChangeReconfigures() async throws {
         let server = Server()
-        let session = await make(FakeStudioSessionClient(), jobs: [F.leadJob("L")], server: server)
+        let session = await make(FakeStudioSessionClient(), jobs: [linkedJob], server: server)
         await session.attach(link())
         let generation = session.workspace.generation
         server.id = "server-2"
@@ -87,7 +91,7 @@ struct HeadDevSessionTests {
 
     @Test func developmentRoomSelectionAndDraftStay() async throws {
         let fake = FakeStudioSessionClient()
-        let session = await make(fake, jobs: [F.leadJob("a"), F.leadJob("L")])
+        let session = await make(fake, jobs: [F.leadJob("a"), linkedJob])
         let room = StudioWorkspaceModel(client: fake)
         await room.configure(developer: "dev", server: "server-1")
         #expect(room.selectedID == "a")
@@ -106,14 +110,14 @@ struct HeadDevSessionTests {
     @Test(arguments: [true, false])
     func messageAppearsOnOtherSideAtNextTick(fromHead: Bool) async throws {
         let fake = FakeStudioSessionClient()
-        let session = await make(fake, jobs: [F.leadJob("L")])
+        let session = await make(fake, jobs: [linkedJob])
         await session.attach(link())
         let room = StudioWorkspaceModel(client: fake)
         await room.configure(developer: "dev", server: "server-1")
         let sender = fromHead ? session.workspace : room
         let reader = fromHead ? room : session.workspace
 
-        let updated = F.leadJob("L", revision: 1)
+        let updated = F.leadJob("L", revision: 1, topicID: "topic-L")
         await fake.script("message", .success(updated))
         await fake.scriptStatus("L", .success(F.richStatus(updated, [
             Item(seq: 1, kind: "lead_message", actor: "user", summary: "확인", text: "버튼 위치도 확인해 줘")
@@ -131,7 +135,7 @@ struct HeadDevSessionTests {
 
     @Test func cancelledRunStopsPolling() async throws {
         let fake = FakeStudioSessionClient()
-        let session = await make(fake, jobs: [F.leadJob("L")])
+        let session = await make(fake, jobs: [linkedJob])
         await session.attach(link())
         let before = await fake.count("status")
         let loop = Task { await session.run() }
@@ -144,7 +148,7 @@ struct HeadDevSessionTests {
     }
 
     @Test func detachHidesUntilAttachedAgain() async throws {
-        let session = await make(FakeStudioSessionClient(), jobs: [F.leadJob("L")])
+        let session = await make(FakeStudioSessionClient(), jobs: [linkedJob])
         await session.attach(link())
         session.detach()
         #expect(!session.workspace.visible)
@@ -156,7 +160,7 @@ struct HeadDevSessionTests {
     /// 보관했다 다시 쓰는 연결: 돌아오면 바로 한 번 갱신하고, 쓰던 글은 그대로다.
     @Test func returningRefreshesOnceAndKeepsDraft() async throws {
         let fake = FakeStudioSessionClient()
-        let session = await make(fake, jobs: [F.leadJob("L")])
+        let session = await make(fake, jobs: [linkedJob])
         await session.attach(link())
         session.workspace.text = "쓰다 만 글"
         session.detach()
@@ -166,6 +170,244 @@ struct HeadDevSessionTests {
         #expect(session.workspace.selectedID == "L" && session.workspace.text == "쓰다 만 글")
         await session.attach(link())                                        // 떠나지 않았으면 다시 부르지 않는다
         #expect(await fake.count("status") == before + 1)
+    }
+
+    @Test func pollAndManualRefreshJoinOneDetailRead() async {
+        let fake = FakeStudioSessionClient()
+        let session = await make(fake, jobs: [linkedJob])
+        await session.attach(link())
+        let before = await fake.count("status")
+        let gate = StudioGate()
+        await fake.hold("status:L", gate)
+        let polling = Task { await session.workspace.tick() }
+        #expect(await waitFor { await fake.count("status") == before + 1 })
+
+        var manualStarted = false
+        let manual = Task {
+            manualStarted = true
+            await session.workspace.refreshStatus()
+        }
+        #expect(await waitFor { manualStarted })
+        await gate.open()
+        await polling.value
+        await manual.value
+        #expect(await fake.count("status") == before + 1)
+    }
+
+    @Test func hiddenRoomDiscardsLateDetailAndRefreshesOnceOnReturn() async {
+        let fake = FakeStudioSessionClient()
+        let job = linkedJob
+        let session = await make(fake, jobs: [job])
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(1, "lead_message", "user", "처음")])))
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(2, "lead_message", "user", "숨은 동안 응답")])))
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(3, "lead_message", "user", "다시 열린 응답")])))
+        await session.attach(link())
+        session.workspace.text = "남은 초안"
+        let before = await fake.count("status")
+        let gate = StudioGate()
+        await fake.hold("status:L", gate)
+        let reading = Task { await session.workspace.refreshStatus() }
+        #expect(await waitFor { await fake.count("status") == before + 1 })
+        session.detach()
+        await session.workspace.tick()
+        await gate.open()
+        await reading.value
+        #expect(await fake.count("status") == before + 1)
+        #expect(session.workspace.timeline.map(\.summary) == ["처음"])
+
+        await session.attach(link())
+        #expect(await fake.count("status") == before + 2)
+        #expect(session.workspace.timeline.map(\.summary) == ["다시 열린 응답"])
+        #expect(session.workspace.text == "남은 초안")
+    }
+
+    @Test func changingTabWaitsForThePreviousDetailWithoutApplyingIt() async {
+        let fake = FakeStudioSessionClient()
+        let job = F.amend(F.leadJob("L", session: "main", topicID: "topic-L"), archived: false,
+                          tabs: [F.tab("main", main: true), F.tab("side")])
+        let session = await make(fake, jobs: [job])
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(1, "lead_message", "user", "이미 읽은 주 탭")])))
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(2, "lead_message", "user", "이전 탭의 늦은 응답")])))
+        await session.attach(link())
+        let gate = StudioGate()
+        await fake.hold("status:L", gate)
+        let lead = Task { await session.workspace.refreshStatus() }
+        #expect(await waitFor { await fake.count("status") == 2 })
+
+        let side = Task { await session.workspace.selectTab("side") }
+        #expect(await waitFor { session.workspace.selectedTab == "side" })
+        #expect(await fake.count("status") == 2)
+        await gate.open()
+        await lead.value
+        await side.value
+
+        let calls = await fake.calls.filter { $0.command == "status" }
+        #expect(calls.map(\.tab) == [nil, nil, "side"])
+        #expect(session.workspace.timeline.map(\.summary) == ["이미 읽은 주 탭"])
+    }
+
+    @Test func replacedPairCannotBeReopenedByAnOldReference() async throws {
+        let rooms = HeadDevRooms()
+        let fake = FakeStudioSessionClient()
+        let a = F.leadJob("A", topicID: "topic-A"), b = F.leadJob("B", topicID: "topic-B")
+        let old = await make(fake, jobs: [a, b])
+        _ = rooms.session(topicID: "head", jobID: "A") { old }
+        await old.attach(link("A"))
+        old.workspace.text = "A 초안"
+
+        let gate = StudioGate()
+        await fake.hold("status:A", gate)
+        let late = Task { await old.workspace.refreshStatus() }
+        #expect(await waitFor { await fake.count("status") == 2 })
+        let replacement = try #require(rooms.session(topicID: "head", jobID: "B") {
+            HeadDevSession(client: fake, server: { "server-1" })
+        })
+        await replacement.attach(link("B"))
+        await gate.open()
+        await late.value
+        let before = await fake.calls
+        await old.attach(link("A"))
+        #expect(await fake.calls == before)
+        #expect(!old.workspace.visible && old.workspace.draftText("A").isEmpty && old.workspace.timeline.isEmpty)
+        #expect(replacement.workspace.selectedID == "B" && replacement.workspace.text.isEmpty)
+    }
+
+    @Test func missingListEntryKeepsDraftButAccessDenialHidesTheRoom() async {
+        let fake = FakeStudioSessionClient()
+        let job = linkedJob
+        let session = await make(fake, jobs: [job])
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(1, "lead_message", "user", "이전 대화")])))
+        await fake.scriptStatus("L", .failure(HejoError.http(status: 403, ServerMessage())))
+        await session.attach(link())
+        session.workspace.text = "남은 초안"
+        await fake.setJobs([])
+        await session.workspace.reload()
+        #expect(session.workspace.selectedID == "L" && session.workspace.text == "남은 초안")
+        #expect(session.workspace.timeline.map(\.summary) == ["이전 대화"])
+
+        await session.workspace.refreshStatus()
+        #expect(session.workspace.selectedJob == nil && session.workspace.timeline.isEmpty)
+        #expect(session.workspace.listError == "이 대화를 볼 권한이 없어요.")
+        #expect(session.workspace.draftText("L") == "남은 초안")
+    }
+
+    @Test(arguments: [HejoError.http(status: 404, ServerMessage()), .pluginNotEnabled])
+    func unavailableDetailDropsHistoryUntilAnotherDetailSucceeds(unavailable: HejoError) async {
+        let fake = FakeStudioSessionClient()
+        let job = linkedJob
+        let session = await make(fake, jobs: [job])
+        let workspace = session.workspace
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(1, "lead_message", "user", "예전 대화")],
+                                                      files: ["tools/old.py"])))
+        await fake.scriptStatus("L", .failure(unavailable))
+        await fake.scriptStatus("L", .failure(HejoError.connectionFailed(.timeout)))
+        await fake.scriptStatus("L", .failure(HejoError.http(status: 503, ServerMessage())))
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(2, "lead_message", "user", "복구된 대화")],
+                                                      files: ["tools/new.py"])))
+        await fake.scriptStatus("L", .failure(HejoError.connectionFailed(.timeout)))
+        await session.attach(link())
+        workspace.text = "남은 초안"
+        #expect(workspace.hasReadTimeline && workspace.timeline.map(\.summary) == ["예전 대화"])
+
+        await workspace.refreshStatus()
+        #expect(workspace.statusError != nil && workspace.transientStatusFailure == nil)
+        #expect(!workspace.hasReadTimeline && workspace.timeline.isEmpty && workspace.changes == nil)
+        for _ in 0..<2 {
+            await workspace.refreshStatus()
+            #expect(workspace.transientStatusFailure != nil)
+            #expect(!workspace.hasReadTimeline && workspace.timeline.isEmpty && workspace.changes == nil)
+        }
+
+        await workspace.refreshStatus()
+        #expect(workspace.statusError == nil && workspace.hasReadTimeline)
+        #expect(workspace.timeline.map(\.summary) == ["복구된 대화"] && workspace.changes?.files == ["tools/new.py"])
+        await workspace.refreshStatus()
+        #expect(workspace.transientStatusFailure != nil && workspace.hasReadTimeline)
+        #expect(workspace.timeline.map(\.summary) == ["복구된 대화"] && workspace.draftText("L") == "남은 초안")
+    }
+
+    @Test(arguments: ["message", "resume", "approve_scope"], [401, 403])
+    func writeAccessDenialLocksTheRoomAndKeepsTheDraft(command: String, status: Int) async {
+        let fake = FakeStudioSessionClient()
+        let job = F.job("L", capabilities: F.waiting + ["resume"], topicID: "topic-L", access: "approve", scope: F.proposed())
+        let session = await make(fake, jobs: [job])
+        let workspace = session.workspace
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(1, "message", "user", "이전 대화")])))
+        await fake.scriptStatus("L", .success(F.status(job, timeline: [(2, "message", "user", "늦게 도착한 대화")])))
+        await session.attach(link())
+        workspace.text = "보낼 초안"
+        let failure: HejoError = status == 401 ? .unauthorized(ServerMessage()) : .http(status: 403, ServerMessage())
+        await fake.script(command, .failure(failure))
+
+        let gate = StudioGate()
+        await fake.hold("status:L", gate)
+        let late = Task { await workspace.refreshStatus() }
+        #expect(await waitFor { await fake.count("status") == 2 })
+
+        switch command {
+        case "message": await workspace.send()
+        case "resume": await workspace.resume()
+        default: await workspace.approveScope()
+        }
+        #expect(await fake.count(command) == 1)
+        #expect(workspace.jobs.isEmpty && workspace.selectedJob == nil && workspace.timeline.isEmpty)
+        #expect(workspace.visibleTabTimeline.isEmpty && workspace.changes == nil)
+        #expect(workspace.listError == "이 대화를 볼 권한이 없어요.")
+        #expect(workspace.draftText("L") == "보낼 초안")
+
+        await workspace.send()
+        await workspace.resume()
+        await workspace.approveScope()
+        await gate.open()
+        await late.value
+        #expect(await fake.count(command) == 1)
+        #expect(await fake.count("status") == 2)
+        #expect(workspace.selectedJob == nil && workspace.timeline.isEmpty)
+        #expect(workspace.draftText("L") == "보낼 초안")
+    }
+
+    @Test(arguments: [false, true])
+    func sameJobWithDifferentPairDiscardsOldRoomAndRejectsStaleJob(leadChanged: Bool) async throws {
+        let fake = FakeStudioSessionClient()
+        let rooms = HeadDevRooms()
+        let oldLink = link()
+        let newLink = DevLink(jobID: "L", topicID: leadChanged ? oldLink.topicID : "new-topic-L", flight: "HJ042", title: "개발",
+                              lead: leadChanged ? "another-dev" : oldLink.lead)
+        let oldJob = F.job("L", developer: oldLink.lead, topicID: oldLink.topicID)
+        let newJob = F.job("L", developer: newLink.lead, topicID: newLink.topicID)
+        await fake.setJobs([oldJob], developer: oldLink.lead)
+        await fake.scriptStatus("L", .success(F.status(oldJob, timeline: [(1, "message", "user", "옛 대화")])))
+        await fake.scriptStatus("L", .success(F.status(oldJob, timeline: [(2, "message", "user", "옛 방의 늦은 답")])))
+        await fake.scriptStatus("L", .success(F.status(newJob, timeline: [(1, "message", "user", "새 대화")])))
+        let old = try #require(rooms.session(topicID: "head", link: oldLink) {
+            HeadDevSession(client: fake, server: { "server-1" })
+        })
+        await old.attach(oldLink)
+        old.workspace.text = "옛 초안"
+        let gate = StudioGate()
+        await fake.hold("status:L", gate)
+        let late = Task { await old.workspace.refreshStatus() }
+        #expect(await waitFor { await fake.count("status") == 2 })
+
+        await fake.setJobs([oldJob], developer: newLink.lead)
+        let new = try #require(rooms.session(topicID: "head", link: newLink) {
+            HeadDevSession(client: fake, server: { "server-1" })
+        })
+        #expect(new !== old)
+        await new.attach(newLink)
+        await old.workspace.send()
+        await new.workspace.send()
+        #expect(await fake.count("message") == 0)
+        #expect(await fake.count("status") == 2)
+        #expect(new.workspace.selectedJob == nil && new.workspace.timeline.isEmpty)
+
+        await gate.open()
+        await late.value
+        #expect(!old.workspace.visible && old.workspace.timeline.isEmpty && old.workspace.draftText("L").isEmpty)
+        await fake.setJobs([newJob], developer: newLink.lead)
+        await new.attach(newLink)
+        #expect(new.workspace.selectedJob?.topicID == newLink.topicID && new.workspace.text.isEmpty)
+        #expect(new.workspace.timeline.map(\.summary) == ["새 대화"])
     }
 
     // MARK: 앱에서 만들기

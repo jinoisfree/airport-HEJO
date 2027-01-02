@@ -493,7 +493,8 @@ enum StudioFixture {
     /// 계약 예시(studio-jobs-post-status-lead.json) 모양의 lead 작업. session이 nil이면 아직 발주 전이다.
     static func leadJob(_ id: String, revision: Int = 0, title: String? = nil, completed: Bool = false,
                         capabilities: [String] = leadCapabilities, session: String? = nil, attention: String? = nil,
-                        proposals: [[String: Any]] = [], models: [StudioDevModel]? = nil) -> StudioDevJob {
+                        proposals: [[String: Any]] = [], models: [StudioDevModel]? = nil,
+                        topicID: String? = nil) -> StudioDevJob {
         let base = paseo(id, revision: revision, title: title, completed: completed, capabilities: capabilities,
                          flow: session == nil ? nil : flowObject())
         // swiftlint:disable force_try force_cast
@@ -503,6 +504,7 @@ enum StudioFixture {
         object["lead"] = ["profile": leadPerson.profile, "display_name": leadPerson.displayName]
         object["attention"] = attention ?? NSNull()
         object["proposals"] = proposals
+        if let topicID { object["topic_id"] = topicID }
         if let models { object["models"] = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(models)) }
         return try! JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: object))
         // swiftlint:enable force_try force_cast

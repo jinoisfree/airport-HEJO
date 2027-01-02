@@ -5,18 +5,16 @@ import SwiftUI
 /// 가운데: 프로젝트 이름·설명, 직원 카드(＋ 고용), 출발 안내판(필터·글자판·스크롤), 새 주제.
 struct CenterView: View {
     let model: TerminalModel
-    var openHub: (() -> Void)?
+    var openDevelopment: (() -> Void)?
     @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let project = model.selectedProject {
                 header(project)
-                if model.isHeadSelected, !model.isHeadSpaceReadOnly, let openHub {
-                    Button("개발실", systemImage: "rectangle.grid.3x2", action: openHub).padding(.vertical, 4)
-                }
-                crewRow(project)
-                DeparturesBoard(model: model)
+                let tower = model.isHeadSelected && !model.isHeadSpaceReadOnly
+                if !tower { crewRow(project) }
+                DeparturesBoard(model: model, alwaysShowsSearch: tower)
                 // GATES의 `+ New Project`와 같은 단추(높이·모서리·글자)이고 아래 가장자리가 같은 높이에 온다.
                 DashedButton(title: DashedButton.newTopicTitle) { model.submit(.showOverlay(.newTopic)) }
                     .disabled(model.isHeadSpaceReadOnly)  // 헤드를 해제해 남은 관제실은 읽기 전용
@@ -44,6 +42,12 @@ struct CenterView: View {
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 5))
                 Text(project.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
+                if let openDevelopment {
+                    Button(action: openDevelopment) { Image(systemName: "rectangle.grid.3x2") }
+                        .buttonStyle(.hejo)
+                        .help("다른 개발 목록")
+                        .accessibilityLabel("다른 개발 목록")
+                }
                 if project.kind != .head { CustomerChannelChip(project: project, model: model).fixedSize() }
             }
             if !line.isEmpty {
@@ -215,6 +219,7 @@ struct DeparturesBoard: View {
     var measureRow: ((String, CGFloat) -> Void)? = nil
     #endif
     let model: TerminalModel
+    var alwaysShowsSearch = false
     @Environment(\.dynamicTypeSize) private var textSize
     private var taskLine: CGFloat { SubtaskBoard.lineHeight(textSize) }
     @Local private var front = false
@@ -243,12 +248,14 @@ struct DeparturesBoard: View {
     var body: some View {
         let topics = model.boardTopics
         let arrangedTopics = rowOrder.arranged(topics)
+        let ranks = arrangedTopics.map { rowOrder.rank(of: $0.id, now: rank($0)) }
+        let first = ranks.min().flatMap { ranks.firstIndex(of: $0) }.map { arrangedTopics[$0].id }
         VStack(spacing: 0) {
             header
-            TopicGroupShelf(model: model)
+            TopicGroupShelf(model: model, alwaysShowsSearch: alwaysShowsSearch, firstTopicID: first)
             // 목록의 스크롤 영역이 위로 조금 겹치므로, 머리줄이 앞에 있어야 '모두 고르기' 단추가 온전히 눌린다.
             columns(isEmpty: topics.isEmpty).zIndex(1)
-            list(topics: arrangedTopics)
+            list(topics: arrangedTopics, ranks: ranks)
             if let bulk = model.topicBulk { bulkBar(bulk, rows: topics) }
         }
         .padding(EdgeInsets(top: 12, leading: CenterMetrics.boardPadding, bottom: 4, trailing: CenterMetrics.boardPadding))
@@ -261,13 +268,21 @@ struct DeparturesBoard: View {
         .onChange(of: FlightFeed(entries: topics.map(model.waitingEntry), screenVisible: screenVisible), initial: true) { _, feed in
             flights.follow(feed.entries, screenVisible: feed.screenVisible)
         }
+        .onChange(of: model.canUseSubtaskBoard) { _, allowed in
+            if !allowed {
+                loadedFoldPage = nil
+                setFolds([:], animate: false, topics: arrangedTopics)
+            }
+        }
         // 포인터를 움직이거나 누르는 동안에는 TopicRowOrder와 함께 자동 높이 변경을 보류한다.
-        .onChange(of: rowOrder.held ? nil : TaskFeed(source: GroupSource(project: model.selectedProjectID,
-                                                                       connection: model.pluginClient?.connectionID),
-                                                     initialPageLoaded: model.topics.hasLoadedInitialPage,
-                                                     topics: topics),
+        .onChange(of: rowOrder.held || !model.canUseSubtaskBoard ? nil :
+                    TaskFeed(source: GroupSource(project: model.selectedProjectID, connection: model.pluginClient?.connectionID),
+                             initialPageLoaded: model.topics.hasLoadedInitialPage,
+                             active: screenVisible && model.eventStream == .live
+                                && !model.subtaskBoard.isRecovering(model.selectedProjectID), topics: topics),
                   initial: true) { _, feed in
             if let feed { follow(feed, topics: arrangedTopics) }
+            else { model.subtaskBoard.pause() }
         }
         .topicDeleteAlert($pendingDeletion)
         .task(id: GroupSource(project: model.selectedProjectID, connection: model.pluginClient?.connectionID)) { model.openTopicGroups() }
@@ -279,7 +294,9 @@ struct DeparturesBoard: View {
     }
 
     private func follow(_ feed: TaskFeed, topics: [Topic]) {
-        let next = model.subtaskBoard.receive(feed.tasks, animate: screenVisible, now: Date.timeIntervalSinceReferenceDate)
+        guard model.canUseSubtaskBoard else { return }
+        if !feed.active { model.subtaskBoard.pause() }
+        let next = model.subtaskBoard.receive(feed.tasks, animate: feed.active, now: Date.timeIntervalSinceReferenceDate)
         let animate = loadedFoldPage == feed.source && feed.initialPageLoaded
         if feed.initialPageLoaded { loadedFoldPage = feed.source }
         setFolds(next, animate: animate, topics: topics)
@@ -316,12 +333,16 @@ struct DeparturesBoard: View {
     private struct TaskFeed: Equatable {
         let source: GroupSource
         let initialPageLoaded: Bool
+        let active: Bool
         let tasks: [String: TopicSubtasks?]
 
-        init(source: GroupSource, initialPageLoaded: Bool, topics: [Topic]) {
+        init(source: GroupSource, initialPageLoaded: Bool, active: Bool, topics: [Topic]) {
             self.source = source
             self.initialPageLoaded = initialPageLoaded
-            tasks = Dictionary(uniqueKeysWithValues: topics.map { ($0.id, $0.subtasks) })
+            self.active = active
+            tasks = Dictionary(uniqueKeysWithValues: topics.map { topic in
+                (topic.id, SubtaskBoardMemory.eligible(topic) ? topic.subtasks : nil)
+            })
         }
     }
 
@@ -464,10 +485,9 @@ struct DeparturesBoard: View {
     private func rank(_ topic: Topic) -> Int { TopicOrder.rank(topic, unread: model.isTopicUnread(topic.id)) }
 
     /// 지금 볼 것, 고정, 나머지의 세 칸. 찾거나 고른 묶음 안에서도 같은 순서다. 고정한 줄은 내려도 위에 남는다.
-    private func list(topics: [Topic]) -> some View {
+    private func list(topics: [Topic], ranks: [Int]) -> some View {
         let state = model.topics
         let rows = Array(topics.enumerated())
-        let ranks = topics.map { rowOrder.rank(of: $0.id, now: rank($0)) }
         let parts = (0...2).map { part in rows.filter { ranks[$0.offset] == part } }
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
@@ -543,6 +563,14 @@ struct DeparturesBoard: View {
         let target = model.deletionTarget(for: topic)
         let bulk = model.topicBulk
         let label = model.topicGroups.label(of: topic)
+        let connection = model.pluginClient?.connectionID
+        let source = GroupSource(project: topic.projectID, connection: connection)
+        let showsSubtasks = model.canUseSubtaskBoard && loadedFoldPage == source
+            && model.subtaskBoard.allows(topic.id) && SubtaskBoardMemory.eligible(topic)
+        let showsInstructions = showsSubtasks && !model.subtaskBoard.isRecovering(topic.projectID)
+        let inbox = showsInstructions ? model.subtaskBoard.inboxes[topic.id] : nil
+        let canRead = showsInstructions && front && screenVisible && !rowOrder.held && model.eventStream == .live
+            && bulk == nil && topic.id == model.selectedTopicID
         // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 DepartureRow가 단다.
         // 선택 모드에서는 줄을 눌러도 대화를 열지 않고 고르기만 한다.
         return FlyingDepartureRow(
@@ -550,11 +578,16 @@ struct DeparturesBoard: View {
             isSelected: bulk == nil ? topic.id == model.selectedTopicID : bulk!.isChecked(topic.id),
             flights: flights, screenVisible: screenVisible, group: label,
             isBright: rank < 2, taken: bulk == nil ? 0 : TopicGroupMetrics.checkWidth,
-            fold: folds[topic.id], animateFold: animatedFolds.contains(topic.id),
+            fold: showsSubtasks ? folds[topic.id] : nil, animateFold: animatedFolds.contains(topic.id),
             instructions: InstructionDisplay(
-                unread: model.subtaskBoard.inboxes[topic.id]?.unread ?? [:],
-                canRead: front && screenVisible && bulk == nil && topic.id == model.selectedTopicID,
-                read: { id, notice in model.subtaskBoard.read(topic: topic.id, item: id, notice: notice) }),
+                unread: inbox?.unread ?? [:], canRead: canRead,
+                read: { id, notice in
+                    guard canRead, model.canUseSubtaskBoard, model.pluginClient?.connectionID == connection,
+                          model.selectedTopicID == topic.id, model.eventStream == .live,
+                          !rowOrder.held, screenVisible, front else { return }
+                    model.subtaskBoard.read(topic: topic.id, item: id, notice: notice,
+                                            nextStart: Date.timeIntervalSinceReferenceDate)
+                }, unreadCount: inbox?.unreadCount),
             toggle: {
                 var next = folds
                 next[topic.id] = model.subtaskBoard.toggle(topic.id)
@@ -616,7 +649,7 @@ struct DeparturesBoard: View {
             RetryRow(message: "주제를 불러오지 못했어요 · \(failure.error.description)") { model.submit(.retryTopics) }.padding(.top, 8)
         } else if state.phase == .loadingInitial || state.phase == .loadingBelow {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(10)
-        } else if model.displayedTopics.isEmpty && state.hasLoadedInitialPage {
+        } else if isEmpty && state.hasLoadedInitialPage {
             Text(model.topicFilter == .all ? "아직 주제가 없어요 · OPEN" : "이 필터에 맞는 주제가 없어요")
                 .font(.system(size: 12)).foregroundStyle(TerminalPalette.boardDim).frame(maxWidth: .infinity).padding(16)
         }

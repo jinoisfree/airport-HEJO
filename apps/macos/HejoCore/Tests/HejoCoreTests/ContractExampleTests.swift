@@ -679,9 +679,9 @@ private let baseCases: [String: ExampleCase] = [
     "topics-list-customer.json": .plugin { .model(try await $0.topics(projectID: "proj_example_5", limit: 30)) },
     "messages-list-card.json": .plugin { .model(try await $0.messages(topicID: "topic_example_11", limit: 30)) },
     "messages-list-card-unreadable.json": .plugin { .model(try await $0.messages(topicID: "topic_example_12", limit: 30)) },
-    // 카드 버튼 글자는 그대로 사용자 메시지로 보낸다(`to` 없음: 서버가 last_responder로 정한다).
+    // 카드 버튼 글자에 원본 메시지 번호를 붙인다(`to` 없음: 서버가 last_responder로 정한다).
     "messages-send-customer-button.json": .plugin {
-        .model(try await $0.sendMessage(topicID: "topic_example_11", text: "승인"))
+        .model(try await $0.sendMessage(topicID: "topic_example_11", text: "승인", customerCardID: "msg_example_42"))
     },
 
     "fs-complete-ok.json": .plugin { .model(try await $0.fsComplete(path: "~/Doc")) },
@@ -877,13 +877,15 @@ private let baseCases: [String: ExampleCase] = [
     },
 
     "messages-list-ok.json": .plugin {
-        let page = try await $0.messages(topicID: "topic_example_5", limit: 3)
+        let page = try await $0.messages(topicID: "topic_example_5", limit: 3, includeQueue: true)
+        #expect(page.deliveryQueue == [], "messages-list-ok: 대기열을 확인했고 활성 전달이 없다")
         #expect(page.items.allSatisfy { $0.route == nil }, "messages-list-ok: route 키가 없는 옛 메시지")
         return .model(page)
     },
     // V7.5: 헤드가 연결한 사용자 글에만 route가 있고 직원 답에는 키가 없다(재인코드도 키를 내지 않는다).
     "messages-list-route.json": .plugin {
         let page = try await $0.messages(topicID: "topic_example_21", limit: 2)
+        #expect(page.deliveryQueue == nil, "messages-list-route: 대기열 키가 없으면 미확인")
         #expect(page.items.first?.route == MessageRoute(
             headProfile: "default", originTopicID: "topic_example_20", originMessageID: "msg_example_40"), "messages-list-route: 연결 표시")
         #expect(page.items.first?.recipients == ["atlas"] && page.items.last?.route == nil, "messages-list-route: 답에는 route 없음")

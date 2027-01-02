@@ -267,7 +267,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
         #expect(m.canPressCardButton)
     }
 
-    // 버튼을 누르면 그 글자가 그대로 사용자 메시지로 한 번 나간다(POST /topics/{id}/messages {text}). 받는 직원·방식은 서버 규칙에 맡긴다.
+    // 버튼의 정확한 문구와 원본 카드 번호를 보내고 받는 직원은 서버가 정한다.
     @Test func cu1_pressingCardButtonPostsLabelAsUserMessageOnce() async throws {
         let h = await TerminalHarness.make { cardScene($0) }
         let m = h.model
@@ -275,8 +275,10 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
         let posts = h.server.sent("POST", "/topics/topic_a/messages")
         try #require(posts.count == 1)
         #expect(posts[0].json["text"] == .string("승인"))
-        #expect(posts[0].json["to"] == nil && posts[0].json["mode"] == nil && posts[0].json["attachments"] == nil)
-        #expect(Set(posts[0].json.keys) == ["text", "client_message_id"])
+        #expect(posts[0].json["to"] == nil && posts[0].json["attachments"] == nil)
+        #expect(posts[0].json["mode"] == .string("queue"))
+        #expect(posts[0].json["customer_card_id"] == .string("msg_card"))
+        #expect(Set(posts[0].json.keys) == ["text", "client_message_id", "mode", "customer_card_id"])
         #expect(h.server.writes.count == 1)
 
         // 보낸 사용자 메시지가 대화 끝에 붙고, 그 순간 이전 카드의 버튼은 사라진다.
@@ -311,6 +313,39 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
         #expect(await first.value == nil)
         #expect(h.server.sent("POST", "/topics/topic_a/messages").count == 1)
         #expect(!m.isSending)
+    }
+
+    @Test func sendingOneCardDoesNotLockANewerCard() async throws {
+        let path = "/topics/topic_a/messages"
+        let newCard = Fixture.cardMessage("msg_new_card", seq: 12, card: draftCard.replacingOccurrences(of: "\n", with: ""))
+        let newResponse = Fixture.sendResult(
+            message: Fixture.message("msg_new_button", seq: 13, user: true, text: "종결"), deliveries: [])
+        let h = await TerminalHarness.make { server in
+            cardScene(server)
+            server.plugin("POST", path) { request in
+                .created(request.json["customer_card_id"] == .string("msg_new_card") ? newResponse : sendReply)
+            }
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let gate = h.server.gate("POST", path)
+        defer { gate.open() }
+        let first = Task { await h.model.sendCardButton(messageID: "msg_card", label: "승인") }
+        try #require(await waitUntil { h.server.sent("POST", path).count == 1 })
+        h.server.emit("message.created", id: "e-card-new", data:
+            #"{"topic_id":"topic_a","message":\#(newCard),"deliveries":[]}"#)
+        try #require(await waitUntil { h.model.messages.items.last?.id == "msg_new_card" })
+        #expect(h.model.canPressCardButton)
+        #expect(await h.model.sendCardButton(messageID: "msg_card", label: "거절") == false)
+        let second = Task { await h.model.sendCardButton(messageID: "msg_new_card", label: "종결") }
+        try #require(await waitUntil { h.server.sent("POST", path).count == 2 })
+        #expect(await h.model.sendCardButton(messageID: "msg_new_card", label: "의견") == false)
+        let requests = h.server.sent("POST", path)
+        #expect(requests.map { $0.json["customer_card_id"] } == [.string("msg_card"), .string("msg_new_card")])
+        #expect(requests[0].json["client_message_id"] != requests[1].json["client_message_id"])
+
+        gate.open()
+        #expect(await first.value)
+        #expect(await second.value)
     }
 
     // 마지막 카드가 아니거나 카드에 없는 글자면 누를 수 없다(요청 없음). 카드 뒤에 메시지가 있으면 이전 카드 버튼은 꺼진다.

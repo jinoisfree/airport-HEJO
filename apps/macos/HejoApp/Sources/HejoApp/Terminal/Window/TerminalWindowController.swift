@@ -14,6 +14,7 @@ class TerminalPanel: NSPanel, SettingsEscapeHost {
     weak var settingsEscape: SettingsEscapeView?
     /// 방금 누른 ESC와, 그 순간 입력칸이 글자를 조합 중이었는지. 입력기는 조합을 끝낸 뒤 같은 ESC를 `cancelOperation`으로 넘길 수 있다.
     private var escape: (event: NSEvent, composing: Bool)?
+    var composingEscape: Bool { escape?.composing == true }
     /// 왼쪽 누름을 화면에 넘기기 직전에 부른다. 뒤에 있던 창을 앞으로 올리는 데 쓴다(누름과 포커스 규칙은 그대로다).
     var onLeftMouseDown: (() -> Void)?
     /// 최소화 요청(⌘M)을 노란 단추와 같은 길로 보낸다. 없으면 AppKit 기본 동작이다.

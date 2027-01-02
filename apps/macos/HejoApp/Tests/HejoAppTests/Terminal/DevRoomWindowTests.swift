@@ -28,7 +28,7 @@ struct DevRoomWindowTests {
     }
 
     /// 상태 응답을 차례로 주는 모델. 설정이 끝나면 첫 응답까지 받은 상태다(마지막 응답은 계속 쓴다).
-    private static func workspace(_ fake: FakeStudioSessionClient, job: StudioDevJob = F.leadJob("L", session: "s1"),
+    private static func workspace(_ fake: FakeStudioSessionClient, job: StudioDevJob = F.leadJob("L", session: "s1", topicID: "topic-L"),
                                   timelines: [[Item]]) async -> StudioWorkspaceModel {
         await fake.setJobs([job])
         await fake.setLead(F.leadPerson)
@@ -138,10 +138,30 @@ struct DevRoomWindowTests {
         #expect(DevRoomWindow.placeholder(in: failed, for: Self.link()) == DevRoomWindow.failedText)
     }
 
+    @Test("같은 작업 번호의 이전 연결은 앞면 기록과 진입을 차단한다", arguments: [false, true])
+    func refusesSameJobFromAnotherLink(changedLead: Bool) async throws {
+        let fake = FakeStudioSessionClient()
+        let model = await Self.workspace(fake, timelines: [[Self.message(1), Self.card(2, "push-approval")]])
+        let current = Self.link()
+        try #require(!DevRoomWindow.rows(in: model, for: current).isEmpty)
+        let changed = DevLink(jobID: current.jobID, topicID: changedLead ? current.topicID : "topic-new",
+                              flight: current.flight, title: current.title, lead: changedLead ? "other" : current.lead)
+        #expect(DevRoomWindow.rows(in: model, for: changed).isEmpty)
+        #expect(DevRoomWindow.placeholder(in: model, for: changed) == DevRoomWindow.unavailableText)
+        let window = RowInteraction.show(Self.view(changed, model) { Issue.record("이전 연결을 열었다") },
+                                         size: CGSize(width: 408, height: 240))
+        defer { RowInteraction.close(window) }
+        #expect(await waitUntil {
+            StudioViewLabels.nodes(window).contains { $0.identifier == "chat.devRoomWindow" && !$0.enabled }
+        })
+        #expect(await fake.count("message") == 0)
+    }
+
     @Test("뒷면에서 다른 탭을 고르면 창도 갱신되는 그 탭의 기록을 흐름 카드 없이 보인다")
     func followsSelectedTab() async {
         let fake = FakeStudioSessionClient()
-        let job = F.amend(F.leadJob("L", session: "s1"), archived: false, tabs: [F.tab("s1", main: true), F.tab("s2")])
+        let job = F.amend(F.leadJob("L", session: "s1", topicID: "topic-L"), archived: false,
+                          tabs: [F.tab("s1", main: true), F.tab("s2")])
         await fake.scriptTabStatus("L", tab: "s2", .success(F.tabStatus(job, tab: "s2", [
             Item(seq: 7, kind: "assistant_message", actor: "parent", summary: "답", text: "다른 탭의 답"),
             Self.card(8, "push-approval"),
@@ -217,7 +237,7 @@ struct DevRoomWindowTests {
 
     @Test("반영(departed) 뒤에도 창과 기록이 남고 띠는 없다(AC-23)")
     func departedStillDraws() async throws {
-        let job = F.leadJob("L", completed: true, session: "s1")
+        let job = F.leadJob("L", completed: true, session: "s1", topicID: "topic-L")
         let model = await Self.workspace(FakeStudioSessionClient(), job: job, timelines: [[Self.message(1), Self.message(2)]])
         let link = Self.link(stage: .landed, status: .departed)
         #expect(DevRoomWindow.rows(in: model, for: link).map(\.id) == [1, 2])

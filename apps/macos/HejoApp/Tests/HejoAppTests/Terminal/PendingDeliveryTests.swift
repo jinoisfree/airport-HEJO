@@ -7,6 +7,67 @@ import Testing
 
 @testable import HejoApp
 
+@Suite("공개 전달 상태 표시")
+struct DeliveryStatusTextTests {
+    @Test func steerReceiptsStayOutsideTheRankedQueue() {
+        let ordinary = Delivery(id: "q", messageID: "u1", recipientProfile: "atlas", topicSessionID: "a", state: .queued)
+        let running = Delivery(id: "s1", messageID: "u2", recipientProfile: "atlas", topicSessionID: "a", state: .running)
+        let waiting = Delivery(id: "s2", messageID: "u2", recipientProfile: "mira", topicSessionID: "b", state: .queued)
+        let confirmed = DeliveryStatusText.lines(
+            deliveries: [running, waiting], mode: nil, members: [], queue: [ordinary], requestedSteer: true
+        )
+        #expect(confirmed == ["atlas · 대기 1번째", "atlas · 답하는 중", "mira · 대기 중"])
+        let afterReconnect = DeliveryStatusText.lines(
+            deliveries: [running, waiting], mode: nil, members: [],
+            queue: [ordinary, waiting], requestedSteer: true, unconfirmed: [running.id, waiting.id]
+        )
+        #expect(afterReconnect == ["atlas · 대기 1번째", "mira · 대기 1번째", "atlas · 전달 상태 확인 중"])
+    }
+
+    @Test func queueRanksFollowServerOrderWithinEachSessionAndClearWhenConfirmedEmpty() {
+        let running = Delivery(id: "running", messageID: "u1", recipientProfile: "atlas", topicSessionID: "a", state: .running)
+        let earlier = Delivery(id: "z", messageID: "u4", recipientProfile: "atlas", topicSessionID: "a", state: .queued)
+        let later = Delivery(id: "a", messageID: "u2", recipientProfile: "atlas", topicSessionID: "a", state: .queued)
+        let other = Delivery(id: "b", messageID: "u3", recipientProfile: "mira", topicSessionID: "b", state: .queued)
+        let local = [running, earlier, later, other]
+
+        #expect(DeliveryStatusText.lines(deliveries: local, mode: nil, members: [], queue: [running, earlier, other, later]) == [
+            "atlas · 답하는 중", "atlas · 대기 1번째", "mira · 대기 1번째", "atlas · 대기 2번째"
+        ])
+        #expect(DeliveryStatusText.lines(deliveries: local, mode: nil, members: [], queue: [other, later]) == [
+            "mira · 대기 1번째", "atlas · 대기 1번째"
+        ])
+        #expect(DeliveryStatusText.lines(deliveries: local, mode: nil, members: [], queue: []).isEmpty)
+        #expect(DeliveryStatusText.lines(deliveries: local, mode: nil, members: [], isLive: false, queue: local) == [
+            "atlas · 전달 상태 확인 중", "atlas · 전달 상태 확인 중", "atlas · 전달 상태 확인 중", "mira · 전달 상태 확인 중"
+        ])
+    }
+
+    @Test func separatesWaitingAndRunningWithoutRankingAndHoldsThemWhileDisconnected() {
+        let running = Delivery(id: "d9", messageID: "u1", recipientProfile: "atlas", topicSessionID: "session_a", state: .running)
+        let later = Delivery(id: "d2", messageID: "u4", recipientProfile: "atlas", topicSessionID: "session_a", state: .queued)
+        var waiting = Delivery(id: "d7", messageID: "u3", recipientProfile: "atlas", topicSessionID: "session_a", state: .queued)
+        let other = Delivery(id: "d1", messageID: "u2", recipientProfile: "mira", topicSessionID: "session_b", state: .queued)
+        let failed = Delivery(id: "d3", messageID: "u5", recipientProfile: "mira", topicSessionID: "session_b", state: .failed)
+        let deliveries = [running, later, waiting, other, failed]
+
+        #expect(DeliveryStatusText.lines(deliveries: deliveries, mode: nil, members: []) == [
+            "atlas · 답하는 중", "atlas · 대기 중", "atlas · 대기 중", "mira · 대기 중", "mira · 전달하지 못했어요"
+        ])
+        #expect(DeliveryStatusText.lines(deliveries: deliveries, mode: nil, members: [], isLive: false) == [
+            "atlas · 전달 상태 확인 중", "atlas · 전달 상태 확인 중", "atlas · 전달 상태 확인 중",
+            "mira · 전달 상태 확인 중", "mira · 전달하지 못했어요"
+        ])
+
+        waiting.state = .running
+        var finished = running
+        finished.state = .done
+        #expect(DeliveryStatusText.lines(deliveries: [finished, waiting, later], mode: nil, members: []) == [
+            "atlas · 답하는 중", "atlas · 대기 중"
+        ])
+    }
+}
+
 // MARK: 장면
 
 /// 헤드가 관제실 주제(topic_twr)에서 넘긴 글로 직원이 가계부 자동화(proj_b)의 topic_z에서 허락을 묻는다.

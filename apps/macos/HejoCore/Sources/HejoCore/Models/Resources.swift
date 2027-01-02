@@ -1281,19 +1281,25 @@ public struct TopicCounts: Sendable, Equatable, Codable {
     }
 }
 
-/// 목록 응답 공통 모양. `counts`는 주제 목록에만 있다(없으면 키가 없다).
+/// 목록 응답 공통 모양. `counts`는 주제 목록, `deliveryQueue`는 대기열을 요청한 최신 메시지 목록에 쓰인다.
 public struct Page<Item: Sendable>: Sendable {
     public var items: [Item]
     public var page: PageInfo
     public var counts: TopicCounts?
+    /// 빈 배열은 대기열이 비었음을, nil은 서버가 대기열을 싣지 않았음을 뜻한다.
+    public var deliveryQueue: [Delivery]?
 
-    public init(items: [Item], page: PageInfo, counts: TopicCounts? = nil) {
+    public init(items: [Item], page: PageInfo, counts: TopicCounts? = nil, deliveryQueue: [Delivery]? = nil) {
         self.items = items
         self.page = page
         self.counts = counts
+        self.deliveryQueue = deliveryQueue
     }
 
-    enum CodingKeys: String, CodingKey { case items, page, counts }
+    enum CodingKeys: String, CodingKey {
+        case items, page, counts
+        case deliveryQueue = "delivery_queue"
+    }
 }
 
 extension Page: Equatable where Item: Equatable {}
@@ -1304,6 +1310,7 @@ extension Page: Codable where Item: Codable {
         items = try c.decode([Item].self, forKey: .items)
         page = try c.decode(PageInfo.self, forKey: .page)
         counts = try c.decodeIfPresent(TopicCounts.self, forKey: .counts)
+        deliveryQueue = try c.decodeIfPresent([Delivery].self, forKey: .deliveryQueue)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1311,5 +1318,6 @@ extension Page: Codable where Item: Codable {
         try c.encode(items, forKey: .items)
         try c.encode(page, forKey: .page)
         try c.encodeIfPresent(counts, forKey: .counts)
+        try c.encodeIfPresent(deliveryQueue, forKey: .deliveryQueue)
     }
 }

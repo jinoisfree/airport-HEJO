@@ -247,9 +247,23 @@ final class TerminalModel {
     private(set) var eventStream: EventStreamStatus = .idle {
         didSet {
             if eventStream != oldValue { syncArtifactConnection() }
-            if eventStream != .live { macMonitor.clear() }
+            if eventStream == .live {
+                if eventStream != oldValue {
+                    liveDeliveryEpoch = UUID()
+                    refreshDeliveryQueue()
+                }
+            } else {
+                macMonitor.clear()
+                if eventStream == .idle && oldValue != .idle { invalidateDeliveryEvidence() }
+            }
         }
     }
+    @ObservationIgnored private var liveDeliveryEpoch: UUID?
+    @ObservationIgnored private var deliveryQueueRead: Task<Void, Never>?
+    /// 현재 주제의 활성 일반 전달. nil은 아직 서버에서 확인할 수 없는 상태다.
+    private(set) var deliveryQueue: [Delivery]?
+    /// 고객 카드가 쓰는 최신 대화 페이지. 재연결 뒤에는 새 응답이 적용될 세대를 기다린다.
+    private var customerPageGeneration: Int? = 1
     /// 아티팩트 화면의 상태와 보기 방식. 메뉴를 오가도 남고 연결이 바뀌면 비운다(`ArtifactDesk.swift`).
     let artifacts = ArtifactLibrary(host: nil)
     /// 예약 화면의 상태. 메뉴 배지에도 쓰므로 연결되면 바로 읽기 시작한다.
@@ -280,6 +294,7 @@ final class TerminalModel {
     /// 주제 줄을 도는 비행기의 기억. 창 모드를 바꾸거나 다시 연결해도 남고, 다른 서버로 옮기면 비운다.
     let waitingFlights = WaitingFlightStore()
     @ObservationIgnored let subtaskBoard = SubtaskBoardMemory()
+    private var deniedSubtaskProjects: Set<String> = []
     /// 이벤트를 놓쳤을 수 있다. 다음에 읽은 목록에 없는 주제의 비행은 끝났는지 알 길이 없어 버린다.
     @ObservationIgnored private var waitingFlightsStale = false
     /// 고른 주제에서 헤드가 맡긴 일의 탑승권 상태.
@@ -344,6 +359,8 @@ final class TerminalModel {
     private(set) var selectedTopicID: String? {
         didSet {
             guard selectedTopicID != oldValue else { return }
+            customerPageGeneration = liveDeliveryEpoch != nil || eventStream == .idle ? 1 : nil
+            refreshDeliveryQueue()
             replyBubbles = ReplyBubbles()
             browserScrollTarget = nil
             macMonitor.clear()
@@ -500,9 +517,14 @@ final class TerminalModel {
     private(set) var recallChat: RecallChatSession?
     @ObservationIgnored var recallIntentInference: @MainActor (String) async -> String? = RecallChatImport.localPrediction
     /// 응답을 기다리는 내 글이 있다(주제와 상관없이).
-    var isSending: Bool { isSendingCard || outgoing.isSending(topicID: nil) }
-    /// 고객 카드 버튼을 보내는 중. 중복 전송을 막는다.
-    private var isSendingCard = false
+    var isSending: Bool { customerCardSends.values.contains(.sending) || outgoing.isSending(topicID: nil) }
+    private struct CustomerCardKey: Hashable {
+        let topicID: String
+        let messageID: String
+    }
+    private enum CustomerCardSend: Equatable { case sending, sent }
+    /// 원본 카드 단위로 전송 중과 접수 완료를 기록한다.
+    private var customerCardSends: [CustomerCardKey: CustomerCardSend] = [:]
     /// 주제별로 보내기를 기다리는 글(친 순서). 맨 앞이 지금 보내는 글이다.
     @ObservationIgnored private var sendQueues: [String: [QueuedSend]] = [:]
     /// 응답보다 먼저 온 새 글 이벤트의 전달들(`client_message_id` → 전달).
@@ -592,7 +614,7 @@ final class TerminalModel {
     @ObservationIgnored private var composerKey: String?
     @ObservationIgnored private var modelReadGeneration = 0
     /// 고객 카드 버튼 재시도가 같은 `client_message_id`를 쓰게 하는 주제별 추적기(성공하면 지운다).
-    @ObservationIgnored private var cardButtonTrackers: [String: SubmissionTracker] = [:]
+    @ObservationIgnored private var cardButtonTrackers: [CustomerCardKey: SubmissionTracker] = [:]
     /// 터미널 창 닫기(T2). 창 컨트롤러가 닫기 동작을 건다(없으면 아무 일도 없다).
     @ObservationIgnored var closeHandler: (() -> Void)?
     /// 터미널 전체 화면·가득 채우기(T6)·최소화(T7). 창 컨트롤러가 건다.
@@ -781,6 +803,11 @@ final class TerminalModel {
     var isHeadSelected: Bool { selectedProjectID != nil && selectedProjectID == headProject?.id }
     /// 헤드를 해제해 남은 관제실을 보는 중: 지난 대화는 읽을 수 있고 보내기·새 주제는 막는다(받을 헤드가 없다, 계약 6절 **관제실**).
     var isHeadSpaceReadOnly: Bool { isHeadSelected && head?.isAssigned != true }
+
+    var canUseSubtaskBoard: Bool {
+        phase.isConnected && pluginClient != nil && eventStream != .stopped && !isHeadSpaceReadOnly && subtaskBoard.isAttached
+            && selectedProjectID.map { !deniedSubtaskProjects.contains($0) } != false
+    }
 
     /// 지금 고른 프로젝트가 내장 금융 공간인가(금융 창이 일반 채팅 화면을 금융 주제로 쓰는 중).
     var isFinanceSelected: Bool { selectedProjectID != nil && selectedProjectID == financeProject?.id }
@@ -1126,6 +1153,10 @@ final class TerminalModel {
         if case .authRequired(let requirement) = result.state { authProviders = requirement.providers } else { authProviders = [] }
         guard case .connected = result.state, let clients = result.clients else {
             voiceCall.update(context: nil)
+            switch result.state {
+            case .authRequired, .disconnected(.unauthorized), .disconnected(.forbidden): subtaskBoard.clear()
+            default: break
+            }
             stopSession()
             if case .disconnected(let error) = result.state { retryConnection(after: error) }
             return
@@ -1211,6 +1242,7 @@ final class TerminalModel {
         readingPositions.removeAll()
         devRooms.reset()
         subtaskBoard.clear()
+        deniedSubtaskProjects.removeAll()
         artifactScreen.create = ArtifactCreateDraft()
         generalReturn = GeneralSelection()
         workEpoch = nil
@@ -1316,7 +1348,7 @@ final class TerminalModel {
         stopRequested = []
         expandedActivities = []
         settingsChangedWhileRunning = false
-        isSendingCard = false
+        customerCardSends = [:]
         startedMessageID = nil
         agentInfoPanel = nil
         retriedDeliveries = []
@@ -1442,6 +1474,51 @@ final class TerminalModel {
         if let first = projects.items.first(where: { !$0.kind.isBuiltIn }) { selectProject(first.id) } else { deselectProject() }
     }
 
+    private func observeTopicPage(_ loader: PageLoader<Topic>, projectID: String, plugin: PluginClient) {
+        observers["topics"] = Task { @MainActor [weak self] in
+            for await state in await loader.states() {
+                guard !Task.isCancelled, let self, topicsLoader === loader else { break }
+                await reconcileSubtaskPage(state, loader: loader, projectID: projectID, plugin: plugin)
+                guard !Task.isCancelled, topicsLoader === loader else { break }
+                topicsChanged(state)
+            }
+        }
+        Task { [weak self] in
+            if self?.subtaskBoard.recovery(for: projectID) != nil { await loader.captureNextReloadForRecovery() }
+            await loader.loadInitial()
+        }
+    }
+
+    private func reconcileSubtaskPage(_ state: PageLoaderState<Topic>, loader: PageLoader<Topic>,
+                                      projectID: String, plugin: PluginClient) async {
+        guard !Task.isCancelled, topicsLoader === loader, selectedProjectID == projectID,
+              pluginClient?.connectionID == plugin.connectionID, state.phase == .idle else { return }
+        if let failure = state.failure {
+            switch failure.error {
+            case .unauthorized, .forbidden, .notFound(.project, _):
+                deniedSubtaskProjects.insert(projectID)
+                subtaskBoard.revoke(project: projectID)
+                await loader.discardRecoveryPage()
+            default:
+                if !subtaskBoard.isAwaitingReopen(projectID), let token = subtaskBoard.recovery(for: projectID) {
+                    subtaskBoard.pauseRecovery(token)
+                }
+            }
+            return
+        }
+        guard state.hasLoadedInitialPage else { return }
+        if state.generation > topicsGeneration { deniedSubtaskProjects.remove(projectID) }
+        guard canUseSubtaskBoard, let token = subtaskBoard.recovery(for: projectID),
+              let page = await loader.takeCapturedRecoveryPage(generation: state.generation),
+              !Task.isCancelled, topicsLoader === loader, selectedProjectID == projectID,
+              pluginClient?.connectionID == plugin.connectionID, canUseSubtaskBoard,
+              subtaskBoard.recovery(for: projectID) == token else { return }
+        for topic in page.items where topic.projectID == projectID && !deletedTopics.contains(topic.id) {
+            subtaskBoard.recover(topic, during: token)
+        }
+        if !subtaskBoard.isAwaitingReopen(projectID) { subtaskBoard.endRecovery(token) }
+    }
+
     private func topicsChanged(_ snapshot: PageLoaderState<Topic>) {
         let previous = selectedTopic
         var state = ListState(snapshot)
@@ -1462,6 +1539,7 @@ final class TerminalModel {
         // 목록의 주제마다 프로젝트 사본을 갱신한다. 값이 같으면 다시 쓰지 않아 화면을 불필요하게 다시 그리지 않는다.
         var reads = replyReads
         for topic in state.items {
+            if canUseSubtaskBoard { subtaskBoard.seed(topic) }
             reads.noteProject(topicID: topic.id, projectID: topic.projectID)
             answerSignRequest(topic)
         }
@@ -1580,13 +1658,7 @@ final class TerminalModel {
             observers["topics"]?.cancel()
             let loader = PageLoader.topics(client: clients.plugin, projectID: id, filter: topicFilter)
             topicsLoader = loader
-            observers["topics"] = Task { @MainActor [weak self] in
-                for await state in await loader.states() {
-                    if Task.isCancelled { break }
-                    self?.topicsChanged(state)
-                }
-            }
-            Task { await loader.loadInitial() }
+            observeTopicPage(loader, projectID: id, plugin: clients.plugin)
             clearTopicSelection()
             if topicID == nil, isHeadSelected, let key = headTopicKey, let saved = settingsDefaults.string(forKey: key) {
                 headRestore = (saved, starts.contains(saved))
@@ -2031,8 +2103,12 @@ final class TerminalModel {
                     break
                 }
                 guard let self, self.selectedTopicID == id else { break }
-                if self.messages.generation != state.generation || self.messages.items.first?.id != state.items.first?.id {
+                let replacedPage = self.messages.generation != state.generation
+                if replacedPage || self.messages.items.first?.id != state.items.first?.id {
                     self.replyBubbles.keepListed(state.items)
+                }
+                if replacedPage && state.failure == nil {
+                    self.reconcileDeliveryResults(topicID: id, messages: state.items)
                 }
                 self.messages = ListState(state)
                 self.pruneOutgoing()
@@ -2093,13 +2169,7 @@ final class TerminalModel {
         observers["topics"]?.cancel()
         let loader = PageLoader.topics(client: clients.plugin, projectID: projectID, filter: filter)
         topicsLoader = loader
-        observers["topics"] = Task { @MainActor [weak self] in
-            for await state in await loader.states() {
-                if Task.isCancelled { break }
-                self?.topicsChanged(state)
-            }
-        }
-        Task { await loader.loadInitial() }
+        observeTopicPage(loader, projectID: projectID, plugin: clients.plugin)
     }
 
     /// 위쪽 막대 '내 답 필요 N': 답할 주제로 차례로 이동하고(끝에서 처음으로) 그 카드를 보인다.
@@ -2173,7 +2243,14 @@ final class TerminalModel {
     }
 
     func retryProjects() { if let loader = projectsLoader { Task { await loader.retry() } } }
-    func retryTopics() { if let loader = topicsLoader { Task { await loader.retry() } } }
+    func retryTopics() {
+        guard let loader = topicsLoader else { return }
+        let denied = selectedProjectID.map(deniedSubtaskProjects.contains) == true
+        Task {
+            if denied { await loader.reload() }
+            else { await loader.retry() }
+        }
+    }
     func retryMessages() { if let loader = messagesLoader { Task { await loader.retry() } } }
 
     // MARK: 펫 이륙 알림 차례
@@ -2258,13 +2335,14 @@ final class TerminalModel {
 
     private func post(
         text: String, to recipients: [String]?, topicID: String, mode: SendMode?, attachments: [String]?, clientMessageID: String,
-        financeContext context: FinanceContext?, artifactContext: ArtifactContext? = nil
+        financeContext context: FinanceContext?, artifactContext: ArtifactContext? = nil, customerCardID: String? = nil
     ) async -> SendResult? {
         guard let clients else { return nil }
         do {
             let result = try await clients.plugin.sendMessage(
                 topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID,
-                attachments: attachments, mode: mode, financeContext: context, artifactContext: artifactContext)
+                attachments: attachments, mode: mode, financeContext: context, artifactContext: artifactContext,
+                customerCardID: customerCardID)
             // 보내는 사이 다시 연결돼도 같은 서버면 이 답이 그 글의 결과다. 쓰던 것을 비운 뒤의 늦은 답만 버린다.
             guard clients.health.dbEpoch == workEpoch, !deletedTopics.contains(topicID) else { return nil }
             readReceipts.record(messageID: result.message.id, topicID: topicID, deliveries: result.deliveries)
@@ -2272,6 +2350,7 @@ final class TerminalModel {
             dependencies.pushSigning?.accepted(clientID: clientMessageID, messageID: result.message.id)
             if selectedTopicID == topicID { await messagesLoader?.place(result.message, moved: result.moved ?? []) }
             guard clients.health.dbEpoch == workEpoch, !deletedTopics.contains(topicID) else { return nil }
+            refreshDeliveryQueue(changedTopicID: topicID)
             return result
         } catch {
             guard clients.health.dbEpoch == workEpoch, !deletedTopics.contains(topicID) else { return nil }
@@ -2800,6 +2879,7 @@ final class TerminalModel {
         }
         let key = request.clientMessageID
         let context = financeContext(projectID: request.projectID)
+        let deliveryEpoch = liveDeliveryEpoch
         let outcome: Result<TopicStartResult, TopicStartFailure>
         do {
             outcome = .success(try await plugin.startTopic(
@@ -2823,7 +2903,7 @@ final class TerminalModel {
                 parkedStarts[request.projectID] = nil
                 return nil
             }
-            await finishTopicStart(result, retry: retry, key: key)
+            await finishTopicStart(result, retry: retry, key: key, deliveryEpoch: deliveryEpoch)
             return nil
         case .failure(.rejected(let error)):
             if case .conflict(.topicDeleted, _) = error {
@@ -2846,7 +2926,7 @@ final class TerminalModel {
     /// 성공: 카드를 닫고(글·첨부를 버린다) 새 주제를 안내판 맨 위에 넣어 고르고, 내 글을 첫 글로 보인다.
     /// 응답의 `topic`으로 더 새로운 상태를 덮지 않는다: 이미 안내판에 있으면 그대로 두고, 없고 `다시 보내기`의 응답이면
     /// `GET /topics/{id}`로 지금 상태를 읽어 넣으며(읽기가 실패하면 응답의 topic), 없고 첫 시도면 응답의 topic을 넣는다.
-    private func finishTopicStart(_ result: TopicStartResult, retry: Bool, key: String) async {
+    private func finishTopicStart(_ result: TopicStartResult, retry: Bool, key: String, deliveryEpoch: UUID?) async {
         let topic = result.topic
         var inserted: Topic?
         if selectedProjectID == topic.projectID, let loader = topicsLoader,
@@ -2877,10 +2957,8 @@ final class TerminalModel {
         }
         readReceipts.record(messageID: result.message.id, topicID: topic.id, deliveries: result.deliveries)
         if selectedTopicID == topic.id { await messagesLoader?.place(result.message, moved: []) }
-        mutateDraft(topic.id) { draft in
-            draft.deliveries = result.deliveries
-            draft.deliveryMode = nil
-        }
+        storeDeliveries(result.deliveries, mode: nil, topicID: topic.id, receiptEpoch: deliveryEpoch)
+        refreshDeliveryQueue(changedTopicID: topic.id)
     }
 
     /// 전송 중이거나 결과가 불확실한 요청은 바깥을 눌러 취소하지 않는다.
@@ -3041,7 +3119,7 @@ final class TerminalModel {
 
     /// 보낼 수 있는가: 받는 직원이 정해졌고, 본문이 있고, 업로드가 끝났고(실패한 첨부도 없고), 보관된 주제가 아니다.
     var canSendDraft: Bool {
-        guard !writingNewTopic, presentation.mode == .full || lightReady, let topic = selectedTopic, !topic.archived, !isSendingCard, !isHeadSpaceReadOnly else { return false }
+        guard !writingNewTopic, presentation.mode == .full || lightReady, let topic = selectedTopic, !topic.archived, !isHeadSpaceReadOnly else { return false }
         let draft = draft
         return draftHeadWarning == nil && composerRecipient.canSend && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !draft.hasUploading && !draft.hasFailedAttachment
@@ -3051,8 +3129,7 @@ final class TerminalModel {
     func setDraftText(_ text: String) {
         guard presentation.mode == .full || lightReady, let topicID = selectedTopicID else { return }
         if text != draft.text { editRecallChat() }
-        let history = sentHistory
-        mutateDraft(topicID) { $0.edit(text, history: history) }
+        mutateDraft(topicID) { $0.edit(text, history: sentHistory) }
     }
 
     /// 후보 직원을 골라 본문의 `@조각`을 `@프로필 `로 바꾼다. 새 커서 위치를 돌려준다.
@@ -3215,6 +3292,7 @@ final class TerminalModel {
                 outgoing.add(OutgoingMessage(id: local.id, topicID: topicID, snapshot: local.snapshot, message: local.message, before: before))
             }
         }
+        let deliveryEpoch = liveDeliveryEpoch
         let result = await post(
             text: item.text, to: item.recipients, topicID: topicID, mode: mode, attachments: item.attachments, clientMessageID: item.id,
             financeContext: item.finance, artifactContext: item.artifact)
@@ -3223,10 +3301,7 @@ final class TerminalModel {
               let deliveries = early ?? result?.deliveries else { return false }
         // 이벤트로 받은 전달은 그 뒤의 소식까지 담고 있어 응답보다 새것이다.
         if item.artifact != nil { artifacts.sent() }
-        mutateDraft(topicID) { draft in
-            draft.deliveries = deliveries
-            draft.deliveryMode = mode
-        }
+        storeDeliveries(deliveries, mode: mode, topicID: topicID, receiptEpoch: deliveryEpoch)
         await closeQuestions(questions, text: item.text, after: result?.deliveries ?? deliveries)
         return true
     }
@@ -3342,6 +3417,7 @@ final class TerminalModel {
         do {
             _ = try await plugin.interrupt(topicID: topicID, profiles: profiles)
             if selectedTopicID == topicID { stopRequested.formUnion(targets) }
+            if plugin.connectionID == pluginClient?.connectionID { refreshDeliveryQueue(changedTopicID: topicID) }
         } catch {
             notice = "중지하지 못했어요: \(describe(error))"
         }
@@ -3543,13 +3619,71 @@ final class TerminalModel {
         drafts[topicID] = draft.isEmpty ? nil : draft
     }
 
-    private func advanceDelivery(topicID: String, deliveryID: String, to state: DeliveryState) {
-        updateEarly(deliveryID) { list, index in
-            if list[index].state == .queued { list[index].state = state }
+    private func invalidateDeliveryEvidence() {
+        liveDeliveryEpoch = nil
+        refreshDeliveryQueue()
+        customerPageGeneration = nil
+        for (topicID, var draft) in drafts {
+            let previous = draft.unconfirmedDeliveryIDs
+            draft.markDeliveriesUnconfirmed(draft.deliveries)
+            if previous != draft.unconfirmedDeliveryIDs { drafts[topicID] = draft }
         }
-        guard var draft = drafts[topicID], let index = draft.deliveries.firstIndex(where: { $0.id == deliveryID }),
-              draft.deliveries[index].state == .queued else { return }
-        draft.deliveries[index].state = state
+    }
+
+    private func refreshDeliveryQueue(changedTopicID: String? = nil) {
+        if let changedTopicID, changedTopicID != selectedTopicID { return }
+        deliveryQueueRead?.cancel()
+        deliveryQueueRead = nil
+        if deliveryQueue != nil { deliveryQueue = nil }
+        guard let epoch = liveDeliveryEpoch, let topicID = selectedTopicID, let plugin = pluginClient else { return }
+        deliveryQueueRead = Task { @MainActor [weak self] in
+            let queue = try? await plugin.deliveryQueue(topicID: topicID)
+            guard !Task.isCancelled, let self, self.selectedTopicID == topicID, self.liveDeliveryEpoch == epoch else { return }
+            if let queue { self.deliveryQueue = queue }
+            self.deliveryQueueRead = nil
+        }
+    }
+
+    private func storeDeliveries(
+        _ deliveries: [Delivery], mode: SendMode?, topicID: String, receiptEpoch: UUID?, replacing deliveryID: String? = nil
+    ) {
+        let confirmed = receiptEpoch != nil && receiptEpoch == liveDeliveryEpoch
+        mutateDraft(topicID) { draft in
+            if let deliveryID {
+                draft.deliveries = draft.deliveries.filter { $0.id != deliveryID } + deliveries
+            } else {
+                draft.deliveries = deliveries
+            }
+            draft.deliveryMode = mode
+            if !confirmed { draft.markDeliveriesUnconfirmed(deliveries) }
+        }
+        if selectedTopicID == topicID { reconcileDeliveryResults(topicID: topicID, messages: messages.items) }
+    }
+
+    /// 목록에 최종 답이 들어 있으면 같은 전달의 종료를 확인한다. 앞말이나 빠진 답으로는 상태를 확정할 수 없다.
+    private func reconcileDeliveryResults(topicID: String, messages: [Message]) {
+        guard let draft = drafts[topicID], !draft.unconfirmedDeliveryIDs.isEmpty else { return }
+        for var delivery in draft.deliveries where draft.unconfirmedDeliveryIDs.contains(delivery.id) {
+            guard let answer = messages.last(where: {
+                $0.topicID == topicID && $0.deliveryID == delivery.id && $0.authorKind == .agent &&
+                    $0.authorProfile == delivery.recipientProfile && !$0.replyPart && $0.state != .streaming
+            }) else { continue }
+            delivery.replyMessageID = answer.id
+            delivery.state = answer.state == .completed ? .done : .failed
+            delivery.error = answer.error
+            readReceipts.update(delivery, topicID: topicID)
+            updateDelivery(topicID: topicID, delivery)
+        }
+    }
+
+    private func confirmDeliveryStarted(topicID: String, deliveryID: String, recipient: String) {
+        if let sendID = sendQueues[topicID]?.first?.id, var early = earlyDeliveries[sendID],
+           let index = early.firstIndex(where: { $0.id == deliveryID && $0.recipientProfile == recipient }),
+           early[index].state == .queued {
+            early[index].state = .running
+            earlyDeliveries[sendID] = early
+        }
+        guard var draft = drafts[topicID], draft.confirmDeliveryStarted(deliveryID, recipient: recipient) else { return }
         drafts[topicID] = draft
     }
 
@@ -3767,6 +3901,9 @@ final class TerminalModel {
         notice = nil
         do {
             _ = try await plugin.deleteProject(id: id)
+            guard pluginClient?.connectionID == plugin.connectionID else { return false }
+            deniedSubtaskProjects.insert(id)
+            subtaskBoard.revoke(project: id)
             browserHistory.clear()
             runway.projectDeleted(id)
             if selectedProjectID == id { deselectProject() }
@@ -4064,15 +4201,14 @@ final class TerminalModel {
         guard let plugin = clients?.plugin, let topicID = selectedTopicID, !retriedDeliveries.contains(deliveryID),
               !messages.items.contains(where: { $0.deliveryID == deliveryID && $0.choiceReply }) else { return false }
         notice = nil
+        let deliveryEpoch = liveDeliveryEpoch
         do {
             let result = try await plugin.retryDelivery(id: deliveryID)
             guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return false }
             retriedDeliveries.insert(deliveryID)
             readReceipts.recordRetry(result.deliveries)
-            mutateDraft(topicID) { draft in
-                draft.deliveries = draft.deliveries.filter { $0.id != deliveryID } + result.deliveries
-                draft.deliveryMode = .queue
-            }
+            storeDeliveries(result.deliveries, mode: .queue, topicID: topicID, receiptEpoch: deliveryEpoch, replacing: deliveryID)
+            refreshDeliveryQueue(changedTopicID: topicID)
             return true
         } catch {
             guard pluginClient?.connectionID == plugin.connectionID, !deletedTopics.contains(topicID) else { return false }
@@ -4149,7 +4285,12 @@ final class TerminalModel {
                     nextHealthCheck = .now + .seconds(2)
                     let health = try? await plugin.health()
                     guard !Task.isCancelled else { return }
-                    if let health { setSplitSupport(health.supportsReplySplit == true) }
+                    if let health {
+                        setSplitSupport(health.supportsReplySplit == true)
+                        if let clients, clients.plugin.connectionID == plugin.connectionID {
+                            subtaskBoard.attach(server: plugin.studioServerID + "/" + health.dbEpoch, user: clients.userID)
+                        }
+                    }
                 }
                 eventStream = .live
                 // 읽음에는 이벤트가 없으므로 연결 중에도 다른 기기의 읽은 자리를 주기적으로 확인한다.
@@ -4164,24 +4305,52 @@ final class TerminalModel {
                     if !Task.isCancelled { observers.removeValue(forKey: "unread")?.cancel() }
                 }
                 if reconnecting {
+                    subtaskBoard.streamDidReopen()
                     replyBubbles.reconnected()
                     voiceCall.eventsRestarted()
                     // 헤드 읽기가 늦거나 실패해도 이벤트는 바로 읽는다.
                     Task { [weak self] in await self?.refreshHead() }
                 }
-                if needsReloadOnOpen || (attempt > 0 && !pendingLoaded) {
+                let recovery: (UUID, Task<Void, Never>)?
+                if let projectID = selectedProjectID, canUseSubtaskBoard, subtaskBoard.recovery(for: projectID) != nil {
                     needsReloadOnOpen = false
-                    await reloadAll(plugin: plugin)
-                } else if !reconnecting {
-                    // 첫 목록은 구독보다 먼저 읽기 시작했다. 그 사이의 요청은 이벤트로 오지 않으므로 구독한 뒤 한 번 더 읽는다.
-                    Task { [weak self] in await self?.loadPending(plugin: plugin) }
+                    let token = subtaskBoard.beginRecovery(project: projectID)
+                    await topicsLoader?.captureNextReloadForRecovery()
+                    recovery = (token, Task { [weak self] in
+                        guard let self else { return }
+                        await reloadAll(plugin: plugin, waitForRecoveryPage: true)
+                    })
+                } else {
+                    recovery = nil
+                    if needsReloadOnOpen || (attempt > 0 && !pendingLoaded) {
+                        needsReloadOnOpen = false
+                        await reloadAll(plugin: plugin)
+                    } else if reconnecting {
+                        if selectedTopic?.isCustomer != false || !draft.unconfirmedDeliveryIDs.isEmpty {
+                            await reloadSelectedMessages()
+                        }
+                    } else {
+                        // 첫 목록은 구독보다 먼저 읽기 시작했다. 그 사이의 요청은 이벤트로 오지 않으므로 구독한 뒤 한 번 더 읽는다.
+                        Task { [weak self] in await self?.loadPending(plugin: plugin) }
+                    }
+                }
+                defer {
+                    if let (token, read) = recovery {
+                        read.cancel()
+                        subtaskBoard.pauseRecovery(token)
+                    }
                 }
                 verifyRunwayTopics(plugin: plugin)
                 for id in awaitingTopic.keys { lookupArrivalTopic(id) }
-                for try await streamed in stream {
-                    if Task.isCancelled { return }
-                    if let id = streamed.id { since = id }
-                    await handle(streamed)
+                do {
+                    for try await streamed in stream {
+                        guard !Task.isCancelled, pluginClient?.connectionID == plugin.connectionID else { return }
+                        if let id = streamed.id { since = id }
+                        await handle(streamed)
+                    }
+                } catch let error as HejoError {
+                    if case .stop = EventResubscribePolicy.decide(error: error, attempt: 0) { subtaskBoard.clear() }
+                    throw error
                 }
             } catch is CancellationError {
                 return
@@ -4189,6 +4358,7 @@ final class TerminalModel {
                 failure = hejoError(error)
             }
             if Task.isCancelled { return }
+            invalidateDeliveryEvidence()
             await messagesLoader?.stopReplyRecovery()
             guard !Task.isCancelled else { return }
             // 연결이 바뀌면 이전 서명과 선택을 버리고 재구독 후 헤드부터 확인한다.
@@ -4209,10 +4379,17 @@ final class TerminalModel {
                 pendingLoaded = false
                 eventStream = .reconnecting(attempt: 1)
                 needsReloadOnOpen = true  // 지금 읽은 뒤 구독이 열리기 전에 온 일은 이벤트로 오지 않는다
+                if case .cursorExpired(reason: .epoch, _)? = failure {
+                    subtaskBoard.clear()
+                } else if let projectID = selectedProjectID, canUseSubtaskBoard {
+                    _ = subtaskBoard.beginRecovery(project: projectID, awaitingReopen: true)
+                    await topicsLoader?.captureNextReloadForRecovery()
+                }
                 await reloadAll(plugin: plugin)
                 try? await Task.sleep(for: .seconds(delay))
             case .stop(let reason):
                 pendingLoaded = false
+                subtaskBoard.clear()
                 if eventStream != .live { vault.close(reason: VaultSession.connectionChanged) }
                 eventStream = .stopped
                 voiceCall.update(context: nil)
@@ -4249,15 +4426,47 @@ final class TerminalModel {
     }
 
     /// 목록과 대기 항목을 서버 기준으로 다시 맞춘다(이벤트를 놓쳤을 수 있을 때). 보이는 내용은 지우지 않는다.
-    private func reloadAll(plugin: PluginClient) async {
+    private func reloadAll(plugin: PluginClient, waitForRecoveryPage: Bool = false) async {
         waitingFlightsStale = true
         topicGroups.refresh()
         await projectsLoader?.reload()
-        await topicsLoader?.reload()
-        await messagesLoader?.reload()
+        guard !Task.isCancelled else { return }
+        if let loader = topicsLoader, let projectID = selectedProjectID {
+            if waitForRecoveryPage {
+                for await state in await loader.states() {
+                    guard !Task.isCancelled, topicsLoader === loader, selectedProjectID == projectID,
+                          pluginClient?.connectionID == plugin.connectionID else { break }
+                    guard state.phase == .idle else { continue }
+                    guard subtaskBoard.recovery(for: projectID) != nil else { break }
+                    await loader.reload()
+                    let refreshed = await loader.state
+                    await reconcileSubtaskPage(refreshed, loader: loader, projectID: projectID, plugin: plugin)
+                    if refreshed.phase == .idle { break }
+                }
+            } else {
+                await loader.reload()
+                await reconcileSubtaskPage(await loader.state, loader: loader, projectID: projectID, plugin: plugin)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        await reloadSelectedMessages()
         await loadPendingAndSummary(plugin: plugin)
         guard pluginClient?.connectionID == plugin.connectionID else { return }
         readTicketSteps(tickets.watched)
+    }
+
+    private func reloadSelectedMessages() async {
+        guard let loader = messagesLoader else { return }
+        if let epoch = liveDeliveryEpoch, customerPageGeneration == nil, selectedTopic?.isCustomer != false {
+            // 이미 진행 중인 조회가 끝난 뒤 새 요청의 세대를 정한다. 끊기기 전에 시작한 응답으로 카드를 열지 않는다.
+            for await state in await loader.states() {
+                guard !Task.isCancelled, loader === messagesLoader, liveDeliveryEpoch == epoch else { return }
+                guard state.phase == .idle else { continue }
+                customerPageGeneration = state.generation + 1
+                break
+            }
+        }
+        await loader.reload()
     }
 
     // message.created에는 프로젝트·출처가 없다. 조회 중에도 이벤트 스트림은 계속 소비한다.
@@ -4343,6 +4552,10 @@ final class TerminalModel {
     private func handle(_ streamed: StreamedEvent) async {
         let event = topicGroups.corrected(streamed.event)
         if let id = event.affectedTopicID, deletedTopics.contains(id) { return }
+        if canUseSubtaskBoard, case .topicUpdated(let data) = event, let eventID = streamed.id,
+           !deniedSubtaskProjects.contains(data.topic.projectID) {
+            subtaskBoard.accept(data.topic, eventID: eventID)
+        }
         applyToPending(event)
         // 통화 중인 음성대화 주제의 일은 소리로 전해지므로 이륙·완료 알림과 안 읽음에서 뺀다.
         let quiet = voiceCall.quiets(event)
@@ -4375,6 +4588,7 @@ final class TerminalModel {
                 await topicsLoader?.apply(event, projectID: data.topic.projectID, filter: topicFilter)
             }
             if selectedTopicID == data.topic.id {
+                refreshDeliveryQueue(changedTopicID: data.topic.id)
                 fallbackTopic = data.topic
                 if let loader = topicsLoader {
                     let state = await loader.state
@@ -4395,6 +4609,7 @@ final class TerminalModel {
             await projectsLoader?.apply(event)
         case .topicGroupsUpdated(let data): topicGroups.noted(data)
         case .messageCreated(let data):
+            let receiptEpoch = liveDeliveryEpoch
             if data.topicID == data.message.topicID {
                 noteActivity(data.message, at: data.message.createdAt)
                 receiveCustomerMessage(data.message)
@@ -4407,24 +4622,30 @@ final class TerminalModel {
             if data.message.schedule != nil { schedules.resultsChanged() }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if !data.message.replyPart, data.message.authorKind == .agent, let deliveryID = data.message.deliveryID {
-                readReceipts.advance(deliveryID: deliveryID, to: .running)
-                advanceDelivery(topicID: data.topicID, deliveryID: deliveryID, to: .running)
+                if let receiptEpoch, liveDeliveryEpoch == receiptEpoch, data.topicID == data.message.topicID,
+                   data.message.state == .streaming, let recipient = data.message.authorProfile {
+                    readReceipts.advance(deliveryID: deliveryID, to: .running)
+                    confirmDeliveryStarted(topicID: data.topicID, deliveryID: deliveryID, recipient: recipient)
+                }
                 tickets.seed(data.message)
             }
-        case .messageDelta, .messageActivity:
-            if case .messageActivity(let data) = event { tickets.apply(data) }
-            if let topicID = selectedTopicID, let loader = messagesLoader {
-                if case .messageDelta(let delta) = event, delta.topicID == topicID {
-                    replyBubbles.received(delta)
-                } else if case .messageActivity(let data) = event, data.topicID == topicID,
-                          replyBubbles.needsText(data), selectedTopic?.isCustomer == false,
-                          // 화면은 여러 이벤트를 모아 그릴 수 있다. 바로 앞 조각까지 반영한 로더에서 읽는다.
-                          let before = await loader.state.items.first(where: { $0.id == data.messageID }),
-                          loader === messagesLoader {
-                    replyBubbles.record(data, before: before)
-                }
-                await loader.apply(event, topicID: topicID)
+            if !data.deliveries.isEmpty || (data.message.authorKind == .agent && data.message.state == .streaming && !data.message.replyPart) {
+                refreshDeliveryQueue(changedTopicID: data.topicID)
             }
+        case .messageDelta(let data):
+            guard data.topicID == selectedTopicID, let loader = messagesLoader else { break }
+            replyBubbles.received(data)
+            await loader.apply(event, topicID: data.topicID)
+        case .messageActivity(let data):
+            tickets.apply(data)
+            guard data.topicID == selectedTopicID, let loader = messagesLoader else { break }
+            if replyBubbles.needsText(data), selectedTopic?.isCustomer == false,
+               // 화면은 여러 이벤트를 모아 그릴 수 있다. 바로 앞 조각까지 반영한 로더에서 읽는다.
+               let before = await loader.state.items.first(where: { $0.id == data.messageID }),
+               loader === messagesLoader {
+                replyBubbles.record(data, before: before)
+            }
+            await loader.apply(event, topicID: data.topicID)
         case .messageCompleted(let data):
             if data.topicID == selectedTopicID { replyBubbles.completed(data.message) }
             // 첫 공개·분할 스냅숏은 목록만 바꾼다. 멈춤 상태와 진행 중인 전달을 유지한다.
@@ -4454,6 +4675,7 @@ final class TerminalModel {
             }
             readReceipts.update(data.delivery, topicID: data.topicID)
             updateDelivery(topicID: data.topicID, data.delivery)
+            refreshDeliveryQueue(changedTopicID: data.topicID)
             // 무빙워크 사람 수: 고른 프로젝트의 전달이 끝났으면 오늘 토큰 값을 다시 읽게 한다(읽는 시점·모으기는 저장소가 정한다).
             let completedProject = takeoff.knownProject[data.topicID] ?? topics.items.first { $0.id == data.topicID }?.projectID
             if let projectID = completedProject, projectID == selectedProjectID {
@@ -4512,38 +4734,43 @@ final class TerminalModel {
         if expandedCards.contains(messageID) { expandedCards.remove(messageID) } else { expandedCards.insert(messageID) }
     }
 
-    /// 지금 보는 주제에서 고객 카드 버튼을 누를 수 있는가(보내는 중이 아니고 보관된 주제가 아니다).
-    var canPressCardButton: Bool {
-        guard let topic = selectedTopic else { return false }
-        return !topic.archived && !isSendingCard && !outgoing.isSending(topicID: topic.id)
+    private var pressableCustomerCard: (key: CustomerCardKey, labels: [String])? {
+        guard eventStream == .live, let generation = customerPageGeneration, messages.generation >= generation,
+              messages.failure?.direction != .initial, let topic = selectedTopic, !topic.archived,
+              !outgoing.isSending(topicID: topic.id),
+              let active = CustomerCardRules.activeButtons(in: messages.items, hasMoreBelow: messages.hasMoreBelow)
+        else { return nil }
+        let key = CustomerCardKey(topicID: topic.id, messageID: active.messageID)
+        guard customerCardSends[key] == nil else { return nil }
+        return (key, active.labels)
     }
 
-    /// 고객 카드 `next` 버튼: 그 **글자를 그대로** 사용자 메시지로 보낸다(`POST /topics/{id}/messages {text}`).
-    /// 받는 직원은 서버가 정한다(주제의 기본 수신자). 마지막 메시지가 그 카드이고 글자가 그 카드의 `next`에 있을 때만 보낸다.
-    /// 보내는 동안은 다시 눌러도 요청이 나가지 않는다. 실패하면 `notice`에 기존 보내기 실패 안내가 남는다.
+    var canPressCardButton: Bool { pressableCustomerCard != nil }
+
+    /// 마지막 고객 카드의 정확한 단추 문구와 원본 카드 번호를 대기 모드로 보낸다.
     @discardableResult
     func sendCardButton(messageID: String, label: String) async -> Bool {
-        guard canPressCardButton, let topicID = selectedTopicID,
-              let active = CustomerCardRules.activeButtons(in: messages.items, hasMoreBelow: messages.hasMoreBelow),
-              active.messageID == messageID, active.labels.contains(label)
+        guard let (key, labels) = pressableCustomerCard, key.messageID == messageID, labels.contains(label)
         else { return false }
-        let mode: SendMode? = isRunning ? chatPreferences.defaultSendMode : nil
-        // 같은 주제라도 새 카드의 같은 글자는 별도 전송이다.
-        let fingerprint = [messageID, label].joined(separator: "\u{1F}")
-        var tracker = cardButtonTrackers[topicID] ?? SubmissionTracker()
-        let clientID = tracker.id(for: fingerprint, make: makeClientMessageID)
-        cardButtonTrackers[topicID] = tracker
+        notice = nil
+        var tracker = cardButtonTrackers[key] ?? SubmissionTracker()
+        let clientID = tracker.id(for: label, make: makeClientMessageID)
+        cardButtonTrackers[key] = tracker
         let generation = avatars.generation
-        isSendingCard = true
-        defer { if generation == avatars.generation { isSendingCard = false } }
-        guard let result = await submit(
-            text: label, to: nil, topicID: topicID, mode: mode, attachments: nil, clientMessageID: clientID)
-        else { return false }
-        cardButtonTrackers[topicID] = nil
-        mutateDraft(topicID) { draft in
-            draft.deliveries = result.deliveries
-            draft.deliveryMode = mode
+        let deliveryEpoch = liveDeliveryEpoch
+        customerCardSends[key] = .sending
+        defer {
+            if generation == avatars.generation, customerCardSends[key] == .sending { customerCardSends[key] = nil }
         }
+        guard let result = await post(
+            text: label, to: nil, topicID: key.topicID, mode: .queue, attachments: nil, clientMessageID: clientID,
+            financeContext: nil, customerCardID: key.messageID)
+        else { return false }
+        if generation == avatars.generation {
+            customerCardSends[key] = .sent
+            cardButtonTrackers[key] = nil
+        }
+        storeDeliveries(result.deliveries, mode: .queue, topicID: key.topicID, receiptEpoch: deliveryEpoch)
         return true
     }
 
@@ -4715,6 +4942,7 @@ extension TerminalModel: TopicDeletionObserver {
 
     private func applyTopicDeletion(_ id: String, projectID: String?) {
         guard let plugin = pluginClient, deletedTopics.insert(id).inserted else { return }
+        subtaskBoard.forgetTopic(id)
         Task { await artifacts.refresh() }
         browserHistory.remove(topicID: id)
         readReceipts.forget(topicID: id)
@@ -4747,7 +4975,8 @@ extension TerminalModel: TopicDeletionObserver {
         drafts[id] = nil
         draftHeads[id] = nil
         dropSends(topicID: id)
-        cardButtonTrackers[id] = nil
+        cardButtonTrackers = cardButtonTrackers.filter { $0.key.topicID != id }
+        customerCardSends = customerCardSends.filter { $0.key.topicID != id }
         topics.items.removeAll { $0.id == id }
         if let topic, topic.projectID == selectedProjectID { topics.counts?.subtract(topic) }
         if selectedTopicID == id {

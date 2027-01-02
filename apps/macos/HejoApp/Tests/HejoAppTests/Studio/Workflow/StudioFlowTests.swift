@@ -123,6 +123,19 @@ enum FlowFixture {
 @Suite struct StudioWorkflowLogicTests {
     typealias F = FlowFixture
 
+    @Test func nextExecutorRequiresItsOwnProviderAndCurrentOptions() {
+        var draft = StudioExecutorDraft(selection: nil, reviewSelection: nil)
+        draft.provider = "codex"
+        draft.model = "model-example"
+        draft.thinking = "medium"
+        #expect(draft.modelValid(F.catalog("codex")))
+        #expect(!draft.modelValid(F.catalog("claude")))
+        #expect(!draft.modelValid(nil))
+        #expect(!draft.modelValid(StudioFlowCatalog(provider: "codex", models: [F.model], error: "조회 실패")))
+        draft.thinking = "high"
+        #expect(!draft.modelValid(F.catalog("codex")))
+    }
+
     @Test func soloInputHasNoWorkersAndWaitPlacement() {
         var draft = StudioStartDraft(scope: "  엑셀 도구  ")
         #expect(draft.input(nil, nil) == nil)
@@ -212,7 +225,7 @@ enum FlowFixture {
     @Test func labels() {
         let cross = StudioDevFlowChoice(method: "cross", build: "parallel", model: nil, review: nil, placement: "wait")
         #expect(StudioFlowNames.choiceLabel(cross) == "교차개발 · 병렬모델구현")
-        #expect(StudioFlowNames.workerLabel(StudioDevWorker(provider: "claude", model: "", thinking: nil)) == "Claude Code · 현재 모델 · 모델 기본값")
+        #expect(StudioFlowNames.workerLabel(StudioDevWorker(provider: "claude", model: "", thinking: nil)) == "Claude Code · 기존 세션 설정 · 모델 기본값")
         #expect(StudioFlowNames.workerLabel(provider: "codex", model: "m", thinking: "low") == "Codex · m · low")
         #expect(StudioFlowNames.workerLabel(provider: "other", model: "m", thinking: nil) == "other · m · 모델 기본값")
         #expect(StudioFlowNames.methodLabel(F.flow()) == "방식 미정")
@@ -307,7 +320,7 @@ enum FlowFixture {
             "choice": .object(["provider": .string("codex"), "model": .string("m"), "thinking": .string("low")]),
             "message": .string("일반개발로 진행합니다."),
         ])
-        #expect(general.lines == ["일반개발 · Codex · m · low"])
+        #expect(general.lines == ["일반개발 설정 · Codex · m · low"])
         #expect(StudioPlacementCard(data: ["number": .number(7), "title": .string("앞 작업")]).head == "#7")
         #expect(StudioPlacementCard(data: [:]).number == nil)
     }
@@ -637,13 +650,16 @@ enum FlowFixture {
     static let begin = "studio.flow.start.begin", solo = "studio.flow.start.method.solo"
     static let chosen = #"{"method":"solo","build":null,"model":null,"review":null,"placement":"wait"}"#
 
-    /// 크기를 정해 둔 자리. 카드 높이가 바뀔 때 창이 따라 움직이면 누를 곳이 어긋난다.
+    /// 비행 일지처럼 스크롤되는 자리. 카드가 커져도 창은 같은 크기다.
     fileprivate struct Slot: View {
         static let size = CGSize(width: 600, height: 820)
         let job: StudioDevJob
         let actions: FakeFlowActions
         var body: some View {
-            StudioFlowStartCard(job: job, actions: actions, card: "c1").frame(width: Self.size.width, height: Self.size.height, alignment: .top)
+            ScrollView {
+                StudioFlowStartCard(job: job, actions: actions, card: "c1")
+            }
+            .frame(width: Self.size.width, height: Self.size.height)
         }
     }
 
@@ -677,16 +693,48 @@ enum FlowFixture {
             await waitFor { host.layoutSubtreeIfNeeded(); return condition() }
         }
         func shows(_ identifier: String) async -> Bool { await settles { parts.contains(identifier) } }
+
+        private func visibleButton(_ identifier: String) -> AXNode? {
+            let visible = window.convertToScreen(window.contentLayoutRect)
+            return RowInteraction.find(window, identifier: identifier).first { node in
+                let frame = node.frame
+                return !frame.isEmpty && visible.contains(CGPoint(x: frame.midX, y: frame.midY))
+            }
+        }
+
+        private func scrollToEnd() throws {
+            func findScroll(in view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView { return scroll }
+                for child in view.subviews {
+                    if let scroll = findScroll(in: child) { return scroll }
+                }
+                return nil
+            }
+            host.layoutSubtreeIfNeeded()
+            let scroll = try #require(findScroll(in: host))
+            let document = try #require(scroll.documentView)
+            let clip = scroll.contentView
+            let bottom = document.isFlipped ? max(document.bounds.minY, document.bounds.maxY - clip.bounds.height) : document.bounds.minY
+            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: bottom))
+            scroll.reflectScrolledClipView(clip)
+        }
+
         /// 부하로 누름이 유실되면 다시 누른다.
         func press(_ identifier: String, until done: () -> Bool) async throws {
             for _ in 0..<5 where !done() {
-                await RowInteraction.click(window, try #require(RowInteraction.find(window, identifier: identifier).first))
+                if identifier == StudioFinishedStartTests.begin, visibleButton(identifier) == nil {
+                    try scrollToEnd()
+                    try #require(await settles { visibleButton(identifier) != nil }, "보이는 시작 버튼 없음 \(identifier)")
+                }
+                let node = try #require(visibleButton(identifier), "창 안에서 버튼을 찾지 못함 \(identifier)")
+                await RowInteraction.click(window, node)
                 for _ in 0..<100 where !done() {
                     try await Task.sleep(for: .milliseconds(10))
                     host.layoutSubtreeIfNeeded()
                 }
             }
-            try #require(done())
+            let frames = RowInteraction.find(window, identifier: identifier).map(\.frame)
+            try #require(done(), "누른 버튼 \(identifier), 창 \(window.frame), 버튼 \(frames)")
         }
         /// 시작 화면을 펴고 기본값이 채워지기를 기다린다.
         func expand() async throws {

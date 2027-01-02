@@ -14,11 +14,13 @@ public struct TopicSubtasks: Codable, Equatable, Sendable {
         public let reasoning: String?
         public let startedAt: String?
         public let instructedAt: String?
+        public let instructionID: String?
 
         enum CodingKeys: String, CodingKey {
             case id, title, state, phase, model, reasoning
             case startedAt = "started_at"
             case instructedAt = "instructed_at"
+            case instructionID = "instruction_id"
         }
 
         public init(from decoder: Decoder) throws {
@@ -31,6 +33,8 @@ public struct TopicSubtasks: Codable, Equatable, Sendable {
             reasoning = try? c.decode(String.self, forKey: .reasoning)
             startedAt = try? c.decode(String.self, forKey: .startedAt)
             instructedAt = try? c.decode(String.self, forKey: .instructedAt)
+            let number = try? c.decode(String.self, forKey: .instructionID)
+            instructionID = number?.isEmpty == false ? number : nil
         }
     }
 

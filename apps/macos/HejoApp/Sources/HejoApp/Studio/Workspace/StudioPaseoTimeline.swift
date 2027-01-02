@@ -213,35 +213,37 @@ struct StudioRecipientList: View {
     let done: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        StudioPickerPanel(title: "받는 쪽") {
             ForEach(StudioWorkspaceModel.recipientOptions, id: \.id) { option in
                 let blocker = workspace.recipientBlocker(option.id)
+                let selected = workspace.selectedRecipient == option.id
                 Button {
                     workspace.chooseRecipient(option.id)
                     done()
                 } label: {
                     HStack {
-                        Text(verbatim: option.label)
+                        Text(verbatim: option.label).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 12)
-                        if workspace.selectedRecipient == option.id { Image(systemName: "checkmark") }
+                        if blocker != nil { Image(systemName: "lock.fill").accessibilityHidden(true) }
+                        if selected { Image(systemName: "checkmark").font(.system(size: 16, weight: .bold)) }
                     }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: StudioPickerLayout.rowHeight, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 10).padding(.vertical, 5)
+                .studioChoice(selected: selected)
                 .disabled(blocker != nil)
                 .help(blocker ?? option.help)
                 .accessibilityIdentifier("studio.recipient." + option.id)
             }
         }
-        .padding(6)
-        .frame(minWidth: 180)
     }
 }
 
-/// 채팅 머리 아래의 흐름 상태 한 줄과 흐름 안내(flow_note). 둘 다 없으면 그리지 않는다.
+/// 채팅 머리 아래의 흐름 상태와 해당 작업에서 확인한 모델·잔여 한도.
 struct StudioPaseoFlowHeader: View {
     let job: StudioDevJob
+    var evidence = StudioModelEvidence()
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -253,6 +255,7 @@ struct StudioPaseoFlowHeader: View {
                     .help(note)
                     .accessibilityIdentifier("studio.flow.note")
             }
+            StudioModelEvidenceView(evidence: evidence)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12).padding(.vertical, 8)

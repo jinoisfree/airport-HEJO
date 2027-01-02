@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import HejoCore
 import Observation
@@ -161,10 +162,67 @@ import Testing
         #expect(try question(model).value.picked == [["첫 시트"]])
 
         await fake.script("question", .success(F.paseo("p", revision: 1)))
-        try question(model).submit()
-        #expect(await waitFor { model.cardDrafts.value(key, as: StudioQuestionDraft.self) == nil })
+        let retry = try question(model)
+        await retry.submit(retry.value)
+        #expect(model.cardDrafts.value(key, as: StudioQuestionDraft.self) == nil)
         let call = try #require(await fake.calls.last { $0.command == "question" })
         #expect(call.answers == ["어느 시트를 분석할까요?": "첫 시트"])
+    }
+
+    @Test(arguments: [false, true])
+    func previousQuestionCardCannotAnswerAfterSelectionChanges(differentJob: Bool) async throws {
+        let fake = FakeStudioSessionClient()
+        let tabs = StudioWorkspaceTabTests.threeTabs
+        let original = F.workspaceJob("w", tabs: tabs)
+        let next = differentJob ? F.workspaceJob("x", tabs: tabs) : original
+        let nextTab = differentJob ? "s2" : "s3"
+        let requests = [F.question(), F.question("tool", kind: "tool")]
+        await fake.scriptTabStatus("w", tab: "s2", .success(F.tabStatus(original, tab: "s2", questions: requests)))
+        await fake.scriptTabStatus(next.jobID, tab: nextTab, .success(F.tabStatus(next, tab: nextTab, questions: requests)))
+        let model = await make(fake, jobs: differentJob ? [original, next] : [original])
+        await model.selectTab("s2")
+        try question(model).edit { $0.toggle(0, label: "첫 시트", multi: false) }
+        let previousAnswer = try question(model)
+        let previousPermission = try question(model, "tool")
+
+        if differentJob { await model.select(next.jobID) }
+        await model.selectTab(nextTab)
+        #expect(model.selectedJob?.jobID == next.jobID && model.otherTab?.id == nextTab)
+        #expect(model.visibleTabQuestions.map(\.id) == ["q-1", "tool"])
+        await previousAnswer.submit(previousAnswer.value)
+        await previousPermission.act("allow")
+        #expect(await fake.count("question") == 0)
+        #expect(model.cardDrafts.value(previousAnswer.key, as: StudioQuestionDraft.self) == previousAnswer.value)
+    }
+
+    @Test func lateQuestionSuccessClearsOnlyTheTabThatAnswered() async throws {
+        let fake = FakeStudioSessionClient()
+        let tabs = StudioWorkspaceTabTests.threeTabs
+        let job = F.workspaceJob("w", tabs: tabs)
+        for tab in ["s2", "s3"] {
+            await fake.scriptTabStatus("w", tab: tab, .success(F.tabStatus(job, tab: tab, questions: [F.question()])))
+        }
+        let model = await make(fake, jobs: [job])
+        await model.selectTab("s2")
+        try question(model).edit { $0.toggle(0, label: "첫 시트", multi: false) }
+        let answered = try question(model)
+        let response = StudioGate()
+        defer { Task { await response.open() } }
+        await fake.hold("question", response)
+        await fake.script("question", .success(F.workspaceJob("w", revision: 1, tabs: tabs)))
+        let sending = Task { await answered.submit(answered.value) }
+        #expect(await waitFor { await fake.count("question") == 1 })
+
+        await model.selectTab("s3")
+        try question(model).edit { $0.toggle(0, label: StudioQuestionDraft.otherLabel, multi: false); $0.other[0] = "둘째 시트" }
+        let kept = try question(model)
+        await response.open()
+        await sending.value
+
+        #expect(model.cardDrafts.value(answered.key, as: StudioQuestionDraft.self) == nil)
+        #expect(model.cardDrafts.value(kept.key, as: StudioQuestionDraft.self) == kept.value)
+        let call = try #require(await fake.calls.last { $0.command == "question" })
+        #expect(call.tab == "s2" && call.answers == ["어느 시트를 분석할까요?": "첫 시트"])
     }
 
     @Test func executorDraftIsClearedWhenAccepted() async throws {
@@ -172,10 +230,25 @@ import Testing
         let model = await make(fake, jobs: [F.paseo("p", flow: Self.federated())])
         try executor(model).edit { $0.model = "plain"; $0.thinking = ""; $0.placement = "wait"; $0.review.enabled = false }
         await fake.script("flow", .success(F.paseo("p", revision: 1, flow: Self.federated())))
-        try executor(model).submit(unverified: false)
+        try executor(model).submit(using: FlowFixture.catalog("codex"), unverified: false)
         #expect(await waitFor { model.cardDrafts.isEmpty })
         let call = try #require(await fake.calls.last { $0.command == "flow" })
         #expect(call.action == "select_executor" && call.input?["model"] == .string("plain"))
+    }
+
+    @Test func oldExecutorCardCannotAssignTheNewFlow() async throws {
+        let fake = FakeStudioSessionClient()
+        let model = await make(fake, jobs: [F.paseo("p", flow: Self.federated())])
+        try executor(model).edit { $0.model = "plain"; $0.thinking = ""; $0.placement = "wait"; $0.review.enabled = false }
+        let previous = try executor(model)
+        #expect(model.matchesFlowCard(previous.key))
+
+        await fake.setJobs([F.paseo("p", flow: Self.federated(workflow: "wf-2"))])
+        await model.reload()
+        #expect(!model.matchesFlowCard(previous.key))
+        previous.submit(using: FlowFixture.catalog("codex"), unverified: false)
+        await Task.yield()
+        #expect(await fake.calls.filter { $0.command == "flow" }.isEmpty)
     }
 
     // MARK: 카드가 다른 카드로 바뀌면 지운다
@@ -319,11 +392,11 @@ import Testing
         defer { chat.close() }
         try #require(await chat.settle { chat.has("studio.flow.start.build") })
         #expect(chat.workspace.cardDrafts.isEmpty)                              // 기본값을 채운 것은 초안이 아니다
-        for _ in 0..<5 where chat.has("studio.flow.start.build") {
-            let solo = try #require(chat.nodes.first { $0.identifier == "studio.flow.start.method.solo" })
-            await RowInteraction.click(chat.window, AXNode(element: solo.element))
-            await chat.settle { !chat.has("studio.flow.start.build") }
-        }
+        // 기본값이 펼친 상자 때문에 창 밖으로 밀릴 수 있는 단추는 접근성 동작으로 누른다.
+        let solo = try #require(chat.nodes.first { $0.identifier == "studio.flow.start.method.solo" && $0.enabled })
+        try #require(inNestedRunLoop { AXUIElementPerformAction(solo.element, kAXPressAction as CFString) } == .success)
+        try #require(await chat.settle { !chat.has("studio.flow.start.build") })
+        #expect(try start(chat.workspace).value.method == "solo")
         await chat.workspace.selectTab("s2")
         #expect(await chat.settle { !chat.has("studio.flow.start.begin") })
         await chat.workspace.selectTab(StudioWorkspaceModel.leadTabID)

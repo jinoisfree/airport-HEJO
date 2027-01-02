@@ -114,6 +114,41 @@ public struct StudioDevUsage: Codable, Sendable, Hashable {
     /// 분모가 0이거나 값이 범위를 벗어나면 비율을 만들지 않는다.
     public var fraction: Double? { max > 0 && used >= 0 && used <= max ? Double(used) / Double(max) : nil }
 }
+
+/// 해당 작업의 주 실행에서 관측한 제공자·모델·추론. job.model, job.reasoning 및 흐름의 선택과 별개다.
+public struct StudioDevExecution: Codable, Sendable, Hashable {
+    public let provider, model: String
+    public let reasoning: String?
+    public let source: String
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(provider, forKey: .provider)
+        try values.encode(model, forKey: .model)
+        try values.encode(reasoning, forKey: .reasoning)
+        try values.encode(source, forKey: .source)
+    }
+}
+
+/// 제품의 구독 한도. job.usage의 문맥 토큰 사용량과 별개다.
+public struct StudioDevUsageGauge: Codable, Sendable, Hashable {
+    private static let freshnessWindow: TimeInterval = 300  // 서버가 따르는 Paseo 기본 보고서 캐시 시간
+    public let product: String
+    public let remainingPercent: Double
+    public let observedAt, resetsAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case product, remainingPercent = "remaining_percent", observedAt = "observed_at", resetsAt = "resets_at"
+    }
+
+    /// 읽은 뒤 화면에 계속 남아 있더라도 유효하지 않거나 초기화된 창의 수치는 표시하지 않는다.
+    public func canDisplay(at date: Date) -> Bool {
+        guard !product.isEmpty, (0...100).contains(remainingPercent),
+              let observed = Timestamp.date(from: observedAt), let resets = Timestamp.date(from: resetsAt) else { return false }
+        return (0...Self.freshnessWindow).contains(date.timeIntervalSince(observed)) && date < resets
+    }
+}
+
 /// 주제의 세션 탭 하나(계약 job.tabs). id는 세션 식별자이고 main은 주 세션(개발 흐름의 계획 대화)이다.
 public struct StudioDevTab: Codable, Sendable, Hashable, Identifiable {
     public let id, title: String
@@ -143,6 +178,8 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let model, reasoning: String?
     public let models: [StudioDevModel]
     public let usage: StudioDevUsage?
+    public let execution: StudioDevExecution?
+    public let usageGauge: StudioDevUsageGauge?
     public let session, workflow: String?
     /// develop(개발 세션) 또는 chat(개발 준비가 안 된 동안의 일반 대화). 이전 서버 응답에 없으면 develop이다.
     public let mode: String
@@ -180,6 +217,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
         case busy, completed, finished, pushed, capabilities, model, reasoning, models, usage, session, workflow, mode
+        case execution, usageGauge = "usage_gauge"
         case topicID = "topic_id", access, scope, runtime, flow, flowNote = "flow_note", questions, lead, attention, proposals
         case archived, tabs
         case updatedAt = "updated_at"
@@ -198,6 +236,8 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         model = try v.decodeIfPresent(String.self, forKey: .model); reasoning = try v.decodeIfPresent(String.self, forKey: .reasoning)
         models = try v.decode([StudioDevModel].self, forKey: .models)
         usage = try v.decodeIfPresent(StudioDevUsage.self, forKey: .usage)
+        execution = try? v.decode(StudioDevExecution.self, forKey: .execution)
+        usageGauge = try? v.decode(StudioDevUsageGauge.self, forKey: .usageGauge)
         session = try v.decodeIfPresent(String.self, forKey: .session); workflow = try v.decodeIfPresent(String.self, forKey: .workflow)
         mode = try v.decodeIfPresent(String.self, forKey: .mode) ?? "develop"
         topicID = try v.decodeIfPresent(String.self, forKey: .topicID)
@@ -232,6 +272,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         try v.encode(attention, forKey: .attention); try v.encode(proposals, forKey: .proposals)
         // 이전 서버 응답에는 없는 칸이라 값이 있을 때만 싣는다.
         try v.encodeIfPresent(archived, forKey: .archived); try v.encodeIfPresent(tabs, forKey: .tabs)
+        try v.encodeIfPresent(execution, forKey: .execution); try v.encodeIfPresent(usageGauge, forKey: .usageGauge)
         if finished { try v.encode(true, forKey: .finished) }
         if pushed { try v.encode(true, forKey: .pushed) }
         try v.encode(updatedAt, forKey: .updatedAt)

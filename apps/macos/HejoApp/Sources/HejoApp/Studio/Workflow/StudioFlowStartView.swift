@@ -10,12 +10,12 @@ struct StudioFlowStartCard: View {
     let actions: StudioFlowActions
     /// 타임라인 카드 항목 id. 초안의 자리를 가린다.
     var card = ""
-    @Local private var saved: StudioDevFlowChoice? = nil
+    @Local private var saved: (key: StudioCardDraftKey, choice: StudioDevFlowChoice)? = nil
 
     var body: some View {
         if let flow = job.flow {
             let key = StudioCardDraftKey(job: job.jobID, kind: .start, card: card, workflow: flow.workflowID)
-            if saved == nil && flow.progress == "no_push" && StudioStartDraft.accepts(flow) {
+            if saved?.key != key && flow.progress == "no_push" && StudioStartDraft.accepts(flow) {
                 StudioFinishedStart { start(flow, key: key) }
                     .id(key)
             } else {
@@ -31,14 +31,14 @@ struct StudioFlowStartCard: View {
     @ViewBuilder private func start(_ flow: StudioDevFlow, key: StudioCardDraftKey) -> some View {
         if flow.contract < 11 {
             StudioLegacyModePicker(flow: flow, actions: actions)
-        } else if let choice = flow.start.choice ?? saved {
+        } else if let choice = flow.start.choice ?? (saved?.key == key ? saved?.choice : nil) {
             StudioStartedView(choice: choice, flow: flow, actions: actions)
         } else if flow.mode != "undecided" || flow.status == "completed" {
             StudioFlowBox(identifier: "studio.flow.start.closed") {
                 StudioFlowNote(text: "진행 방식 · " + StudioFlowNames.methodLabel(flow))
             }
         } else {
-            StudioStartForm(job: job, flow: flow, actions: actions, key: key) { saved = $0 }
+            StudioStartForm(job: job, flow: flow, actions: actions, key: key) { saved = (key, $0) }
                 .id(key)
         }
     }
@@ -215,7 +215,7 @@ struct StudioStartForm: View {
     private func modelZone(_ d: StudioStartDraft, number: Int) -> some View {
         let current = catalog?.provider == d.activeProvider ? catalog : nil
         let listed = d.listed(catalog)
-        return StudioFlowZone(number: number, title: "구현 모델", done: d.modelValid(catalog), status: d.modelValid(catalog) ? "선택됨" : "선택 필요",
+        return StudioFlowZone(number: number, title: "다음 구현 모델", done: d.modelValid(catalog), status: d.modelValid(catalog) ? "선택됨" : "선택 필요",
                               identifier: "studio.flow.start.model") {
             StudioFlowLine(label: "제품") {
                 ForEach(StudioFlowNames.providerOrder, id: \.self) { provider in
@@ -235,18 +235,18 @@ struct StudioStartForm: View {
                     StudioFlowNote(text: current.error ?? "선택할 수 있는 모델이 없습니다.")
                     StudioFlowChip(label: "목록 다시 읽기", disabled: busy, identifier: "studio.flow.start.catalog-retry") { attempt += 1 }
                 } else if let current {
-                    StudioFlowLine(label: "모델") {
+                    StudioFlowOptionList(title: "모델") {
                         ForEach(current.models) { row in
-                            StudioFlowChip(label: row.label, on: d.model?.model == row.id, disabled: busy,
+                            StudioFlowOption(label: row.label, selected: d.model?.model == row.id, disabled: busy,
                                            identifier: "studio.flow.start.model." + row.id) {
                                 edit { $0.model = StudioModelDraft(provider: provider, model: row.id, thinking: row.thinking.isEmpty ? "" : nil) }
                             }
                         }
                     }
                     if let listed {
-                        StudioFlowLine(label: "추론") {
+                        StudioFlowOptionList(title: "추론") {
                             ForEach(StudioFlowThinkingOptions.choices(listed), id: \.id) { option in
-                                StudioFlowChip(label: option.label, on: d.model?.thinking == option.id, disabled: busy,
+                                StudioFlowOption(label: option.label, selected: d.model?.thinking == option.id, disabled: busy,
                                                identifier: "studio.flow.start.thinking." + (option.id.isEmpty ? "none" : option.id)) {
                                     edit { $0.model?.thinking = option.id }
                                 }
@@ -323,7 +323,7 @@ struct StudioStartForm: View {
         guard let provider = value.activeProvider else { return }
         catalog = nil
         let result = await StudioFlowCommands.models(provider, actions)
-        if value.activeProvider == provider { catalog = result }
+        if !Task.isCancelled && value.activeProvider == provider { catalog = result }
     }
 
     private func loadReviews() async {
@@ -351,9 +351,10 @@ struct StudioStartForm: View {
         let d = value, catalog = catalog, reviews = reviews
         busy = true
         Task {
+            defer { busy = false }
+            guard actions.matchesFlowCard(key) else { return }
             let outcome = await StudioStartBegin.send(d, catalog, reviews, actions)
             message = outcome?.message ?? ""
-            busy = false
             if let choice = outcome?.choice {
                 actions.cardDraftStore?.clear(key)
                 onSaved(choice)
@@ -433,21 +434,21 @@ struct StudioReviewModelPicker: View {
         let done = review.complete(providers)
         let models = providers?.first { $0.provider == review.provider }?.models ?? []
         let selected = models.first { $0.id == review.model }
-        StudioFlowZone(number: number, title: "검증 모델", done: done, status: done ? "선택됨" : "선택 필요", identifier: "studio.flow.start.review-model") {
+        StudioFlowZone(number: number, title: "계획 검증 모델 설정", done: done, status: done ? "선택됨" : "선택 필요", identifier: "studio.flow.start.review-model") {
             if loading { StudioFlowNote(text: "검증 후보를 불러오는 중…") }
-            StudioFlowLine(label: "제품") {
+            StudioFlowOptionList(title: "제품") {
                 ForEach(providers ?? [], id: \.provider) { row in
-                    StudioFlowChip(label: StudioFlowNames.provider(row.provider) + (row.reason.map { " · " + $0 } ?? ""),
-                                   on: review.provider == row.provider && row.reason == nil, disabled: disabled || row.reason != nil,
+                    StudioFlowOption(label: StudioFlowNames.provider(row.provider), detail: row.reason,
+                                   selected: review.provider == row.provider && row.reason == nil, disabled: disabled || row.reason != nil,
                                    identifier: "studio.flow.review.provider." + row.provider) {
                         review.provider = row.provider; review.model = ""; review.thinking = nil
                     }
                 }
             }
             if !models.isEmpty {
-                StudioFlowLine(label: "모델") {
+                StudioFlowOptionList(title: "모델") {
                     ForEach(models) { row in
-                        StudioFlowChip(label: row.label, on: review.model == row.id, disabled: disabled,
+                        StudioFlowOption(label: row.label, selected: review.model == row.id, disabled: disabled,
                                        identifier: "studio.flow.review.model." + row.id) {
                             review.model = row.id; review.thinking = StudioFlowThinkingOptions.defaultID(row)
                         }
@@ -455,9 +456,9 @@ struct StudioReviewModelPicker: View {
                 }
             }
             if let selected {
-                StudioFlowLine(label: "추론") {
+                StudioFlowOptionList(title: "추론") {
                     ForEach(StudioFlowThinkingOptions.choices(selected), id: \.id) { option in
-                        StudioFlowChip(label: option.label, on: review.thinking == option.id, disabled: disabled,
+                        StudioFlowOption(label: option.label, selected: review.thinking == option.id, disabled: disabled,
                                        identifier: "studio.flow.review.thinking." + (option.id.isEmpty ? "none" : option.id)) {
                             review.thinking = option.id
                         }

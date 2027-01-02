@@ -269,7 +269,7 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
         defer { h.cleanup() }
         let m = h.model
         h.server.emit("message.activity", id: "e-1", data: EventJSON.activity(
-            message: "msg_run", Fixture.activity("act_t", name: "web_search", context: "레퍼런스 검색", state: "running", ended: nil)))
+            message: "msg_run", Fixture.activity("act_t", name: "browser_exec", context: "날짜 고르기", state: "running", ended: nil)))
         #expect(await waitUntil { m.messages.items.first { $0.id == "msg_run" }?.activities.count == 1 })
         let activities = m.messages.items.first { $0.id == "msg_run" }?.activities ?? []
         let finished = [
@@ -278,15 +278,15 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
             Activity(id: "c", kind: .thinking, name: "thinking", label: "", context: nil, state: .done, startedAt: "2026-01-01T00:00:06Z", endedAt: "2026-01-01T00:00:07Z"),
         ]
 
-        // 자세히(기본): 6단계와 같은 글.
-        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "도구 사용 중 · web_search · 레퍼런스 검색")
+        // 자세히(기본): 확인된 고정 설명과 생각 항목을 표시한다.
+        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "브라우저 조작 중 · 브라우저 명령 실행")
         #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == ActivityText.workLine(activities: activities, hasText: false))
         #expect(m.chatPreferences.usageLine(finished) == "도구 1개 · 스킬 1개 사용")
         #expect(m.chatPreferences.listedActivities(finished).map(\.id) == ["a", "b", "c"])
 
-        // 요약: 요약 글(context)과 생각 항목을 뺀다.
+        // 요약: 세부 동작과 생각 항목을 뺀다.
         h.change(ChatPreferences.Keys.toolDisplay, to: "summary")
-        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "도구 사용 중 · web_search")
+        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "브라우저 조작 중")
         #expect(m.chatPreferences.usageLine(finished) == "도구 1개 · 스킬 1개 사용")
         #expect(m.chatPreferences.listedActivities(finished).map(\.id) == ["a", "b"])
         #expect(m.chatPreferences.workLine(activities: [], hasText: true) == "답변을 작성하고 있습니다")

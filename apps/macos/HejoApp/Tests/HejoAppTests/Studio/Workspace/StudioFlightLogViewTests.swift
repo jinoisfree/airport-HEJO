@@ -14,7 +14,8 @@ struct StudioFlightLogViewTests {
     func render(_ scene: String) async throws {
         let done = scene == "done" || scene == "check", answer = scene == "answer", dark = scene != "light"
         let pushed = scene == "all"
-        let base = F.leadJob("log", title: "목록 검색 개선", completed: pushed, attention: answer ? "question" : nil)
+        let base = F.leadJob("log", title: "목록 검색 개선", completed: pushed, attention: answer ? "question" : nil,
+                             topicID: "topic")
         var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(base)) as? [String: Any])
         fields["finished"] = done
         let reopened = scene == "reopened"
@@ -205,7 +206,11 @@ struct StudioFlightLogViewTests {
         }
         if scene == "hold" { #expect(labels.contains { $0.contains("다른 개발이 쓰는 중") }) }
         if scene == "delayed" { #expect(labels.contains { $0.contains("멈췄") }) }
-        if scene == "failure" { #expect(labels.contains("다시 읽기")) }
+        if scene == "failure" {
+            #expect(workspace.transientStatusFailure != nil)
+            #expect(labels.contains("다시 읽기"))
+            #expect(!StudioViewLabels.nodes(window).contains { $0.identifier == "composer.send" })
+        }
         if scene == "long" {
             func find(_ view: NSView) -> NSScrollView? {
                 if let scroll = view as? NSScrollView, (scroll.documentView?.frame.height ?? 0) > 2000 { return scroll }

@@ -6,57 +6,36 @@ import SwiftUI
 /// 파일·글 끌어다 놓기는 카드 전체(메시지 목록과 입력창 어디든)가 한 곳(`chatDrop`)에서 받는다.
 struct ChatView: View {
     let model: TerminalModel
-    var inHub = false
     /// 다른 창(금융 창)이 이 채팅 화면을 쓸 때 입력창 위에 얹는 자리. 일반 채팅은 비워 둔다.
     var composerSlot = ChatComposerSlot()
+    var development: DevRoomSlot?
+    var onDevelopment: (() -> Void)?
+    var developmentUnavailable: String?
+    var showsComposer = true
     @Environment(\.palette) private var palette
     @Environment(\.isLightTerminal) private var light
     @Environment(\.chatDropProbe) private var dropProbe
     /// 끌어다 놓은 것 중 받지 않은 폴더 안내(한 줄). 다음 놓기·주제 바꾸기·글 입력·모델의 새 안내가 오면 지운다.
     @Local private var dropNotice: String?
     @Environment(\.isEnabled) private var enabled
-    @EffectiveReduceMotion private var reduceMotion
-    @Local private var flip = DevFlipModel()
-    /// 지금 화면에 붙인 개발실 연결. 앞면의 개발실 창과 뒷면이 함께 쓴다. 보관은 `model.devRooms`가 한다.
-    @Local private var devRoom: DevRoom? = nil
-    /// 창이 보이는지 확인될 때만 개발실과 미니 모니터를 갱신한다.
     @Local private var windowVisible = false
-    /// 창에 시트(푸시 검토, 금고 승인 등)가 떠 있다. 그동안 스스로 뒤집으면 시트를 띄운 면이 내려가 시트가 닫힌다.
     @Local private var sheetOpen = false
+    @Local private var composerHeight: CGFloat = 0
 
     var body: some View {
-        let session = devSession
-        let side = flip.state.mounted(topicID: devPair?.topicID, paired: session != nil)
-        // 뒷면이거나 도는 동안에는 놓기를 받지 않는다(놓은 파일이 보이지 않는 앞면 초안에 붙는다).
-        let showsTower = side == .tower && !flip.state.blocksInput
-        // 뒷면을 보는 동안에는 개발실 입력창이 끌기를 직접 받는다.
-        let showsDev = side == .dev && !flip.state.blocksInput
-        DevFlipCard(flip: flip, active: session != nil, onWindowVisible: { windowVisible = $0 }, onSheet: { sheetOpen = $0 }) {
+        DevFlipCard(onWindowVisible: { windowVisible = $0 }, onSheet: { sheetOpen = $0 }) {
             VStack(spacing: 0) {
                 if let topic = model.selectedTopic {
-                    ChatBoardingPass(topic: topic, project: model.selectedProject, model: model, side: side) {
-                        flip.flip(reduceMotion: reduceMotion) { model.navigation.clearFocus() }
+                    ChatBoardingPass(topic: topic, project: model.selectedProject, model: model,
+                                     onFlip: onDevelopment ?? {}, showsDevelopment: onDevelopment != nil)
+                    if let developmentUnavailable {
+                        Label(developmentUnavailable, systemImage: "link")
+                            .font(.caption).foregroundStyle(palette.cardSubtle)
+                            .padding(.horizontal, 20).padding(.vertical, 4)
+                            .accessibilityIdentifier("chat.devRoom.unavailable")
                     }
-                    if side == .dev, let session, let link = devLink {
-                        let waiting = frontRequests(topic, light: light).count
-                        if waiting > 0 {
-                            Label("헤드 · 내 답 대기 \(waiting)", systemImage: "bell")
-                                .font(.caption.bold()).foregroundStyle(.orange)
-                        }
-                        // 머리 카드 우클릭 명령의 안내는 그 바로 아래에 둔다(입력창과 최근 기록을 밀지 않는다).
-                        if let notice = model.notice {
-                            noticeLine(notice).padding(.top, 6)
-                                .accessibilityIdentifier("chat.devRoom.notice")
-                        }
-                        DevRoomBackView(session: session, link: link, model: model)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .overlay(alignment: .bottom) { copiedToast(topic) }
-                        // 위쪽 막대는 고른 주제에 통화 줄이 있으면 끊기 버튼을 감춘다. 뒷면에서도 끊을 수 있게 같은 줄을 둔다.
-                        voiceBar(topic.id)
-                    } else {
-                        towerSide(topic, session: session)
-                            .environment(\.macPreviewVisible, showsTower && windowVisible && !sheetOpen)
-                    }
+                    towerSide(topic)
+                        .environment(\.macPreviewVisible, enabled && windowVisible && !sheetOpen)
                 } else {
                     if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
                         VaultApprovalEntry(model: model).id(ObjectIdentifier(model.vaultApproval))
@@ -65,49 +44,27 @@ struct ChatView: View {
                     voiceBar(nil)
                 }
             }
-            .modifier(StudioFlightScope(workspace: side == .dev ? session?.workspace : nil, link: devLink))
         }
-        // 카드(질문창 등)가 떠 있는 동안에는 채팅 칸이 놓기를 받지 않는다(질문창의 받는 곳이 따로 있다).
-        .chatDrop(enabled: showsTower && model.overlay == nil && (model.selectedTopic.map { !$0.archived } ?? false),
-                  passthrough: showsDev && model.overlay == nil, cornerRadius: 16, onDropFiles: dropFiles)
+        .chatDrop(enabled: showsComposer && enabled && model.overlay == nil && (model.selectedTopic.map { !$0.archived } ?? false),
+                  passthrough: !showsComposer && model.overlay == nil, cornerRadius: 16, onDropFiles: dropFiles)
         .onChange(of: model.selectedTopicID) { _, _ in dropNotice = nil }
         .task(id: light) {
             if !light { await model.resumeVaultPollingIfNeeded() }
         }
         .onChange(of: model.draft.text) { _, _ in dropNotice = nil }
         .onChange(of: model.notice) { _, notice in if notice != nil { dropNotice = nil } }
-        .onChange(of: flipScope(session), initial: true) { _, scope in
-            flip.sync(topicID: scope.topicID, paired: scope.paired)
-            guard scope.paired == true else { return }
-            // 창이 가려져 있으면 볼 사람이 없으므로 회전 없이 바꾼다.
-            flip.follow(requests: scope.requests, held: scope.held, reduceMotion: reduceMotion || !windowVisible) {
-                model.navigation.clearFocus()
-            }
-        }
-        .onChange(of: backReady(session)) { _, ready in if ready { flip.backReady() } }
-        .onChange(of: !inHub && enabled && showsTower && windowVisible && !sheetOpen && model.isHeadSelected,
-                  initial: true) { _, visible in
-            if visible { model.visibleTower = flip }
-            else if model.visibleTower === flip { model.visibleTower = nil }
-        }
-        // 채팅 카드는 설정·금융 화면에 가려져도 내려가지 않고 막히기만 하므로(`TerminalRootView`), 막혔거나 창이 가려졌으면 갱신을 멈춘다.
-        .task(id: DevWatch(topicID: model.selectedTopic?.id, pair: devPair, watching: enabled && windowVisible)) { await watchDevRoom() }
-        .onDisappear {
-            if model.visibleTower === flip { model.visibleTower = nil }
-            closeDevRoom()
-        }
         .foregroundStyle(palette.cardInk)
         .shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.18), radius: 24, y: 12)
     }
 
     /// 앞면(관제실 대화): 머리 아래의 대화 목록·안내·입력창.
-    @ViewBuilder private func towerSide(_ topic: Topic, session: HeadDevSession?) -> some View {
+    @ViewBuilder private func towerSide(_ topic: Topic) -> some View {
         if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
             VaultApprovalEntry(model: model)
                 .id(ObjectIdentifier(model.vaultApproval))
                 .id(model.avatars.generation)
         }
-        MessageList(model: model, topic: topic, devRoom: devRoomSlot(session))
+        MessageList(model: model, topic: topic, devRoom: development)
             .id(topic.id)
             .environment(\.agentPhotoClient, model.pluginClient)
             .frame(maxWidth: .infinity, maxHeight: .infinity)   // 머리·입력창을 뺀 높이를 모두 쓴다
@@ -138,8 +95,13 @@ struct ChatView: View {
             DeviceApprovalView()
         }
         voiceBar(topic.id)
-        ChatComposer(model: model, topic: topic)
-            .disabled(composerSlot.lock != nil)
+        if showsComposer {
+            ChatComposer(model: model, topic: topic)
+                .disabled(composerSlot.lock != nil)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+        } else {
+            Color.clear.frame(height: composerHeight)
+        }
     }
 
     /// 실패 안내 한 줄. 앞면과 뒷면이 같은 모양을 쓴다.
@@ -157,55 +119,14 @@ struct ChatView: View {
 
     // MARK: 짝인 개발실
 
-    /// 보는 주제의 짝. 라이트 화면에는 개발 모양이 없다.
-    private var devLink: DevLink? { light ? nil : model.selectedTopic?.devLink }
-
-    /// 짝의 신원(단계·상태가 바뀌어도 같다).
-    private var devPair: DevPair? {
-        guard !inHub else { return nil }
-        guard let topic = model.selectedTopic, let link = devLink else { return nil }
-        return DevPair(topicID: topic.id, jobID: link.jobID)
-    }
-
-    /// 지금 보는 짝의 개발실 연결. 이전 주제의 것은 쓰지 않는다.
-    private var devSession: HeadDevSession? {
-        guard let devRoom, devRoom.pair == devPair else { return nil }
-        return devRoom.session
-    }
-
-    private func devRoomSlot(_ session: HeadDevSession?) -> DevRoomSlot? {
-        guard let session, let link = devLink else { return nil }
-        return DevRoomSlot(link: link, session: session, flip: flip)
-    }
-
-    /// 뒤집기가 맞출 값. 고른 주제의 내용이 아직 없으면 `paired`가 `nil`이다.
-    private func flipScope(_ session: HeadDevSession?) -> DevFlipScope {
-        let side = flip.state.side, resting = !flip.state.blocksInput
-        guard let topic = model.selectedTopic else {
-            return DevFlipScope(topicID: model.selectedTopicID, paired: nil, side: side, resting: resting)
-        }
-        guard session != nil else { return DevFlipScope(topicID: nil, paired: false, side: side, resting: resting) }
-        // 가려졌거나 카드·시트가 떠 있으면 풀린 뒤에 뒤집는다. 금고 결정은 보내는 동안 목록에서 먼저 빠지므로 끝날 때까지 돌아가지 않는다.
-        let writing = side == .dev ? session?.workspace.text.isEmpty == false :
-            !model.draft.text.isEmpty || model.topicStart?.hasContent == true
-        let held = writing || !enabled || model.overlay != nil || sheetOpen || (model.isHeadSelected && model.vaultApproval.busy)
-        return DevFlipScope(
-            topicID: topic.id, paired: true, requests: frontRequests(topic, light: light), held: held, side: side, resting: resting)
-    }
-
     /// 앞면에서 사용자의 답을 기다리는 것들의 id. 조건은 앞면(`towerSide`, 대기 카드는 `MessageList`)이 그리는 조건과 같다.
-    func hubRequests(_ topic: Topic) -> Set<String> {
-        var ids = frontRequests(topic, light: false)
+    static func hubRequests(_ topic: Topic, model: TerminalModel) -> Set<String> {
+        var ids = Set(model.pendingForSelectedTopic.map { "pending-" + $0.id })
         for message in model.messages.items where message.topicID == topic.id &&
             message.authorKind == .agent && message.state == .completed {
             for card in message.choiceCards ?? [] where card.isActionable { ids.insert("choice-" + card.id) }
         }
-        return ids
-    }
-
-    private func frontRequests(_ topic: Topic, light: Bool) -> Set<String> {
-        var ids = Set(model.pendingForSelectedTopic.map { "pending-" + $0.id })
-        if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {
+        if model.isHeadSelected, !model.isHeadSpaceReadOnly {
             let now = Int(Date().timeIntervalSince1970)
             ids.formUnion(model.vaultApproval.items.filter { $0.expires > now }.map { "vault-" + $0.id })
         }
@@ -216,49 +137,10 @@ struct ChatView: View {
         }
         // 허락이 끝나 실행 중인 요청도 `request`에 남는다. 카드(`DeviceApprovalView`)는 답을 기다릴 때만 뜬다.
         let device = DeviceActivityModel.shared
-        if !light, device.state == .pending, let request = device.request, request.topicID == topic.id {
+        if device.state == .pending, let request = device.request, request.topicID == topic.id {
             ids.insert("device-" + request.id)
         }
         return ids
-    }
-
-    /// 뒷면 채팅이 열렸는가(`DevRoomBackView`가 '여는 중' 글 대신 채팅을 그리는 조건).
-    private func backReady(_ session: HeadDevSession?) -> Bool {
-        guard let session, let link = devLink else { return false }
-        return session.workspace.selectedID == link.jobID
-    }
-
-    /// 짝에 맞는 연결을 꺼내고, 보이는 동안 갱신한다. 주제를 떠나거나 뷰가 사라지면 `.task`가 취소돼 끝난다.
-    private func watchDevRoom() async {
-        guard let pair = devPair, let link = devLink else {
-            closeDevRoom()
-            // 주제는 있는데 짝이 없다: 짝이 사라진 것이 확인됐다. 라이트 화면은 짝을 보지 않을 뿐이라 버리지 않는다.
-            if !light, !inHub, let topic = model.selectedTopic { model.devRooms.drop(topicID: topic.id) }
-            // 고른 주제의 내용만 잠시 없으면 `devRoom`을 둔다. 돌아왔을 때 앞면이 비치지 않고 보던 뒷면이 바로 나온다.
-            if let devRoom, model.selectedTopic != nil || devRoom.pair.topicID != model.selectedTopicID { self.devRoom = nil }
-            return
-        }
-        if devRoom?.pair != pair { closeDevRoom() }
-        let session = model.devRooms.session(topicID: pair.topicID, jobID: pair.jobID) { HeadDevSession.make(for: model) }
-        guard let session else {
-            devRoom = nil
-            return
-        }
-        // 서버가 바뀌어 보관함이 비워졌으면 같은 짝이라도 연결이 새것이다.
-        if devRoom?.pair != pair || devRoom?.session !== session { devRoom = DevRoom(pair: pair, session: session) }
-        guard enabled, windowVisible else {
-            session.detach()
-            return
-        }
-        await session.attach(link)
-        guard !Task.isCancelled else { return }
-        await session.run()
-    }
-
-    /// 갱신만 멈춘다. 연결(뒷면의 초안·고른 탭)은 `model.devRooms`에 남는다.
-    private func closeDevRoom() {
-        guard let devRoom else { return }
-        devRoom.session.detach()
     }
 
     /// 놓은 것 중 폴더는 받지 않고 한 줄로 알리며, 나머지 파일은 `attachURLs` 한 번으로 넘긴다(크기·개수 검사는 기존 첨부 규칙).
@@ -312,39 +194,6 @@ struct ChatComposerSlot {
     var accessory: AnyView?
 }
 
-/// 짝의 신원: 헤드 주제와 개발 작업.
-private struct DevPair: Equatable {
-    let topicID: String
-    let jobID: String
-}
-
-/// 짝에 맞춰 연 개발실 연결.
-private struct DevRoom {
-    let pair: DevPair
-    let session: HeadDevSession
-}
-
-/// 뒤집기 상태를 맞출 때: 주제가 바뀌거나 짝이 생기고 사라질 때, 앞면 요청이 바뀌거나 회전이 끝날 때.
-private struct DevFlipScope: Equatable {
-    /// 짝이 있거나 아직 내용이 없는 고른 주제. 짝이 없으면 `nil`이다(짝 없는 주제끼리 옮길 때 다시 그리지 않는다).
-    let topicID: String?
-    /// 짝의 유무. 고른 주제의 내용이 아직 없으면 `nil`(보던 면을 그대로 둔다).
-    let paired: Bool?
-    /// 앞면에서 사용자의 답을 기다리는 것들.
-    var requests: Set<String> = []
-    /// 지금은 스스로 뒤집지 않는다.
-    var held = false
-    let side: DevSide
-    let resting: Bool
-}
-
-/// 개발실 갱신을 새로 걸 때: 주제나 짝이 바뀌거나 채팅이 가려지고 다시 보일 때.
-private struct DevWatch: Equatable {
-    /// 내용을 읽은 주제. 짝이 없는 주제로 바뀌어도 그 주제의 옛 연결을 버리게 짝과 따로 본다.
-    let topicID: String?
-    let pair: DevPair?
-    let watching: Bool
-}
 
 // MARK: 탑승권 머리
 
@@ -357,6 +206,7 @@ struct ChatBoardingPass: View {
     /// 짝이 있는 주제의 DEV PASS가 보일 지금 면과, 오른쪽 칸을 눌렀을 때 할 일.
     var side = DevSide.tower
     var onFlip: () -> Void = {}
+    var showsDevelopment = true
 
     @Environment(\.isLightTerminal) private var light
     @Environment(\.palette) private var palette
@@ -401,7 +251,7 @@ struct ChatBoardingPass: View {
             }
             .padding(.horizontal, 12).padding(.top, 10)
             .topicDeleteAlert($pendingDeletion)
-        } else if let link = topic.devLink {
+        } else if showsDevelopment, let link = topic.devLink {
             DevPassHeader(link: link, side: side, onFlip: onFlip)
                 .contextMenu {
                     ForEach(Array(devMenuItems.enumerated()), id: \.offset) { _, item in
@@ -578,10 +428,10 @@ struct ChatViewport: PreferenceKey, Equatable, Sendable {
 struct DevRoomSlot: Equatable {
     let link: DevLink
     let session: HeadDevSession
-    let flip: DevFlipModel
+    let open: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.link == rhs.link && lhs.session === rhs.session && lhs.flip === rhs.flip
+        lhs.link == rhs.link && lhs.session === rhs.session
     }
 
     /// 창이 생기고 사라지거나 아래 띠가 바뀌면 달라지는 표식. 본문 높이는 고정이라 새 기록에는 바뀌지 않는다.
@@ -604,12 +454,11 @@ extension EnvironmentValues {
 private struct DevRoomRow: View {
     let slot: DevRoomSlot
     let model: TerminalModel
-    @EffectiveReduceMotion private var reduceMotion
 
     var body: some View {
         DevRoomWindowView(
             link: slot.link, leadName: slot.session.leadName, workspace: slot.session.workspace,
-            onOpen: { slot.flip.flip(reduceMotion: reduceMotion) { model.navigation.clearFocus() } })
+            onOpen: slot.open)
     }
 }
 

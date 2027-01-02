@@ -195,8 +195,7 @@ struct TrailingTagLayout: Layout {
     }
 }
 
-/// 끝난 답 아래 접힌 '도구 N개 · 스킬 M개 사용'(H5). 펼치면 순서대로 이름·요약·상태·걸린 시간.
-/// 설정 창의 도구·스킬 표시(S15)가 끔이면 줄 자체가 없고, 요약이면 이름만(생각·요약 글 제외) 보인다.
+/// 끝난 답 아래 접힌 '도구 N개 · 스킬 M개 사용'(H5). 펼치면 순서대로 동작·상태·걸린 시간.
 struct ActivityListView: View {
     let message: Message
     let model: TerminalModel
@@ -222,7 +221,7 @@ struct ActivityListView: View {
                 if expanded {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(preferences.listedActivities(message.activities)) { activity in
-                            row(activity, showsContext: preferences.toolDisplay == .detailed)
+                            row(activity, detail: preferences.toolDisplay == .detailed)
                         }
                         if message.activitiesTruncated {
                             Text("오래된 활동은 생략됐어요").font(.system(size: 10)).foregroundStyle(palette.cardSubtle)
@@ -236,25 +235,25 @@ struct ActivityListView: View {
         }
     }
 
-    private func row(_ activity: Activity, showsContext: Bool) -> some View {
-        let browser = ActivityText.browserStep(activity)
+    private func row(_ activity: Activity, detail: Bool) -> some View {
+        let action = ActivityText.action(for: activity)
+        let summary = detail ? ActivityText.summary(for: activity) : nil
+        let status = [ActivityText.stateLabel(activity.state), ActivityText.duration(of: activity)]
+            .compactMap { $0 }.joined(separator: " · ")
         return HStack(alignment: .top, spacing: 6) {
             Image(systemName: icon(activity.kind)).font(.system(size: 9)).foregroundStyle(palette.cardSubtle).frame(width: 12)
             VStack(alignment: .leading, spacing: 1) {
-                Text(activity.kind == .thinking ? ActivityText.line(for: activity)
-                     : browser?.action ?? (activity.label.isEmpty ? activity.name : activity.label))
-                    .font(.system(size: 11, weight: .medium))
-                if showsContext, activity.kind != .thinking,
-                   let context = browser == nil ? activity.context : browser?.summary, !context.isEmpty {
-                    Text(context).font(.system(size: 10)).foregroundStyle(palette.cardSubtle).lineLimit(2)
+                Text(action).font(.system(size: 11, weight: .medium))
+                if let summary {
+                    Text(summary).font(.system(size: 10)).foregroundStyle(palette.cardSubtle).lineLimit(2)
                 }
             }
             Spacer(minLength: 4)
-            Text([ActivityText.stateLabel(activity.state), ActivityText.duration(of: activity)].compactMap { $0 }.joined(separator: " · "))
+            Text(status)
                 .font(.system(size: 10)).foregroundStyle(activity.state == .failed ? TerminalPalette.error : palette.cardSubtle)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(ActivityText.line(for: activity) + ", " + ActivityText.stateLabel(activity.state))
+        .accessibilityLabel([action, summary, status].compactMap { $0 }.joined(separator: ", "))
     }
 
     private func icon(_ kind: ActivityKind) -> String {

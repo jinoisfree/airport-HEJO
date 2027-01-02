@@ -81,13 +81,13 @@ import Testing
         let detailed = FlightStep.rows(message: reply, preferences: prefs)
         #expect(detailed.map(\.number) == [1, 2, 3, 4, 5])
         #expect(detailed.map(\.text) == [
-            "파일 읽기 · notes.md", "스킬 읽기 · alpha · refs/guide.md", "도구 사용 · 자료", "스킬 확인", "웹 검색 중 · 날씨"
+            "파일 읽기", "스킬 읽기", "도구 사용", "스킬 확인", "웹 검색 중"
         ])
         #expect(detailed.map(\.state) == [.done, .done, .failed, .done, .running])
         #expect(detailed.map(\.trailing) == ["2초", "2초", "실패 · 2초", "2초", ""])
         defaults.set(ToolDisplayMode.summary.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
         let summary = FlightStep.rows(message: reply, preferences: prefs)
-        #expect(summary.map(\.text) == ["파일 읽기", "스킬 읽기 · alpha", "도구 사용", "스킬 확인", "웹 검색 중"])
+        #expect(summary.map(\.text) == ["파일 읽기", "스킬 읽기", "도구 사용", "스킬 확인", "웹 검색 중"])
         defaults.set(ToolDisplayMode.off.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
         #expect(FlightStep.rows(message: reply, preferences: prefs).isEmpty)
     }
@@ -108,8 +108,9 @@ import Testing
         defaults.set(ToolDisplayMode.detailed.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
         let detailed = FlightStep.rows(message: reply, preferences: prefs)
         #expect(detailed.map(\.text) == [
-            "브라우저 조작 중 · 날짜 고르는 중", "브라우저 조작 · 날짜 고르는 중", "브라우저 조작 · 날짜 고르는 중", "브라우저 조작",
-            "저장된 로그인·카드 입력 중", "저장된 로그인·카드 입력", "명령 실행 · open https://example.com"
+            "브라우저 조작 중 · 브라우저 명령 실행", "브라우저 조작 · 브라우저 명령 실행",
+            "브라우저 조작 · 브라우저 명령 실행", "브라우저 조작 · 페이지 열기",
+            "저장된 로그인·카드 입력 중", "저장된 로그인·카드 입력", "명령 실행"
         ])
         #expect(detailed[2].trailing == "실패 · 2초")
         defaults.set(ToolDisplayMode.summary.rawValue, forKey: ChatPreferences.Keys.toolDisplay)

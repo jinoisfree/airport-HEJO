@@ -119,6 +119,36 @@ import Testing
         #expect(draft.text == "쓰던 글" && !draft.isBrowsingHistory)
     }
 
+    @Test func textEditsLoadHistoryOnlyWhileBrowsing() {
+        var draft = TopicDraft()
+        var loads = 0
+        func loadHistory() -> [String] {
+            loads += 1
+            return ["보낸 글"]
+        }
+
+        for text in ["ㅎ", "하", "한", "한글"] {
+            draft.edit(text, history: loadHistory())
+            #expect(draft.text == text)
+        }
+        #expect(loads == 0)
+
+        let wentBack = draft.historyOlder(["보낸 글"])
+        #expect(wentBack)
+        draft.edit("보낸 글", history: loadHistory())
+        #expect(loads == 1 && draft.isBrowsingHistory)
+        let restored = draft.historyNewer(["보낸 글"])
+        #expect(restored)
+        #expect(draft.text == "한글")
+
+        let revisited = draft.historyOlder(["보낸 글"])
+        #expect(revisited)
+        draft.edit("보낸 글을 수정", history: loadHistory())
+        #expect(loads == 2 && !draft.isBrowsingHistory)
+        draft.edit("보낸 글을 수정 중", history: loadHistory())
+        #expect(loads == 2 && draft.text == "보낸 글을 수정 중")
+    }
+
     // 규칙: 같은 내용의 재시도는 같은 ID, 내용이 바뀌면 새 ID, 성공 뒤에는 새 ID.
     @Test func submissionTrackerReusesIDForSameContent() {
         var tracker = SubmissionTracker()
@@ -318,18 +348,18 @@ import Testing
         #expect(SettingsCycle.nextPermission(current: .bypass) == .ask && SettingsCycle.nextPermission(current: nil) == .acceptEdits)
     }
 
-    // 규칙: 활동 글 — 도구는 `도구 사용 중 · 이름 · 요약`, 스킬은 `스킬 읽는 중 · 스킬 이름`(context에서), 생각은 `생각 중`. 사용 요약은 생각을 세지 않고 0인 쪽은 뺀다. 시간 문구.
+    // 활동 설명에는 도구의 고정 문구와 상태만 쓴다. 사용 요약은 생각을 세지 않고 0인 쪽은 뺀다.
     @Test func activityTexts() {
         func act(_ kind: ActivityKind, _ name: String, _ context: String? = nil, state: ActivityState = .done, end: String? = "2026-01-01T00:00:12Z") -> Activity {
             Activity(id: name, kind: kind, name: name, label: kind == .thinking ? "생각 중" : name, context: context, state: state,
                      startedAt: "2026-01-01T00:00:00Z", endedAt: end)
         }
-        #expect(ActivityText.line(for: act(.tool, "web_search", "비교")) == "도구 사용 중 · web_search · 비교")
-        #expect(ActivityText.line(for: act(.tool, "web_search", "비교"), detail: false) == "도구 사용 중 · web_search")
-        #expect(ActivityText.line(for: act(.skill, "skill_view")) == "스킬 읽는 중")
-        #expect(ActivityText.line(for: act(.skill, "skill_view", "notes")) == "스킬 읽는 중 · notes")
-        #expect(ActivityText.line(for: act(.skill, "skills_list")) == "스킬 확인 중 · skills_list")
-        #expect(ActivityText.line(for: act(.thinking, "thinking")) == "생각 중")
+        #expect(ActivityText.line(for: act(.tool, "web_search", "비교")) == "웹 검색")
+        #expect(ActivityText.line(for: act(.tool, "web_search", "비교", state: .running), detail: false) == "웹 검색 중")
+        #expect(ActivityText.line(for: act(.skill, "skill_view")) == "스킬 읽기")
+        #expect(ActivityText.line(for: act(.skill, "skill_view", "notes", state: .running)) == "스킬 읽기 중")
+        #expect(ActivityText.line(for: act(.skill, "skills_list")) == "스킬 목록 확인")
+        #expect(ActivityText.line(for: act(.thinking, "thinking", state: .running)) == "생각 중")
         #expect(ActivityText.usageSummary([act(.tool, "a"), act(.tool, "b"), act(.skill, "c"), act(.thinking, "thinking")]) == "도구 2개 · 스킬 1개 사용")
         #expect(ActivityText.usageSummary([act(.skill, "c")]) == "스킬 1개 사용")
         #expect(ActivityText.usageSummary([act(.thinking, "thinking")]) == nil)

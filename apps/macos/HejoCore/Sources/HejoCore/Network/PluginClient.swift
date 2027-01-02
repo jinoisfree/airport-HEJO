@@ -319,10 +319,21 @@ public struct PluginClient: Sendable {
 
     // MARK: messages
 
-    public func messages(topicID: String, limit: Int? = nil, before: String? = nil, after: String? = nil) async throws -> Page<Message> {
+    /// 최신 페이지에 대기열을 함께 읽을 때는 커서 없이 `includeQueue`를 켠다.
+    public func messages(
+        topicID: String, limit: Int? = nil, before: String? = nil, after: String? = nil, includeQueue: Bool = false
+    ) async throws -> Page<Message> {
         try await core.getJSON(
             Page<Message>.self, path: "/topics/\(pathSegment(topicID))/messages",
-            query: pageQuery(limit: limit, before: before, after: after))
+            query: pageQuery(limit: limit, before: before, after: after) + [("include_queue", includeQueue ? "1" : nil)])
+    }
+
+    /// 현재 주제의 일반 전달 대기열. 구판에서 키가 없으면 nil, 활성 전달이 없으면 빈 배열이다.
+    public func deliveryQueue(topicID: String) async throws -> [Delivery]? {
+        struct Snapshot: Decodable { let delivery_queue: [Delivery]? }
+        return try await core.getJSON(
+            Snapshot.self, path: "/topics/\(pathSegment(topicID))/messages",
+            query: [("include_queue", "1"), ("limit", "1")]).delivery_queue
     }
 
     /// 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?}`(`nil`인 키는 본문에서 뺀다).
@@ -332,10 +343,11 @@ public struct PluginClient: Sendable {
     /// `attachments`는 `uploadAttachment`가 돌려준 id들이다. `mode` 기본은 서버의 `queue`.
     /// `financeContext`(V7.4)는 내장 금융 공간의 주제에만 싣는다(일반 주제에 보내면 `.invalidRequest`). `nil`이면 키가 없다.
     /// `voice`는 관제실 주제에서 헤드 한 명에게 말로 보낼 때만 싣는다(아니면 `.invalidRequest`).
+    /// `customerCardID`는 직접 누른 고객 버튼의 원본 카드 메시지 번호다.
     public func sendMessage(
         topicID: String, text: String, to: [String]? = nil, clientMessageID: String? = nil,
         attachments: [String]? = nil, mode: SendMode? = nil, financeContext: FinanceContext? = nil,
-        voice: VoiceSend? = nil, artifactContext: ArtifactContext? = nil
+        voice: VoiceSend? = nil, artifactContext: ArtifactContext? = nil, customerCardID: String? = nil
     ) async throws -> SendResult {
         struct Body: Encodable {
             let text: String
@@ -346,6 +358,7 @@ public struct PluginClient: Sendable {
             let financeContext: FinanceContext?
             let voice: VoiceSend?
             let artifactContext: ArtifactContext?
+            let customerCardID: String?
             let deviceChannel: String?
             let deviceVersion: Int?
             let deviceWorkspace: String?
@@ -356,6 +369,7 @@ public struct PluginClient: Sendable {
                 case clientMessageID = "client_message_id"
                 case financeContext = "finance_context"
                 case artifactContext = "artifact_context"
+                case customerCardID = "customer_card_id"
             }
         }
         let device = deviceServerKey.flatMap { DeviceChannel.binding(for: $0) }
@@ -364,6 +378,7 @@ public struct PluginClient: Sendable {
             body: Body(
                 text: text, to: to, clientMessageID: clientMessageID, attachments: attachments, mode: mode,
                 financeContext: financeContext, voice: voice, artifactContext: artifactContext,
+                customerCardID: customerCardID,
                 deviceChannel: device?.token, deviceVersion: device?.version, deviceWorkspace: device?.workspace))
     }
 

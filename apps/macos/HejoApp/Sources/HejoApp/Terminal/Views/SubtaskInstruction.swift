@@ -1,41 +1,149 @@
 import HejoCore
 import SwiftUI
 
-/// 서버 시각은 중복 판정에만 쓴다. 움직임은 수신 순간부터 화면 시계로 잰다.
+/// 움직임은 수신 순간부터 화면 시계로 잰다. 지시 번호는 같은 시각의 읽음도 구분한다.
 struct InstructionNotice: Equatable {
     let stamp: Date
     var start: TimeInterval?
+    var instructionID: String? = nil
+    var hasAnimated = false
+    var liveRecovery: UUID? = nil
+    var recoveredFromPage = false
 }
 
 struct InstructionInbox: Equatable {
+    enum RecoveryInput { case live(UUID), page(UUID) }
+
+    private struct RecoveryBaseline: Equatable {
+        let id: UUID
+        let times: [String: Date]
+        let hadBaseline: Bool
+        var sawLive = false
+    }
+
     private var hasBaseline = false
     private var latest: [String: Date] = [:]
-    private(set) var unread: [String: InstructionNotice] = [:]
+    private var seenInstructions: [String: Set<String>] = [:]
+    private var previousRows: Set<String> = []
+    private var pending: [String: [InstructionNotice]] = [:]
+    private var recovery: RecoveryBaseline?
 
-    mutating func receive(_ tasks: TopicSubtasks, animate: Bool, now: TimeInterval) {
+    var unread: [String: InstructionNotice] { pending.compactMapValues(\.first) }
+    var unreadCount: Int { pending.values.reduce(0) { $0 + $1.count } }
+    var sawLiveDuringRecovery: Bool { recovery?.sawLive == true }
+
+    mutating func beginRecovery(_ id: UUID) { recovery = RecoveryBaseline(id: id, times: latest, hadBaseline: hasBaseline) }
+
+    mutating func endRecovery(_ id: UUID) {
+        if recovery?.id == id { recovery = nil }
+    }
+
+    mutating func receive(_ tasks: TopicSubtasks, animate: Bool, now: TimeInterval, ordered: Bool = false,
+                          recoveryInput: RecoveryInput? = nil) {
+        let recoveringPage: UUID?
+        let liveRecovery: UUID?
+        switch recoveryInput {
+        case .page(let id):
+            guard recovery?.id == id, recovery?.hadBaseline == true else { return }
+            recoveringPage = id
+            liveRecovery = nil
+        case .live(let id):
+            if recovery?.id != id { beginRecovery(id) }
+            recovery?.sawLive = true
+            recoveringPage = nil
+            liveRecovery = id
+        case nil:
+            recoveringPage = nil
+            liveRecovery = nil
+        }
         let ids = Set(tasks.items.map(\.id))
-        unread = unread.filter { ids.contains($0.key) }
+        if recoveringPage == nil { pending = pending.filter { ids.contains($0.key) } }
         // 한 번에 생긴 갈래들은 순서에 관계없이 직전 목록까지의 최댓값과 비교한다.
-        let previousMax = latest.values.max()
+        let times = recoveringPage == nil ? latest : recovery?.times ?? [:]
+        let previousMax = times.values.max()
         var offset = 0.0
         for item in tasks.items {
-            guard let text = item.instructedAt, let stamp = Timestamp.date(from: text),
-                  stamp > (latest[item.id] ?? .distantPast) else { continue }
-            let threshold = latest[item.id] ?? previousMax ?? .distantPast
-            latest[item.id] = stamp
-            guard hasBaseline, stamp > threshold else { continue }
-            unread[item.id] = InstructionNotice(stamp: stamp, start: animate ? now + offset : nil)
-            offset += InstructionLight.stagger
+            if recoveringPage != nil && (item.instructionID == nil || (sawLiveDuringRecovery && !previousRows.contains(item.id))) {
+                continue
+            }
+            guard let text = item.instructedAt, let stamp = Timestamp.date(from: text) else { continue }
+            let ownStamp = times[item.id]
+            let threshold = ownStamp ?? previousMax ?? .distantPast
+            // 한 갈래에서 본 시각은 이미 읽었다. 미리 표시된 다른 갈래는 같은 시각에도 별도다.
+            let firstForKnownRow = ownStamp == nil && previousRows.contains(item.id) && stamp == threshold
+            let isNewTime = stamp > threshold || firstForKnownRow
+            let isNew: Bool
+            if let number = item.instructionID {
+                let seen = seenInstructions[item.id]
+                if seen?.contains(number) == true {
+                    if ordered, var queue = pending[item.id], let index = queue.firstIndex(where: {
+                        $0.instructionID == number && $0.recoveredFromPage && $0.start == nil && !$0.hasAnimated
+                    }) {
+                        var confirmed = queue.remove(at: index)
+                        confirmed.recoveredFromPage = false
+                        confirmed.liveRecovery = liveRecovery
+                        queue.append(confirmed)
+                        pending[item.id] = queue
+                    }
+                    continue
+                }
+                seenInstructions[item.id, default: []].insert(number)
+                // 시각만 알던 지시에 처음 번호가 붙는 경우에도 다시 알리지 않는다.
+                let firstNumberForNewRow = ownStamp == nil && stamp == threshold
+                isNew = (seen != nil && (ordered || stamp >= threshold)) || isNewTime || firstNumberForNewRow
+            } else {
+                guard seenInstructions[item.id] == nil else { continue }
+                isNew = isNewTime
+            }
+            latest[item.id] = max(stamp, latest[item.id] ?? .distantPast)
+            guard hasBaseline, isNew else { continue }
+            let queued = item.instructionID != nil && pending[item.id] != nil
+            let notice = InstructionNotice(stamp: stamp, start: animate && !queued ? now + offset : nil,
+                                           instructionID: item.instructionID, liveRecovery: liveRecovery,
+                                           recoveredFromPage: recoveringPage != nil)
+            if queued {
+                if let recoveringPage, let position = pending[item.id]?.firstIndex(where: {
+                    $0.liveRecovery == recoveringPage && $0.stamp >= stamp
+                }) {
+                    pending[item.id]?.insert(notice, at: position)
+                } else { pending[item.id]?.append(notice) }
+            } else {
+                pending[item.id] = [notice]
+                offset += InstructionLight.stagger
+            }
         }
+        if recoveringPage == nil { previousRows = ids }
         hasBaseline = true
     }
 
-    mutating func stop() {
-        for key in Array(unread.keys) { unread[key]?.start = nil }
+    mutating func stop(now: TimeInterval = Date.timeIntervalSinceReferenceDate) {
+        for key in Array(pending.keys) {
+            guard let notice = pending[key]?.first, let start = notice.start else { continue }
+            if notice.instructionID != nil && start <= now { pending[key]?[0].hasAnimated = true }
+            pending[key]?[0].start = nil
+        }
     }
 
-    mutating func read(_ id: String, notice: InstructionNotice) {
-        if unread[id] == notice { unread[id] = nil }
+    mutating func present(_ ids: [String], now: TimeInterval) {
+        var offset = 0.0
+        for id in ids {
+            guard let notice = pending[id]?.first, notice.instructionID != nil,
+                  notice.start == nil, !notice.hasAnimated else { continue }
+            pending[id]?[0].start = now + offset
+            offset += InstructionLight.stagger
+        }
+    }
+
+    mutating func discardUnread() { pending.removeAll() }
+
+    mutating func read(_ id: String, notice: InstructionNotice, nextStart: TimeInterval? = nil) {
+        guard var queue = pending[id], queue.first == notice else { return }
+        queue.removeFirst()
+        if queue.isEmpty { pending[id] = nil }
+        else {
+            queue[0].start = nextStart
+            pending[id] = queue
+        }
     }
 }
 
@@ -129,5 +237,6 @@ struct InstructionDisplay {
     var unread: [String: InstructionNotice] = [:]
     var canRead = false
     var read: (String, InstructionNotice) -> Void = { _, _ in }
-    var summary: String { "새 지시 \(unread.count)건" }
+    var unreadCount: Int? = nil
+    var summary: String { "새 지시 \(unreadCount ?? unread.count)건" }
 }

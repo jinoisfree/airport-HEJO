@@ -19,6 +19,13 @@ import Testing
         return String(decoding: data, as: UTF8.self)
     }
 
+    private func listJSON(_ ids: [String]) -> String {
+        let rows = ids.map { id in
+            #"{"server_id":"demo","agent_id":"\#(id)","state":"waiting","name":"같은 이름","permissions":2,"questions":0,"updated_at":"t"}"#
+        }.joined(separator: ",")
+        return #"{"state":"connected","items":[\#(rows)]}"#
+    }
+
     @Test func refreshKeepsPageAndClearsOnlyReadError() async throws {
         let h = await TerminalHarness.make()
         defer { h.cleanup() }
@@ -121,6 +128,185 @@ extension HubRefreshTests {
 }
 
 extension HubRefreshTests {
+    @Test(arguments: ["hub_detail", "hub_message", "hub_answer"], [401, 403])
+    func anyAuthorizationDenialInvalidatesOldRowsHistoryAndResponses(command: String, status: Int) async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let hub = DevHub()
+        let snapshot = try JSONDecoder().decode(HubList.self, from: Data(listJSON(["a", "b"]).utf8))
+        hub.apply(snapshot)
+        let a = try #require(hub.items.first)
+        let b = try #require(hub.items.last)
+        let detail = try page()
+        h.server.plugin("POST", "/studio/jobs", .ok(detail))
+        await hub.details.read(a, client: client)
+        let card = try #require(hub.details.page(a)?.questions.first)
+        hub.work.history = [a.id: ["앞선 접수 A"], b.id: ["앞선 접수 B"]]
+
+        hub.selected = b.id
+        hub.draft = "늦게 접수될 지시"
+        let beforeDenial = h.server.gate("POST", "/studio/jobs")
+        defer { beforeDenial.open() }
+        let staleList = listJSON(["a"])
+        h.server.plugin("POST", "/studio/jobs") { request in
+            request.json["command"] == .string("hub_list") ? .ok(staleList) : .ok(#"{"state":"accepted"}"#)
+        }
+        let lateSend = try #require(hub.send(client))
+        let oldWatch = Task { await hub.watch { try await client.hubList() } }
+        try #require(await waitUntil { h.server.sent("POST", "/studio/jobs").count == 3 })
+
+        h.server.gate("POST", "/studio/jobs").open()
+        h.server.plugin("POST", "/studio/jobs") { request in
+            request.json["command"] == .string(command) ? .error(status, code: "denied") : .ok(detail)
+        }
+        hub.selected = a.id
+        hub.draft = "권한이 돌아오면 보낼 지시"
+        switch command {
+        case "hub_detail": await hub.details.read(a, client: client, force: true)
+        case "hub_message":
+            let denied = try #require(hub.send(client))
+            await denied.value
+        default:
+            hub.details.answer(card, item: a, client: client, action: "accept")
+            try #require(await waitUntil { !hub.work.answering })
+        }
+        #expect(hub.items.isEmpty && hub.waiting.isEmpty && !hub.complete)
+        #expect(hub.details.page(a) == nil && hub.work.history.isEmpty && !hub.canSend)
+        #expect(hub.send(client) == nil)
+        hub.details.answer(card, item: a, client: client, action: "accept")
+        #expect(h.server.sent("POST", "/studio/jobs").count == 4)
+
+        hub.apply(snapshot)
+        #expect(hub.items.count == 2 && hub.messages.isEmpty && hub.canSend)
+        beforeDenial.open()
+        await lateSend.value
+        await oldWatch.value
+        #expect(hub.items.count == 2 && hub.work.history.isEmpty)
+        #expect(hub.draft == "권한이 돌아오면 보낼 지시")
+        hub.selected = b.id
+        #expect(hub.draft == "늦게 접수될 지시" && hub.messages.isEmpty)
+    }
+
+    @Test(arguments: [400, 404, 422]) func legacyDetailFailureKeepsListedGeneralMessaging(_ status: Int) async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let hub = DevHub()
+        hub.apply(try JSONDecoder().decode(HubList.self, from: Data(listJSON(["a"]).utf8)))
+        let item = try #require(hub.items.first)
+        hub.selected = item.id
+        hub.draft = "일반 지시"
+        h.server.plugin("POST", "/studio/jobs") { request in
+            request.json["command"] == .string("hub_detail") ? .error(status, code: "unsupported") : .ok(#"{"state":"accepted"}"#)
+        }
+        await hub.details.read(item, client: client)
+        #expect(hub.details.page(item) == nil && hub.current == item && hub.canSend)
+        let sent = try #require(hub.send(client))
+        await sent.value
+        #expect(hub.messages.count == 1 && hub.draft.isEmpty)
+        let commands = h.server.sent("POST", "/studio/jobs").compactMap { $0.json["command"]?.stringValue }
+        #expect(commands == ["hub_detail", "hub_message"])
+    }
+
+    @Test func removingAndRelistingTheSameTargetDoesNotAcceptItsOldDelivery() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let hub = DevHub()
+        func list(_ ids: [String]) throws -> HubList {
+            try JSONDecoder().decode(HubList.self, from: Data(listJSON(ids).utf8))
+        }
+        let both = try list(["a", "b"])
+        hub.apply(both)
+        hub.selected = "demo/a"
+        hub.draft = "쓰던 지시"
+        h.server.plugin("POST", "/studio/jobs", .ok(#"{"state":"accepted"}"#))
+        let gate = h.server.gate("POST", "/studio/jobs")
+        defer { gate.open() }
+        let oldSend = try #require(hub.send(client))
+        try #require(await waitUntil { h.server.sent("POST", "/studio/jobs").count == 1 })
+
+        hub.apply(try list(["b"]))
+        #expect(hub.current == nil && !hub.canSend)
+        hub.apply(both)
+        #expect(hub.current?.id == "demo/a")
+        gate.open()
+        await oldSend.value
+
+        #expect(hub.draft == "쓰던 지시" && hub.messages.isEmpty && hub.canSend)
+        #expect(h.server.sent("POST", "/studio/jobs").count == 1)
+    }
+
+    @Test(arguments: [401, 403]) func deniedListClearsPreviouslyAllowedDetail(_ status: Int) async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let hub = DevHub()
+        let data = Data(#"{"state":"connected","items":[{"server_id":"demo","agent_id":"a","state":"waiting","name":"개발","permissions":2,"questions":0,"updated_at":"t"}]}"#.utf8)
+        hub.apply(try JSONDecoder().decode(HubList.self, from: data))
+        let item = try #require(hub.items.first)
+        hub.selected = item.id
+        hub.draft = "쓰던 지시"
+        h.server.plugin("POST", "/studio/jobs", .ok(try page()))
+        await hub.details.read(item, client: client)
+        let card = try #require(hub.details.page(item)?.questions.first)
+        #expect(hub.canSend && hub.waiting.count == 1)
+
+        h.server.plugin("POST", "/studio/jobs", .error(status, code: "denied"))
+        await hub.watch { try await client.hubList() }
+        #expect(!hub.complete && hub.items.isEmpty && hub.waiting.isEmpty)
+        #expect(hub.current == nil && hub.details.page(item) == nil)
+        #expect(hub.send(client) == nil)
+        hub.details.answer(card, item: item, client: client, action: "accept")
+        await hub.details.read(item, client: client, force: true)
+        let commands = h.server.sent("POST", "/studio/jobs").compactMap { $0.json["command"]?.stringValue }
+        #expect(commands == ["hub_detail", "hub_list"])
+    }
+
+    @Test(arguments: [false, true]) func detailReadsJoinAndRecheckAccessAfterWaiting(denyFirst: Bool) async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let hub = DevHub()
+        let a = #"{"server_id":"demo","agent_id":"a","state":"waiting","name":"개발","permissions":2,"questions":0,"updated_at":"t"}"#
+        let b = #"{"server_id":"demo","agent_id":"b","state":"waiting","name":"개발","permissions":2,"questions":0,"updated_at":"t"}"#
+        func list(_ items: String) throws -> HubList {
+            try JSONDecoder().decode(HubList.self, from: Data(#"{"state":"connected","items":[\#(items)]}"#.utf8))
+        }
+        hub.apply(try list(a + "," + b))
+        let first = try #require(hub.items.first)
+        let second = try #require(hub.items.last)
+        let page = try page()
+        h.server.plugin("POST", "/studio/jobs") { request in
+            if request.json["agent_id"] == .string("a"), denyFirst { return .error(403, code: "forbidden") }
+            return .ok(page)
+        }
+        let gate = h.server.gate("POST", "/studio/jobs")
+        defer { gate.open() }
+        let aRead = Task { await hub.details.read(first, client: client) }
+        try #require(await waitUntil { h.server.sent("POST", "/studio/jobs").count == 1 })
+        let sameRead = Task { await hub.details.read(first, client: client, force: true) }
+        hub.selected = second.id
+        let bRead = Task { await hub.details.read(second, client: client) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(h.server.sent("POST", "/studio/jobs").count == 1)
+        hub.apply(try list(b))
+        aRead.cancel()
+        gate.open()
+        await aRead.value
+        await sameRead.value
+        await bRead.value
+
+        #expect(hub.current == second)
+        #expect(hub.details.page(first) == nil && hub.details.notices[first.id] == nil)
+        #expect(hub.details.page(second)?.questions.count == 2)
+        let targets = h.server.sent("POST", "/studio/jobs").compactMap { $0.json["agent_id"]?.stringValue }
+        #expect(targets == ["a", "b"])
+    }
+}
+
+extension HubRefreshTests {
     @Test func reopenKeepsUnsentWorkOnlyForSameSessionAndRequest() async throws {
         let h = await TerminalHarness.make()
         defer { h.cleanup() }
@@ -179,13 +365,13 @@ extension HubRefreshTests {
 extension HubRefreshTests {
     @Test func choosingAnotherMonitorWhileEditingKeepsDevelopmentSide() throws {
         let hub = DevHub()
-        let flip = hub.flip
+        let flip = DevFlipModel()
         flip.sync(topicID: "hub", paired: true)
         flip.flip(reduceMotion: true) {}
         hub.selected = "demo/a"
         hub.draft = "남겨"
         flip.follow(requests: ["pending"], held: !hub.draft.isEmpty, reduceMotion: true) {}
-        hub.choose("demo/b", headRequests: ["pending"])
+        hub.choose("demo/b", headRequests: ["pending"], flip: flip)
         let list = #"{"state":"connected","items":[{"server_id":"demo","agent_id":"b","state":"running","name":"개발","permissions":0,"questions":0,"updated_at":"new"}]}"#
         hub.apply(try JSONDecoder().decode(HubList.self, from: Data(list.utf8)))
         #expect(hub.current?.id == "demo/b")
@@ -194,8 +380,10 @@ extension HubRefreshTests {
         #expect(hub.draft.isEmpty)
         hub.selected = "demo/a"
         #expect(hub.draft == "남겨")
-        flip.follow(requests: ["pending", "later"], held: false, reduceMotion: true) {}
+        let priorFocus = flip.focusRequest
+        for _ in 0..<2 { flip.follow(requests: ["pending", "later"], held: false, reduceMotion: true) {} }
         #expect(flip.state.side == .tower)
+        #expect(flip.focusRequest == priorFocus + 1)
     }
 }
 

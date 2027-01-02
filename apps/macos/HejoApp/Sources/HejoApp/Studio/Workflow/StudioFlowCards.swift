@@ -2,7 +2,7 @@ import SwiftUI
 import HejoCore
 
 // 아래 세 이름과 초기화 인자는 갈래 V(Studio/Workspace)가 쓰는 고정 경계다.
-// 카드의 선택지·문구·켜짐 규칙은 Paseo role-workflow 플러그인 client 카드 그대로이고, 그리기만 SwiftUI로 한다.
+// 서버가 공개한 Paseo role-workflow 카드와 선택지를 SwiftUI로 그린다.
 
 /// 타임라인의 플러그인 카드 하나(kind card 항목).
 struct StudioFlowCardView: View {
@@ -29,6 +29,12 @@ struct StudioFlowCardView: View {
             StudioFlowNote(text: "개발실에서 그리지 않는 카드 · " + (card.data["plugin_kind"]?.stringValue ?? card.kind),
                            identifier: "studio.flow.card.unknown")
         }
+    }
+}
+
+enum StudioQuestionPresentation {
+    static func descriptionInk(_ palette: TerminalPalette) -> Color {
+        palette.cardInk
     }
 }
 
@@ -88,13 +94,16 @@ struct StudioQuestionForm: View {
                     Spacer(minLength: 0)
                     StudioFlowPrimary(label: busy ? "보내는 중…" : "답변 보내기",
                                       disabled: busy || value.answers(request.questions) == nil,
-                                      identifier: "studio.flow.question.submit") { submit() }
+                                      identifier: "studio.flow.question.submit") {
+                        let answer = value
+                        Task { await submit(answer) }
+                    }
                 }
             } else {
                 StudioFlowWrap {
                     ForEach(request.actions, id: \.id) { action in
                         StudioFlowChip(label: action.label, on: false, disabled: busy, identifier: "studio.flow.question.action." + action.id) {
-                            act(action.id)
+                            Task { await act(action.id) }
                         }
                     }
                 }
@@ -111,23 +120,28 @@ struct StudioQuestionForm: View {
             }
             Text(verbatim: question.question).fixedSize(horizontal: false, vertical: true)
             if question.multiSelect { StudioFlowNote(text: "여러 개를 고를 수 있어요.") }
-            ForEach(question.options, id: \.label) { option in
-                optionRow(index, label: option.label, description: option.description, on: picked.contains(option.label), multi: question.multiSelect)
-            }
-            if !question.options.contains(where: { $0.label == StudioQuestionDraft.otherLabel }) {
-                optionRow(index, label: StudioQuestionDraft.otherLabel, description: nil,
-                          on: picked.contains(StudioQuestionDraft.otherLabel), multi: question.multiSelect)
-            }
-            if picked.contains(StudioQuestionDraft.otherLabel) {
-                TextField("직접 입력", text: Binding(
-                    get: { value.other.indices.contains(index) ? value.other[index] : "" },
-                    set: { text in edit { if $0.other.indices.contains(index) { $0.other[index] = text } } }))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.caption)
-                    .accessibilityIdentifier("studio.flow.question.other.\(index)")
+            StudioFlowOptionViewport(heightLimit: StudioFlowOptionLayout.questionLimit) {
+                ForEach(question.options, id: \.label) { option in
+                    optionRow(index, label: option.label, description: option.description, on: picked.contains(option.label), multi: question.multiSelect)
+                }
+                if !question.options.contains(where: { $0.label == StudioQuestionDraft.otherLabel }) {
+                    optionRow(index, label: StudioQuestionDraft.otherLabel, description: nil,
+                              on: picked.contains(StudioQuestionDraft.otherLabel), multi: question.multiSelect)
+                }
+                if picked.contains(StudioQuestionDraft.otherLabel) {
+                    TextField("직접 입력", text: Binding(
+                        get: { value.other.indices.contains(index) ? value.other[index] : "" },
+                        set: { text in edit { if $0.other.indices.contains(index) { $0.other[index] = text } } }))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: max(StudioPickerLayout.bodySize, optionSize)))
+                        .accessibilityIdentifier("studio.flow.question.other.\(index)")
+                }
             }
         }
     }
+
+    @ScaledMetric(relativeTo: .body) private var optionSize = StudioPickerLayout.bodySize
+    @ScaledMetric(relativeTo: .body) private var detailSize = StudioPickerLayout.descriptionSize
 
     private func optionRow(_ index: Int, label: String, description: String?, on: Bool, multi: Bool) -> some View {
         Button {
@@ -136,44 +150,48 @@ struct StudioQuestionForm: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: multi ? (on ? "checkmark.square.fill" : "square") : (on ? "largecircle.fill.circle" : "circle"))
+                    .font(.system(size: max(16, optionSize)))
                     .foregroundStyle(on ? palette.accent : palette.cardSubtle)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: label).foregroundStyle(palette.cardInk)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: label)
+                        .font(.system(size: max(StudioPickerLayout.bodySize, optionSize)))
+                        .foregroundStyle(palette.cardInk)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let description, !description.isEmpty {
-                        Text(verbatim: description).font(.caption2).foregroundStyle(palette.cardSubtle)
+                        Text(verbatim: description)
+                            .font(.system(size: max(StudioPickerLayout.descriptionSize, detailSize)))
+                            .foregroundStyle(StudioQuestionPresentation.descriptionInk(palette))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .multilineTextAlignment(.leading)
+                .lineLimit(nil)
                 Spacer(minLength: 0)
             }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: StudioPickerLayout.rowHeight, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .studioChoice(selected: on)
         .disabled(busy)
         .accessibilityLabel(Text(verbatim: label))
-        .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityIdentifier("studio.flow.question.option.\(index).\(label)")
     }
 
-    func submit() {
-        guard !busy else { return }
-        let draft = value
+    func submit(_ draft: StudioQuestionDraft) async {
+        guard !busy, key == actions.questionDraftKey(request.id) else { return }
         busy = true
-        Task {
-            let sent = await StudioFlowCommands.answer(request, draft: draft, actions)
-            if sent { actions.cardDraftStore?.clear(key) }
-            failed = !sent
-            busy = false
-        }
+        defer { busy = false }
+        let sent = await StudioFlowCommands.answer(request, draft: draft, actions)
+        if sent { actions.cardDraftStore?.clear(key) }
+        failed = !sent
     }
 
-    private func act(_ id: String) {
-        guard !busy else { return }
+    func act(_ id: String) async {
+        guard !busy, key == actions.questionDraftKey(request.id) else { return }
         busy = true
-        Task {
-            failed = !(await StudioFlowCommands.act(request, action: id, actions))
-            busy = false
-        }
+        defer { busy = false }
+        failed = !(await StudioFlowCommands.act(request, action: id, actions))
     }
 }
 
@@ -260,16 +278,17 @@ struct StudioExecutorPicker: View {
         let locked = StudioExecutorDraft.reviewLocked.contains(flow.planReview?.stage ?? "")
         let chooses = d.chooses(flow, reviews: reviews)
         let wait = startCard ? flow.start.wait : []
-        let blocked = busy || !chooses.isEmpty || !wait.isEmpty
+        let modelValid = d.modelValid(catalog)
+        let blocked = busy || !modelValid || !chooses.isEmpty || !wait.isEmpty
         let limit = startCard && flow.planReview?.stage == "limit"
-        let selected = catalog?.models.first { $0.id == d.model }
+        let selected = d.listed(catalog)
         let reviewModelShown = startCard && !locked && d.review.enabled == true
         let executorNumber = startCard ? (reviewModelShown ? 3 : 2) : 1
         let numbers = (review: 1, reviewModel: 2, executor: executorNumber, placement: executorNumber + 1)
         StudioFlowBox(identifier: "studio.flow.executor") {
             Text(verbatim: startCard
                  ? "검증 설정과 구현 담당을 고르고 '검증 통과 시 구현 시작'을 누르세요. 검증이 진행 중이거나 끝났어도 누를 수 있습니다."
-                 : "구현 담당 선택")
+                 : "다음 구현 담당 선택")
             if let held = flow.held { StudioFlowNote(text: "보관 계획 #\(held.id)\n" + held.summary) }
             if let error = flow.selection?.error, !error.isEmpty { StudioFlowNote(text: error) }
             if startCard {
@@ -288,9 +307,8 @@ struct StudioExecutorPicker: View {
                     }
                 }
             }
-            StudioFlowZone(number: numbers.executor, title: "구현 담당", done: !d.model.isEmpty && d.thinking != nil,
-                           status: !d.model.isEmpty && d.thinking != nil ? "선택 완료" : "선택 필요") {
-                StudioFlowNote(text: "실제로 코드를 고칠 AI를 고르세요.")
+            StudioFlowZone(number: numbers.executor, title: "다음 구현 담당", done: modelValid,
+                           status: modelValid ? "선택 완료" : "선택 필요") {
                 StudioFlowLine(label: "제품") {
                     ForEach(StudioFlowNames.providerOrder, id: \.self) { provider in
                         StudioFlowChip(label: StudioFlowNames.provider(provider), on: d.provider == provider, disabled: busy) {
@@ -300,17 +318,25 @@ struct StudioExecutorPicker: View {
                 }
                 if catalog?.provider != d.provider { StudioFlowNote(text: "모델 목록을 불러오는 중…") }
                 if let error = catalog?.error { StudioFlowNote(text: error) }
-                StudioFlowLine(label: "모델") {
-                    ForEach(catalog?.provider == d.provider ? catalog?.models ?? [] : []) { row in
-                        StudioFlowChip(label: row.label, on: d.model == row.id, disabled: busy) {
-                            edit { $0.model = row.id; $0.thinking = StudioFlowThinkingOptions.defaultID(row) }
+                if let catalog, catalog.provider == d.provider, catalog.ready {
+                    StudioFlowOptionList(title: "모델") {
+                        ForEach(catalog.models) { row in
+                            StudioFlowOption(label: row.label, selected: d.model == row.id, disabled: busy,
+                                             identifier: "studio.flow.executor.model." + row.id) {
+                                edit { $0.model = row.id; $0.thinking = StudioFlowThinkingOptions.defaultID(row) }
+                            }
                         }
                     }
+                } else if catalog?.provider == d.provider && catalog?.error == nil {
+                    StudioFlowNote(text: "선택할 수 있는 모델이 없습니다.")
                 }
                 if let selected {
-                    StudioFlowLine(label: "추론") {
+                    StudioFlowOptionList(title: "추론") {
                         ForEach(StudioFlowThinkingOptions.choices(selected), id: \.id) { option in
-                            StudioFlowChip(label: option.label, on: d.thinking == option.id, disabled: busy) { edit { $0.thinking = option.id } }
+                            StudioFlowOption(label: option.label, selected: d.thinking == option.id, disabled: busy,
+                                             identifier: "studio.flow.executor.thinking." + (option.id.isEmpty ? "none" : option.id)) {
+                                edit { $0.thinking = option.id }
+                            }
                         }
                     }
                 }
@@ -332,17 +358,19 @@ struct StudioExecutorPicker: View {
             if !busy && !wait.isEmpty { StudioFlowNote(text: "기다리는 중: " + wait.joined(separator: ", ")) }
             let reviewOff = (locked ? flow.reviewSelection?.enabled : d.review.enabled) == false
             StudioFlowPrimary(label: busy ? "확인 중…" : startCard ? (reviewOff ? "구현 시작" : "검증 통과 시 구현 시작") : "이 담당에게 구현 맡기기",
-                              disabled: blocked, identifier: "studio.flow.executor.start") { submit(unverified: false) }
+                              disabled: blocked, identifier: "studio.flow.executor.start") { submit(using: catalog, unverified: false) }
             if limit {
-                StudioFlowChip(label: "검증 통과 없이 구현", disabled: busy || flow.held == nil || d.model.isEmpty || d.thinking == nil) {
-                    submit(unverified: true)
+                StudioFlowChip(label: "검증 통과 없이 구현", disabled: busy || flow.held == nil || !modelValid) {
+                    submit(using: catalog, unverified: true)
                 }
             }
             if !message.isEmpty { StudioFlowNote(text: message) }
         }
         .task(id: d.provider) {
             catalog = nil
-            catalog = await StudioFlowCommands.models(d.provider, actions)
+            let result = await StudioFlowCommands.models(d.provider, actions)
+            guard !Task.isCancelled, value.provider == d.provider else { return }
+            catalog = result
             // 보관했던 초안의 모델이 그사이 목록에서 없어졌으면 비운다.
             if let draft {
                 let fitted = draft.fitted(catalog, selection: flow.selection)
@@ -352,15 +380,22 @@ struct StudioExecutorPicker: View {
         .task { if startCard && reviews == nil { reviews = await StudioFlowCommands.reviewOptions(actions) } }
     }
 
-    func submit(unverified: Bool) {
-        guard !busy, !value.model.isEmpty, value.thinking != nil else { return }
+    func submit(using catalog: StudioFlowCatalog?, unverified: Bool) {
+        guard !busy, value.modelValid(catalog) else { return }
+        if unverified {
+            guard StudioExecutorDraft.startCard(flow), flow.planReview?.stage == "limit", flow.held != nil else { return }
+        } else {
+            guard value.chooses(flow, reviews: reviews).isEmpty,
+                  !StudioExecutorDraft.startCard(flow) || flow.start.wait.isEmpty else { return }
+        }
         let input = value.input(flow, unverified: unverified)
         busy = true
         Task {
+            defer { busy = false }
+            guard actions.matchesFlowCard(key) else { return }
             let result = await StudioFlowCommands.executor(input, actions)
             message = result?.detail ?? ""
             if result?.ok == true { actions.cardDraftStore?.clear(key) }
-            busy = false
         }
     }
 }

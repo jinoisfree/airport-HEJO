@@ -37,7 +37,9 @@ struct StudioFlightLog: View {
             header(display)
             GeometryReader { viewport in
                 StudioHistoryScroll(rows: rows, row: \.row, paged: true, growth: growth,
-                                    pageLimit: 60, spacing: 0, navigation: navigation) { slice in
+                                    pageLimit: 60, spacing: 0, navigation: navigation,
+                                    position: workspace.readingPositions.position(generation: workspace.generation,
+                                        job: job.jobID, tab: nil)) { slice in
                     VStack(alignment: .leading, spacing: 0) {
                         if rows.isEmpty && loaded && failure == nil {
                             Text("아직 일지에 글이 없어요.").foregroundStyle(palette.cardSubtle)
@@ -84,6 +86,7 @@ struct StudioFlightLog: View {
                 Text(verbatim: note).font(.caption).lineLimit(1).help(note)
                     .accessibilityIdentifier("studio.flow.note")
             }
+            StudioModelEvidenceView(evidence: workspace.currentModelEvidence)
             HStack(spacing: 3) {
                 ForEach(DevStage.allCases.indices, id: \.self) { index in
                     let step = DevStage.allCases[index]

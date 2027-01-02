@@ -119,6 +119,76 @@ private func ids(_ state: PageLoaderState<TestItem>) -> [Int] { state.items.map(
 
 @Suite("PageLoader(AC10)")
 struct PageLoaderTests {
+    @Test func recoveryReturnsRawPageAndStillReappliesLiveTopicEvents() async {
+        let gate = FakeList(count: 1, pageSize: 1)
+        let time = "2026-01-01T00:00:00Z"
+        let source = Topic(id: "topic_example", projectID: "proj_example", title: "페이지",
+                           flightNo: 1, flightCode: "HJ001", status: .departed, createdAt: time, updatedAt: time)
+        let loader = PageLoader<Topic> { request in
+            let page = try await gate.fetch(request)
+            return Page(items: [source], page: page.page)
+        }
+        await loader.loadInitial()
+        await loader.captureNextReloadForRecovery()
+        gate.gate(onRequest: 1)
+        let reload = Task { await loader.reload() }
+        await gate.waitForRequestCount(2)
+        var current = source
+        current.title = "실시간"
+        let data = TopicUpdatedData(topic: current, previousStatus: .departed, reason: .status, takeoff: false)
+        await loader.apply(.topicUpdated(data), projectID: source.projectID, filter: .all)
+        gate.release(request: 1)
+        await reload.value
+        let state = await loader.state
+        #expect(state.items == [current])
+        #expect(await loader.takeCapturedRecoveryPage(generation: state.generation)?.items == [source])
+        #expect(await loader.takeCapturedRecoveryPage(generation: state.generation) == nil)
+        #expect(gate.requests.count == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func cancelledOrFailedRecoveryLeavesCaptureArmed(cancel: Bool) async {
+        let source = FakeList(count: 1, pageSize: 1)
+        let loader = makeLoader(source)
+        await loader.loadInitial()
+        let initial = await loader.state
+        await loader.captureNextReloadForRecovery()
+        source.gate(onRequest: 1)
+        if !cancel { source.behave(.fail(.connectionFailed(.refused)), onRequest: 1) }
+        let reload = Task { await loader.reloadForRecovery() }
+        await source.waitForRequestCount(2)
+        if cancel { reload.cancel() }
+        source.release(request: 1)
+        #expect(await reload.value == nil)
+        let current = await loader.state
+        #expect(current.items == initial.items && current.generation == initial.generation)
+        #expect(await loader.takeCapturedRecoveryPage(generation: current.generation) == nil)
+        await loader.reload()
+        let recovered = await loader.state
+        #expect(await loader.takeCapturedRecoveryPage(generation: recovered.generation)?.items == initial.items)
+    }
+
+    @Test(arguments: [true, false])
+    func requestStartedBeforeRecoveryCannotSatisfyIt(latest: Bool) async {
+        let source = FakeList(count: 12, pageSize: 4)
+        let loader = makeLoader(source)
+        await loader.loadInitial()
+        source.gate(onRequest: 1)
+        let older = Task {
+            if latest { await loader.reload() }
+            else { await loader.loadBelow() }
+        }
+        await source.waitForRequestCount(2)
+        await loader.captureNextReloadForRecovery()
+        source.release(request: 1)
+        await older.value
+        let prior = await loader.state
+        #expect(await loader.takeCapturedRecoveryPage(generation: prior.generation) == nil)
+        await loader.reload()
+        let fresh = await loader.state
+        #expect(await loader.takeCapturedRecoveryPage(generation: fresh.generation)?.items == fresh.items)
+        #expect(source.requests.count == 3)
+    }
     private func makeLoader(
         _ list: FakeList, pageSize: Int = 4, prefetch: Int = 2, cap: Int = 1000
     ) -> PageLoader<TestItem> {
@@ -174,6 +244,149 @@ struct PageLoaderTests {
         await first.value
         #expect(list.requests.count == 2)
         #expect(ids(await loader.state) == Array(1...20))
+    }
+
+    @Test("한 콜백이 양쪽을 미리 읽어도 방금 밀려난 페이지를 다시 요청하지 않는다")
+    func prefetchDoesNotRepeatCursorAfterEviction() async {
+        let list = FakeList(count: 16, pageSize: 4)
+        let loader = makeLoader(list, prefetch: 4, cap: 6)
+        await loader.loadInitial()
+        await loader.loadBelow()
+        // 고장으로 같은 커서를 반복하면 시험이 끝나도록, 예상한 요청 수를 넘긴 뒤 끊는다.
+        list.behave(.fail(.connectionFailed(.timeout)), onRequest: 4)
+
+        await loader.viewportChanged(firstVisible: 5, lastVisible: 6)
+
+        #expect(list.requests == [
+            PageRequest(limit: 4), PageRequest(limit: 4, after: "a4"),
+            PageRequest(limit: 4, after: "a8"), PageRequest(limit: 4, before: "b5"),
+        ])
+        let state = await loader.state
+        #expect(ids(state) == Array(1...8))
+        #expect(state.failure == nil && state.hasMoreBelow)
+    }
+
+    @Test("겹친 항목만 받은 페이지도 커서가 이어지면 다음 페이지까지 읽는다", arguments: [false, true])
+    func prefetchContinuesPastOverlappingPage(above: Bool) async {
+        let list = FakeList(count: 6, pageSize: 2, startAtBottom: above)
+        let first = PageRequest(limit: 2)
+        let overlap = above ? PageRequest(limit: 2, before: "b5") : PageRequest(limit: 2, after: "a2")
+        let next = above ? PageRequest(limit: 2, before: "b3") : PageRequest(limit: 2, after: "a4")
+        let loader = PageLoader<TestItem>(
+            configuration: PageLoaderConfiguration(pageSize: 2, prefetchDistance: 0)
+        ) { request in
+            var page = try await list.fetch(request)
+            if request == overlap { page.items = (above ? [5, 6] : [1, 2]).map(TestItem.init) }
+            return page
+        }
+        await loader.loadInitial()
+
+        await loader.itemAppeared(above ? 5 : 2)
+
+        #expect(list.requests == [first, overlap, next])
+        let state = await loader.state
+        #expect(ids(state) == [1, 2, 5, 6])
+        #expect(!state.hasMoreAbove && !state.hasMoreBelow)
+    }
+
+    @Test("취소된 페이지의 성공과 커서 만료를 버리고 같은 커서를 다시 읽을 수 있다", arguments: [false, true])
+    func cancellationDiscardsLatePage(expired: Bool) async {
+        let list = FakeList(count: 12, pageSize: 4)
+        let loader = makeLoader(list, prefetch: 4)
+        await loader.loadInitial()
+        let initial = await loader.state
+        list.gate(onRequest: 1)
+        if expired { list.behave(.expire, onRequest: 1) }
+
+        let obsolete = Task { await loader.itemAppeared(4) }
+        await list.waitForRequestCount(2)
+        obsolete.cancel()
+        list.release(request: 1)
+        await obsolete.value
+
+        let page = PageRequest(limit: 4, after: "a4")
+        #expect(await loader.state == initial)
+        #expect(list.requests == [PageRequest(limit: 4), page])
+
+        await loader.loadBelow()
+        #expect(ids(await loader.state) == Array(1...8))
+        #expect(list.requests == [PageRequest(limit: 4), page, page])
+    }
+
+    @Test("취소된 재시도는 실패와 목록을 유지하고 다시 누르면 같은 페이지를 요청한다",
+          arguments: [PageLoadDirection.initial, .above, .below], [false, true])
+    func cancelledRetryRetainsFailure(direction: PageLoadDirection, lateError: Bool) async throws {
+        let list = FakeList(count: 12, pageSize: 4, startAtBottom: direction == .above)
+        let loader = makeLoader(list)
+        let initial = PageRequest(limit: 4)
+        if direction != .initial { await loader.loadInitial() }
+        let setupRequests = direction == .initial ? [] : [initial]
+        let failure = HejoError.connectionFailed(.refused)
+        list.behave(.fail(failure), onRequest: setupRequests.count)
+
+        let request: PageRequest
+        let loaded: [Int]
+        switch direction {
+        case .initial:
+            request = initial
+            loaded = Array(1...4)
+            await loader.loadInitial()
+        case .above:
+            request = PageRequest(limit: 4, before: "b9")
+            loaded = Array(5...12)
+            await loader.loadAbove()
+        case .below:
+            request = PageRequest(limit: 4, after: "a4")
+            loaded = Array(1...8)
+            await loader.loadBelow()
+        }
+        let failed = await loader.state
+        try #require(failed.failure == PageLoadFailure(direction: direction, error: failure))
+        let cancelledOrdinal = setupRequests.count + 1
+        list.gate(onRequest: cancelledOrdinal)
+        if lateError { list.behave(.fail(.connectionFailed(.timeout)), onRequest: cancelledOrdinal) }
+
+        let cancelled = Task { await loader.retry() }
+        await list.waitForRequestCount(cancelledOrdinal + 1)
+        cancelled.cancel()
+        list.release(request: cancelledOrdinal)
+        await cancelled.value
+
+        #expect(await loader.state == failed)
+        await loader.itemAppeared(direction == .above ? 9 : 4)
+        #expect(list.requests == setupRequests + [request, request])
+        await loader.retry()
+        let recovered = await loader.state
+        #expect(list.requests == setupRequests + [request, request, request])
+        #expect(ids(recovered) == loaded && recovered.phase == .idle && recovered.failure == nil)
+    }
+
+    @Test("재시도 중 커서 만료로 시작한 첫 페이지 조회를 취소해도 기존 실패를 복원한다")
+    func cancelledCursorRefreshRetainsFailure() async throws {
+        let list = FakeList(count: 12, pageSize: 4)
+        let loader = makeLoader(list)
+        await loader.loadInitial()
+        list.behave(.fail(.connectionFailed(.refused)), onRequest: 1)
+        await loader.loadBelow()
+        let failed = await loader.state
+        try #require(failed.failure == PageLoadFailure(direction: .below, error: .connectionFailed(.refused)))
+        list.behave(.expire, onRequest: 2)
+        list.gate(onRequest: 3)
+
+        let cancelled = Task { await loader.retry() }
+        await list.waitForRequestCount(4)
+        #expect(await loader.state.phase == .reloading)
+        cancelled.cancel()
+        list.release(request: 3)
+        await cancelled.value
+
+        #expect(await loader.state == failed)
+        await loader.retry()
+        let initial = PageRequest(limit: 4)
+        let next = PageRequest(limit: 4, after: "a4")
+        #expect(list.requests == [initial, next, next, initial, next])
+        let recovered = await loader.state
+        #expect(ids(recovered) == Array(1...8) && recovered.failure == nil)
     }
 
     @Test("늦은 페이지는 요청 중 지운 항목을 복구하지 않고 새 요청은 서버 목록을 따른다", arguments: [false, true])

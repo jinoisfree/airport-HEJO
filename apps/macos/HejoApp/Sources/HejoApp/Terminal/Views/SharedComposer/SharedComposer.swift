@@ -20,6 +20,7 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
     @Local private var showsContext = false
     @Environment(\.palette) private var palette
     @Environment(\.isLightTerminal) private var isLight
+    @Environment(\.composerCompositionChanged) private var compositionChanged
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -56,7 +57,8 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
 
     private var styledEditor: ComposerTextView {
         var field = editor
-        field.reportsMarkedText = allowsQueuedSend
+        field.reportsMarkedText = allowsQueuedSend || compositionChanged != nil
+        field.onCompositionChange = compositionChanged
         field.textColor = NSColor(palette.composerInk)
         field.onEmptyTab = prefix?.toggle
         if isLight {
@@ -101,6 +103,17 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
         .accessibilityLabel("컨텍스트 " + bindings.usageLabel)
         .accessibilityIdentifier("composer.context")
         .popover(isPresented: $showsContext, arrowEdge: .top, content: context)
+    }
+}
+
+private struct ComposerCompositionChangedKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (UUID, Bool) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var composerCompositionChanged: (@MainActor (UUID, Bool) -> Void)? {
+        get { self[ComposerCompositionChangedKey.self] }
+        set { self[ComposerCompositionChangedKey.self] = newValue }
     }
 }
 

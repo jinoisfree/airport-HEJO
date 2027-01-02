@@ -321,10 +321,11 @@ private struct FlipHost: View {
     var onSheet: (Bool) -> Void = { _ in }
 
     var body: some View {
-        DevFlipCard(flip: flip, active: true, onSheet: onSheet) {
+        Group {
             if flip.state.side == .tower { field("tower") } else { field("dev") }
         }
         .frame(width: 400, height: 300)
+        .modifier(DevFlipSurface(flip: flip, onSheet: onSheet))
         .disabled(blocked)
     }
 
@@ -518,9 +519,9 @@ private struct FlipHost: View {
 
 // MARK: 채팅 통합
 
-/// 짝이 있는 주제를 실제 창에 띄운 채팅 칸. 개발실 서버는 가짜이고, 연결은 `ChatView`가 꺼내 쓰는 보관함에 미리 넣는다.
+/// 짝이 있는 관제실 주제를 실제 작업 영역에 띄운다. 연결은 가짜 서버로 준비해 보관함에 넣는다.
 @MainActor private final class PairedChat {
-    static let link = DevLink(jobID: "L", topicID: "topic_dev", flight: "HJ042", title: "답 복사 버튼 추가", lead: "dev", stage: .build)
+    static let link = DevLink(jobID: "L", topicID: "topic-L", flight: "HJ042", title: "답 복사 버튼 추가", lead: "dev", stage: .build)
 
     let h: TerminalHarness
     let fake: FakeStudioSessionClient
@@ -531,30 +532,49 @@ private struct FlipHost: View {
     private let settingsCleanup: () -> Void
 
     static func topic(paired: Bool = true) -> String {
-        var json = Fixture.topic("topic_a", title: "헤드라인 후보", no: 1, status: "BOARDING")
+        var json = Fixture.topic("topic_a", project: ControlRoomScene.projectID, title: "헤드라인 후보", no: 1, status: "BOARDING")
         guard paired else { return json }
         json.removeLast()
-        return json + #","dev_link":{"job_id":"L","topic_id":"topic_dev","flight":"HJ042","title":"답 복사 버튼 추가","lead":"dev","attention":null,"hold":null,"stage":"build","status":"boarding"}}"#
+        return json + #","dev_link":{"job_id":"L","topic_id":"topic-L","flight":"HJ042","title":"답 복사 버튼 추가","lead":"dev","attention":null,"hold":null,"stage":"build","status":"boarding"}}"#
     }
 
     /// `jobs`에 짝인 작업(`L`)이 없으면 뒷면은 '여는 중'이다.
-    init(jobs: [StudioDevJob] = [StudioFixture.leadJob("L")], reduceMotion: Bool = true) async {
-        let topics = Fixture.page([Self.topic(), Fixture.topic("topic_b", title: "견적 정리", no: 2)], counts: Fixture.counts)
-        let harness = await TerminalHarness.make { $0.plugin("GET", "/projects/proj_a/topics", .ok(topics)) }
+    init(jobs: [StudioDevJob] = [PairedChat.leadJob()], reduceMotion: Bool = true, opensFromList: Bool = false) async {
+        let project = ControlRoomScene.projectID
+        let paired = Self.topic()
+        let other = Fixture.topic("topic_b", project: project, title: "견적 정리", no: 2)
+        let harness = await TerminalHarness.make { server in
+            ControlRoomScene.install(server)
+            server.plugin("GET", "/projects/\(project)/topics") { request in
+                let items = request.query["filter"] == "active" ? [paired] : [paired, other]
+                return .ok(Fixture.page(items, counts: Fixture.counts))
+            }
+            server.plugin("GET", "/topics/topic_a", .ok(paired))
+            server.plugin("GET", "/topics/topic_b", .ok(other))
+        }
+        let entered = await harness.model.enterHead(topic: opensFromList ? nil : "topic_a")
+        #expect(entered)
+        if opensFromList {
+            #expect(await waitUntil { harness.model.topics.items.contains { $0.id == "topic_a" } })
+            harness.model.selectTopic("topic_a")
+        }
+        #expect(await waitUntil {
+            harness.model.isHeadSelected && harness.model.selectedTopic?.devLink == Self.link
+        }, "관제실에서 짝이 있는 주제를 선택하지 못했다")
         let (defaults, cleanup) = makeDefaults()
         let context = navigationFixture(defaults)
         harness.model.navigation.context = context
         let client = FakeStudioSessionClient()
         await client.setJobs(jobs)
         let opened = HeadDevSession(client: client, server: { "server-1" }, interval: .milliseconds(50))
-        _ = harness.model.devRooms.session(topicID: "topic_a", jobID: "L") { opened }
-        // 시험 기기의 화면이 꺼져 창이 가려진 것으로 보이면 `ChatView`가 붙이지 않으므로 먼저 붙인다.
+        _ = harness.model.devRooms.session(topicID: "topic_a", link: Self.link) { opened }
+        // 가짜 연결을 준비한다. 작업 영역은 창이 보이면 같은 연결을 꺼낸다.
         await opened.attach(Self.link)
-        let shown = RowInteraction.show(
-            ChatView(model: harness.model)
+        let shown = RowInteraction.showUncovered(
+            ChatStage(model: harness.model, windowWidth: 1280)
                 .environment(\.palette, TerminalPalette.make(isDark: true))
                 .environment(\.hejoReduceMotion, reduceMotion).memoryPhotos(),
-            size: CGSize(width: 520, height: 760))
+            size: CGSize(width: 1280, height: 760))
         harness.model.navigation.clearFocus = { [weak shown] in shown?.makeFirstResponder(nil) }
         h = harness
         fake = client
@@ -564,6 +584,10 @@ private struct FlipHost: View {
         settingsCleanup = cleanup
     }
 
+    static func leadJob() -> StudioDevJob {
+        StudioFixture.leadJob("L", topicID: link.topicID)
+    }
+
     func close() {
         RowInteraction.close(window)
         h.model.shutdown()
@@ -571,36 +595,54 @@ private struct FlipHost: View {
         settingsCleanup()
     }
 
-    private var flipButton: StudioViewLabels.Node? {
-        StudioViewLabels.nodes(window).first { $0.identifier == DevPassPresentation.flipIdentifier && $0.enabled }
+    private var flipButtons: [(side: DevSide, node: StudioViewLabels.Node)] {
+        StudioViewLabels.nodes(window).compactMap { node in
+            guard node.identifier == DevPassPresentation.flipIdentifier,
+                  let side = [DevSide.tower, .dev].first(where: { node.label == DevPassPresentation.flipLabel($0) }) else { return nil }
+            return (side, node)
+        }
+    }
+
+    private var displayedFlipButton: (side: DevSide, node: StudioViewLabels.Node)? {
+        let buttons = flipButtons
+        if let enabled = buttons.first(where: { $0.node.enabled }) { return enabled }
+        // 카드가 떠 있어 단추가 꺼졌을 때는 창 안에 실제로 놓인 면을 읽는다.
+        return buttons.first {
+            let frame = AXNode(element: $0.node.element).frame
+            return !frame.isEmpty && window.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }
     }
 
     /// 쉬는 중인 면. 도는 중이거나 DEV PASS가 없으면 `nil`이다.
-    var side: DevSide? {
-        guard let button = flipButton else { return nil }
-        return [DevSide.tower, .dev].first { button.label == DevPassPresentation.flipLabel($0) }
-    }
+    var side: DevSide? { displayedFlipButton?.side }
+    var flipEnabled: Bool? { displayedFlipButton?.node.enabled }
 
     /// 접근성 트리를 훑는 값이라 `waitUntil`보다 드물게 본다(함께 도는 다른 창 시험을 늦추지 않게).
     func wait(for side: DevSide) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(20)
-        while self.side != side {
-            if ContinuousClock.now > deadline { return false }
+        while true {
+            let buttons = flipButtons
+            if buttons.contains(where: { $0.side == side && $0.node.enabled }) { return true }
+            if ContinuousClock.now > deadline {
+                let candidates = buttons.map { "\($0.side) \($0.node.enabled ? "사용 가능" : "사용 불가")" }
+                let model = h.model
+                Issue.record("\(side) 면을 열지 못했다. 단추 \(candidates), 주제 \(model.selectedTopicID ?? "없음"), 짝 \(model.selectedTopic?.devLink?.jobID ?? "없음"), 관제실 \(model.isHeadSelected), 카드 \(model.isOverlayShown), 창 \(window.isVisible), 가림 \(!window.occlusionState.contains(.visible)), 감시 \(session.workspace.visible)")
+                return false
+            }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        return true
     }
 
     /// 머리 카드의 오른쪽 칸을 누른다.
     func pressFlip() async {
-        guard let before = side else { Issue.record("뒤집기 칸이 없다"); return }
+        guard let before = flipButtons.first(where: { $0.node.enabled })?.side else { Issue.record("누를 수 있는 뒤집기 칸이 없다"); return }
         // 전체 시험의 부하에서는 보낸 누름이 유실되기도 한다. 쉬는 중이고 면이 그대로일 때만 다시 눌러 두 번 뒤집지 않는다.
         for _ in 0..<5 {
-            guard let button = flipButton else { return }
-            await RowInteraction.click(window, AXNode(element: button.element))
+            guard let button = flipButtons.first(where: { $0.side == before && $0.node.enabled }) else { return }
+            await RowInteraction.click(window, AXNode(element: button.node.element))
             let deadline = ContinuousClock.now + .seconds(2)
             while ContinuousClock.now < deadline {
-                if side != before { return }
+                if !flipButtons.contains(where: { $0.side == before && $0.node.enabled }) { return }
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
@@ -616,7 +658,8 @@ private struct FlipHost: View {
     }
 
     func ask(_ id: String) {
-        h.server.emit("approval.requested", id: "ask-" + id, data: #"{"pending":\#(Fixture.approval(id, topic: "topic_a"))}"#)
+        h.server.emit("approval.requested", id: "ask-" + id,
+                      data: #"{"pending":\#(Fixture.approval(id, project: ControlRoomScene.projectID, topic: "topic_a"))}"#)
     }
 
     func resolve(_ id: String) {
@@ -626,7 +669,7 @@ private struct FlipHost: View {
 
     /// 보관함에 남은 이 주제의 연결(없으면 새로 만들지 않는다).
     var kept: HeadDevSession? {
-        h.model.devRooms.session(topicID: "topic_a", jobID: "L") { nil }
+        h.model.devRooms.session(topicID: "topic_a", link: Self.link) { nil }
     }
 
     var dropView: ChatDropView? {
@@ -755,28 +798,89 @@ private struct FlipHost: View {
         defer { chat.close() }
         try #require(await chat.openDevSide(draft: ""))
         chat.h.model.overlay = .renameTopic("topic_a")
+        try #require(await waitUntil { chat.side == .dev && chat.flipEnabled == false })
         chat.ask("pend_1")
-        #expect(await waitUntil { chat.h.model.pendingForSelectedTopic.count == 1 })
+        try #require(await waitUntil { chat.h.model.pendingForSelectedTopic.count == 1 })
         try await Task.sleep(for: .milliseconds(300))
-        #expect(chat.side == .dev)
+        #expect(chat.side == .dev && chat.flipEnabled == false)
         chat.h.model.overlay = nil
         #expect(await chat.wait(for: .tower))
     }
 
     // AC-27: 필터를 바꿔 같은 주제의 내용이 잠시 없어도 보던 뒷면과 초안이 그대로다. 그동안은 갱신을 멈춘다.
     @Test func filterChangeKeepsTheBackSideAndDraft() async throws {
-        let chat = await PairedChat()
+        let chat = await PairedChat(opensFromList: true)
         defer { chat.close() }
         try #require(await chat.openDevSide(draft: "쓰다 만 글"))
-        let gate = chat.h.server.gate("GET", "/projects/proj_a/topics")
+        let path = "/projects/\(ControlRoomScene.projectID)/topics"
+        let gate = chat.h.server.gate("GET", path)
         defer { gate.open() }
+        try #require(chat.h.model.fallbackTopic == nil && chat.h.model.topicFilter == .all)
         chat.h.model.setFilter(.active)
+        try #require(await waitUntil { chat.h.server.sent("GET", path).contains { $0.query["filter"] == "active" } })
         #expect(chat.h.model.selectedTopic == nil && chat.h.model.selectedTopicID == "topic_a")
-        #expect(await waitUntil { chat.side == nil && !chat.session.workspace.visible })
+        try #require(await waitUntil { chat.side == nil && !chat.session.workspace.visible })
         #expect(chat.kept === chat.session)
         gate.open()
         #expect(await chat.wait(for: .dev))
         #expect(chat.session.workspace.text == "쓰다 만 글")
+    }
+
+    // T20-5: 방 한도를 넘더라도 가려지는 입력기에 있던 첫 자음을 같은 방의 초안으로 남긴다.
+    @Test(arguments: [false, true]) func hidingTheActiveRoomKeepsItsMarkedDraft(filter: Bool) async throws {
+        let chat = await PairedChat(opensFromList: filter)
+        defer { chat.close() }
+        try #require(await chat.openDevSide(draft: ""))
+        let rooms = chat.h.model.devRooms
+        let workspace = chat.session.workspace
+        for index in 0..<HeadDevRooms.limit {
+            let kept = HeadDevSession(client: chat.fake, server: { "server-1" })
+            await kept.attach(PairedChat.link)
+            kept.workspace.text = "보호할 초안 \(index)"
+            kept.detach()
+            try #require(kept.workspace.protectsRoom)
+            try #require(rooms.session(topicID: "kept-\(index)", link: PairedChat.link) { kept } === kept)
+        }
+        try #require(await waitUntil { workspace.visible && chat.window.firstResponder is ComposerNSTextView })
+        let editor = try #require(chat.window.firstResponder as? ComposerNSTextView)
+        try #require(workspace.text.isEmpty && editor.string.isEmpty)
+        editor.setMarkedText("ㅎ", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(editor.hasMarkedText() && workspace.inputComposing)
+
+        let gate = filter ? chat.h.server.gate("GET", "/projects/\(ControlRoomScene.projectID)/topics") : nil
+        defer { gate?.open() }
+        if filter {
+            try #require(chat.h.model.fallbackTopic == nil)
+            chat.h.model.setFilter(.active)
+            try #require(chat.h.model.selectedTopic == nil && chat.h.model.selectedTopicID == "topic_a")
+        } else {
+            let window = try #require(chat.window as? CoverableWindow)
+            window.isCovered = true
+        }
+
+        try #require(await waitUntil { !workspace.visible && !workspace.inputComposing })
+        try #require(chat.kept === chat.session && workspace.text == "ㅎ")
+        #expect(await chat.fake.count("message") == 0)
+
+        // 초안을 비웠을 때 남은 조합 보호가 있으면 이 방은 한도 정리에서 빠진다.
+        workspace.text = ""
+        #expect(await waitUntil { workspace.selectedID == nil })
+        #expect(chat.kept == nil)
+    }
+
+    @Test func anOldEditorsReleaseCannotUnprotectItsReplacement() {
+        let workspace = StudioWorkspaceModel(client: FakeStudioSessionClient())
+        let old = UUID()
+        let current = UUID()
+        workspace.updateInputComposition(owner: old, composing: true)
+        workspace.updateInputComposition(owner: current, composing: true)
+        workspace.visible = false
+        workspace.updateInputComposition(owner: old, composing: true)
+        workspace.updateInputComposition(owner: old, composing: false)
+        #expect(workspace.inputComposing && workspace.protectsRoom)
+        workspace.updateInputComposition(owner: current, composing: false)
+        #expect(!workspace.inputComposing && !workspace.protectsRoom)
     }
 
     // AC-27: 다른 주제에 갔다 오면 앞면에서 시작하지만 연결과 초안은 남아 있다(`closeDevRoom`이 버리지 않는다).
@@ -792,6 +896,51 @@ private struct FlipHost: View {
         await chat.pressFlip()
         #expect(await chat.wait(for: .dev))
         #expect(chat.kept === chat.session && chat.session.workspace.text == "쓰다 만 글")
+    }
+
+    @Test func reconnectingAnOpenStageKeepsTheSameRoomDraftAndReadingPosition() async throws {
+        let chat = await PairedChat()
+        defer { chat.close() }
+        try #require(await chat.openDevSide(draft: "쓰다 만 지시"))
+        await chat.pressFlip()
+        try #require(await chat.wait(for: .tower))
+        let model = chat.h.model
+        let workspace = chat.session.workspace
+        let connection = try #require(model.pluginClient?.connectionID)
+        let readGeneration = workspace.readGeneration
+        let roomGeneration = workspace.generation
+        let position = try #require(workspace.readingPositions.position(generation: roomGeneration, job: "L", tab: nil))
+        position.row = (7, -23)
+        await chat.fake.reconnect()
+
+        await model.connectAndLoad()
+        try #require(model.pluginClient?.connectionID != connection)
+        try #require(await waitUntil { model.head?.isAssigned == true })
+        _ = await model.enterHead(topic: "topic_a")
+        try #require(await waitUntil {
+            model.selectedTopic?.devLink == PairedChat.link && workspace.visible && workspace.readGeneration != readGeneration
+        })
+        #expect(chat.kept === chat.session)
+        #expect(workspace.text == "쓰다 만 지시" && workspace.generation == roomGeneration)
+        let restored = workspace.readingPositions.position(generation: workspace.generation, job: "L", tab: nil)
+        #expect(restored === position && restored?.row?.id == 7 && restored?.row?.top == -23)
+    }
+
+    @Test func replacingTheLeadTopicOfAnOpenStageDropsTheOldRoomBeforeItCanSend() async throws {
+        let chat = await PairedChat()
+        defer { chat.close() }
+        try #require(await chat.openDevSide(draft: "이전 팀장에게 쓰던 지시"))
+        let workspace = chat.session.workspace
+        let generation = workspace.generation
+        let next = PairedChat.topic().replacingOccurrences(of: #""topic_id":"topic-L""#, with: #""topic_id":"topic-new""#)
+        chat.h.server.emit("topic.updated", id: "replaced", data:
+            #"{"topic":\#(next),"previous_status":"BOARDING","reason":"status","takeoff":false}"#)
+        try #require(await waitUntil {
+            chat.h.model.selectedTopic?.devLink?.topicID == "topic-new" && workspace.generation != generation
+        })
+        #expect(!workspace.visible && workspace.text.isEmpty)
+        await workspace.send()
+        #expect(await chat.fake.count("message") == 0)
     }
 
     // AC-19·27: 주제는 그대로인데 짝이 사라지면 앞면·기본 머리로 돌아오고 연결을 버린다.
@@ -818,10 +967,16 @@ private struct FlipHost: View {
                 #"{"topic":\#(topic),"previous_status":"BOARDING","reason":"status","takeoff":false}"#)
         }
         update("waiting", #""attention":"start","hold":null,"stage":"plan","status":"paging""#)
-        try #require(await waitUntil { chat.h.model.attentionCount == 1 })
+        let model = chat.h.model
+        try #require(await waitUntil {
+            model.selectedTopic?.devLink?.attention == .start && model.pending.topicIDsNeedingAnswer == ["topic_a"]
+        })
         update("finished", #""attention":null,"hold":null,"stage":"done","status":"departed""#)
         // 머리 카드가 끝난 모양으로 다시 그려진 뒤에 면을 본다.
-        #expect(await waitUntil { StudioViewLabels.collect(chat.window).contains { $0.hasSuffix("DEPARTED, 완료") } })
+        try #require(await waitUntil {
+            model.selectedTopic?.devLink?.stage == .done && model.attentionCount == 0
+        }, "완료 뒤에도 대답이 필요한 주제가 남았다: \(model.pending.topicIDsNeedingAnswer)")
+        try #require(await waitUntil { StudioViewLabels.collect(chat.window).contains { $0.hasSuffix("DEPARTED, 완료") } })
         #expect(chat.side == .dev)
         #expect(chat.h.model.attentionCount == 0)
         #expect(chat.kept === chat.session && chat.session.workspace.text == "쓰다 만 글")
@@ -848,7 +1003,7 @@ private struct FlipHost: View {
         await chat.pressFlip()
         try #require(await chat.wait(for: .dev))
         #expect(composers(chat.window.contentView).isEmpty && !(chat.window.firstResponder is ComposerNSTextView))
-        await chat.fake.setJobs([StudioFixture.leadJob("a"), StudioFixture.leadJob("L")])
+        await chat.fake.setJobs([StudioFixture.leadJob("a"), PairedChat.leadJob()])
         await chat.session.attach(PairedChat.link)
         #expect(await waitUntil { chat.session.workspace.selectedID == "L" })
         #expect(await waitUntil { chat.window.firstResponder is ComposerNSTextView })
@@ -890,9 +1045,8 @@ private struct FlipHost: View {
     }
 
     @Test func growthMarkFollowsTheStripOnly() {
-        let flip = DevFlipModel()
         let session = HeadDevSession(client: FakeStudioSessionClient(), server: { "server-1" })
-        func slot(_ link: DevLink) -> DevRoomSlot { DevRoomSlot(link: link, session: session, flip: flip) }
+        func slot(_ link: DevLink) -> DevRoomSlot { DevRoomSlot(link: link, session: session, open: {}) }
         let quiet = slot(sampleLink(stage: .plan)).growthMark
         #expect(!quiet.isEmpty)
         #expect(slot(sampleLink(stage: .build)).growthMark == quiet)
@@ -902,29 +1056,31 @@ private struct FlipHost: View {
         #expect(slot(sampleLink()) != slot(sampleLink(.departed)))
     }
 
-    // AC-11·22·23: 개발 모양의 조건은 짝의 유무와 라이트 화면뿐이고(상태를 보지 않아 `departed`에서도 남는다), 한 번에 한 면만 올린다.
-    @Test func onlyThePairAndTheLightScreenDecide() throws {
+    // AC-11·22·23: 짝 전환은 허용된 관제실 작업 영역에 있고 작업 완료 뒤에도 남는다.
+    @Test func onlyTheAuthorizedTowerOffersThePair() throws {
         let chat = try SourceFiles.terminalView("ChatView.swift")
-        #expect(chat.contains("private var devLink: DevLink? { light ? nil : model.selectedTopic?.devLink }"))
-        #expect(count(".devLink", in: chat) == 2, "짝을 읽는 곳은 `ChatView.devLink`와 `ChatBoardingPass` 둘뿐이다")
-        for condition in ["link.status", "link.stage", ".departed"] { #expect(!chat.contains(condition), "\(condition)") }
+        let root = try SourceFiles.terminalView("TerminalRootView.swift")
+        let stage = try slice(root, from: "struct ChatStage", to: "private struct ChatDevelopmentPair")
+        #expect(stage.contains("model.isHeadSelected && !model.isHeadSpaceReadOnly"))
+        #expect(stage.contains("topic.id == model.selectedTopicID") && stage.contains("topic.projectID == model.selectedProjectID"))
+        for condition in ["link.status", "link.stage", ".departed"] { #expect(!stage.contains(condition), "\(condition)") }
         let pass = try slice(chat, from: "struct ChatBoardingPass", to: "// MARK: 메시지 목록")
         let light = try #require(pass.range(of: "if light {")).lowerBound
-        let dev = try #require(pass.range(of: "} else if let link = topic.devLink {")).lowerBound
+        let dev = try #require(pass.range(of: "} else if showsDevelopment, let link = topic.devLink {")).lowerBound
         #expect(light < dev && count("DevPassHeader(", in: pass) == 1)
         let card = try slice(chat, from: "struct ChatView", to: "// MARK: 짝인 개발실")
-        let back = try slice(card, from: "if side == .dev, let session, let link = devLink {", to: "towerSide(topic, session: session)")
-        #expect(back.contains("DevRoomBackView(session: session, link: link, model: model)") && back.contains("} else {"))
-        #expect(count("DevRoomBackView(", in: chat) == 1 && count("ChatComposer(", in: card) == 1 && count("MessageList(", in: card) == 1)
+        #expect(count("DevFlipModel()", in: stage) == 1 && count("DevFlipSurface(", in: stage) == 1)
+        #expect(count("DevRoomBackView(", in: stage) == 1 && !chat.contains("watchDevRoom"))
+        #expect(count("ChatComposer(", in: card) == 1 && count("MessageList(", in: card) == 1)
     }
 
     // AC-26: 앞면 요청 네 가지는 앞면이 카드를 그리는 조건과 같은 글로 판정한다.
     @Test func frontRequestsUseTheConditionsOfTheFront() throws {
         let chat = try SourceFiles.terminalView("ChatView.swift")
         let front = try slice(chat, from: "@ViewBuilder private func towerSide(", to: "/// 실패 안내 한 줄")
-        let requests = try slice(chat, from: "private func frontRequests(", to: "private func backReady(")
+        let requests = try slice(chat, from: "static func hubRequests(", to: "private func dropFiles(")
         for condition in [
-            "if !light, model.isHeadSelected, !model.isHeadSpaceReadOnly {",
+            "model.isHeadSelected, !model.isHeadSpaceReadOnly {",
             "isHeadSelected: model.isHeadSelected, isHeadSpaceReadOnly: model.isHeadSpaceReadOnly,",
             "watchedTopicID: model.headSecureInputTopicID, topicID: topic.id) {",
         ] {
@@ -932,7 +1088,7 @@ private struct FlipHost: View {
         }
         #expect(front.contains("if !light, DeviceActivityModel.shared.request?.topicID == topic.id {"))
         #expect(try SourceFiles.terminalView("DeviceApprovalView.swift").contains("if device.state == .pending, let request = device.request {"))
-        #expect(requests.contains("if !light, device.state == .pending, let request = device.request, request.topicID == topic.id {"))
+        #expect(requests.contains("if device.state == .pending, let request = device.request, request.topicID == topic.id {"))
         #expect(chat.contains("let pending = model.pendingForSelectedTopic") && requests.contains("model.pendingForSelectedTopic.map"))
     }
 

@@ -47,24 +47,56 @@ struct SceneCanvas: NSViewRepresentable {
         private var link: CADisplayLink?
         private var timer: Timer?
 
+        private var isVisible: Bool {
+            window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
+        }
+
+        var isClockRunning: Bool { link != nil || timer != nil }
+
         func configure(_ next: SceneCanvas?) {
-            let restart = scene?.running != next?.running || scene?.interval != next?.interval
+            let clockChanged = scene?.running != next?.running || scene?.interval != next?.interval
             scene = next
-            if restart { resetClock() }
-            needsDisplay = true
+            if clockChanged {
+                stopClock()
+                refreshClock()
+            } else if isClockRunning {
+                needsDisplay = true
+            }
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            resetClock()
+            let center = NotificationCenter.default
+            let name = NSWindow.didChangeOcclusionStateNotification
+            center.removeObserver(self, name: name, object: nil)
+            if let window { center.addObserver(self, selector: #selector(refreshClock), name: name, object: window) }
+            stopClock()
+            refreshClock()
         }
 
-        private func resetClock() {
+        override func viewDidHide() {
+            super.viewDidHide()
+            refreshClock()
+        }
+
+        override func viewDidUnhide() {
+            super.viewDidUnhide()
+            refreshClock()
+        }
+
+        private func stopClock() {
             link?.invalidate()
             link = nil
             timer?.invalidate()
             timer = nil
-            guard window != nil, let scene, scene.running else { return }
+        }
+
+        @objc private func refreshClock() {
+            guard let scene, scene.running, isVisible else {
+                stopClock()
+                return
+            }
+            guard !isClockRunning else { return }
             if let interval = scene.interval, interval >= 0.5 {
                 let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated { self?.tick() }
@@ -81,14 +113,14 @@ struct SceneCanvas: NSViewRepresentable {
                 self.link = link
                 link.add(to: .main, forMode: .common)
             }
+            needsDisplay = true
         }
 
         @objc private func tick() { needsDisplay = true }
         override var wantsUpdateLayer: Bool { true }
 
         override func updateLayer() {
-            guard let scene, scene.running, let layer, let window, window.occlusionState.contains(.visible),
-                  !isHiddenOrHasHiddenAncestor, !bounds.isEmpty else { return }
+            guard let scene, scene.running, let layer, let window, isVisible, !bounds.isEmpty else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             scene.paint(layer, Date(), bounds.size, window.backingScaleFactor)

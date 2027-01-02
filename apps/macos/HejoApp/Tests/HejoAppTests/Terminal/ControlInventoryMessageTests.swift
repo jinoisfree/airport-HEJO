@@ -269,14 +269,14 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
 
         h.server.emit("message.activity", id: "e-1", data: EventJSON.activity(message: "msg_run", Fixture.activity("act_1", name: "web_search", context: "레퍼런스 검색", state: "running", ended: nil)))
         #expect(await waitUntil { running()?.activities.count == 1 })
-        #expect(ActivityText.workLine(activities: running()?.activities ?? [], hasText: false) == "도구 사용 중 · web_search · 레퍼런스 검색")
+        #expect(ActivityText.workLine(activities: running()?.activities ?? [], hasText: false) == "웹 검색 중")
 
         // 같은 id는 같은 활동의 갱신이라 늘지 않고, 다음 활동(스킬)이 시작하면 문구가 바뀐다.
         h.server.emit("message.activity", id: "e-2", data: EventJSON.activity(message: "msg_run", Fixture.activity("act_1", name: "web_search", context: "레퍼런스 검색", state: "done")))
         h.server.emit("message.activity", id: "e-3", data: EventJSON.activity(message: "msg_run", Fixture.activity("act_2", kind: "skill", name: "skill_view", state: "running", ended: nil)))
         #expect(await waitUntil { running()?.activities.count == 2 })
         #expect(running()?.activities.first?.state == .done)
-        #expect(ActivityText.workLine(activities: running()?.activities ?? [], hasText: false) == "스킬 읽는 중")   // context가 없으면 도구 이름을 스킬 이름처럼 보이지 않는다
+        #expect(ActivityText.workLine(activities: running()?.activities ?? [], hasText: false) == "스킬 읽기 중")
 
         // 활동 이벤트만으로는 중지 요청이 나가지 않는다(작업 줄에는 중지 동작이 없다).
         #expect(!m.isStopRequested("atlas"))
@@ -328,7 +328,7 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         #expect(activities.count == 50 && activities.first?.id == "act_2" && activities.last?.id == "act_51")
     }
 
-    // H5: 끝난 답 아래 '도구 N개 · 스킬 M개 사용' → 펼치면 순서대로 이름·요약·상태·걸린 시간, 다른 주제에 다녀와 다시 열어도 같다(저장된 활동).
+    // H5: '도구 N개 · 스킬 M개 사용'을 펼치면 동작·상태·걸린 시간이 같은 순서로 보인다.
     @Test func h5_usageListSummarizesExpandsAndSurvivesReopen() async {
         let h = await TerminalHarness.make()
         let m = h.model
@@ -337,10 +337,10 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         #expect(!m.expandedActivities.contains("msg_a1"))
         await m.perform(.toggleActivityList(messageID: "msg_a1"))
         #expect(m.expandedActivities.contains("msg_a1"))
-        let rows = (answer()?.activities ?? []).map { ($0.label, $0.context ?? "", ActivityText.stateLabel($0.state), ActivityText.duration(of: $0) ?? "") }
+        let rows = (answer()?.activities ?? []).map { (ActivityText.action(for: $0), ActivityText.stateLabel($0.state), ActivityText.duration(of: $0) ?? "") }
         #expect(rows.count == 2)
-        #expect(rows[0] == ("web_search", "경쟁 사이트 비교", "완료", "2초"))
-        #expect(rows[1] == ("skill_view", "screenshot-compare", "완료", "5초"))
+        #expect(rows[0] == ("웹 검색", "완료", "2초"))
+        #expect(rows[1] == ("스킬 읽기", "완료", "5초"))
 
         await m.perform(.selectTopic("topic_b"))
         await m.perform(.selectTopic("topic_a"))

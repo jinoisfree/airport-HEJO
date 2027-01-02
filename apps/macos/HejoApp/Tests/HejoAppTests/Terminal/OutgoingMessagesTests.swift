@@ -218,6 +218,24 @@ import Testing
         #expect(ids(state, [user("u1", 1), answer("a1", 3)]) == ["u1", "c1", "a1", "c2"])
     }
 
+    @Test func acceptedMessageAndBothRepliesKeepServerOrderWhenThePageReturns() {
+        var state = outgoing(typed("c1"))
+        let old = user("u1", 1)
+        let saved = user("u2", 2)
+        let followup = Message(
+            id: "background", topicID: "t", seq: 3, authorKind: .agent, authorProfile: "mira",
+            text: "후속 답", state: .completed, createdAt: "", followUp: true
+        )
+        let ordinary = answer("ordinary", 4, .completed)
+
+        state.accept(id: "c1", as: saved)
+        #expect(ids(state, [old, ordinary]) == ["u1", "c1", "ordinary"])
+        let refreshed = [old, saved, followup, ordinary]
+        state.prune(topicID: "t", items: refreshed, isLoaded: true)
+        state.accept(id: "c1", as: saved)
+        #expect(ids(state, refreshed) == ["u1", "c1", "background", "ordinary"])
+    }
+
     // 규칙: 다른 주제의 글은 보이지 않고, 보내는 중 판정도 주제별이다.
     @Test func topicsAreSeparate() {
         var state = outgoing(typed("c1"), typed("d1", topic: "other"))

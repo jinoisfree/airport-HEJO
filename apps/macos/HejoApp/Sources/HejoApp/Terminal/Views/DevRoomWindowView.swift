@@ -11,6 +11,7 @@ enum DevRoomWindow {
     static let help = "눌러서 개발 화면으로 뒤집기"
     static let loadingText = "개발팀장 작업 기록을 불러오는 중이에요."
     static let failedText = "개발팀장 작업 기록을 불러오지 못했어요."
+    static let unavailableText = "이 주제의 개발팀장 연결을 확인할 수 없어요."
     static let emptyText = "아직 표시할 진행 기록이 없어요."
     static let unknownHold = "개발이 멈췄습니다. 개발 화면에서 확인하세요."
 
@@ -61,7 +62,7 @@ enum DevRoomWindow {
     /// 모델이 지금 들고 있는 이 작업의 최근 행. 다른 작업을 고른 상태면 비어 있다.
     /// 뒷면에서 다른 탭을 고르면 모델은 그 탭만 갱신하므로, 창도 뒷면과 같은 탭을 보인다.
     @MainActor static func rows(in workspace: StudioWorkspaceModel, for link: DevLink) -> [StudioChatRow] {
-        guard workspace.selectedJob?.jobID == link.jobID else { return [] }
+        guard workspace.visible, HubPairedMonitor.matchingJob(link: link, workspace: workspace) != nil else { return [] }
         let other = workspace.otherTab != nil
         return recentRows(other ? workspace.visibleTabTimeline : workspace.timeline, otherTab: other)
     }
@@ -69,7 +70,8 @@ enum DevRoomWindow {
     /// 그릴 행이 없을 때의 한 줄 글.
     @MainActor static func placeholder(in workspace: StudioWorkspaceModel, for link: DevLink) -> String {
         if workspace.statusError != nil || workspace.listError != nil { return failedText }
-        guard workspace.selectedJob?.jobID == link.jobID else { return loadingText }
+        guard workspace.visible, workspace.selectedJob?.jobID == link.jobID else { return loadingText }
+        guard HubPairedMonitor.matchingJob(link: link, workspace: workspace) != nil else { return unavailableText }
         // `changes`와 `tabTimelineID`는 상태 응답을 한 번 받은 뒤에만 값이 있다.
         return workspace.hasReadTimeline ? emptyText : loadingText
     }
@@ -109,6 +111,7 @@ struct DevRoomWindowView: View {
                 Color.clear.contentShape(RoundedRectangle(cornerRadius: 10))
             }
             .buttonStyle(.plain)
+            .disabled(workspace.selectedID == link.jobID && HubPairedMonitor.matchingJob(link: link, workspace: workspace) == nil)
             .help(DevRoomWindow.help)
             .accessibilityLabel(Text(verbatim: DevRoomWindow.accessibilityLabel(for: link)))
             .accessibilityIdentifier("chat.devRoomWindow")

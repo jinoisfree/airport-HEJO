@@ -31,6 +31,8 @@ enum TopicGroupMetrics {
 /// 필터 아래의 한 줄: 전체와 묶음 탭, 찾기, 넘친 탭과 묶음 편집.
 struct TopicGroupShelf: View {
     let model: TerminalModel
+    var alwaysShowsSearch = false
+    var firstTopicID: String?
     @Local private var room: CGFloat = 0
     @Local private var isEditing = false
 
@@ -71,13 +73,20 @@ struct TopicGroupShelf: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
-                iconButton("magnifyingglass", TopicGroupText.searchTitle) {
-                    if desk.isSearching { desk.endSearch() } else { desk.isSearching = true }
+                if alwaysShowsSearch {
+                    iconButton("magnifyingglass", TopicGroupText.searchTitle) { desk.requestSearchFocus() }
+                        .keyboardShortcut("f", modifiers: .command)
+                } else {
+                    iconButton("magnifyingglass", TopicGroupText.searchTitle) {
+                        if desk.isSearching { desk.endSearch() } else { desk.requestSearchFocus() }
+                    }
                 }
                 if desk.isSupported == true { more(tabs.enumerated().filter { !kept.contains($0.offset) }.map(\.element)) }
             }
             .frame(height: TopicGroupMetrics.shelfHeight)
-            if desk.isSearching { TopicGroupSearchField(model: model) }
+            if alwaysShowsSearch || desk.isSearching {
+                TopicGroupSearchField(model: model, firstTopicID: firstTopicID)
+            }
         }
         .padding(.horizontal, 4)
     }
@@ -127,6 +136,7 @@ struct TopicGroupShelf: View {
 
 private struct TopicGroupSearchField: View {
     let model: TerminalModel
+    let firstTopicID: String?
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -136,8 +146,15 @@ private struct TopicGroupSearchField: View {
             TextField(desk.tab == .all ? "주제 검색" : "묶음 안에서 검색", text: Binding(get: { desk.search }, set: { desk.find($0) }))
                 .textFieldStyle(.plain).font(.system(size: 12))
                 .focused($isFocused)
-                .onKeyPress(.escape) { desk.endSearch(); return .handled }
-                .onSubmit { if let first = model.boardTopics.first, desk.hasSearch { model.submit(.selectTopic(first.id)) } }
+                .onKeyPress(.escape) {
+                    let window = NSApp.keyWindow
+                    guard (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+                          (window as? TerminalPanel)?.composingEscape != true else { return .ignored }
+                    desk.endSearch()
+                    isFocused = false
+                    return .handled
+                }
+                .onSubmit { if let firstTopicID, desk.hasSearch { model.submit(.selectTopic(firstTopicID)) } }
                 .accessibilityLabel(TopicGroupText.searchTitle)
             Button { desk.endSearch() } label: {
                 Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(TerminalPalette.boardDim)
@@ -148,7 +165,8 @@ private struct TopicGroupSearchField: View {
         .padding(.horizontal, 8).frame(height: 28)
         .background(Color(hex: 0x151A21), in: RoundedRectangle(cornerRadius: 7))
         .padding(.vertical, 5)
-        .onAppear { isFocused = true }
+        .onAppear { if desk.isSearching { isFocused = true } }
+        .onChange(of: desk.searchFocusRequest) { _, _ in isFocused = true }
     }
 }
 

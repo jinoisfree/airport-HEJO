@@ -28,39 +28,10 @@ struct FlightStep: Identifiable, Equatable {
             let failure = activity.state == .failed ? ActivityText.stateLabel(.failed) : nil
             let trailing = [failure, ActivityText.duration(of: activity)].compactMap { $0 }.joined(separator: " · ")
             rows.append(FlightStep(
-                id: activity.id, number: rows.count + skipped + 1, text: text(for: activity, detail: mode == .detailed),
+                id: activity.id, number: rows.count + skipped + 1,
+                text: ActivityText.line(for: activity, detail: mode == .detailed),
                 trailing: trailing, state: activity.state))
         }
         return rows
-    }
-
-    private static func text(for activity: Activity, detail: Bool) -> String {
-        let action: String
-        var summary = detail ? activity.context : nil
-        if ActivityText.isSkillRead(activity) {
-            action = activity.name == "skill_view" ? "스킬 읽기" : "스킬 관리"
-            let (skill, path) = ActivityText.skillContext(activity.context)
-            summary = detail ? [skill, path].compactMap { $0 }.joined(separator: " · ") : skill
-        } else if let browser = ActivityText.browserStep(activity) {
-            action = browser.action
-            summary = detail ? browser.summary : nil
-        } else {
-            action = switch activity.name {
-            case "skills_list": "스킬 목록 확인"
-            case "web_search": "웹 검색"
-            case "web_extract": "웹페이지 읽기"
-            case "read_file": "파일 읽기"
-            case "write_file": "파일 쓰기"
-            case "patch": "파일 수정"
-            case "search_files": "파일 검색"
-            case "terminal": "명령 실행"
-            case "execute_code": "코드 실행"
-            case "delegate_task": "작업 위임"
-            default: activity.kind == .skill ? "스킬 확인" : "도구 사용"
-            }
-        }
-        let title = activity.state == .running ? action + " 중" : action
-        guard let summary, !summary.isEmpty else { return title }
-        return title + " · " + summary
     }
 }

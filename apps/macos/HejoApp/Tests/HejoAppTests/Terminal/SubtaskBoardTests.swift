@@ -236,12 +236,13 @@ extension SubtaskBoardTests {
 }
 
 extension SubtaskBoardTests {
-    func instructed(_ stamps: [String?], waiting: Bool = false) throws -> TopicSubtasks {
+    func instructed(_ stamps: [String?], waiting: Bool = false, numbers: [String?] = []) throws -> TopicSubtasks {
         var items: [[String: String]] = []
         for (index, stamp) in stamps.enumerated() {
             var item = ["id": String(index), "title": ["파일 붙이기", "웹 입력창", "맥 입력창", "먼저 읽기", "일정 확인"][index],
                         "state": waiting ? "waiting" : "working", "model": "Opus 5.6", "reasoning": "medium"]
             item["instructed_at"] = stamp
+            if numbers.indices.contains(index) { item["instruction_id"] = numbers[index] }
             items.append(item)
         }
         let data = try JSONSerialization.data(withJSONObject: ["revision": "v", "items": items])
@@ -270,6 +271,138 @@ extension SubtaskBoardTests {
         #expect(InstructionLight.glow(after: 3) == 1)
         #expect(InstructionLight.glow(after: 6) < 1 && InstructionLight.glow(after: 6) > 0)
         #expect(InstructionLight.glow(after: 8) == 0)
+    }
+
+    @Test func sameTimeOnPreviouslyShownBranchesDoesNotCollapse() throws {
+        let timestamp = "2026-12-31T02:01:00Z"
+        var inbox = InstructionInbox()
+        inbox.receive(try instructed([timestamp]), animate: false, now: 1)
+        inbox.receive(try instructed([timestamp, nil]), animate: true, now: 2)
+        let after = try instructed([timestamp, timestamp])
+        inbox.receive(after, animate: true, now: 3)
+        let notice = try #require(inbox.unread["1"])
+        #expect(inbox.unread.keys.sorted() == ["1"])
+        #expect(notice.start == 3)
+        inbox.read("1", notice: notice)
+        inbox.receive(after, animate: true, now: 4)
+        #expect(inbox.unread.isEmpty)
+    }
+
+    @Test func sameTimeOnOneBranchUsesIdentityAcrossReconnectAndRead() throws {
+        let timestamp = "2026-12-31T02:01:00Z"
+        let memory = SubtaskBoardMemory()
+        memory.attach(server: "same", user: "owner")
+        var topic = Topic(id: "topic", projectID: "example", title: "갈래", flightNo: 1, flightCode: "HJ001",
+                          status: .boarding, createdAt: timestamp, updatedAt: timestamp)
+        func send(_ number: String, event: String) throws {
+            topic.subtasks = try instructed([timestamp], numbers: [number])
+            memory.accept(topic, eventID: event)
+        }
+        try send("ins_baseline", event: "event-1")
+        try send("ins_first", event: "event-2")
+        let previousReceipt = try #require(memory.inboxes["topic"]?.unread["0"])
+        #expect(previousReceipt.instructionID == "ins_first")
+        memory.pause()
+        memory.attach(server: "same", user: "owner")
+        try send("ins_second", event: "event-3")
+        #expect(memory.inboxes["topic"]?.unreadCount == 2)
+        #expect(memory.inboxes["topic"]?.unread["0"] == previousReceipt)
+        memory.read(topic: "topic", item: "0", notice: previousReceipt)
+        let secondReceipt = try #require(memory.inboxes["topic"]?.unread["0"])
+        #expect(secondReceipt.instructionID == "ins_second")
+        memory.read(topic: "topic", item: "0", notice: previousReceipt)
+        #expect(memory.inboxes["topic"]?.unread["0"] == secondReceipt)
+        memory.read(topic: "topic", item: "0", notice: secondReceipt)
+        try send("ins_first", event: "event-4")
+        try send("ins_second", event: "event-5")
+        #expect(memory.inboxes["topic"]?.unread.isEmpty == true)
+    }
+
+    @Test func timestampOnlyFallbackDoesNotReplaceAnIdentifiedInstruction() throws {
+        let timestamp = "2026-12-31T02:01:00Z", newer = "2026-12-31T02:01:01Z"
+        var inbox = InstructionInbox()
+        inbox.receive(try instructed([timestamp], numbers: ["ins_first"]), animate: false, now: 0)
+        inbox.receive(try instructed([newer]), animate: true, now: 1)
+        #expect(inbox.unread.isEmpty)
+        inbox.receive(try instructed([timestamp], numbers: ["ins_second"]), animate: true, now: 2)
+        #expect(inbox.unread["0"]?.instructionID == "ins_second")
+    }
+
+    @Test func numberedStreamKeepsEventOrderAcrossClockCorrection() throws {
+        let early = "2026-12-31T02:01:00Z", late = "2026-12-31T02:01:01Z"
+        var inbox = InstructionInbox()
+        inbox.receive(try instructed([early], numbers: ["ins_base"]), animate: false, now: 0, ordered: true)
+        inbox.receive(try instructed([late], numbers: ["ins_first"]), animate: false, now: 1, ordered: true)
+        inbox.receive(try instructed([early], numbers: ["ins_second"]), animate: false, now: 2, ordered: true)
+        #expect(inbox.unreadCount == 2)
+        let first = try #require(inbox.unread["0"])
+        #expect(first.instructionID == "ins_first")
+        inbox.read("0", notice: first)
+        #expect(inbox.unread["0"]?.instructionID == "ins_second")
+    }
+
+    @Test func newBranchWithSameTimestampUsesItsOwnIdentity() throws {
+        let time = "2026-12-31T02:01:00Z"
+        var inbox = InstructionInbox()
+        inbox.receive(try instructed([time], numbers: ["ins_first"]), animate: false, now: 0, ordered: true)
+        let next = try instructed([time, time], numbers: ["ins_first", "ins_second"])
+        inbox.receive(next, animate: false, now: 1, ordered: true)
+        #expect(inbox.unread.keys.sorted() == ["1"])
+        let second = try #require(inbox.unread["1"])
+        #expect(second.instructionID == "ins_second")
+        inbox.read("1", notice: second)
+        inbox.receive(next, animate: false, now: 2, ordered: true)
+        #expect(inbox.unread.isEmpty)
+    }
+
+    @Test func pauseDoesNotRestartTheFirstLightOrSkipQueuedInstruction() throws {
+        let time = "2026-12-31T02:01:00Z"
+        var inbox = InstructionInbox()
+        inbox.receive(try instructed([time], numbers: ["ins_base"]), animate: false, now: 0, ordered: true)
+        inbox.receive(try instructed([time], numbers: ["ins_a"]), animate: false, now: 1, ordered: true)
+        inbox.present(["0"], now: 10)
+        #expect(inbox.unread["0"]?.start == 10)
+        inbox.stop(now: 12)
+        inbox.receive(try instructed([time], numbers: ["ins_b"]), animate: false, now: 14, ordered: true)
+        inbox.present(["0"], now: 20)
+        #expect(inbox.unreadCount == 2)
+        let first = try #require(inbox.unread["0"])
+        #expect(first.instructionID == "ins_a" && first.start == nil)
+        inbox.read("0", notice: first, nextStart: 21)
+        #expect(inbox.unread["0"]?.instructionID == "ins_b")
+        #expect(inbox.unread["0"]?.start == 21)
+    }
+
+    @Test func laterLiveProofMovesOnlyTheUnshownRecoveredNumber() throws {
+        let time = "2026-12-31T02:01:00Z", token = UUID()
+        var inbox = InstructionInbox()
+        inbox.receive(try instructed([time], numbers: ["ins_base"]), animate: false, now: 0, ordered: true)
+        inbox.beginRecovery(token)
+        inbox.receive(try instructed([time], numbers: ["ins_c"]), animate: false, now: 1,
+                      ordered: true, recoveryInput: .live(token))
+        let d = try instructed([time], numbers: ["ins_d"])
+        inbox.receive(d, animate: false, now: 2, recoveryInput: .page(token))
+        inbox.endRecovery(token)
+        #expect(inbox.unread["0"]?.instructionID == "ins_d")
+        inbox.receive(d, animate: false, now: 3, ordered: true)
+        #expect(inbox.unreadCount == 2)
+        let first = try #require(inbox.unread["0"])
+        #expect(first.instructionID == "ins_c")
+        inbox.read("0", notice: first)
+        let second = try #require(inbox.unread["0"])
+        #expect(second.instructionID == "ins_d")
+        inbox.read("0", notice: second)
+        inbox.receive(d, animate: false, now: 4, ordered: true)
+        #expect(inbox.unreadCount == 0)
+    }
+
+    @Test func summaryCountsOnlyDisplayedWorkStates() throws {
+        let items = ["working", "waiting", "blocked", "done", "future"].enumerated().map { index, state in
+            ["id": String(index), "title": "갈래", "state": state]
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["revision": "summary", "items": items])
+        let tasks = try JSONDecoder().decode(TopicSubtasks.self, from: data)
+        #expect(SubtaskFold(tasks).summary == "작업 5 · 진행 1 · 대기 1 · 막힘 1 · 끝남 1 · 상태 미확인 1")
     }
 }
 

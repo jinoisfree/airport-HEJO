@@ -36,7 +36,7 @@ struct HeadDevRoomsTests {
     @Test func draftSurvivesLeavingTheTopic() async throws {
         let rooms = HeadDevRooms()
         let fake = FakeStudioSessionClient()
-        await fake.setJobs([F.leadJob("L")])
+        await fake.setJobs([F.leadJob("L", topicID: "topic-L")])
         let link = DevLink(jobID: "L", topicID: "topic-L", flight: "HJ042", title: "답 복사 버튼 추가", lead: "dev")
         let session = HeadDevSession(client: fake, server: { "server-1" })
         _ = rooms.session(topicID: "t", jobID: "L") { session }
@@ -77,14 +77,73 @@ struct HeadDevRoomsTests {
             _ = rooms.session(topicID: "t\(index)", jobID: "L\(index)") { sessions[index] }
         }
         #expect(shown(sessions) == [true, true, true, true, true])
+        for index in 0..<HeadDevRooms.limit { sessions[index].detach() }
         #expect(kept(rooms, "t0", "L0") === sessions[0])                    // 가장 먼저 만든 것을 방금 다시 썼다
         let last = HeadDevRooms.limit
         _ = rooms.session(topicID: "t\(last)", jobID: "L\(last)") { sessions[last] }
-        #expect(shown(sessions) == [true, false, true, true, true])
         #expect(kept(rooms, "t1", "L1") == nil)
         for index in sessions.indices where index != 1 {
             #expect(kept(rooms, "t\(index)", "L\(index)") === sessions[index])
         }
+    }
+
+    @Test func deferredTrimRunsWhenTheLastProtectedInputClears() async throws {
+        let rooms = HeadDevRooms()
+        let fake = FakeStudioSessionClient()
+        let job = F.leadJob("L", topicID: "topic-L")
+        await fake.setJobs([job])
+        let link = DevLink(jobID: "L", topicID: "topic-L", flight: "HJ042", title: "개발", lead: "dev")
+        let sessions = (0...HeadDevRooms.limit).map { _ in
+            HeadDevSession(client: fake, server: { "server-1" })
+        }
+        for (index, session) in sessions.enumerated() {
+            _ = rooms.session(topicID: "t\(index)", jobID: "L") { session }
+            await session.attach(link)
+            try #require(session.workspace.selectedID == "L")
+            switch index {
+            case 0: session.workspace.text = " \n"
+            case 1: session.workspace.cardDrafts.keep("답변 초안", for: .init(job: "L", kind: .question, card: "q"))
+            case 2: session.workspace.photoDrafts["L"] = [StudioPhoto(id: "p", name: "test.png", mime: "image/png", data: Data([1]), preview: nil)]
+            case 3: session.workspace.inputComposing = true
+            default: session.workspace.reviewing = job
+            }
+            session.detach()
+        }
+        #expect(sessions.allSatisfy { $0.workspace.selectedID == "L" })
+
+        sessions[1].workspace.cardDrafts.clear()
+        #expect(await waitFor { sessions[1].workspace.selectedID == nil })
+        for index in sessions.indices where index != 1 {
+            #expect(kept(rooms, "t\(index)", "L") === sessions[index])
+        }
+    }
+
+    @Test func hiddenSendKeepsItsRoomUntilCompletion() async throws {
+        let rooms = HeadDevRooms()
+        let fake = FakeStudioSessionClient()
+        let job = F.leadJob("L", topicID: "topic-L")
+        await fake.setJobs([job])
+        await fake.script("message", .success(job))
+        let sending = HeadDevSession(client: fake, server: { "server-1" })
+        _ = rooms.session(topicID: "sending", jobID: "L") { sending }
+        await sending.attach(DevLink(jobID: "L", topicID: "topic-L", flight: "HJ042", title: "개발", lead: "dev"))
+        sending.workspace.text = "보낼 글"
+        let gate = StudioGate()
+        await fake.hold("message", gate)
+        let send = Task { await sending.workspace.send() }
+        #expect(await waitFor { await fake.count("message") == 1 })
+        sending.workspace.text = ""
+        sending.detach()
+        for index in 0..<HeadDevRooms.limit {
+            _ = rooms.session(topicID: "t\(index)", jobID: "J\(index)") { devSession() }
+        }
+        #expect(kept(rooms, "sending", "L") === sending)
+        #expect(sending.workspace.inFlight == ["L"])
+
+        await gate.open()
+        await send.value
+        #expect(await waitFor { sending.workspace.selectedID == nil })
+        #expect(await fake.count("message") == 1)
     }
 
     @Test func dropAndResetDetach() {

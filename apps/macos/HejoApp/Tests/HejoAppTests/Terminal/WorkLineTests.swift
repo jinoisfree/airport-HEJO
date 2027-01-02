@@ -71,56 +71,47 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
 
     @Test func activityWording() {
         #expect(ActivityText.line(for: step("t", kind: .thinking, name: "thinking", state: .running)) == "생각 중")
-        #expect(ActivityText.line(for: step("t", name: "terminal", context: "ls -la")) == "도구 사용 중 · terminal · ls -la")
-        #expect(ActivityText.line(for: step("t", name: "terminal", context: "ls -la"), detail: false) == "도구 사용 중 · terminal")
+        #expect(ActivityText.line(for: step("t", name: "terminal", context: "ls -la", state: .running)) == "명령 실행 중")
+        #expect(ActivityText.line(for: step("t", name: "terminal", context: "ls -la"), detail: false) == "명령 실행")
         var labeled = step("t", name: "web_search")
-        labeled.label = "웹 검색"
-        #expect(ActivityText.line(for: labeled) == "도구 사용 중 · 웹 검색")
-        // 스킬 이름은 context에서만: 있음 / 없음 / 빈 글 / ` → ` 포함 / 40자 초과.
-        #expect(ActivityText.line(for: step("s", kind: .skill, name: "skill_view", context: "alpha")) == "스킬 읽는 중 · alpha")
-        #expect(ActivityText.line(for: step("s", kind: .skill, name: "skill_view")) == "스킬 읽는 중")
-        #expect(ActivityText.line(for: step("s", kind: .skill, name: "skill_view", context: "  ")) == "스킬 읽는 중")
+        labeled.label = "검색: user@example.com"
+        #expect(ActivityText.line(for: labeled) == "웹 검색")
+        #expect(ActivityText.line(for: step("s", kind: .skill, name: "skill_view", context: "alpha")) == "스킬 읽기")
+        #expect(ActivityText.line(for: step("s", kind: .skill, name: "skill_view", state: .running)) == "스킬 읽기 중")
         #expect(ActivityText.line(for: step("s", kind: .skill, name: "skill_manage", context: "  beta   kit  → refs/notes.md"))
-            == "스킬 읽는 중 · beta kit · refs/notes.md")
+            == "스킬 관리")
         #expect(ActivityText.line(for: step("s", kind: .skill, name: "skill_view", context: "beta → notes.md"), detail: false)
-            == "스킬 읽는 중 · beta")
-        let longName = String(repeating: "가", count: 41)
-        #expect(ActivityText.line(for: step("s", kind: .skill, name: "skill_view", context: longName))
-            == "스킬 읽는 중 · " + String(repeating: "가", count: 39) + "…")
-        let exact = String(repeating: "나", count: 40)
-        #expect(ActivityText.line(for: step("s", kind: .skill, name: "skill_view", context: exact)) == "스킬 읽는 중 · " + exact)
-        // 그 밖의 skill* 도구.
-        #expect(ActivityText.line(for: step("s", kind: .skill, name: "skills_list", context: "all")) == "스킬 확인 중 · skills_list")
+            == "스킬 읽기")
+        #expect(ActivityText.line(for: step("s", kind: .skill, name: "skills_list", context: "all")) == "스킬 목록 확인")
     }
 
-    // 브라우저 도구는 이름 대신 `브라우저 조작 중 · 설명`. 상태와 상관없이 작업 줄 문구는 같다.
+    // 브라우저의 고정 동작과 시작 상태를 함께 표시한다.
     @Test func browserWording() {
         for state in [ActivityState.running, .done, .failed] {
+            let browser = state == .running ? "브라우저 조작 중" : "브라우저 조작"
             let activity = step("b", name: "browser_exec", context: "날짜 고르는 중", state: state)
-            #expect(ActivityText.line(for: activity) == "브라우저 조작 중 · 날짜 고르는 중")
-            #expect(ActivityText.line(for: activity, detail: false) == "브라우저 조작 중")
+            #expect(ActivityText.line(for: activity) == browser + " · 브라우저 명령 실행")
+            #expect(ActivityText.line(for: activity, detail: false) == browser)
             let vault = step("v", name: "browser_vault", context: "카드", state: state)
-            #expect(ActivityText.line(for: vault) == "저장된 로그인·카드 입력 중")
+            #expect(ActivityText.line(for: vault) == (state == .running ? "저장된 로그인·카드 입력 중" : "저장된 로그인·카드 입력"))
         }
-        #expect(ActivityText.line(for: step("b", name: "browser_snapshot")) == "브라우저 조작 중")
-        // 입력한 글은 설명이 아니다.
-        #expect(ActivityText.line(for: step("b", name: "browser_type", context: "홍길동")) == "브라우저 조작 중")
-        // `browser_`로 시작하지 않으면 그대로다.
+        #expect(ActivityText.line(for: step("b", name: "browser_snapshot")) == "브라우저 조작 · 페이지 상태 확인")
+        #expect(ActivityText.line(for: step("b", name: "browser_type", context: "홍길동")) == "브라우저 조작 · 화면에 글 입력")
         #expect(ActivityText.line(for: step("b", name: "hejo_browser", context: "https://example.com"))
-            == "도구 사용 중 · hejo_browser · https://example.com")
+            == "도구 사용")
     }
 
     @Test(arguments: [
         "3월 5일 (왕복) 선택", "'다음' 버튼 누르기", "KTX(서울) 예매 화면 여는 중", "example.com에서 가격 비교", "[MacBook] 날짜 고르는 중",
         "Pick a date", "Check today's price",
     ])
-    func browserKeepsReadableSummary(_ context: String) {
-        #expect(ActivityText.line(for: step("b", name: "browser_exec", context: context)) == "브라우저 조작 중 · " + context)
+    func browserUsesFixedSummaryForReadableContext(_ context: String) {
+        #expect(ActivityText.line(for: step("b", name: "browser_exec", context: context)) == "브라우저 조작 · 브라우저 명령 실행")
     }
 
     @Test(arguments: ["# 날짜 고르는 중", "## 날짜 고르는 중", "// 날짜 고르는 중"])
-    func browserShowsCommentWithoutMark(_ context: String) {
-        #expect(ActivityText.line(for: step("b", name: "browser_exec", context: context)) == "브라우저 조작 중 · 날짜 고르는 중")
+    func browserUsesFixedSummaryForComments(_ context: String) {
+        #expect(ActivityText.line(for: step("b", name: "browser_exec", context: context)) == "브라우저 조작 · 브라우저 명령 실행")
     }
 
     @Test(arguments: [
@@ -129,7 +120,7 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
         "document.title[0]", "\"확인\"", "#submit", ".price", "@e5", "button#submit", "//div/a", "  ", "#",
     ])
     func browserHidesCodeAndAddress(_ context: String) {
-        #expect(ActivityText.line(for: step("b", name: "browser_exec", context: context)) == "브라우저 조작 중")
+        #expect(ActivityText.line(for: step("b", name: "browser_exec", context: context)) == "브라우저 조작 · 브라우저 명령 실행")
     }
 
     // MARK: REQ-HV11-02 AC-02 지나간 단계
@@ -146,11 +137,11 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
         ]
         let steps = prefs.workSteps(activities: activities)
         #expect(steps.steps.map(\.id) == ["a2", "a3", "a4"])
-        #expect(steps.steps.map(\.text) == ["도구 사용 중 · tool_2", "스킬 읽는 중 · alpha", "도구 사용 중 · tool_4"])
+        #expect(steps.steps.map(\.text) == ["도구 사용", "스킬 읽기", "도구 사용"])
         #expect(steps.steps.allSatisfy { $0.trailing == "2초" && !$0.failed })
         #expect(steps.earlierCount == 1)
         #expect(steps.earlierText == "이전 1단계")
-        #expect(prefs.workLine(activities: activities, hasText: false) == "도구 사용 중 · tool_5")
+        #expect(prefs.workLine(activities: activities, hasText: false) == "도구 사용 중")
 
         // 끝난 단계가 3개 이하면 `이전 N단계` 줄이 없다. 생각은 세지 않는다.
         let few = prefs.workSteps(activities: Array(activities.prefix(4)))
@@ -169,22 +160,22 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
         #expect(steps.steps.map(\.failed) == [false, true])
         #expect(steps.steps[1].trailing == "실패 · 2초")
         #expect(steps.steps[0].trailing == "2초")
-        #expect(steps.steps[1].text == "도구 사용 중 · terminal")
+        #expect(steps.steps[1].text == "명령 실행")
     }
 
     // AC-03: S15 세 모드 — 자세히는 요약 포함, 요약은 이름까지, 끔은 지나간 단계 없이 안내만.
     @Test func s15ModesShapeWorkLine() {
         let activities = [
-            step("a", name: "web_search", context: "경쟁 비교"),
-            step("b", name: "terminal", context: "ls -la", state: .running, second: 4),
+            step("a", name: "browser_navigate", context: "https://example.com"),
+            step("b", name: "browser_exec", context: "날짜 고르는 중", state: .running, second: 4),
         ]
         let (detailed, c1) = preferences(.detailed); defer { c1() }
-        #expect(detailed.workSteps(activities: activities).steps.map(\.text) == ["도구 사용 중 · web_search · 경쟁 비교"])
-        #expect(detailed.workLine(activities: activities, hasText: false) == "도구 사용 중 · terminal · ls -la")
+        #expect(detailed.workSteps(activities: activities).steps.map(\.text) == ["브라우저 조작 · 페이지 열기"])
+        #expect(detailed.workLine(activities: activities, hasText: false) == "브라우저 조작 중 · 브라우저 명령 실행")
 
         let (summary, c2) = preferences(.summary); defer { c2() }
-        #expect(summary.workSteps(activities: activities).steps.map(\.text) == ["도구 사용 중 · web_search"])
-        #expect(summary.workLine(activities: activities, hasText: false) == "도구 사용 중 · terminal")
+        #expect(summary.workSteps(activities: activities).steps.map(\.text) == ["브라우저 조작"])
+        #expect(summary.workLine(activities: activities, hasText: false) == "브라우저 조작 중")
 
         let (off, c3) = preferences(.off); defer { c3() }
         #expect(off.workSteps(activities: activities) == .empty)
@@ -200,18 +191,18 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
         #expect(ActivityText.stopRequestedText == "중지를 요청했어요")
     }
 
-    // AC-07: 서로 다른 스킬 두 개를 이어 읽을 때 현재 줄은 beta, 지나간 단계 줄은 alpha(자세히는 현재 줄에 ` · notes.md`).
+    // 스킬 활동을 이어 실행하면 현재 작업과 끝난 작업이 각각 남는다.
     @Test func consecutiveSkills() {
         let activities = [
             step("s1", kind: .skill, name: "skill_view", context: "alpha", second: 1),
             step("s2", kind: .skill, name: "skill_view", context: "beta → notes.md", state: .running, second: 4),
         ]
         let (summary, c1) = preferences(.summary); defer { c1() }
-        #expect(summary.workLine(activities: activities, hasText: false) == "스킬 읽는 중 · beta")
-        #expect(summary.workSteps(activities: activities).steps.map(\.text) == ["스킬 읽는 중 · alpha"])
+        #expect(summary.workLine(activities: activities, hasText: false) == "스킬 읽기 중")
+        #expect(summary.workSteps(activities: activities).steps.map(\.text) == ["스킬 읽기"])
         let (detailed, c2) = preferences(.detailed); defer { c2() }
-        #expect(detailed.workLine(activities: activities, hasText: false) == "스킬 읽는 중 · beta · notes.md")
-        #expect(detailed.workSteps(activities: activities).steps.map(\.text) == ["스킬 읽는 중 · alpha"])
+        #expect(detailed.workLine(activities: activities, hasText: false) == "스킬 읽기 중")
+        #expect(detailed.workSteps(activities: activities).steps.map(\.text) == ["스킬 읽기"])
     }
 
     // 실제 작업 줄: 지나간 단계가 쌓이면 줄 수만큼 높아지고, 끔이면 한 줄이다.

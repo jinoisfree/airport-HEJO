@@ -41,6 +41,7 @@ struct ComposerTextView: NSViewRepresentable {
     /// 창에 올라가면 바로 입력칸에 커서를 넣는다(질문창).
     var focusOnAppear = false
     var reportsMarkedText = false
+    var onCompositionChange: (@MainActor (UUID, Bool) -> Void)?
     var onEmptyTab: (() -> Void)?
     var onEditorReady: ((Coordinator) -> Void)?
 
@@ -101,12 +102,14 @@ struct ComposerTextView: NSViewRepresentable {
             context.coordinator.owner = owner
             endComposing(textView, context.coordinator)
             replace(textView, with: text, context.coordinator)
+            context.coordinator.reportComposition(false)
         } else if textView.hasMarkedText() {
             // 치던 한글을 확정해 새 글에 잇는다. 미루면 다음 글자가 옛 내용을 알려 되돌린 글을 덮어쓴다.
             if let merged = Self.keepingTyped(textView.string, reported: context.coordinator.reported, in: text) {
                 endComposing(textView, context.coordinator)
                 replace(textView, with: merged, context.coordinator)
                 if merged != text { onTextChange(merged, textView.selectedRange().location) }
+                context.coordinator.reportComposition(false)
             }
         } else if textView.string != text {
             replace(textView, with: text, context.coordinator)
@@ -129,6 +132,10 @@ struct ComposerTextView: NSViewRepresentable {
                 window.makeFirstResponder(textView)
             }
         }
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        coordinator.dismantle()
     }
 
     private func endComposing(_ textView: NSTextView, _ coordinator: Coordinator) {
@@ -216,6 +223,10 @@ struct ComposerTextView: NSViewRepresentable {
         var height: CGFloat?
         /// 이 칸만의 되돌리기 기록(창의 것을 함께 쓰면 비울 때 다른 칸의 기록까지 지워진다).
         let undo = UndoManager()
+        private let compositionID = UUID()
+        /// 시작을 알린 대상에만 종료를 알린다(그 사이 다른 탭이나 창으로 바뀔 수 있다).
+        private var compositionObserver: (@MainActor (UUID, Bool) -> Void)?
+        private var dismantlingDuringEdit = false
 
         /// 창을 닫을 때 아직 textDidChange로 전달되지 않은 조합 문자열만 확정한다.
         func commitMarkedText(for id: String) -> String? {
@@ -227,13 +238,45 @@ struct ComposerTextView: NSViewRepresentable {
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func textDidChange(_ notification: Notification) {
+            if parent?.reportsMarkedText == true, textView?.editingInput == true { return }
             reportText()
         }
 
         func reportText() {
-            guard let textView, !isApplying else { return }
-            reported = textView.string
-            parent?.onTextChange(textView.string, textView.selectedRange().location)
+            guard let parent, let textView, !isApplying else { return }
+            let text = textView.string
+            if parent.reportsMarkedText, reported == text { return }
+            reported = text
+            parent.onTextChange(text, textView.selectedRange().location)
+        }
+
+        func reportComposition(_ active: Bool) {
+            if active {
+                guard compositionObserver == nil, let observer = parent?.onCompositionChange else { return }
+                compositionObserver = observer
+                observer(compositionID, true)
+            } else if let observer = compositionObserver {
+                compositionObserver = nil
+                observer(compositionID, false)
+            }
+        }
+
+        func inputEditFinished() {
+            if let textView, !isApplying {
+                if parent?.reportsMarkedText == true { reportText() }
+                if !dismantlingDuringEdit { reportComposition(textView.hasMarkedText()) }
+            }
+            if dismantlingDuringEdit { dismantle() }
+        }
+
+        func dismantle() {
+            if textView?.editingInput == true {
+                dismantlingDuringEdit = true
+                return
+            }
+            dismantlingDuringEdit = false
+            parent = nil
+            reportComposition(false)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -267,14 +310,46 @@ final class ComposerNSTextView: NSTextView {
     private var swallowNewline = false
     /// 창에 처음 올라갈 때 첫 응답자가 된다(질문창이 열리면 커서가 들어간다).
     var focusOnWindowEntry = false
+    private var inputEditDepth = 0
+    fileprivate var editingInput: Bool { inputEditDepth > 0 }
 
     // 입력기가 첫 자음을 놓을 때는 textDidChange가 오지 않을 수 있다.
-    // 대기 전송이 가능한 입력창만 조합을 확정하지 않고 보이는 글을 초안에 반영한다.
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-        guard let coordinator = delegate as? ComposerTextView.Coordinator,
-              coordinator.parent?.reportsMarkedText == true, coordinator.reported != self.string else { return }
-        coordinator.reportText()
+        editInput(startingComposition: true) {
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        }
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        editInput { super.insertText(string, replacementRange: replacementRange) }
+    }
+
+    override func unmarkText() {
+        editInput { super.unmarkText() }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        finishMarkedTextForTransition()
+        return super.resignFirstResponder()
+    }
+
+    /// 화면을 바꾸거나 가릴 때 현재 보이는 글을 초안에 확정한 뒤 조합 보호를 해제한다.
+    func finishMarkedTextForTransition() {
+        guard hasMarkedText(), (delegate as? ComposerTextView.Coordinator)?.parent?.onCompositionChange != nil else { return }
+        editInput {
+            super.unmarkText()
+            inputContext?.discardMarkedText()
+        }
+    }
+
+    /// AppKit은 글을 넣으면서 조합 해제와 텍스트 변경을 중첩 호출할 수 있다.
+    private func editInput(startingComposition: Bool = false, _ edit: () -> Void) {
+        let coordinator = delegate as? ComposerTextView.Coordinator
+        inputEditDepth += 1
+        if inputEditDepth == 1, startingComposition, coordinator?.isApplying == false { coordinator?.reportComposition(true) }
+        edit()
+        inputEditDepth -= 1
+        if inputEditDepth == 0 { coordinator?.inputEditFinished() }
     }
 
     override func viewDidMoveToWindow() {

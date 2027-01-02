@@ -176,6 +176,8 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     private var snapshot = PageLoaderState<Item>()
     private var viewport: (first: Item.ID, last: Item.ID)?
     private var requestInFlight = false
+    private var recoveryCaptureID: UUID?
+    private var capturedRecoveryPage: (generation: Int, page: Page<Item>)?
     private var removedDuringRequest: [Item.ID: @Sendable (inout TopicCounts, Item) -> Void] = [:]
     /// 요청 중에 알게 된 번호와 넣거나 옮긴 글(메시지 목록만). 늦은 응답 위에 다시 반영한다.
     private var seqDuringRequest: [Item.ID: Int] = [:]
@@ -233,23 +235,47 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
 
     /// 보이는 내용을 지우지 않고 처음(최신)부터 다시 불러와 성공하면 교체한다.
     public func reload() async {
-        guard !requestInFlight else { return }
+        _ = await reloadForRecovery()
+    }
+
+    /// 같은 다시 읽기의 성공한 원본 페이지를 돌려준다. 목록에는 평소처럼 요청 중 받은 이벤트를 다시 적용한다.
+    public func reloadForRecovery() async -> Page<Item>? {
+        guard !Task.isCancelled, !requestInFlight else { return nil }
         if readingReplies {
             replyRead = .needed
-            return
+            return nil
         }
-        await performReload()
+        return await performReload(previousFailure: snapshot.failure)
+    }
+
+    /// 실패·취소 뒤에도 다음 성공한 최신 페이지 원본을 기다린다.
+    public func captureNextReloadForRecovery() {
+        recoveryCaptureID = UUID()
+        capturedRecoveryPage = nil
+    }
+
+    public func takeCapturedRecoveryPage(generation: Int) -> Page<Item>? {
+        guard snapshot.phase == .idle, snapshot.failure == nil, snapshot.generation == generation,
+              let captured = capturedRecoveryPage, captured.generation == generation else { return nil }
+        capturedRecoveryPage = nil
+        recoveryCaptureID = nil
+        return captured.page
+    }
+
+    public func discardRecoveryPage() {
+        capturedRecoveryPage = nil
+        recoveryCaptureID = nil
     }
 
     /// 위쪽(표시 순서상 앞) 다음 페이지를 불러온다.
     public func loadAbove() async {
-        guard !requestInFlight, let cursor = segments.first?.before else { return }
+        guard !Task.isCancelled, !requestInFlight, let cursor = segments.first?.before else { return }
         await load(direction: .above, request: PageRequest(limit: configuration.pageSize, before: cursor))
     }
 
     /// 아래쪽 다음 페이지를 불러온다.
     public func loadBelow() async {
-        guard !requestInFlight, let cursor = segments.last?.after else { return }
+        guard !Task.isCancelled, !requestInFlight, let cursor = segments.last?.after else { return }
         await load(direction: .below, request: PageRequest(limit: configuration.pageSize, after: cursor))
     }
 
@@ -266,11 +292,21 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     /// 보이는 범위가 바뀌었음을 알린다(첫·마지막으로 보이는 항목의 id).
     /// 끝에서 `prefetchDistance` 안이면 다음 페이지를 미리 요청한다. 실패 상태에서는 자동으로 요청하지 않는다.
     public func viewportChanged(firstVisible: Item.ID, lastVisible: Item.ID) async {
+        guard !Task.isCancelled else { return }
         viewport = (firstVisible, lastVisible)
-        while shouldPrefetchBelow || shouldPrefetchAbove {
+        // 반대쪽을 읽다가 내린 페이지의 커서가 돌아와도 이 콜백에서 다시 읽지 않는다.
+        var requestedBelow = Set<String>()
+        var requestedAbove = Set<String>()
+        while !Task.isCancelled {
             let before = progressSignature
-            if shouldPrefetchBelow { await loadBelow() } else { await loadAbove() }
-            // 진행이 없으면(요청이 막혔거나 실패했거나 새 항목이 없음) 되풀이하지 않는다.
+            if shouldPrefetchBelow, let cursor = segments.last?.after, requestedBelow.insert(cursor).inserted {
+                await loadBelow()
+            } else if shouldPrefetchAbove, let cursor = segments.first?.before, requestedAbove.insert(cursor).inserted {
+                await loadAbove()
+            } else {
+                break
+            }
+            // 항목이 모두 겹쳐도 커서가 바뀌면 다음 페이지로 진행한다.
             if snapshot.failure != nil || before == progressSignature { break }
         }
     }
@@ -280,12 +316,14 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         var firstID: Item.ID?
         var lastID: Item.ID?
         var generation: Int
+        var before: String?
+        var after: String?
     }
 
     private var progressSignature: Progress {
         Progress(
             count: snapshot.items.count, firstID: snapshot.items.first?.id, lastID: snapshot.items.last?.id,
-            generation: snapshot.generation)
+            generation: snapshot.generation, before: segments.first?.before, after: segments.last?.after)
     }
 
     /// 한 항목만 보이는 경우의 편의 호출.
@@ -310,6 +348,20 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     }
 
     // MARK: 실제 요청
+
+    /// 전송이 취소를 따르지 않아도 늦은 성공이나 오류를 페이지 상태에 반영하지 않는다.
+    private func fetchPage(_ request: PageRequest) async throws -> Page<Item> {
+        try Task.checkCancellation()
+        let page: Page<Item>
+        do {
+            page = try await fetch(request)
+        } catch {
+            try Task.checkCancellation()
+            throw error
+        }
+        try Task.checkCancellation()
+        return page
+    }
 
     /// 요청 뒤에 지운 항목을 늦은 응답으로 되살리지 않는다. 다음 요청은 서버 상태를 다시 따른다.
     private func reconcile(_ page: inout Page<Item>, previousCounts: TopicCounts?) {
@@ -345,12 +397,13 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     private func load(direction: PageLoadDirection, request: PageRequest) async {
         requestInFlight = true
         let previousCounts = snapshot.counts
+        let previousFailure = snapshot.failure
         defer { forgetRequestChanges() }
         snapshot.failure = nil
         snapshot.phase = direction == .above ? .loadingAbove : .loadingBelow
         publish()
         do {
-            var page = try await fetch(request)
+            var page = try await fetchPage(request)
             reconcile(&page, previousCounts: previousCounts)
             requestInFlight = false
             merge(page, direction: direction)
@@ -358,11 +411,12 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         } catch is CancellationError {
             requestInFlight = false
             snapshot.phase = .idle
+            snapshot.failure = previousFailure
             publish()
         } catch HejoError.cursorExpired {
             // 이미 보이는 내용을 지우지 않고 처음(최신)부터 다시 불러와 교체한다.
             forgetRequestChanges()
-            await performReload()
+            _ = await performReload(previousFailure: previousFailure)
         } catch {
             requestInFlight = false
             snapshot.phase = .idle
@@ -382,7 +436,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         replyBefore = nil
     }
 
-    private func performReload() async {
+    private func performReload(previousFailure: PageLoadFailure?) async -> Page<Item>? {
         stopReplyRecovery()
         requestInFlight = true
         readingReplies = rule != nil
@@ -392,9 +446,11 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         defer { forgetRequestChanges() }
         snapshot.failure = nil
         snapshot.phase = snapshot.items.isEmpty ? .loadingInitial : .reloading
+        let capture = recoveryCaptureID
         publish()
         do {
-            var page = try await fetch(PageRequest(limit: configuration.pageSize))
+            let fetched = try await fetchPage(PageRequest(limit: configuration.pageSize))
+            var page = fetched
             reconcile(&page, previousCounts: previousCounts)
             // 분할 전에 읽은 목록이면 그 자리는 앞 글에 주고, 진행 행은 현재 순번으로 다시 놓는다.
             if rule != nil {
@@ -437,18 +493,23 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
             viewport = nil
             snapshot.generation += 1
             snapshot.hasLoadedInitialPage = true
+            if let capture, recoveryCaptureID == capture { capturedRecoveryPage = (snapshot.generation, fetched) }
             if let counts = page.counts { setCounts(counts) }
             finishMerge()
             replayChanges()
+            return fetched
         } catch is CancellationError {
             requestInFlight = false
             snapshot.phase = .idle
+            snapshot.failure = previousFailure
             publish()
+            return nil
         } catch {
             requestInFlight = false
             snapshot.phase = .idle
             snapshot.failure = PageLoadFailure(direction: .initial, error: Self.hejoError(error))
             publish()
+            return nil
         }
     }
 

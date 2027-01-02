@@ -70,6 +70,7 @@ private struct SeededRandom: RandomNumberGenerator {
         var count = 60
         var devRoom = true
         var streaming = false
+        var fullStage = false
         var testDescription: String {
             "씨앗 \(seed), 높이 \(Int(height)), 글 \(count)개, 개발실 창 \(devRoom ? "있음" : "없음")\(streaming ? ", 답이 흐름" : "")"
         }
@@ -109,6 +110,7 @@ private struct SeededRandom: RandomNumberGenerator {
     let setup: Setup
     private let engines: Engines
     private var events = 0
+    private var replyIndex = 0
     private(set) var expected: Set<Tail> = []
 
     @MainActor final class Engines { var made: [FakeVoiceEngine] = [] }
@@ -125,10 +127,14 @@ private struct SeededRandom: RandomNumberGenerator {
     /// `signing`을 주면 앱이 앞에 있는 것으로 치고, 보인 글을 거기에 적는다.
     static func run(_ setup: Setup, calls: Bool = false, signing: ApprovalSigning? = nil, _ body: (ListScene) async throws -> Void) async throws {
         let engines = Engines()
+        let project = setup.fullStage ? ControlRoomScene.projectID : "proj_a"
         let h = await TerminalHarness.make(pushSigning: signing) { server in
             if calls { installCall(server) }
-            server.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page(
-                [topic(devRoom: setup.devRoom), Fixture.topic("topic_b", title: "견적 정리", no: 2)], counts: Fixture.counts)))
+            if setup.fullStage { ControlRoomScene.install(server) }
+            let first = topic(devRoom: setup.devRoom, project: project)
+            server.plugin("GET", "/projects/\(project)/topics", .ok(Fixture.page(
+                [first, Fixture.topic("topic_b", project: project, title: "견적 정리", no: 2)], counts: Fixture.counts)))
+            server.plugin("GET", "/topics/topic_a", .ok(first))
             server.plugin("GET", "/topics/topic_a/messages", .ok(Story.page(seed: setup.seed, count: setup.count, streaming: setup.streaming)))
         } makeVoiceEngine: {
             let engine = FakeVoiceEngine()
@@ -136,29 +142,45 @@ private struct SeededRandom: RandomNumberGenerator {
             return engine
         }
         let (defaults, cleanup) = makeDefaults()
-        h.model.navigation.context = navigationFixture(defaults)
+        let context = navigationFixture(defaults)
+        h.model.navigation.context = context
         let client = FakeStudioSessionClient()
-        await client.setJobs([StudioFixture.leadJob("L")])
+        await client.setJobs([StudioFixture.leadJob("L", topicID: "topic-L")])
         let session = HeadDevSession(client: client, server: { "server-1" }, interval: .milliseconds(50))
-        _ = h.model.devRooms.session(topicID: "topic_a", jobID: "L") { session }
-        let window = RowInteraction.show(
-            ChatView(model: h.model).environment(\.palette, TerminalPalette.make(isDark: true))
-                .environment(\.hejoReduceMotion, true).transformEnvironment(\.appearsActive) { if signing != nil { $0 = true } }.memoryPhotos(),
-            size: CGSize(width: 520, height: setup.height))
+        let width: CGFloat = setup.fullStage ? 1360 : 520
+        if setup.fullStage {
+            _ = await h.model.enterHead(topic: "topic_a")
+            try #require(await waitUntil { h.model.selectedTopic?.devLink != nil })
+            let link = try #require(h.model.selectedTopic?.devLink)
+            _ = h.model.devRooms.session(topicID: "topic_a", link: link) { session }
+            h.model.resizeTerminal(contentWidth: width)
+            h.model.setChatWidth(520)
+        }
+        let fixture = ListChatFixture(model: h.model, session: session, stageWidth: setup.fullStage ? width : nil)
+            .environment(\.palette, TerminalPalette.make(isDark: true))
+            .environment(\.hejoReduceMotion, !setup.fullStage)
+            .transformEnvironment(\.appearsActive) { if signing != nil { $0 = true } }.memoryPhotos()
+        let size = CGSize(width: width, height: setup.height)
+        let window = setup.fullStage ? RowInteraction.showUncovered(fixture, size: size) : RowInteraction.show(fixture, size: size)
         defer {
             RowInteraction.close(window)
             h.model.shutdown()
             h.cleanup()
             cleanup()
+            withExtendedLifetime(context) {}
+        }
+        if setup.fullStage {
+            try #require(await waitUntil { session.workspace.visible && session.workspace.selectedID == "L" },
+                         "장면 불성립: 보이는 작업 영역이 짝을 열지 않았다")
         }
         try await body(ListScene(h: h, window: window, setup: setup, engines: engines))
     }
 
-    private static func topic(devRoom: Bool) -> String {
-        let json = Fixture.topic("topic_a", title: "헤드라인 후보", no: 1, status: "BOARDING")
+    private static func topic(devRoom: Bool, project: String) -> String {
+        let json = Fixture.topic("topic_a", project: project, title: "헤드라인 후보", no: 1, status: "BOARDING")
         guard devRoom else { return json }
         return String(json.dropLast())
-            + #","dev_link":{"job_id":"L","topic_id":"topic_dev","flight":"HJ042","title":"답 복사 버튼 추가","lead":"dev","attention":null,"hold":null,"stage":"build","status":"boarding"}}"#
+            + #","dev_link":{"job_id":"L","topic_id":"topic-L","flight":"HJ042","title":"답 복사 버튼 추가","lead":"dev","attention":null,"hold":null,"stage":"build","status":"boarding"}}"#
     }
 
     // MARK: 재기
@@ -313,18 +335,21 @@ private struct SeededRandom: RandomNumberGenerator {
     }
 
     func flipAndReturn() async throws {
-        try await pressFlip()
-        try #require(await waitUntil { self.list == nil }, "장면 불성립: 뒷면으로 넘어가지 않았다")
-        try await pressFlip()
-        try #require(await waitUntil { self.list != nil }, "장면 불성립: 앞면으로 돌아오지 않았다")
+        try await pressFlip(from: .tower)
+        try #require(await waitUntil { flipButton?.label == DevPassPresentation.flipLabel(.dev) }, "장면 불성립: 뒷면으로 넘어가지 않았다")
+        try await pressFlip(from: .dev)
+        try #require(await waitUntil { flipButton?.label == DevPassPresentation.flipLabel(.tower) && self.list != nil },
+                     "장면 불성립: 앞면으로 돌아오지 않았다")
     }
 
-    private func pressFlip() async throws {
-        func button() -> StudioViewLabels.Node? {
-            StudioViewLabels.nodes(window).first { $0.identifier == DevPassPresentation.flipIdentifier && $0.enabled }
-        }
-        try #require(await waitUntil { button() != nil }, "장면 불성립: 뒤집기 단추가 없다")
-        await RowInteraction.click(window, AXNode(element: try #require(button()).element))
+    private var flipButton: StudioViewLabels.Node? {
+        StudioViewLabels.nodes(window).first { $0.identifier == DevPassPresentation.flipIdentifier && $0.enabled }
+    }
+
+    private func pressFlip(from side: DevSide) async throws {
+        try #require(await waitUntil { flipButton?.label == DevPassPresentation.flipLabel(side) },
+                     "장면 불성립: 현재 면의 뒤집기 단추가 없다")
+        await RowInteraction.click(window, AXNode(element: try #require(flipButton).element))
     }
 
     private func emit(_ name: String, _ data: String) {
@@ -335,17 +360,22 @@ private struct SeededRandom: RandomNumberGenerator {
     /// 흐르는 답에 긴 조각 넷을 잇는다.
     func growReply() async throws {
         let before = h.model.messages.items.last?.text.count ?? 0
+        if replyIndex == 0 { emitDelta(try #require(h.model.messages.items.last?.text)) }
         var sent = 0
         for index in 1...4 {
             let part = MessageFollowScrollTests.longText("\(Story.flowing) 조각 \(index)")
             sent += part.count
-            emit("message.delta", #"{"topic_id":"topic_a","message_id":"m\#(setup.count)","delivery_id":"dlv_run","author_profile":"atlas","index":\#(index),"text":"\#(MessageFollowScrollTests.jsonEscaped(part))"}"#)
+            emitDelta(part)
             try await Task.sleep(for: .milliseconds(80))
         }
         let model = h.model, total = before + sent
         try #require(await waitUntil { (model.messages.items.last?.text.count ?? 0) >= total }, "장면 불성립: 조각이 모델에 반영되지 않았다")
     }
 
+    private func emitDelta(_ text: String) {
+        emit("message.delta", #"{"topic_id":"topic_a","message_id":"m\#(setup.count)","delivery_id":"dlv_run","author_profile":"atlas","index":\#(replyIndex),"text":"\#(MessageFollowScrollTests.jsonEscaped(text))"}"#)
+        replyIndex += 1
+    }
     /// 다 쓴 짧은 답이 새로 온다. `more`는 그 아래에 이어지는 줄이다.
     func addReply(_ turn: Int, more: String = "") async throws {
         let id = "n\(turn)", before = h.model.messages.items.count
@@ -403,6 +433,43 @@ private struct SeededRandom: RandomNumberGenerator {
         list.reflectScrolledClipView(list.contentView)
     }
 
+    /// 보정 중 프로그램 이동과 구별되도록 실제 스크롤 뷰에 한 번의 스크롤 제스처를 보낸다.
+    func wheelUp(by amount: Int32) async throws -> Place {
+        let scroll = try #require(list)
+        let before = try #require(place)
+        let area = window.convertToScreen(scroll.convert(scroll.bounds, to: nil))
+        let screenTop = NSScreen.screens.first?.frame.maxY ?? 0
+        let location = CGPoint(x: area.midX, y: screenTop - area.midY)
+        func wheel(_ phase: CGScrollPhase, expecting expected: NSEvent.Phase, points: Int32) throws -> NSEvent {
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                             wheel1: points, wheel2: 0, wheel3: 0))
+            event.location = location
+            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+            let input = try #require(NSEvent(cgEvent: event))
+            try #require(input.phase == expected && input.hasPreciseScrollingDeltas)
+            if points > 0 { try #require(input.scrollingDeltaY > 0) }
+            return input
+        }
+
+        // 시작부터 이동량을 실어 목록이 제스처를 잡게 하고, 이동을 읽은 뒤 손을 뗀다.
+        let step: Int32 = 60
+        let start = min(amount, step)
+        scroll.scrollWheel(with: try wheel(.began, expecting: .began, points: start))
+        defer {
+            if let end = try? wheel(.ended, expecting: .ended, points: 0) { scroll.scrollWheel(with: end) }
+        }
+        var tops = [place?.top ?? -1]
+        for sent in stride(from: start, to: amount, by: Int(step)) {
+            scroll.scrollWheel(with: try wheel(.changed, expecting: .changed, points: min(amount - sent, step)))
+            tops.append(place?.top ?? -1)
+        }
+        try #require(await waitUntil(timeout: .milliseconds(250)) {
+            self.place.map { before.top - $0.top > CGFloat(amount) / 2 } == true
+        }, "장면 불성립: 스크롤 제스처가 목록을 올리지 않았다. 위쪽 좌표 \(before.top) → \(tops) → \(self.place?.top ?? -1)")
+        return try #require(place)
+    }
+
     /// `duration` 동안 본 자리들. '그대로 있어야 한다'는 판정에만 쓴다.
     func watch(for duration: Duration) async -> [Place] {
         let end = ContinuousClock.now + duration
@@ -412,6 +479,37 @@ private struct SeededRandom: RandomNumberGenerator {
             try? await Task.sleep(for: .milliseconds(20))
         }
         return seen
+    }
+}
+
+private struct ListChatFixture: View {
+    let model: TerminalModel
+    let session: HeadDevSession
+    let stageWidth: CGFloat?
+
+    var body: some View {
+        if let stageWidth {
+            ChatStage(model: model, windowWidth: stageWidth)
+        } else {
+            let room = model.selectedTopic?.devLink.map { DevRoomSlot(link: $0, session: session, open: {}) }
+            ChatView(model: model, development: room, onDevelopment: room == nil ? nil : {})
+        }
+    }
+}
+
+extension RowInteraction {
+    /// 화면이 없는 시험 환경에서도 창 가림을 실제 작업 영역의 입력으로 지정한다.
+    static func showUncovered<V: View>(_ view: V, size: CGSize) -> NSWindow {
+        NSApplication.shared.finishLaunching()
+        let window = CoverableWindow(
+            contentRect: NSRect(x: 80, y: 80, width: size.width, height: size.height), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = UUID().uuidString
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        return window
     }
 }
 
@@ -436,7 +534,7 @@ private struct SeededRandom: RandomNumberGenerator {
 
     // AC-3.
     @Test func ac3FlippingBackShowsOlderRows() async throws {
-        try await ListScene.run(.init(seed: 10, height: 700)) { scene in
+        try await ListScene.run(.init(seed: 10, height: 700, fullStage: true)) { scene in
             for turn in 1...3 {
                 try await scene.flipAndReturn()
                 await scene.expectOlderRows("뒤집기 \(turn)")
@@ -575,8 +673,7 @@ private struct SeededRandom: RandomNumberGenerator {
             }
             scene.resize(440, 700)
             try await Task.sleep(for: .milliseconds(16))
-            try scene.scrollUp(by: 900)
-            let moved = try #require(scene.place)
+            let moved = try await scene.wheelUp(by: 900)
             let end = try #require(await scene.watch(for: .milliseconds(700)).last)
             #expect(abs(end.top - moved.top) <= 2)
         }

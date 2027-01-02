@@ -23,6 +23,79 @@ import HejoCore
     }
 }
 
+@MainActor @Suite(.serialized, .oneWindow)
+struct HubConversationPositionTests {
+    @Test func returningToAnIndependentConversationRestoresItsScrollOffset() async throws {
+        let items = ["one", "two"].map { id in
+            #"{"server_id":"demo","agent_id":"\#(id)","name":"\#(id)","state":"running","permissions":0,"questions":0,"updated_at":"2026-12-30T11:30:00Z"}"#
+        }
+        let timeline = (1...70).map { index in
+            #"{"kind":"assistant_message","text":"시험용 기록 \#(index)","masked":false,"truncated":false}"#
+        }
+        let h = await TerminalHarness.make { server in
+            server.plugin("POST", "/studio/jobs") { request in
+                if request.json["command"] == .string("hub_list") {
+                    return .ok(#"{"state":"connected","items":[\#(items.joined(separator: ","))]}"#)
+                }
+                return .ok(#"{"state":"connected","questions":[],"timeline":[\#(timeline.joined(separator: ","))]}"#)
+            }
+        }
+        defer { h.cleanup() }
+        let hub = DevHub()
+        let client = try #require(h.model.pluginClient)
+        let view = DevHubView(model: h.model, client: client, close: {}, hub: hub).memoryPhotos()
+        NSApplication.shared.finishLaunching()
+        // 창 가림은 시험이 정하고, 목록과 상세는 기존 가시성 경로를 통해 요청한다.
+        let window = CoverableWindow(contentRect: NSRect(x: 80, y: 80, width: 1280, height: 780),
+                                     styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { RowInteraction.close(window) }
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        func conversation(in view: NSView?) -> NSScrollView? {
+            guard let view, !view.isHidden else { return nil }
+            if let list = view as? NSScrollView, (list.documentView?.bounds.height ?? 0) > 1000 {
+                return list
+            }
+            for child in view.subviews { if let found = conversation(in: child) { return found } }
+            return nil
+        }
+        func bottomVisible(_ list: NSScrollView) -> Bool {
+            guard let document = list.documentView else { return false }
+            let visible = list.documentVisibleRect
+            let distance = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
+            return distance < 2
+        }
+
+        let listed = await waitUntil { hub.items.count == 2 }
+        let listRequests = h.server.sent("POST", "/studio/jobs").filter { $0.json["command"] == .string("hub_list") }
+        try #require(listed, "목록 요청 \(listRequests.count)건, 목록 상태 \(hub.notice)")
+        hub.selected = "demo/one"
+        try #require(await waitUntil { conversation(in: window.contentView).map(bottomVisible) == true })
+        let first = try #require(conversation(in: window.contentView))
+        let clip = first.contentView
+        let target: CGFloat = 180
+        clip.scroll(to: CGPoint(x: clip.bounds.minX, y: target))
+        first.reflectScrolledClipView(clip)
+        try #require(abs(clip.bounds.minY - target) < 2)
+
+        hub.selected = "demo/two"
+        try #require(await waitUntil { conversation(in: window.contentView).map(bottomVisible) == true })
+        let second = try #require(conversation(in: window.contentView))
+        second.contentView.scroll(to: CGPoint(x: second.contentView.bounds.minX, y: 420))
+        second.reflectScrolledClipView(second.contentView)
+        try #require(abs(second.contentView.bounds.minY - 420) < 2)
+        hub.selected = "demo/one"
+        let restored = await waitUntil {
+            conversation(in: window.contentView).map { abs($0.contentView.bounds.minY - target) < 2 } == true
+        }
+        let offset = conversation(in: window.contentView)?.contentView.bounds.minY
+        #expect(restored, "첫 대화 스크롤 위치 \(offset.map { String(describing: $0) } ?? "미확인")")
+    }
+}
+
 extension DevHubTests {
     @Test func watchStopsWhenCancelled() async {
         let hub = DevHub()
@@ -134,11 +207,10 @@ extension DevHubTests {
         try #require(hub.items.count == 14)
         for width in [1687,1280] {
             window.setContentSize(NSSize(width:width,height:880))
-            if hub.flip.state.side == .dev { hub.flip.flip(reduceMotion: true, clearFocus: {}) }
+            hub.selected = nil
             try await capture("wall-\(width)")
             for (index, name) in [(0,"permission"), (1,"question"), (3,"chat")] {
                 hub.selected = hub.items[index].id
-                if hub.flip.state.side == .tower { hub.flip.flip(reduceMotion: false, clearFocus: {}) }
                 try await capture("\(name)-\(width)")
             }
         }

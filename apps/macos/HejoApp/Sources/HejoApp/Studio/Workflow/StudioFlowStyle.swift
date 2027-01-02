@@ -114,6 +114,107 @@ struct StudioFlowLine<Content: View>: View {
     }
 }
 
+enum StudioFlowOptionLayout {
+    static let questionLimit: CGFloat = 180
+    static let modelLimit: CGFloat = 220
+
+    static func visibleHeight(_ contentHeight: CGFloat, limit: CGFloat) -> CGFloat {
+        min(contentHeight, limit)
+    }
+}
+
+/// 짧은 목록은 내용만큼 펼치고, 긴 목록은 카드 안에서 스크롤한다.
+struct StudioFlowOptionViewport<Content: View>: View {
+    let heightLimit: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        StudioFlowOptionCap(limit: heightLimit) {
+            ViewThatFits(in: .vertical) {
+                rows
+                ScrollView(.vertical) { rows }
+                    .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 5) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 제안된 가로 폭에서 잰 자연 높이를 먼저 쓰고, 긴 목록에만 스크롤 높이를 제안한다.
+private struct StudioFlowOptionCap: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+        return CGSize(width: proposal.width ?? ideal.width,
+                      height: StudioFlowOptionLayout.visibleHeight(ideal.height, limit: limit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+struct StudioFlowOptionList<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+    @ScaledMetric(relativeTo: .body) private var size = StudioPickerLayout.bodySize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: StudioPickerLayout.spacing) {
+            Text(verbatim: title).font(.system(size: max(StudioPickerLayout.bodySize, size), weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            StudioFlowOptionViewport(heightLimit: StudioFlowOptionLayout.modelLimit) {
+                content
+            }
+        }
+    }
+}
+
+struct StudioFlowOption: View {
+    @Environment(\.palette) private var palette
+    @ScaledMetric(relativeTo: .body) private var size = StudioPickerLayout.bodySize
+    @ScaledMetric(relativeTo: .body) private var detailSize = StudioPickerLayout.descriptionSize
+    let label: String
+    var detail: String? = nil
+    let selected: Bool
+    let disabled: Bool
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: label).font(.system(size: max(StudioPickerLayout.bodySize, size)))
+                    if let detail, !detail.isEmpty {
+                        Text(verbatim: detail).font(.system(size: max(StudioPickerLayout.descriptionSize, detailSize)))
+                    }
+                }
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 6)
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                if disabled { Image(systemName: "nosign").accessibilityHidden(true) }
+            }
+            .foregroundStyle(palette.cardInk)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: StudioPickerLayout.rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .studioChoice(selected: selected)
+        .disabled(disabled)
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityHint(Text(verbatim: detail ?? ""))
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 /// 칩을 줄바꿈하며 늘어놓는다.
 struct StudioFlowWrap: Layout {
     var spacing: CGFloat = 6
@@ -172,5 +273,18 @@ struct StudioFlowNote: View {
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .accessibilityIdentifier(identifier)
+    }
+}
+
+/// 지금 읽은 작업의 실행 근거와 구독 한도를 해당 작업의 상태 머리말에 표시한다.
+struct StudioModelEvidenceView: View {
+    let evidence: StudioModelEvidence
+
+    var body: some View {
+        let text = StudioModelEvidenceText(evidence: evidence)
+        VStack(alignment: .leading, spacing: 3) {
+            StudioFlowNote(text: text.execution, identifier: "studio.execution")
+            StudioFlowNote(text: text.usage, identifier: "studio.usage-gauge")
+        }
     }
 }

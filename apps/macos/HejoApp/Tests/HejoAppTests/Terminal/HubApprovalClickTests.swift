@@ -54,7 +54,6 @@ import HejoCore
         w.isCovered = false
         try #require(await waitUntil(timeout: .seconds(15)) { hub.items.count == 8 })
         hub.selected = "demo/a"
-        hub.flip.flip(reduceMotion: true, clearFocus: {})
         return (h, w, hub, { RowInteraction.close(w); h.cleanup() })
     }
     private func buttons(_ w: NSWindow) -> [CGRect] {

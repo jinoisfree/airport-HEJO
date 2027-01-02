@@ -4,85 +4,59 @@ import HejoCore
 
 /// 직원 답의 도구·스킬 사용 표시 글(H4·H5). 순수 함수라 시험한다.
 enum ActivityText {
-    /// 스킬 이름을 그대로 보일 최대 글자 수. 넘으면 39자와 `…`.
-    static let skillNameLimit = 40
-
-    /// 활동 하나의 한 줄 글.
-    /// - 생각: `생각 중`(라벨이 있으면 라벨).
-    /// - 도구: `도구 사용 중 · <label 또는 name>`, `detail`이면 뒤에 ` · <요약(context)>`.
-    /// - `browser_*` 도구: `브라우저 조작 중`, `detail`이고 읽을 설명이 있으면 뒤에 ` · <설명>`(`browserStep`).
-    /// - `skill_view`·`skill_manage`: `스킬 읽는 중 · <스킬 이름>`, `detail`이면 뒤에 ` · <파일 경로>`.
-    ///   스킬 이름은 `context`의 ` → ` 앞부분에서만 얻는다(`label`은 도구 이름과 같아 스킬을 구별하지 못한다). 없으면 `스킬 읽는 중`.
-    /// - 그 밖의 `skill*` 도구: `스킬 확인 중 · <name>`.
-    static func line(for activity: Activity, detail: Bool = true) -> String {
+    /// 활동 이름은 고정 문구를 고르는 데만 쓴다. 과거 활동에 들어 있는 라벨·설명도 표시하지 않는다.
+    static func action(for activity: Activity) -> String {
         switch activity.kind {
         case .thinking:
-            return activity.label.isEmpty ? "생각 중" : activity.label
-        case .tool, .skill:
-            if isSkillRead(activity) {
-                let (skill, path) = skillContext(activity.context)
-                guard let skill else { return "스킬 읽는 중" }
-                var parts = ["스킬 읽는 중", skill]
-                if detail, let path { parts.append(path) }
-                return parts.joined(separator: " · ")
+            return "생각"
+        case .skill:
+            return switch activity.name {
+            case "skill_view": "스킬 읽기"
+            case "skill_manage": "스킬 관리"
+            case "skills_list": "스킬 목록 확인"
+            default: "스킬 확인"
             }
-            if activity.kind == .skill || activity.name.hasPrefix("skill") {
-                return "스킬 확인 중 · " + activity.name
+        case .tool:
+            return switch activity.name {
+            case "web_search": "웹 검색"
+            case "web_extract": "웹페이지 읽기"
+            case "read_file": "파일 읽기"
+            case "write_file": "파일 쓰기"
+            case "patch": "파일 수정"
+            case "search_files": "파일 검색"
+            case "terminal": "명령 실행"
+            case "execute_code": "코드 실행"
+            case "delegate_task": "작업 위임"
+            case "browser_vault": "저장된 로그인·카드 입력"
+            case "browser_cdp": "브라우저 조작"
+            case "computer_use": "컴퓨터 조작"
+            case "hejo_secure_input": "보안 입력"
+            case "hejo_vault_request": "금고 접근 요청"
+            case "hejo_vault_wait": "금고 확인 대기"
+            default: summary(for: activity) == nil ? "도구 사용" : "브라우저 조작"
             }
-            if let browser = browserStep(activity) {
-                return [browser.action + " 중", detail ? browser.summary : nil].compactMap { $0 }.joined(separator: " · ")
-            }
-            var parts = ["도구 사용 중", activity.label.isEmpty ? activity.name : activity.label]
-            if detail, let context = activity.context, !context.isEmpty { parts.append(context) }
-            return parts.joined(separator: " · ")
         }
     }
 
-    /// 브라우저 도구(`browser_*`)의 동작 이름과 보일 설명. 다른 도구면 `nil`. 작업 줄과 번호판이 함께 쓴다.
-    static func browserStep(_ activity: Activity) -> (action: String, summary: String?)? {
-        guard activity.kind == .tool, activity.name.hasPrefix("browser_") else { return nil }
-        switch activity.name {
-        case "browser_vault": return ("저장된 로그인·카드 입력", nil)
-        case "browser_type": return ("브라우저 조작", nil)   // context가 설명이 아니라 화면에 입력한 글이다.
-        default: return ("브라우저 조작", browserSummary(activity.context))
+    /// 브라우저 조작의 자세한 동작은 확인된 도구 이름으로 구분한다.
+    static func summary(for activity: Activity) -> String? {
+        guard activity.kind == .tool else { return nil }
+        return switch activity.name {
+        case "browser_click": "화면 요소 누르기"
+        case "browser_exec": "브라우저 명령 실행"
+        case "browser_navigate": "페이지 열기"
+        case "browser_snapshot": "페이지 상태 확인"
+        case "browser_type": "화면에 글 입력"
+        default: nil
         }
     }
 
-    /// 브라우저 도구의 `context`에서 사람이 읽을 설명만 고른다. Hermes는 코드의 첫 줄이 주석이면 그 글을,
-    /// 아니면 코드 원문이나 주소를 한 줄로 보낸다. 코드·주소로 보이면 `nil`.
-    private static func browserSummary(_ context: String?) -> String? {
-        let text = normalized(context ?? "").replacingOccurrences(of: #"^(#+|//)( |$)"#, with: "", options: .regularExpression)
-        let isRaw = rawBrowserPatterns.contains { text.range(of: $0, options: .regularExpression) != nil }
-        return text.isEmpty || isRaw ? nil : text
-    }
-
-    /// 주소나 코드로 보는 모양. 한국어 설명 속 괄호·따옴표(`'다음' 버튼 누르기 (왕복)`)는 걸리지 않게 영문에 붙은 것만 본다.
-    private static let rawBrowserPatterns = [
-        #"://|^/|^[a-z][a-z0-9+.-]*:\S"#,                       // 스킴·경로·`localhost:8080`
-        #"\.[A-Za-z]{2,}[/?]|\.\d+(:\d|/[A-Za-z0-9])"#,         // example.com/path, 127.0.0.1:80
-        #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#,                  // example.com
-        #"[;{}=`]|[a-z_$][(\[]|[A-Za-z]_[A-Za-z]"#,             // 문장 끝·대입·호출·첨자·snake_case
-        #"^["'][^"']*["']$|(^|\s)[#.@][A-Za-z]|[A-Za-z]#[A-Za-z]"#,   // 따옴표로 감싼 값, 선택자(#id, .class, @e5)
-    ]
-
-    /// 스킬을 읽는 도구(`skill_view`·`skill_manage`)인가.
-    static func isSkillRead(_ activity: Activity) -> Bool {
-        activity.name == "skill_view" || activity.name == "skill_manage"
-    }
-
-    /// 스킬 활동의 `context`(`<스킬 이름>` 또는 `<스킬 이름> → <파일 경로>`)를 나눈다. 공백을 정리하고 이름은 40자로 줄인다.
-    static func skillContext(_ context: String?) -> (skill: String?, path: String?) {
-        guard let context else { return (nil, nil) }
-        let pieces = context.components(separatedBy: " → ")
-        let skill = normalized(pieces[0])
-        let path = pieces.count > 1 ? normalized(pieces.dropFirst().joined(separator: " → ")) : ""
-        let shown = skill.count > skillNameLimit ? String(skill.prefix(skillNameLimit - 1)) + "…" : skill
-        return (shown.isEmpty ? nil : shown, path.isEmpty ? nil : path)
-    }
-
-    /// 앞뒤 공백을 지우고 안쪽 연속 공백을 한 칸으로 줄인다.
-    private static func normalized(_ text: String) -> String {
-        text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    /// 실행 중인 활동에만 `중`을 붙인다.
+    static func line(for activity: Activity, detail: Bool = true) -> String {
+        let title = action(for: activity)
+        let action = activity.state == .running ? title + " 중" : title
+        guard detail, let summary = summary(for: activity) else { return action }
+        return action + " · " + summary
     }
 
     /// 작업 줄 글. 진행 중인 활동이 있으면 가장 최근 것, 없으면 답이 써지고 있는지에 따라 안내.

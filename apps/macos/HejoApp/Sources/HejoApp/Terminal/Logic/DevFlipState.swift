@@ -1,4 +1,4 @@
-// 헤드 채팅에서 개발하기: 채팅 카드 뒤집기의 상태 기계. 순수 값이라 시험한다(회전 그림은 `DevFlipCard`).
+// 관제실과 개발실의 면 전환 상태. 그림은 `DevFlipSurface`가 그린다.
 
 /// 채팅 카드의 면: 앞면(관제실 대화)과 뒷면(개발 화면).
 enum DevSide: Sendable {
@@ -127,6 +127,15 @@ struct DevFlipState: Equatable, Sendable {
         if phase == .firstHalf { swapSide() }
         turn += 1
         phase = .resting
+    }
+
+    /// 가려진 작업 영역의 회전을 중단하고 늦은 완료를 무효화한다.
+    @discardableResult
+    mutating func cancel() -> Bool {
+        guard phase != .resting else { return false }
+        turn += 1
+        phase = .resting
+        return true
     }
 
     private mutating func swapSide() {

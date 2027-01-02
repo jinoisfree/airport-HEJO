@@ -1,7 +1,8 @@
 import Foundation
 import HejoCore
+import Observation
 
-// Paseo 개발 흐름 플러그인(role-workflow) 카드의 화면 밖 논리. 문구·선택지·켜짐 규칙·입력 키는 플러그인 그대로다.
+// Paseo 개발 흐름 플러그인(role-workflow) 카드의 화면 밖 논리. 서버가 준 선택지와 플러그인의 명령 입력을 쓴다.
 // 원본: client/development-start-12.tsx, executor-picker.tsx, placement-picker.tsx, follow-up-card.tsx, wait-cards.tsx,
 // general-agent-card.tsx, executor-coordination-card.tsx, workflow-card.tsx와 shared/development-start.ts,
 // development-start-focus.ts, executor-picker.ts, plan-review.ts, follow-up.ts, general-agent.ts, workflow-list.ts.
@@ -14,6 +15,7 @@ enum StudioFlowNames {
     static let providers: [String: String] = ["claude": "Claude Code", "codex": "Codex"]
     /// 시작 화면 순서(codex, claude)는 플러그인 그대로다.
     static let providerOrder = ["codex", "claude"]
+    static let executionModelUnknown = "실제 실행 제공자·모델·추론 미확인"
     static let placements: [String: String] = ["worktree": "별도 폴더에서 바로 시작", "wait": "앞 작업이 끝나면 시작"]
     static let methodNotes: [String: String] = [
         "solo": "이 대화가 한 모델로 끝까지 합니다",
@@ -40,8 +42,8 @@ enum StudioFlowNames {
     /// "Claude Code · 모델 · 추론"(general-agent.ts generalAgentLabel).
     static func workerLabel(provider: String, model: String, thinking: String?) -> String {
         let product = Self.provider(provider)
-        let model = model.isEmpty ? "현재 모델" : model
-        let thinking = (thinking ?? "").isEmpty ? "모델 기본값" : thinking!
+        let model = model.isEmpty ? "기존 세션 설정" : model
+        let thinking = thinking.flatMap { $0.isEmpty ? nil : $0 } ?? "모델 기본값"
         return "\(product) · \(model) · \(thinking)"
     }
     static func workerLabel(_ worker: StudioDevWorker) -> String {
@@ -84,6 +86,30 @@ enum StudioFlowNames {
         let detail = flow.detail.trimmingCharacters(in: .whitespacesAndNewlines)
         if !detail.isEmpty, push != .checking { parts.append(detail) }
         return parts.joined(separator: " · ")
+    }
+}
+
+struct StudioModelEvidenceText {
+    let execution: String
+    let usage: String
+
+    init(evidence: StudioModelEvidence) {
+        if let observed = evidence.execution, observed.source == "primary_turn",
+           !observed.provider.isEmpty, !observed.model.isEmpty {
+            let provider = StudioFlowNames.provider(observed.provider)
+            let reasoning = observed.reasoning.flatMap { $0.isEmpty ? nil : $0 } ?? "추론 미확인"
+            execution = "주 실행에서 관측 · \(provider) · \(observed.model) · \(reasoning)"
+        } else {
+            execution = StudioFlowNames.executionModelUnknown
+        }
+
+        if let gauge = evidence.usageGauge {
+            let product = StudioFlowNames.provider(gauge.product)
+            let percent = gauge.remainingPercent.formatted(.number)
+            usage = "\(product) 잔여 한도 \(percent)% · 관측 \(gauge.observedAt) · 초기화 \(gauge.resetsAt)"
+        } else {
+            usage = "구독 잔여 한도 미확인"
+        }
     }
 }
 
@@ -352,6 +378,16 @@ struct StudioExecutorDraft: Equatable, Sendable {
                                    model: reviewSelection?.model ?? "", thinking: reviewSelection?.thinking)
     }
 
+    func listed(_ catalog: StudioFlowCatalog?) -> StudioDevFlowModel? {
+        guard let catalog, catalog.provider == provider, catalog.ready else { return nil }
+        return catalog.models.first { $0.id == model }
+    }
+
+    func modelValid(_ catalog: StudioFlowCatalog?) -> Bool {
+        guard let selected = listed(catalog), let thinking else { return false }
+        return StudioFlowThinkingOptions.choices(selected).contains { $0.id == thinking }
+    }
+
     /// 실행자 선택 카드를 그리는 흐름인가. 계약 11 이상은 시작 화면이 정한다.
     static func accepts(_ flow: StudioDevFlow) -> Bool {
         flow.contract < 11 && flow.mode == "federated" && flow.status != "completed"
@@ -503,7 +539,7 @@ struct StudioGeneralAgentCard: Equatable, Sendable {
     let message: String
 
     init(data: [String: JSONValue]) {
-        choice = Self.label(data["choice"]) ?? "현재 모델"
+        choice = Self.label(data["choice"]) ?? "미확인"
         planner = Self.label(data["planner"])
         message = data["message"]?.stringValue ?? ""
     }
@@ -515,8 +551,8 @@ struct StudioGeneralAgentCard: Equatable, Sendable {
 
     var lines: [String] {
         var out: [String] = []
-        if let planner { out.append("기획·설계·검증 · " + planner) }
-        out.append((planner == nil ? "일반개발" : "구현") + " · " + choice)
+        if let planner { out.append("기획·설계·검증 설정 · " + planner) }
+        out.append((planner == nil ? "일반개발 설정" : "구현 설정") + " · " + choice)
         return out
     }
 }
@@ -670,12 +706,16 @@ struct StudioCardDraftKey: Hashable, Sendable {
 }
 
 /// 카드 뷰가 내려가도 남는 초안함. 개발실 모델이 하나씩 들고, 메모리에만 있다.
-/// 관찰 대상이 아니다: 글자를 칠 때 다시 그리는 것은 그 카드(@Local)뿐이고, 여기 값은 카드가 올라올 때 한 번 읽는다.
+/// 연결을 관리하는 화면은 비어 있는지만 관찰한다. 개별 초안은 카드가 올라올 때 읽고 입력 중에는 그 카드가 그린다.
 @MainActor
+@Observable
 final class StudioCardDrafts {
-    private var values: [StudioCardDraftKey: Any] = [:]
-
-    var isEmpty: Bool { values.isEmpty }
+    @ObservationIgnored private var values: [StudioCardDraftKey: Any] = [:] {
+        didSet {
+            if oldValue.isEmpty != values.isEmpty { isEmpty = values.isEmpty }
+        }
+    }
+    private(set) var isEmpty = true
 
     func value<Draft>(_ key: StudioCardDraftKey?, as type: Draft.Type) -> Draft? {
         guard let key else { return nil }
@@ -686,10 +726,10 @@ final class StudioCardDrafts {
         if let key { values[key] = draft }
     }
 
-    /// 처리된 카드의 초안을 지운다. 같은 질문은 팀장 탭과 세션 탭에 함께 뜰 수 있어 탭과 관계없이 지운다.
+    /// 같은 요청 id가 여러 탭에 있을 수 있으므로 처리한 카드의 초안만 지운다.
     func clear(_ key: StudioCardDraftKey?) {
         guard let key else { return }
-        drop(key.job) { $0.kind == key.kind && $0.card == key.card && $0.workflow == key.workflow }
+        values[key] = nil
     }
 
     func clear(job: String) { drop(job) { _ in true } }
@@ -725,6 +765,13 @@ final class StudioCardDrafts {
 extension StudioFlowActions {
     /// 카드 초안을 드는 곳. 개발실 모델이 아닌 조작 경계(시험 대역)는 들지 않고, 초안은 뷰에만 남는다.
     var cardDraftStore: StudioCardDrafts? { (self as? StudioWorkspaceModel)?.cardDrafts }
+
+    /// 버튼을 누른 뒤 작업이나 흐름이 바뀌면 예전 카드의 배정을 새 대상에 보내지 않는다.
+    func matchesFlowCard(_ key: StudioCardDraftKey) -> Bool {
+        guard let model = self as? StudioWorkspaceModel else { return true }
+        guard let job = model.selectedJob, let flow = job.flow else { return false }
+        return job.jobID == key.job && flow.workflowID == key.workflow
+    }
 
     /// 지금 보고 있는 작업·탭에 뜬 질문의 초안 자리.
     func questionDraftKey(_ id: String) -> StudioCardDraftKey? {

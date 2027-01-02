@@ -37,6 +37,35 @@ enum StudioHistoryPage {
 
 /// 팀장 대화는 최근 한 묶음을 실제 높이로 배치한다. 세션 탭의 도구 행은 계속 지연 배치한다.
 /// 주제·탭이 바뀌면 이 뷰의 id도 바꿔 이전 화면의 스크롤 위치를 버린다.
+/// 창을 닫거나 읽기 권한이 바뀌면 버린다. 본문이나 뷰는 보관하지 않는다.
+@MainActor final class StudioReadingPositions {
+    final class Position {
+        var row: (id: Int, top: CGFloat)?
+        var firstID: Int?
+        var offset: CGFloat?
+    }
+
+    private struct Key: Hashable {
+        let job: String
+        let tab: String?
+    }
+    private var generation: UUID?
+    private var positions: [Key: Position] = [:]
+
+    func position(generation: UUID, job: String?, tab: String?) -> Position? {
+        if generation != self.generation {
+            positions.removeAll()
+            self.generation = generation
+        }
+        guard let job else { return nil }
+        let key = Key(job: job, tab: tab)
+        if let existing = positions[key] { return existing }
+        let value = Position()
+        positions[key] = value
+        return value
+    }
+}
+
 struct StudioHistoryScroll<Entry: Identifiable, Content: View>: View where Entry.ID == Int {
     let rows: [Entry]
     let row: KeyPath<Entry, StudioChatRow>
@@ -45,12 +74,14 @@ struct StudioHistoryScroll<Entry: Identifiable, Content: View>: View where Entry
     var pageLimit = 16
     var spacing: CGFloat = 10
     var navigation: StudioHistoryNavigation? = nil
+    var position: StudioReadingPositions.Position? = nil
     @ViewBuilder let content: (ArraySlice<Entry>) -> Content
 
     @Local private var viewport = HistoryViewport()
     @Local private var firstID: Int? = nil
     @Local private var more: Int? = nil
     @Local private var sessionFollow = ListFollow()
+    @Local private var restored = false
 
     var body: some View {
         if paged {
@@ -67,25 +98,47 @@ struct StudioHistoryScroll<Entry: Identifiable, Content: View>: View where Entry
                     .background(ListFollowAnchor(follow: sessionFollow))
                 }
                 .onChange(of: growth, initial: true) { previous, signature in
+                    if !restored, position?.offset != nil { return }
                     if !signature.isEmpty, previous == signature || !sessionFollow.isAway {
                         proxy.scrollTo("studio-end", anchor: .bottom)
                     }
                 }
-                .task {
+                .task(id: growth.isEmpty) {
                     await Task.yield()
-                    guard !Task.isCancelled else { return }
-                    sessionFollow.isAway = false
+                    guard !Task.isCancelled, !growth.isEmpty, !restored else { return }
+                    restored = true
+                    if let offset = position?.offset,
+                       let scroll = sessionFollow.anchor?.enclosingScrollView {
+                        scroll.layoutSubtreeIfNeeded()
+                        let clip = scroll.contentView
+                        let end = max(0, (clip.documentView?.frame.height ?? 0) - clip.bounds.height)
+                        clip.scroll(to: NSPoint(x: 0, y: min(end, max(0, offset))))
+                        scroll.reflectScrolledClipView(clip)
+                        sessionFollow.isAway = true
+                    } else {
+                        sessionFollow.isAway = false
+                    }
                     sessionFollow.start()
                     sessionFollow.scrollToBottom()
                 }
-                .onDisappear { NotificationCenter.default.removeObserver(sessionFollow) }
+                .onDisappear {
+                    if restored, let clip = sessionFollow.anchor?.enclosingScrollView?.contentView {
+                        position?.offset = sessionFollow.isAway ? clip.bounds.minY : nil
+                    }
+                    NotificationCenter.default.removeObserver(sessionFollow)
+                    restored = false
+                }
             }
         }
     }
 
     private var history: some View {
         let recent = StudioHistoryPage.start(in: rows, before: rows.count, row: row, limit: pageLimit)
-        let first = firstID.flatMap { id in rows.firstIndex { $0.id == id } } ?? recent
+        let saved = restored ? nil : position?.row
+        let index = saved.flatMap { mark in rows.firstIndex { $0.id == mark.id } }
+        let savedFirst = index == nil ? nil : position?.firstID
+        let start = (firstID ?? savedFirst).flatMap { id in rows.firstIndex { $0.id == id } }
+        let first = min(start ?? recent, index ?? rows.count)
         return ScrollView {
             VStack(alignment: .leading, spacing: spacing) {
                 if first > 0 {
@@ -99,6 +152,13 @@ struct StudioHistoryScroll<Entry: Identifiable, Content: View>: View where Entry
             .background(HistoryAnchor(viewport: viewport, first: first, more: $more))
         }
         .onAppear { viewport.navigation = navigation }
+        .onDisappear {
+            if restored {
+                position?.row = viewport.reading
+                position?.firstID = rows.indices.contains(first) ? rows[first].id : nil
+            }
+            restored = false
+        }
         .onChange(of: navigation?.target) { _, target in
             guard let target else { return }
             navigation?.target = nil
@@ -118,6 +178,15 @@ struct StudioHistoryScroll<Entry: Identifiable, Content: View>: View where Entry
         }
         .onChange(of: growth, initial: true) { _, signature in
             guard !signature.isEmpty else { firstID = nil; viewport.reset(); return }
+            if !restored {
+                restored = true
+                if let saved, index != nil {
+                    firstID = rows[first].id
+                    viewport.reading = saved
+                    viewport.schedule()
+                    return
+                }
+            }
             if viewport.following { firstID = rows.indices.contains(recent) ? rows[recent].id : nil }
         }
     }
@@ -172,7 +241,7 @@ struct StudioHistoryMarker: NSViewRepresentable {
 @MainActor private final class HistoryViewport: NSObject {
     let rows = NSHashTable<StudioHistoryMarker.Row>.weakObjects()
     weak var navigation: StudioHistoryNavigation?
-    private var reading: (id: Int, top: CGFloat)? {
+    var reading: (id: Int, top: CGFloat)? {
         didSet {
             if (oldValue == nil) != following, navigation != nil {
                 Task { @MainActor [weak self] in

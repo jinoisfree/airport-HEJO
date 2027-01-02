@@ -13,7 +13,22 @@ extension HubItem {
 @MainActor @Observable final class HubDetails {
     private var pages: [String: HubDetail] = [:]
     private var stamps: [String: HubItem] = [:]
-    private var loading: [String: UUID] = [:]
+    private struct ListedItem {
+        let item: HubItem
+        let access: UUID
+    }
+    private struct Read {
+        let item: HubItem
+        let access: UUID?
+        let task: Task<Void, Never>
+    }
+    private var listedItems: [String: ListedItem]?
+    private var listGeneration: UUID
+    private var denied: [String: HubItem] = [:]
+    private var detailMissing: [String: HubItem] = [:]
+    private var sawDetailResponse = false
+    private var reading: Read?
+    @ObservationIgnored var onAccessDenied: (() -> Void)?
     // 결과를 보여 주는 동안 목록 갱신이 원래 카드를 밀어내지 않게 한다.
     private var pinned: (id: String, fingerprint: String, page: HubDetail)?
     private(set) var placement: UUID?
@@ -59,7 +74,7 @@ extension HubItem {
     }
 
     func canRetry(_ item: HubItem) -> Bool {
-        !unsupported && item.state != "disconnected" && failures[item.id] != nil && loading[item.id] == nil
+        !unsupported && detailMissing[item.id] != item && canAddress(item) && failures[item.id] != nil && reading?.item.id != item.id
     }
 
     func key(_ item: HubItem) -> ReadKey {
@@ -68,17 +83,75 @@ extension HubItem {
 
     // 기존 목록 갱신 주기를 이용한다. 읽기에 실패한 화면만 다시 시도한다.
     func listed(_ items: [HubItem]) {
-        for item in items where failures[item.id] != nil && loading[item.id] == nil {
-            retry[item.id, default: 0] += 1
+        let previous = listGeneration == work.accessGeneration ? listedItems ?? [:] : [:]
+        if listGeneration != work.accessGeneration {
+            listGeneration = work.accessGeneration
+            pages.removeAll()
+            stamps.removeAll()
+            failures.removeAll()
+            receipts.removeAll()
+            retry.removeAll()
+            denied.removeAll()
+            detailMissing.removeAll()
+            pinned = nil
+            placement = nil
+            lastShown = []
+        }
+        var listed: [String: ListedItem] = [:]
+        for item in items {
+            listed[item.id] = ListedItem(item: item, access: previous[item.id]?.access ?? UUID())
+            if canRetry(item) { retry[item.id, default: 0] += 1 }
+        }
+        listedItems = listed
+        let known = Set(previous.keys).union(pages.keys).union(failures.keys)
+        for id in known where listed[id] == nil {
+            pages[id] = nil
+            stamps[id] = nil
+            failures[id] = nil
+            retry[id] = nil
+            receipts[id] = nil
+            denied[id] = nil
+            detailMissing[id] = nil
+            if pinned?.id == id { pinned = nil; placement = nil }
         }
     }
 
+    func canAddress(_ item: HubItem) -> Bool {
+        listGeneration == work.accessGeneration && item.state != "disconnected" && denied[item.id] != item &&
+            (listedItems == nil || listedItems?[item.id]?.item == item)
+    }
+
+    func access(for id: String) -> UUID? {
+        guard listGeneration == work.accessGeneration else { return nil }
+        return listedItems?[id]?.access
+    }
+
+    func deny(_ item: HubItem) {
+        guard canAddress(item) else { return }
+        let id = item.id
+        pages[id] = nil
+        denied[id] = item
+        if listedItems?[id] != nil { listedItems?[id] = ListedItem(item: item, access: UUID()) }
+        receipts[id] = nil
+        work.history[id] = nil
+        if pinned?.id == id { pinned = nil }
+        failures[id] = "이 개발 대화를 볼 수 없어요."
+    }
+
+    private func denyAccess(_ item: HubItem) {
+        if let onAccessDenied { onAccessDenied() }
+        else { deny(item) }
+    }
+
     func current(_ item: HubItem) -> Bool {
-        !unsupported && stamps[item.id] == item && failures[item.id] == nil &&
-            pages[item.id]?.state == "connected" && loading[item.id] == nil
+        !unsupported && canAddress(item) && stamps[item.id] == item && failures[item.id] == nil &&
+            pages[item.id]?.state == "connected" && reading?.item.id != item.id
     }
     private let work: HubWork
-    init(work: HubWork = HubWork()) { self.work = work }
+    init(work: HubWork = HubWork()) {
+        self.work = work
+        listGeneration = work.accessGeneration
+    }
     private(set) var unsupported = false
     func value(_ question: String, for key: HubAnswerKey) -> Binding<String> {
         Binding(get: { self.work.answers[key]?[question] ?? "" },
@@ -86,46 +159,63 @@ extension HubItem {
     }
 
     func page(_ item: HubItem) -> HubDetail? {
+        guard !unsupported, detailMissing[item.id] != item, canAddress(item) else { return nil }
         if let pinned, pinned.id == item.id { return pinned.page }
-        return item.state != "disconnected" ? pages[item.id] : nil
+        return pages[item.id]
     }
 
     func read(_ item: HubItem, client: PluginClient, force: Bool = false) async {
-        let id = item.id
-        guard !unsupported, item.state != "disconnected",
-              force || stamps[id] != item || (loading[id] == nil && !current(item)) else { return }
-        let token = UUID()
-        loading[id] = token
-        stamps[id] = item
-        defer {
-            if loading[id] == token {
-                loading[id] = nil
-                if Task.isCancelled { stamps[id] = nil }
-            }
+        guard !Task.isCancelled, !unsupported, detailMissing[item.id] != item, canAddress(item), force || !current(item) else { return }
+        let access = listedItems?[item.id]?.access
+        while !Task.isCancelled, let inFlight = reading {
+            // 모니터와 상세가 함께 읽어도 같은 응답을 쓴다. 다른 대상도 전 요청이 끝난 뒤 읽는다.
+            await inFlight.task.value
+            if inFlight.item == item && inFlight.access == access { return }
         }
+        guard !Task.isCancelled, !unsupported, detailMissing[item.id] != item, canAddress(item), listedItems?[item.id]?.access == access,
+              force || !current(item) else { return }
+        let task = Task { await fetch(item, access: access, client: client) }
+        reading = Read(item: item, access: access, task: task)
+        await task.value
+    }
+
+    private func fetch(_ item: HubItem, access: UUID?, client: PluginClient) async {
+        let id = item.id
+        defer { reading = nil }
+        func acceptsRead() -> Bool { canAddress(item) && listedItems?[id]?.access == access }
+        guard acceptsRead() else { return }
         do {
             let response = try await client.hubDetail(item)
-            guard !Task.isCancelled, loading[id] == token else { return }
+            guard acceptsRead() else { return }
+            sawDetailResponse = true
             if response.state == "connected" {
                 let active = Set(response.questions.map { HubAnswerKey(item, $0) })
                 for key in work.answers.keys where key.itemID == id && !active.contains(key) {
                     work.answers[key] = nil
                 }
                 pages[id] = response
+                stamps[id] = item
                 failures[id] = nil
             } else {
                 failures[id] = "개발 대화 연결 끊김"
             }
-        } catch HejoError.invalidRequest, HejoError.invalidValue {
-            guard !Task.isCancelled, loading[id] == token else { return }
+        } catch HejoError.invalidRequest, HejoError.invalidValue, HejoError.http(400, _), HejoError.http(422, _) {
+            guard acceptsRead() else { return }
             unsupported = true
-        } catch HejoError.unauthorized, HejoError.forbidden, HejoError.notFound {
-            guard !Task.isCancelled, loading[id] == token else { return }
-            pages[id] = nil
-            if pinned?.id == id { pinned = nil }
-            failures[id] = "이 개발 대화를 볼 수 없어요."
+        } catch HejoError.unauthorized, HejoError.forbidden {
+            guard acceptsRead() else { return }
+            denyAccess(item)
+        } catch HejoError.notFound, HejoError.http(404, _), HejoError.pluginNotEnabled {
+            guard acceptsRead() else { return }
+            if sawDetailResponse {
+                deny(item)
+            } else {
+                // 이전 서버는 상세 명령을 모르더라도 목록과 일반 지시를 받는다.
+                detailMissing[id] = item
+                failures[id] = "이 개발의 상세 내용을 확인할 수 없어요."
+            }
         } catch {
-            guard !Task.isCancelled, loading[id] == token else { return }
+            guard acceptsRead() else { return }
             failures[id] = "개발 대화 연결 끊김"
         }
     }
@@ -139,11 +229,34 @@ extension HubItem {
         guard !busy(request), current(item), let page = page(item), page.questions.contains(where: { $0.id == request.id && $0.fingerprint == key }) else { return }
         let answerKey = HubAnswerKey(item, request)
         let answers = action == nil ? work.answers[answerKey] : nil
+        let access = listedItems?[item.id]?.access
+        let generation = work.accessGeneration
         work.answering = true
         pinned = (item.id, key, page)
         receipts[item.id] = "전달 중"
         Task {
-            let reply = try? await client.hubAnswer(item, request: request, action: action, answers: answers)
+            defer { work.answering = false }
+            guard generation == work.accessGeneration, listedItems?[item.id]?.access == access else { return }
+            guard canAddress(item) else {
+                receipts[item.id] = nil
+                pinned = nil
+                return
+            }
+            let reply: HubReceipt?
+            do {
+                reply = try await client.hubAnswer(item, request: request, action: action, answers: answers)
+            } catch HejoError.unauthorized, HejoError.forbidden {
+                if generation == work.accessGeneration, listedItems?[item.id]?.access == access {
+                    denyAccess(listedItems?[item.id]?.item ?? item)
+                }
+                return
+            } catch HejoError.notFound, HejoError.http(404, _) {
+                if generation == work.accessGeneration, listedItems?[item.id]?.access == access {
+                    deny(listedItems?[item.id]?.item ?? item)
+                }
+                return
+            } catch { reply = nil }
+            guard generation == work.accessGeneration, listedItems?[item.id]?.access == access else { return }
             let state = reply?.state ?? "unknown"
             if state != "disconnected" { work.settled.insert(key) }
             if ["accepted", "changed", "resolved"].contains(state) { work.answers[answerKey] = nil }
@@ -152,11 +265,33 @@ extension HubItem {
                                 "disconnected":"연결 끊김 · 보내지 않음"][state] ?? "전달 결과 모름 · 자동으로 다시 보내지 않아요"
             try? await Task.sleep(for: .seconds(1))
             // 답변 도중 더 새 목록을 받았다면 이전 시각으로 되돌리지 않는다.
-            await read(stamps[item.id] ?? item, client: client, force: true)
+            guard generation == work.accessGeneration, listedItems?[item.id]?.access == access else { return }
+            await read(listedItems?[item.id]?.item ?? item, client: client, force: true)
+            guard generation == work.accessGeneration, listedItems?[item.id]?.access == access else { return }
             placement = UUID()
             pinned = nil
-            work.answering = false
         }
+    }
+}
+
+extension HubRequest.Question {
+    /// 현재 답을 그대로 읽는다. 직접 입력이나 중복·구분자 충돌로 행을 특정할 수 없으면 표시하지 않는다.
+    func selectedLabels(for answer: String) -> Set<String> {
+        guard !answer.isEmpty else { return [] }
+        let separator = ", "
+        let parts = multi_select ? answer.components(separatedBy: separator) : [answer]
+        let selected = Set(parts)
+        guard !selected.contains(""), selected.count == parts.count else { return [] }
+        let bounded = separator + answer + separator
+        var remaining = selected
+        for option in options {
+            let label = option.label
+            if multi_select && label.contains(separator) && bounded.contains(separator + label + separator) {
+                return []
+            }
+            if selected.contains(label), remaining.remove(label) == nil { return [] }
+        }
+        return remaining.isEmpty ? selected : []
     }
 }
 
@@ -191,18 +326,40 @@ struct HubRequestView: View {
                 ForEach(request.questions.indices, id: \.self) { i in
                     let q = request.questions[i]
                     let answer = value(q.question)
-                    Text(HubPermission.visible(q.question)).bold()
+                    let selected = q.selectedLabels(for: answer.wrappedValue)
+                    Text(HubPermission.visible(q.question)).font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
                     ForEach(q.options.indices, id: \.self) { n in
                         let option = q.options[n]
-                        Button(HubPermission.visible(option.label)) {
+                        let marked = selected.contains(option.label)
+                        Button {
                             if q.multi_select {
                                 var values = answer.wrappedValue.components(separatedBy: ", ").filter { !$0.isEmpty }
                                 if values.contains(option.label) { values.removeAll { $0 == option.label } }
                                 else { values.append(option.label) }
                                 answer.wrappedValue = values.joined(separator: ", ")
                             } else { answer.wrappedValue = option.label }
+                        } label: {
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "checkmark")
+                                    .opacity(marked ? 1 : 0)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(verbatim: HubPermission.visible(option.label)).font(.body)
+                                    if let description = option.description, !description.isEmpty {
+                                        Text(verbatim: HubPermission.visible(description))
+                                            .font(.body).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .lineLimit(nil).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(.body)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        if let description = option.description { Text(HubPermission.visible(description)).font(.caption) }
+                        .studioChoice(selected: marked)
                     }
                     TextField("직접 답하기", text: answer, axis: .vertical).textFieldStyle(.roundedBorder)
                 }
@@ -217,6 +374,9 @@ struct HubRequestView: View {
         .disabled(details.busy(request))
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary).allowsHitTesting(false)
+        }
     }
 }
 
