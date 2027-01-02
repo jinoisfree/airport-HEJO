@@ -197,6 +197,15 @@ test('보낸 글의 대기와 실행을 구분하고 연결이 끊기면 확인 
   assert.deepEqual(statuses(), ['자비스 · 전달하지 못했어요', 'atlas · 답하는 중', '자비스 · 대기 중']);
 });
 
+test('받는 직원이 여럿이면 잘려도 보이게 전달 실패를 앞에 놓는다', (t) => {
+  const lab = setup(t, { height: 80 });
+  lab.open('t1', [mine('u1', 1)]);
+  const delivery = (id, profile, state) => ({ id, recipient_profile: profile, message_id: 'u1', state });
+  lab.change({ stream: 'reconnecting', deliveries: { u1: [delivery('d1', 'jarvis', 'running'), delivery('d2', 'atlas', 'failed')] } });
+  assert.deepEqual(lab.seen('message-delivery-status').map((node) => node.textContent),
+    ['atlas · 전달하지 못했어요 / 자비스 · 전달 상태 확인 중']);
+});
+
 test('서버 대기열 순서만 세션별 순위로 보이고 새 스냅숏에서 빠진 대기는 사라진다', (t) => {
   const lab = setup(t, { height: 80 });
   lab.open('t1', [mine('u1', 1), mine('u2', 2), mine('u3', 3), mine('u4', 4)]);

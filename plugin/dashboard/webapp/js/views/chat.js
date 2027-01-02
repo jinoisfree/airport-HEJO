@@ -697,7 +697,9 @@ function deliveriesByMessage(queue) {
 
 /** 공개 전달 상태만 표시한다. 메시지 순번은 처리 순위의 근거가 아니다. */
 function deliveryStatusText(deliveries, context, isLive) {
-  return deliveries.flatMap(({ recipient_profile: profile, state, position }) => {
+  // 줄은 좁으면 뒤가 잘린다. 실패 안내가 가려지지 않게 앞에 놓는다.
+  const failedFirst = [...deliveries].sort((a, b) => (b.state === 'failed') - (a.state === 'failed'));
+  return failedFirst.flatMap(({ recipient_profile: profile, state, position }) => {
     let status;
     if (state === 'queued' || state === 'running') {
       if (!isLive) status = '전달 상태 확인 중';

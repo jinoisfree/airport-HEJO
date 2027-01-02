@@ -266,8 +266,7 @@ function mountMine(node, body, deps) {
         // 아직 읽지 않았어도 자리를 비워 둔다. 나중에 나타나도 줄이 움직이지 않는다.
         isRead === null ? null : isRead ? h('span', { class: isNew ? 'chatrow-read chatrow-read-new' : 'chatrow-read', testid: 'message-read' }, text)
           : h('span', { class: 'chatrow-unread', 'aria-hidden': 'true' }, text),
-        deliveryStatus && sent ? ' · ' : null,
-        deliveryStatus && h('span', { testid: 'message-delivery-status' }, deliveryStatus)),
+        deliveryStatus && h('span', { class: 'chatrow-delivery-state', testid: 'message-delivery-status' }, deliveryStatus)),
     ];
   });
 

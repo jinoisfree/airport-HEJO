@@ -38,6 +38,10 @@
 .chatrow-voice { display: inline-flex; flex: none; align-items: center; gap: 7px; }
 .chatrow-voice > [data-icon] { font-size: 13px; }
 .chatrow-delivery { white-space: pre-wrap; }
+/* 전달 상태는 시각 옆의 남는 폭만 쓰고 줄을 바꾸지 않는다. 상태가 생기고 사라져도 줄 높이가 같다. 시각은 글자 사이에서 끊지 않는다 */
+.chatrow-delivery:has(> .chatrow-delivery-state) { display: flex; min-width: 0; overflow-wrap: normal; }
+.chatrow-delivery-state { min-width: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+.chatrow-delivery-state::before { content: " · "; }
 .chatrow-unread { opacity: 0; }
 .chatrow-read-new { animation: chatrow-appear .3s ease-out; }
 
