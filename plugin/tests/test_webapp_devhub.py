@@ -7,9 +7,154 @@ import pytest
 from webapp_server import _json
 
 from harness import async_test
-from test_webapp_drawer import API, browser, opened  # noqa: F401
+from test_webapp_drawer import API, browser, frames, opened  # noqa: F401
 
 PATH = API + "/studio/jobs"
+
+
+async def two_sessions(room, question=False):
+    """긴 대화가 있는 개발 둘을 열 수 있게 대역을 건다. 돌려준 값을 바꾸면 다음 목록 응답이 달라진다."""
+    ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+    hub = dict(items=[dict(server_id="demo", agent_id=agent_id, name=f"개발 {n}", state="running", permissions=0,
+                           questions=0, updated_at="2027-01-02T01:00:00Z") for n, agent_id in enumerate(ids, 1)],
+               skipped=0, sent=[])
+    card = dict(id="one", kind="question", title="순서", blocked="", masked=False, detail="", fingerprint="a" * 64,
+                actions=[], questions=[dict(question="어떤 순서?", header="순서", multi_select=False, options=[])])
+    route = room.server._route
+
+    async def fake(method, path, body, token, scope, receive, send):
+        if path != PATH:
+            return await route(method, path, body, token, scope, receive, send)
+        request = json.loads(body)
+        if request["command"] == "hub_list":
+            return await _json(send, 200, dict(state="connected", items=hub["items"], skipped=hub["skipped"]))
+        if request["command"] == "hub_message":
+            hub["sent"].append((request["agent_id"], request["text"]))
+            return await _json(send, 200, dict(state="accepted"))
+        assert request["command"] == "hub_detail"
+        name = ids.index(request["agent_id"]) + 1
+        return await _json(send, 200, dict(state="connected", questions=[card] if hub.get("question", question) else [],
+                           timeline=[dict(kind="assistant_message", text=f"{name}번 줄 {line}") for line in range(80)]))
+
+    room.server._route = fake
+    return hub
+
+
+async def relisted(page, count):
+    """목록을 다시 읽혀 개발이 그 수가 될 때까지 기다린다."""
+    await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    await page.until(lambda: page.evaluate(f"document.querySelectorAll('.hub-wall button').length === {count}"), "목록 갱신")
+
+
+@pytest.mark.parametrize("target", [".hub-back textarea", ".hub-request input"])
+@async_test
+async def test_composing_ends_before_a_missing_session_clears_its_fields(browser, hermes_home, target):
+    """일부 조회에서 고른 개발이 잠깐 빠져도 조합 중이던 초안은 남고, 돌아온 뒤 이어 쓰고 보낼 수 있다."""
+    async with opened(browser, hermes_home, screen={"width": 1280, "height": 852}, still=True) as room:
+        page = room.page
+        hub = await two_sessions(room, question=True)
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.tap(".hub-wall button:first-child")
+        await page.shows(".hub-log", "1번 줄 79")
+        await page.shows(".hub-request input")
+        await page.type(target, "base ")
+        for text in ("ㅎ", "하", "한"):
+            await page.call("Input.imeSetComposition", {"text": text, "selectionStart": 1, "selectionEnd": 1})
+        assert await page.value(target) == "base 한"
+
+        full = hub["items"]
+        hub.update(items=full[1:], skipped=1)
+        await relisted(page, 1)
+        assert await page.evaluate("document.querySelector('.hub-back textarea').value") == ""
+        assert await page.evaluate("document.querySelector('.hub-back textarea').disabled")
+
+        hub.update(items=full, skipped=0)
+        await relisted(page, 2)
+        await page.shows(".hub-request input")
+        assert await page.value(target) == "base 한"
+        # 시험 브라우저의 터치는 코드가 채운 칸의 커서를 앞에 두므로, 누른 뒤 커서를 끝으로 옮겨 이어 쓴다.
+        await page.tap(".hub-back textarea")
+        await page.evaluate("(t => t.setSelectionRange(t.value.length, t.value.length))(document.activeElement)")
+        await page.call("Input.insertText", {"text": "X"})
+        draft = "X" if target == ".hub-request input" else "base 한X"
+        assert await page.value(".hub-back textarea") == draft
+        await page.tap(".hub-back .composer-send")
+        await page.shows(".hub-log", "접수됨")
+        assert hub["sent"] == [(full[0]["agent_id"], draft)]
+
+
+@async_test
+async def test_a_removed_question_card_does_not_leave_sending_blocked(browser, hermes_home):
+    """조합하던 질문 카드가 사라져도 추가 지시 칸의 글은 보내진다."""
+    async with opened(browser, hermes_home, screen={"width": 1280, "height": 852}, still=True) as room:
+        page = room.page
+        hub = await two_sessions(room, question=True)
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.tap(".hub-wall button:first-child")
+        await page.shows(".hub-request input")
+        await page.type(".hub-back textarea", "ready")
+        await page.type(".hub-request input", "a")
+        await page.call("Input.imeSetComposition", {"text": "한", "selectionStart": 1, "selectionEnd": 1})
+
+        hub["question"] = False
+        hub["items"][0]["updated_at"] = "2027-01-02T01:00:01Z"
+        await relisted(page, 2)
+        await page.until(lambda: page.evaluate("!document.querySelector('.hub-request input')"), "질문 카드 제거")
+        await page.tap(".hub-back .composer-send")
+        await page.shows(".hub-log", "접수됨")
+        assert hub["sent"] == [(hub["items"][0]["agent_id"], "ready")]
+
+
+@pytest.mark.parametrize("width,away", [(1280, "monitor"), (1280, "pair"), (1280, "topic"), (1280, "head"),
+                                        (390, "monitor"), (390, "pair"), (390, "topic")])
+@async_test
+async def test_reading_position_survives_hiding_the_conversation(browser, hermes_home, width, away):
+    """읽던 자리는 대화 기록을 숨기기 전에 남겨, 다른 화면을 다녀와도 그대로다."""
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}, still=True) as room:
+        page, phone = room.page, width <= 760
+        topic = await room.env.ok(await room.env.get(f"/topics/{room.topic}"))
+        topic["dev_link"] = dict(job_id="job_a", topic_id="topic_lead", title="짝인 개발", lead="mira",
+                                 flight="HJ101", status="paging", attention="question", stage="build", hold=None)
+        room.env.runtime.bus.emit("topic.updated", dict(topic=topic, previous_status=topic["status"],
+                                                       reason="status", takeoff=False))
+        await two_sessions(room)
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.shows(".hub-paired button", "짝인 개발")
+        await page.tap(".hub-wall button:first-child")
+        await page.shows(".hub-log", "1번 줄 79")
+        scroll = "document.querySelector('.hub-log').scrollTop"
+        await page.evaluate(scroll + " = 700")
+        assert await page.evaluate(scroll) == 700
+
+        if phone:
+            await page.tap(".hub-nav button:nth-child(2)")
+        if away == "monitor":
+            await page.tap(".hub-wall button:nth-child(2)")
+            await page.shows(".hub-log", "2번 줄 79")
+        elif away == "pair":
+            await page.tap(".hub-paired button")
+            await page.shows(".hub-pair-info", "macOS")
+        elif away == "head":
+            await page.tap(".hub-nav button:last-child")
+            await page.shows("#composer .composer-input")
+        else:
+            following = await room.add_topic(room.project, "이어진 주제", 1)
+            after = await room.env.ok(await room.env.get(f"/topics/{following}"))
+            after["continued_from"] = room.topic
+            room.env.runtime.bus.emit("topic.updated", dict(topic=after, previous_status=None,
+                                                           reason="created", takeoff=False))
+            await page.until(lambda: page.evaluate(
+                "document.querySelector('[data-testid=\"topic-title\"]').textContent.includes('이어진 주제')"
+                " && !document.querySelector('#room').classList.contains('hub-dev')"), "주제 전환")
+        if phone:
+            await page.tap(".hub-nav button:nth-child(2)")
+        await page.tap(".hub-wall button:first-child")
+        await page.shows(".hub-log", "1번 줄 79")
+        await frames(page)
+        assert await page.evaluate(scroll) == 700
 
 
 @async_test

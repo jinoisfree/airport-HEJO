@@ -127,6 +127,7 @@ function openHub(room, { store, api, newId, session }, close, work) {
     h('div',{class:'hub-ticket'},h('div',{class:'header-line'},h('div',{class:'header-name'},recipient),info),place), log, pairInfo, composer);
   const list = button('관제실', () => {
     finishComposition();
+    keepScroll();
     show(false);
   });
   const chat = button('채팅 · 헤드', () => {
@@ -218,7 +219,12 @@ function openHub(room, { store, api, newId, session }, close, work) {
     tower.setActive(!document.hidden && !(phone.matches && talk));
   }
   function resize() { show(room.classList.contains('hub-talk')); }
+  // 읽던 자리는 대화 기록이 보일 때만 읽힌다. 숨기기 전에 남기고, 아직 대화를 읽지 못한 화면의 자리는 남기지 않는다.
+  function keepScroll() {
+    if (shown && version && !unavailable(lastPage) && log.getClientRects().length) scrolls.set(shown, log.scrollTop);
+  }
   function turn(next) {
+    keepScroll();
     dev = next;
     room.classList.toggle('hub-dev', dev);
     show(true);
@@ -286,12 +292,14 @@ function openHub(room, { store, api, newId, session }, close, work) {
   function renderChat() {
     const item = current();
     const paired = dev && pairedSelected && pair;
+    if (!item || shown !== selected) keepScroll();
+    // 조합 중인 칸을 치우면 compositionend가 오지 않을 수 있다. 치우기 전에 끝낸다.
+    if (!item && back.contains(composing)) finishComposition();
     composer.hidden = !item;
     pairInfo.hidden = !paired;
     log.hidden = Boolean(paired);
     chat.textContent = paired ? '팀장 요약' : dev ? '채팅 · 개발' : '채팅 · 헤드';
     for (const el of wall.children) el.setAttribute('aria-pressed', String(Boolean(dev && item && el.dataset.key === selected)));
-    if (shown && (!item || shown !== selected) && !unavailable(lastPage)) scrolls.set(shown, log.scrollTop);
     if (!item) {
       setText(place,paired ? pair.flight : '');
       setText(recipient,paired ? visible(nameOf(pair.lead, store.get())) : '개발 모니터');
@@ -357,7 +365,8 @@ function openHub(room, { store, api, newId, session }, close, work) {
   };
   async function submit() {
     const id = selected, item = current();
-    if (!dev || composing || sendBlocked(id) || !instruction(item,input.value,'check')) return;
+    // 이 칸이 조합 중일 때만 막는다. 조합하던 질문 카드가 사라지면 compositionend가 오지 않는다.
+    if (!dev || composing === input || sendBlocked(id) || !instruction(item,input.value,'check')) return;
     const body = instruction(item,input.value,newId());
     const history = work.history, generation = listGeneration;
     const delivery = {active:true};
