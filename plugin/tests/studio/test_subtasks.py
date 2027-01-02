@@ -9,7 +9,7 @@ from hejo_app.studio.development.subtasks import Observation, latest_batch, payl
 
 FIRST = "2026-12-31T01:00:00Z"
 LAST = "2026-12-31T02:00:00Z"
-BUILD = Observation("running", model="claude-opus-5-6", reasoning="medium", started_at=FIRST)
+BUILD = Observation("running", has_active_turn=True, model="claude-opus-5-6", reasoning="medium", started_at=FIRST)
 REVIEW = Observation("running", has_active_turn=True, model="gpt-6.3-astra", reasoning="high", started_at=LAST)
 IDLE = Observation("idle")
 
@@ -52,13 +52,14 @@ def test_blocked_and_explicit_finish(blocked):
 
 
 def test_unknown_work_history():
-    assert "model" not in item(Observation("running"), IDLE)
+    assert subtasks({"br_1": branch()}, {"worker-one": Observation("running"), "worker-two": IDLE}) is None
+    assert "model" not in item(Observation("running", next_turn_pending=True), IDLE)
     assert item(Observation("idle", model="unused"), IDLE) == item(IDLE, IDLE)
 
 
 def test_no_private_values():
     title = "목록 worker-one WORKER-TWO /example/project topic/private"
-    result = item(Observation("running", model="/example/project", reasoning="worker-one"), title=title)
+    result = item(Observation("running", has_active_turn=True, model="/example/project", reasoning="worker-one"), title=title)
     assert result["title"].startswith("목록")
     for secret in ("worker-one", "worker-two", "/example/project", "topic/private"):
         assert secret not in str(result).lower()
@@ -80,7 +81,7 @@ def test_batch_revision_and_absence():
 
 
 def test_mask_and_unknown_metadata():
-    result = item(Observation("running", model="Other 2.4", started_at="unknown"),
+    result = item(Observation("running", has_active_turn=True, model="Other 2.4", started_at="unknown"),
                   title="목록 password=example")
     assert "example" not in result["title"]
     assert result["model"] == "Other 2.4"
@@ -97,8 +98,12 @@ def test_expired_observation_removes_motion_and_changes_revision():
 def test_owner_example():
     path = Path(__file__).resolve().parents[3] / "docs/api-examples/plugin/event-topic-updated-dev.json"
     example = json.loads(path.read_text())["owner_topic_fields"]["subtasks"]
-    build = Observation("running", model="claude-opus-5-6", reasoning="high",
-                        started_at="2026-01-01T00:08:00Z", instructed_at="2026-01-01T00:09:00Z")
+    build = Observation("running", has_active_turn=True, model="claude-opus-5-6", reasoning="high",
+                        started_at="2026-01-01T00:08:00Z", instructed_at="2026-01-01T00:09:00Z",
+                        instruction_source="source_example_7")
     rows = {"br_" + "1"*32: branch(title="글자 크기 설정", verification=None),
             "br_" + "2"*32: branch(title="설정 저장", implementation="worker-two", verification=None)}
-    assert subtasks(rows, {"worker-one": build, "worker-two": IDLE}) == example
+    result = subtasks(rows, {"worker-one": build, "worker-two": IDLE})
+    assert example["items"][0].pop("instruction_id") == "instruction_example_7"
+    assert result["items"][0].pop("instruction_id").startswith("ins_")
+    assert result["items"] == example["items"]

@@ -24,7 +24,7 @@ from hejo_app.constants import (
     HEAD_LINE_MAX_CHARS,
     HEAD_MAINT_SESSION_TITLE,
     HEAD_RECALL_MARKER,
-    HEAD_SUMMARY_DEBOUNCE_SECONDS,
+    HEAD_SUMMARY_WINDOW_SECONDS,
 )
 from hejo_app.head.connect import BRIEF_HEADER
 from hejo_app.runner import HermesError
@@ -66,7 +66,7 @@ async def assign(env: Env, *, memory_profile: str = SCRIBE, profile: str = HEAD)
 
 async def digest(env: Env) -> int:
     """대기 시간을 넘기고 정리 작업을 처리할 수 있는 만큼 처리한다."""
-    env.clock.advance(HEAD_SUMMARY_DEBOUNCE_SECONDS + 1)
+    env.clock.advance(HEAD_SUMMARY_WINDOW_SECONDS + 1)
     return await env.runtime.head.worker.drain()
 
 
@@ -502,6 +502,27 @@ async def test_t03_4_no_head_no_job_replies_coalesce_and_input_is_only_conversat
 
 
 @async_test
+async def test_urgent_user_input_is_ready_before_its_staff_reply_finishes(tmp_path):
+    async with make_env(tmp_path) as env:
+        await assign(env)
+        _, topic = await new_topic(env, members=("atlas",), lead="atlas")
+        gate = Gate()
+        env.fake.script("atlas", Wait(gate), Complete(text="확인했습니다."))
+        env.fake.script(SCRIBE, reply(summary("동쪽으로 정정")))
+
+        try:
+            posted = await send(env, topic, "정정: 장소는 동쪽입니다.", ["atlas"])
+            await wait_for(lambda: bool(turns(env, "atlas")))
+            assert await env.runtime.head.worker.run_once() is True
+            assert "정정: 장소는 동쪽입니다." in prompts(env)[-1]
+            assert [m["line"] for m in await memory(env)] == ["동쪽으로 정정"]
+            assert env.runtime.head.mem.delivery_state(posted["deliveries"][0]["id"])[0] == "running"
+        finally:
+            gate.open()
+        await env.idle()
+
+
+@async_test
 async def test_t03_5_backoff_hourly_cap_rate_limit_pause_and_restart(tmp_path, monkeypatch):
     async with make_env(tmp_path) as env:
         await assign(env)
@@ -530,6 +551,8 @@ async def test_t03_5_backoff_hourly_cap_rate_limit_pause_and_restart(tmp_path, m
         assert (await env.ok(await env.get("/head")))["memory"]["paused"] is False
 
         import hejo_app.head.worker as worker_mod
+        now = env.clock.now()
+        env.clock.advance(3600 - now.minute * 60 - now.second)
         used = mem.state().hour_turns if mem.state().hour_window == f"{env.clock.now():%Y-%m-%dT%H}" else 0
         monkeypatch.setattr(worker_mod, "HEAD_TURNS_PER_HOUR_MAX", used + 1)
         env.fake.script(SCRIBE, reply(summary("상한 안")))
@@ -543,7 +566,7 @@ async def test_t03_5_backoff_hourly_cap_rate_limit_pause_and_restart(tmp_path, m
         assert await worker.drain() == 1
 
         await talk(env, topic, "재시작 전", ["atlas"])
-        env.clock.advance(HEAD_SUMMARY_DEBOUNCE_SECONDS + 1)
+        env.clock.advance(HEAD_SUMMARY_WINDOW_SECONDS + 1)
         assert mem.claim() is not None  # 실행 중으로 남은 작업
         assert mem.job_counts()["running"] == 1
         worker.start()  # 플러그인이 다시 시작하면 실행 중이던 작업은 대기로 돌아간다
@@ -559,7 +582,7 @@ async def test_t03_6_model_call_does_not_block_other_deliveries(tmp_path):
         await talk(env, topic, "정리 대상", ["atlas"])
         gate = Gate()
         env.fake.script(SCRIBE, Wait(gate), reply(summary("늦게 끝난 정리")))
-        env.clock.advance(HEAD_SUMMARY_DEBOUNCE_SECONDS + 1)
+        env.clock.advance(HEAD_SUMMARY_WINDOW_SECONDS + 1)
         running = asyncio.create_task(env.runtime.head.worker.drain())
         await wait_for(lambda: len(turns(env, SCRIBE)) == 1)
         await asyncio.wait_for(talk(env, topic, "정리 중에 보낸 글", ["atlas"]), timeout=5)  # 정리 턴이 도는 동안 전달이 끝난다
@@ -1078,6 +1101,8 @@ async def test_daily_run_fails_with_the_model_stage_but_not_with_one_resummary(t
         good = head.mem.state().last_consolidated_at
         assert jobs() == [("done", None)] and good
 
+        summary_id = items["정리 시간 요약"]["id"]
+        head.mem.update(summary_id, body="다음 자동 정리의 새 검토 자료")
         env.clock.advance(DAY)
         for wait in (0, 60, 300):
             env.fake.script(SCRIBE, Complete(status="error", error="모델 오류"))
@@ -1089,7 +1114,6 @@ async def test_daily_run_fails_with_the_model_stage_but_not_with_one_resummary(t
         await daily()
         assert len(jobs()) == 2
 
-        summary_id = items["정리 시간 요약"]["id"]
         head.mem.update(summary_id, rewrites=21)
         env.fake.script(SCRIBE, Complete(text='{"ops": []}'))
         env.fake.script(SCRIBE, Complete(status="error", error="모델 오류"))

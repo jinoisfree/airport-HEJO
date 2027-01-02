@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from concurrent.futures import Future
@@ -77,9 +78,12 @@ def finished_turns(snapshot: dict[str, Any]) -> list[Finished]:
             text, at, reason = row.get("content"), row.get("timestamp"), row.get("finish_reason")
             text = text if reason != "tool_calls" and kind not in ("hidden", "failed_turn") and isinstance(text, str) else ""
             status = "interrupted" if reason == "interrupted" else "complete" if text.strip() else "error"
-            turns[-1] = turns[-1]._replace(text=text, status=status, at=float(at) if type(at) in (int, float) else None)
-    running = [key for row in pending_rows(snapshot).values() if row.get("status") != "queued" for key in (row["admission_id"], row.get("input_id"))]
-    return [turn for turn in turns if turn.key not in running]
+            at = at if type(at) is int or type(at) is float and math.isfinite(at) else None
+            turns[-1] = turns[-1]._replace(text=text, status=status, at=at)
+    running = [row for row in pending_rows(snapshot).values() if row.get("status") != "queued"]
+    admissions = {row["admission_id"] for row in running}
+    inputs = {row["input_id"] for row in running if isinstance(row.get("input_id"), str)}
+    return [turn for turn in turns if turn.key not in (inputs if turn.auto else admissions) and turn.delivery not in inputs]
 
 
 class Feed:
@@ -166,7 +170,7 @@ class _Open:
     """넘긴 차례."""
 
     admission: str
-    input_id: Any
+    input_id: str | None
     feed: Feed
     buffer: Buffer
 
@@ -180,7 +184,7 @@ class Session:
     held: list[tuple] | None = None  # 듣지 못한 구간을 맞출 때까지 미룬 (이벤트, 토큰). 그런 구간이 없으면 `None`
     past: set[str] = field(default_factory=set)  # 임자를 정했거나 시작 전에 끝난 접수. 다시 열지 않는다
     last: str | None = None     # 마지막으로 시작된 HEJO 전달
-    mark: float = 0.0           # 이 시각까지 끝난 차례는 이미 보았거나 넘겼다
+    handled_inputs: set[str] = field(default_factory=set)  # 차례를 넘겼거나 중단이 확인된 자동 입력 번호
     open: _Open | None = None
     sent: dict[tuple, asyncio.Future] = field(default_factory=dict)  # 보낸 중단·취소와 그 응답
 
@@ -232,31 +236,43 @@ class AutoTurns:
                     event, s.open = {**event, "tokens": tokens}, None
                 turn.buffer.put(event)
         elif admission and admission not in s.past:
+            row = s.rows.get(admission, {})
             if done and payload.get("status") is None:  # 줄에서 취소된 접수다. 돈 적이 없다
                 s.past.add(admission)
-            else:
+            elif row.get("steering") is not True and (
+                params.get("type") == "message.start" or admission in s.early or row.get("status") == "started"
+            ):
                 s.early = {admission: [*s.early.get(admission, []), (params, tokens)]}
                 self._decide(s, admission)
         if done and admission in s.past:
             s.rows.pop(admission, None)  # 이 행을 뺀 목록은 나중에 온다
-            if payload.get("status") is not None:
-                s.mark = max(s.mark, time.time())
 
     def _decide(self, s: Session, admission: str) -> None:
         """시작된 것을 안 접수의 임자를 정하고 모아 둔 이벤트를 흘린다. 행을 아직 못 봤으면 다음 이벤트나 목록 때 다시 본다."""
-        self._lost(s)  # 차례는 하나씩 돈다: 다음 차례가 시작됐으면 열려 있던 차례는 끝났다
         row = s.rows.get(admission, {})
+        if row.get("steering") is True:  # 끼워 넣은 접수는 실행 중인 차례의 임자를 바꾸지 않는다.
+            s.early.pop(admission, None)
+            return
         own = next((o for o in s.issued.values() if admission == o.admission or o.delivery == row.get("input_id")), None)
         if not row and own is None:
             return
-        s.past.add(admission)
+        if row.get("status") != "started" and not any(params.get("type") == "message.start" for params, _ in s.early.get(admission, [])):
+            return
         asked = own.delivery if own is not None else hejo_delivery(row.get("input_id"))
+        automatic = asked is None and row.get("automation") is True
+        raw_input = row.get("input_id")
+        input_id = raw_input if automatic and isinstance(raw_input, str) and raw_input else None
+        s.past.add(admission)
+        if input_id in s.handled_inputs:
+            s.early.pop(admission, None)
+            return
+        self._lost(s)  # 차례는 하나씩 돈다: 다음 차례가 시작됐으면 열려 있던 차례는 끝났다
         s.last = asked or s.last
         if own is not None:
             own.admission = admission
-        elif asked is None and row.get("automation") is True:  # HEJO 질문의 답은 `run_turn`만 듣는다. 듣는 쪽이 없어도 넘기지 않는다
-            s.open = _Open(admission, row.get("input_id"), Feed(self._runner, s.ref.profile, s.ref.hermes_session_id),
-                           self._hand(s, s.last, None, admission, row.get("input_id")))
+        elif automatic:  # HEJO 질문의 답은 `run_turn`만 듣는다. 듣는 쪽이 없어도 넘기지 않는다
+            s.open = _Open(admission, input_id, Feed(self._runner, s.ref.profile, s.ref.hermes_session_id),
+                           self._hand(s, s.last, None, admission, input_id))
         for item in s.early.pop(admission, []):
             self._route(s, *item)
 
@@ -264,6 +280,8 @@ class AutoTurns:
               input_id: str | None = None) -> Buffer:
         """차례를 넘기고 그 이벤트를 넣을 곳을 돌려준다. 받는 쪽이 없으면 읽히지 않을 뿐이다."""
         buffer, listener = Buffer(), self._runner.auto_turn_listener
+        if input_id is not None:
+            s.handled_inputs.add(input_id)
         try:
             if listener is not None:
                 listener(AutoTurn(s.ref, after, buffer.events(), at, admission, input_id))
@@ -273,8 +291,11 @@ class AutoTurns:
 
     def _expire(self, s: Session, held: list[tuple]) -> None:
         """같은 끊김이 아직 이어지면 열린 차례를 닫고 못 본 차례로 되돌린다. 다시 붙으면 그 답이 새 차례로 온다."""
-        if s.held is held and s.open is not None:
-            s.past.discard(s.open.admission)
+        turn = s.open
+        if s.held is held and turn is not None:
+            s.past.discard(turn.admission)
+            if turn.input_id is not None:
+                s.handled_inputs.discard(turn.input_id)
             self._lost(s)
 
     def _lost(self, s: Session) -> None:
@@ -289,7 +310,7 @@ class AutoTurns:
         새로운 이벤트를 흘린다. 스냅숏이 없으면 이 세션을 더 듣지 않는다."""
         held, s.held, snapshot, before = s.held or [], None, payload.get("snapshot") or {}, s.open
         rows, epoch, last = _by_id(join(snapshot.get("pending"))[0], "admission_id"), snapshot.get("replay_epoch"), snapshot.get("last_sequence") or 0
-        running = [admission for admission, row in rows.items() if row.get("status") == "started"]
+        running = [admission for admission, row in rows.items() if row.get("status") == "started" and row.get("steering") is not True]
         newer = [item for item in held if snapshot and item[0].get("replay_epoch") == epoch and (item[0].get("seq") or 0) > last]
         if payload.get("replayed") or not snapshot:
             for item in held[:len(held) - len(newer)]:
@@ -315,19 +336,31 @@ class AutoTurns:
         """대화 기록에서 못 본 사이 끝난 차례를 찾는다. 열려 있던 차례는 자기 답으로 닫고 나머지 자동 차례는 끝난 순서대로 넘긴다."""
         turns, turn = finished_turns(snapshot), s.open
         s.last = (turns[-1].delivery or turns[-1].after) if turns else None
-        oldest = max(s.mark, time.time() - FOLLOW_UP_WATCH_HOURS * 3600)
-        fresh = sorted((t for t in turns if t.at is not None and t.at > oldest), key=lambda t: t.at)
+        open_input = turn.input_id if turn is not None and turn.admission not in running else None
+        oldest = time.time() - FOLLOW_UP_WATCH_HOURS * 3600
+        records: dict[str, Finished] = {}
+        conflicts: set[str] = set()
+        stopped: set[str] = set()
+        for record in turns:
+            if not record.auto or record.at is None or record.at < oldest:
+                continue
+            if record.key in s.handled_inputs and record.key != open_input:
+                continue
+            if record.status == "interrupted":
+                stopped.add(record.key)
+            if records.setdefault(record.key, record) != record:
+                conflicts.add(record.key)
         if turn is not None and turn.admission not in running:
-            mine = next((t for t in fresh if t.key in (turn.admission, turn.input_id)), None)
-            if mine is not None:
-                fresh.remove(mine)
-                if mine.status != "error":
-                    turn.buffer.end(mine.status, mine.text)
-            self._lost(s)  # 이미 답으로 닫은 스트림에는 아무것도 더하지 않는다
-        s.mark = max([s.mark, *(t.at for t in turns if t.at is not None)])
-        for t in fresh:  # 중단된 차례는 되살리지 않는다
-            if t.status == "complete" and t.auto:
-                self._hand(s, t.after, t.at, input_id=t.key).end(t.status, t.text)
+            mine = records.pop(open_input, None) if open_input is not None else None
+            if mine is not None and mine.key not in conflicts and mine.status != "error":
+                s.open = None
+                turn.buffer.end(mine.status, mine.text)
+            else:
+                self._lost(s)
+        s.handled_inputs.update(stopped)
+        for record in sorted(records.values(), key=lambda item: item.at):
+            if record.key not in conflicts and record.status == "complete":
+                self._hand(s, record.after, record.at, input_id=record.key).end(record.status, record.text)
 
     # -- 중단 ------------------------------------------------------------------------------------------------------
     async def interrupt(self, profile: str, stored: str, state: SessionState) -> None:
@@ -345,7 +378,8 @@ class AutoTurns:
             own.stop = True
         calls = [self.once(profile, stored, "prompt.cancel", session_id=state.effective_id, admission_id=own.admission)
                  for own in queued if own.admission is not None]
-        calls.append(self.once(profile, stored, "session.interrupt", session_id=state.effective_id, execution_generation=state.generation))
+        calls.append(self.once(profile, stored, "session.interrupt", replay_epoch=state.replay_epoch,
+                               session_id=state.effective_id, execution_generation=state.generation))
         for result in await asyncio.gather(*calls, return_exceptions=True):  # 하나가 실패해도 나머지는 멈춘다
             if isinstance(result, BaseException):
                 for own in marked:
@@ -354,9 +388,9 @@ class AutoTurns:
         for own in heard:
             own.stopped = True
 
-    async def once(self, profile: str, stored: str, method: str, **params: Any) -> Any:
+    async def once(self, profile: str, stored: str, method: str, *, replay_epoch: str | None = None, **params: Any) -> Any:
         """같은 요청은 한 번만 보낸다. 다음 호출은 앞 호출의 결과를 같이 받고, 실패했으면 다시 보낼 수 있다."""
-        sent, key = self.session(profile, stored).sent, (method, *params.values())
+        sent, key = self.session(profile, stored).sent, (method, replay_epoch, *params.values())
         call = sent[key] = sent.get(key) or asyncio.ensure_future(self._runner.pool.rpc(profile, method, params))
         try:
             return await asyncio.shield(call)

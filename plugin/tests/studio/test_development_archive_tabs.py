@@ -646,11 +646,11 @@ def _fail_done_once(env):
     original = env.service._record
     state = {"armed": True}
 
-    def record(db, job, request_id, digest, status_, revision, result=None):
+    def record(db, job, request_id, digest, status_, revision, result=None, *, binding=None):
         if status_ == "done" and state["armed"]:
             state["armed"] = False
             raise RuntimeError("기록 실패")
-        return original(db, job, request_id, digest, status_, revision, result)
+        return original(db, job, request_id, digest, status_, revision, result, binding=binding)
 
     env.service._record = record
 

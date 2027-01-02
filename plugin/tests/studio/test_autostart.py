@@ -185,8 +185,13 @@ def test_it_starts_exactly_once_with_the_defaults(auto):
     request_id = choice.pop("requestId")
     assert choice == dict(PARALLEL, version=12)
     assert notices(auto) == [(HEAD, STARTED)] and len(auto.chat.calls) == 1
-    assert allowance(auto) == {"change": {}, "values": INITIAL, "end": "started",
-                               "request": {"request_id": request_id, "input": PARALLEL}}
+    saved = allowance(auto)
+    request = saved.pop("request")
+    binding = request.pop("binding")
+    assert saved == {"change": {}, "values": INITIAL, "end": "started"}
+    assert request == {"request_id": request_id, "input": PARALLEL}
+    assert binding["workflow_id"] == auto.connector.raw["id"] and binding["session"] == "ses_example_1"
+    assert binding["generation"]
     assert status(auto, job_of(auto))["job"]["flow"]["start"]["choice"]["method"] == "parallel"
 
 
@@ -315,13 +320,16 @@ def test_a_cut_right_after_saving_sends_the_saved_request(auto):
 def test_autostart_waits_for_readable_state(auto, monkeypatch, saved, unread):
     entrusted(auto)
     request_id = cut_after_saving(auto) if saved else None
+    original = allowance(auto).get("request")
+    if saved:
+        assert original["request_id"] == request_id and original["input"] == PARALLEL
 
     with monkeypatch.context() as patch:
         for method in (["pending_questions", "tabs"] if unread == "both" else [unread]):
             patch.setattr(auto.connector, method, unreadable)
         auto.service.tick()
         assert auto.plugin.asked == [] and notices(auto) == []
-        assert allowance(auto).get("request") == ({"request_id": request_id, "input": PARALLEL} if saved else None)
+        assert allowance(auto).get("request") == original
     ticks(auto)
     [choice] = auto.plugin.begun
     assert choice["requestId"] == (request_id or allowance(auto)["request"]["request_id"])
@@ -354,13 +362,32 @@ def test_incomplete_reads_do_not_save_a_start(auto, monkeypatch, method, value):
     assert auto.plugin.asked == [] and "request" not in allowance(auto)
 
 
-def test_a_choice_made_while_the_server_was_down_stays(auto):
+@pytest.mark.parametrize("chosen", [dict(startChoice=CHOICE, phase="execute"), dict(brainstorm=True), dict(mode="general")])
+def test_a_choice_made_while_the_server_was_down_stays(auto, chosen):
     entrusted(auto)
     cut_after_saving(auto)
-    auto.connector.raw.update(startChoice=CHOICE, phase="execute")
+    saved = allowance(auto)["request"]
+    auto.connector.raw.update(chosen)
     ticks(auto)
-    assert auto.plugin.begun == [] and notices(auto) == [] and allowance(auto)["end"] == "user"
-    assert len(titled(auto, "Paseo 앱에서 진행 방식을 골랐어요")) == 1
+    assert auto.plugin.asked == [] and auto.plugin.begun == [] and notices(auto) == []
+    assert allowance(auto)["end"] == "user" and allowance(auto)["request"] == saved
+    assert len(titled(auto, "Paseo 앱에서 진행 방식을 골랐어요")) == ("startChoice" in chosen)
+
+
+def test_a_choice_after_recording_the_flow_request_is_not_overridden(auto, monkeypatch):
+    entrusted(auto)
+    cut_after_saving(auto)
+    original = auto.service._record
+
+    def choose(*args, **options):
+        record = original(*args, **options)
+        auto.connector.raw["brainstorm"] = True
+        return record
+
+    monkeypatch.setattr(auto.service, "_record", choose)
+    ticks(auto)
+    assert auto.plugin.asked == [] and auto.plugin.begun == [] and notices(auto) == []
+    assert allowance(auto)["end"] == "user" and auto.connector.raw["brainstorm"] is True
 
 
 # ---- 거절 ----
@@ -374,6 +401,19 @@ def test_a_refusal_of_our_own_start_counts_as_started(auto):
     ticks(auto)
     assert len(auto.plugin.begun) == 1 and allowance(auto)["end"] == "started"
     assert notices(auto) == [(HEAD, STARTED)] and relays(auto) == []
+
+
+def test_a_start_receipt_confirms_our_own_request_after_the_executor_is_assigned(auto):
+    entrusted(auto)
+    auto.plugin.lost = 1
+    auto.service.tick()
+    [first] = auto.plugin.asked
+    auto.connector.raw["executeAgentId"] = "ses_execute"
+
+    ticks(auto)
+
+    assert auto.plugin.asked == auto.plugin.begun == [first]
+    assert allowance(auto)["end"] == "started" and notices(auto) == [(HEAD, STARTED)]
 
 
 @pytest.mark.parametrize("refusal, reason", [

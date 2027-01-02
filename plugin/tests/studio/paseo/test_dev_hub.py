@@ -125,13 +125,21 @@ def test_only_summary_and_separate_counts(jobs, daemon, owner):
 
 def test_states_and_title_privacy(jobs, daemon, owner):
     states = {}
-    for status, state in [("idle", "finished"), ("initializing", "running"), ("error", "error"),
-                          ("closed", "disconnected"), ("running", "running")]:
+    for status, state in [("idle", "finished"), ("initializing", "waiting"), ("error", "error"),
+                          ("closed", "disconnected")]:
         states[daemon.add_agent(title="token=hidden", status=status)] = state
+    running = daemon.add_agent(status="running")
+    daemon.agents[running]["activeTurn"] = {"turnId": "sample"}
+    states[running] = "running"
+    daemon.add_agent(status="running")
     waiting = daemon.add_agent()
     daemon.agents[waiting]["waitingOn"] = 1
-    states[waiting] = "running"
+    states[waiting] = "waiting"
+    queued = daemon.add_agent(status="running")
+    daemon.agents[queued]["nextTurnPending"] = True
+    states[queued] = "waiting"
     result = jobs().command(owner, LIST)
+    assert result["skipped"] == 1
     assert {item["agent_id"]: item["state"] for item in result["items"]} == states
     assert "hidden" not in json.dumps(result)
 
@@ -169,6 +177,30 @@ def test_more_than_one_page_and_invalid_cursor(jobs, daemon, owner):
     assert len(daemon.of_type("fetch_agents_request")) >= 2
     daemon._h_fetch_agents_request = lambda _: ("fetch_agents_response", {
         "entries": [], "pageInfo": {"hasMore": True, "nextCursor": "stuck"}})
+    assert service.command(owner, LIST) == OFFLINE
+
+
+def test_page_total_is_checked_before_publishing_directory_counts(jobs, daemon, owner):
+    first, second = (daemon.add_agent() for _ in range(2))
+    last_page = {"entries": [{"agent": daemon.agents[second]}], "pageInfo": {"hasMore": False}}
+
+    def directory(request):
+        if request["page"].get("cursor") == "last":
+            return "fetch_agents_response", last_page
+        return "fetch_agents_response", {
+            "entries": [{"agent": daemon.agents[first]}],
+            "pageInfo": {"hasMore": True, "nextCursor": "last", "totalCount": 2},
+        }
+
+    daemon._h_fetch_agents_request = directory
+    service = jobs()
+    known = service.command(owner, LIST)
+    assert known["state"] == "connected"
+    assert {item["agent_id"] for item in known["items"]} == {first, second}
+    last_page["pageInfo"]["totalCount"] = 3
+    assert service.command(owner, LIST) == OFFLINE
+    del last_page["pageInfo"]["totalCount"]
+    last_page["entries"] = []
     assert service.command(owner, LIST) == OFFLINE
 
 
@@ -273,6 +305,7 @@ def test_wrong_server_or_ambiguous_target_is_never_sent(jobs, daemon, owner):
 
 def test_one_send_across_connections_and_restarts(jobs, daemon, owner):
     a = daemon.add_agent(title="동명", status="running")
+    daemon.agents[a]["activeTurn"] = {"turnId": "sample"}
     b = daemon.add_agent(title="동명")
     services = [jobs(), jobs()]
     services[0].command(owner, LIST)
@@ -352,6 +385,7 @@ def test_a_rejection_does_not_hide_an_earlier_unknown(jobs, daemon, owner):
 
 def test_reasons_are_logged_once_without_private_values(jobs, daemon, owner, caplog):
     agent = daemon.add_agent(title="비밀 제목", status="running")
+    daemon.agents[agent]["activeTurn"] = {"turnId": "sample"}
     broken = daemon.add_agent(title="다른 제목")
     daemon.agents[broken]["updatedAt"] = "비밀 시각"
     service = jobs()

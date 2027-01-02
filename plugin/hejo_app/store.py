@@ -1034,6 +1034,17 @@ class Store:
                 self.conn.execute("ALTER TABLE messages ADD COLUMN reply_part_of TEXT")
             if "follow_input_id" not in columns:
                 self.conn.execute("ALTER TABLE messages ADD COLUMN follow_input_id TEXT")
+            if "customer_card_id" not in columns:
+                self.conn.execute("ALTER TABLE messages ADD COLUMN customer_card_id TEXT")
+            if "customer_card_disconnected" not in columns:
+                self.conn.execute("ALTER TABLE messages ADD COLUMN customer_card_disconnected INTEGER NOT NULL DEFAULT 0")
+            receipts = {r["name"] for r in self.conn.execute("PRAGMA table_info(client_messages)")}
+            if receipts and "customer_card_id" not in receipts:
+                self.conn.execute("ALTER TABLE client_messages ADD COLUMN customer_card_id TEXT")
+            self.conn.execute(
+                "CREATE TABLE IF NOT EXISTS stopped_follow_inputs ("
+                "topic_session TEXT NOT NULL REFERENCES topic_sessions(id) ON DELETE CASCADE, "
+                "input_id TEXT NOT NULL, PRIMARY KEY(topic_session, input_id))")
             self.conn.execute("COMMIT")
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")

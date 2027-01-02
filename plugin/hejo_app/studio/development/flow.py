@@ -10,6 +10,7 @@ import json
 import re
 from datetime import datetime, timezone
 
+from ...head.screen import mask
 from ..paseo.connector import ORIGINS, message_origin
 from . import remote
 
@@ -24,6 +25,7 @@ PROVIDERS = ("claude", "codex")
 _BLOCK = re.compile(r"<paseo-workflow>(.*?)</paseo-workflow>", re.S)
 # 절대 경로(두 조각 이상)와 홈 기준 경로. 상대 경로(src/a.py)는 그대로 둔다.
 _PATH = re.compile(r"(?<![\w.:/~-])(?:~|/[^\s/'\"`<>()\[\]{},;]+)(?:/[^\s'\"`<>()\[\]{},;]*)+")
+_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+\[\]-]*(?:/[A-Za-z0-9][A-Za-z0-9._:+\[\]-]*)*")
 
 
 def safe(value, limit: int = LINE_CHARS) -> str:
@@ -101,6 +103,33 @@ def _worker(value) -> dict | None:
         return None
     return {"provider": value["provider"], "model": safe(value["model"], 120),
             "thinking": safe(value.get("thinking"), 40)}
+
+
+def _evidence_name(value, limit):
+    if isinstance(value, str) and len(value) <= limit and _IDENTIFIER.fullmatch(value) and mask(value) == value:
+        return value
+    return None
+
+
+def primary_execution(snapshot, *, session):
+    """연결부가 같은 주 세션·차례의 주 호출에서 관측한 모델만 공개한다.
+
+    primary_execution과 primary_turn_id는 검증된 실행 관측을 넘기는 내부 값이다. 세션 설정, runtimeInfo,
+    lastUsage, 흐름 선택에는 차례별 모델 근거가 없으므로 이 값들에서 만들지 않는다.
+    """
+    if not isinstance(snapshot, dict) or snapshot.get("exists") is not True or not session:
+        return None
+    observed, turn = snapshot.get("primary_execution"), snapshot.get("primary_turn_id")
+    if not isinstance(turn, str) or not turn or not isinstance(observed, dict):
+        return None
+    if observed.get("source") != "primary_turn" or observed.get("session") != session or observed.get("turn_id") != turn:
+        return None
+    provider = _evidence_name(observed.get("provider"), 64)
+    model = _evidence_name(observed.get("model"), 120)
+    if provider is None or model is None:
+        return None
+    reasoning = _evidence_name(observed.get("reasoning"), 64)
+    return {"provider": provider, "model": model, "reasoning": reasoning, "source": "primary_turn"}
 
 
 def _choice(value) -> dict | None:

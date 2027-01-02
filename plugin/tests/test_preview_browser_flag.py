@@ -128,16 +128,19 @@ async def test_secure_input_start_is_recorded(hermes_home):
         assert _flag(env, did) == 1 and _used(env, tid, did, "mira")
 
 
-@pytest.mark.parametrize("name", ["web_search", "hejo_browser", "skill_view", "browser", "xbrowser_exec"])
+@pytest.mark.parametrize("name, activity_name", [
+    ("web_search", "web_search"), ("hejo_browser", "tool"), ("skill_view", "skill_view"),
+    ("browser", "tool"), ("xbrowser_exec", "tool"),
+])
 @async_test
-async def test_non_browser_tool_start_is_not_recorded(hermes_home, name):
+async def test_non_browser_tool_start_is_not_recorded(hermes_home, name, activity_name):
     fake = FakeHermes.with_team()
     async with make_env(hermes_home / "h", fake=fake) as env:
         _, tid = await new_topic(env, members=("mira",), lead="mira")
         did = await _run_one(env, fake, tid, ToolStart("t1", name), ToolEnd("t1", name))
         assert _flag(env, did) == 0 and not _used(env, tid, did, "mira")
         (reply,) = await agent_replies(env, tid)
-        assert [x["name"] for x in reply["activities"]] == [name]  # 활동은 그대로 기록된다
+        assert [x["name"] for x in reply["activities"]] == [activity_name]
 
 
 @async_test

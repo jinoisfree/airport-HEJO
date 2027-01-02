@@ -87,6 +87,59 @@ def parse_board(arguments: Any) -> tuple[dict[str, Any] | None, str | None]:
     return {"cards": cards, "next": list(nxt), "markdown": markdown}, None
 
 
+def disconnect_cards(store: Store, project_id: str, profile: str, sources: set[str]) -> None:
+    """연결을 바꾸는 거래 안에서 해제한 출처의 수입 카드만 비활성화한다."""
+    if not sources:
+        return
+    store.run(
+        "UPDATE messages SET customer_card_disconnected=1 "
+        "WHERE author_profile=? AND hermes_message_uid IS NOT NULL AND card IS NOT NULL "
+        "AND customer_card_disconnected=0 AND topic_id IN ("
+        "SELECT id FROM topics WHERE project_id=? AND json_extract(origin,'$.kind')='customer' "
+        "AND json_extract(origin,'$.source') IN (SELECT value FROM json_each(?)))",
+        (profile, project_id, json.dumps(sorted(sources))),
+    )
+
+
+def valid_button(
+    store: Store, topic_id: str, card_id: str, text: str, recipients: list[str], *, before_submit: bool = False,
+) -> bool:
+    """접수와 실행 직전에 고객 카드의 원본·담당·세션을 대조한다.
+
+    실행 단계에는 접수한 사용자 글이 이미 있으므로 마지막 수입 행을 기준으로 한다.
+    """
+    imported = " AND m.hermes_message_uid IS NOT NULL" if before_submit else ""
+    row = store.one(
+        "SELECT m.id, m.author_profile, m.hermes_message_uid, m.card, m.created_at, m.customer_card_disconnected, p.customer_channel, "
+        "p.customer_connected_at, t.origin, t.origin_session_id, s.hermes_session_id, member.profile AS member_profile "
+        "FROM messages m JOIN topics t ON t.id=m.topic_id JOIN projects p ON p.id=t.project_id "
+        "LEFT JOIN project_members member ON member.project_id=t.project_id AND member.profile=m.author_profile "
+        "LEFT JOIN topic_sessions s ON s.topic_id=t.id AND s.profile=m.author_profile "
+        "WHERE m.topic_id=? AND t.archived=0" + imported + " ORDER BY m.seq DESC LIMIT 1",
+        (topic_id,),
+    )
+    if (not row or row["id"] != card_id or not row["hermes_message_uid"] or not row["member_profile"]
+            or recipients != [row["author_profile"]]
+            or not row["origin_session_id"] or row["origin_session_id"] != row["hermes_session_id"]):
+        return False
+    if (row["customer_card_disconnected"] or not row["customer_connected_at"]
+            or row["created_at"] < row["customer_connected_at"]):
+        return False
+
+    board, _ = parse_board(row["card"])
+    if board is None or text not in board["next"]:
+        return False
+    refs, _ = status._inquiry_card(row["card"])
+    try:
+        channel = json.loads(row["customer_channel"] or "null")
+        origin = json.loads(row["origin"] or "null")
+    except (ValueError, RecursionError):
+        return False
+    sources = channel.get("sources") if isinstance(channel, dict) else None
+    return (len(refs) <= 1 and isinstance(sources, list) and channel.get("profile") == row["author_profile"]
+            and isinstance(origin, dict) and origin.get("kind") == "customer" and origin.get("source") in sources)
+
+
 def row_to_message(row: CustomerRow) -> tuple[str, dict[str, Any] | None, str | None] | None:
     """가져올 행 하나를 `(text, card, 읽기 실패 사유)`로 바꾼다. 가져올 수 없는 행(본문 없음)이면 `None`."""
     for call in row.tool_calls:
@@ -161,7 +214,14 @@ class CustomerChannelSync:
         self._task: asyncio.Task | None = None
         self._wake: asyncio.Event | None = None
         self._cycle_lock: asyncio.Lock | None = None
+        self._reading_project: str | None = None
+        self._discard_read = False
         self._unavailable: dict[str, str] = {}  # 읽기 실패 사유가 그대로면 5초마다 같은 경고를 되풀이하지 않는다
+
+    def invalidate_read(self, project_id: str) -> None:
+        # 같은 초에 같은 설정으로 재연결해도 해제 전에 시작한 읽기는 버린다.
+        if self._reading_project == project_id:
+            self._discard_read = True
 
     def _warn_unavailable(self, key: str, what: str, reason: str) -> None:
         if self._unavailable.get(key) != reason:
@@ -219,6 +279,7 @@ class CustomerChannelSync:
             self._announce_waits(returning=False)  # 새 카드가 들어온 뒤에 보면 풀렸다가 다시 기다리는 것이 그대로로 보인다
             for row in self.store.all("SELECT id FROM projects WHERE customer_channel IS NOT NULL ORDER BY seq"):
                 try:
+                    self._reading_project = row["id"]
                     await self._sync_project(row["id"], stats)
                     self._unavailable.pop(row["id"], None)
                 except CustomerSessionsUnavailable as exc:
@@ -227,6 +288,9 @@ class CustomerChannelSync:
                 except Exception as exc:  # noqa: BLE001
                     stats.skipped += 1
                     log.warning("고객 채널 동기화 실패(프로젝트 %s): %s", row["id"], type(exc).__name__)
+                finally:
+                    self._reading_project = None
+                    self._discard_read = False
             self._announce_waits()
         return stats
 
@@ -241,12 +305,28 @@ class CustomerChannelSync:
             if (told == "HOLDING") == (wait is not None) or (wait is not None and not returning):
                 continue
             if wait is not None:
-                self.announcer.agent(project_id, wait.author_profile, topic_id)
+                for author in wait.author_profiles:
+                    self.announcer.agent(project_id, author, topic_id)
             elif status.topic_status(self.store, project_id, topic_id) == "BOARDING":
                 continue  # 사장의 글로 풀렸다. 엔진이 그 글의 message.created 뒤에 알린다
             else:
                 self.announcer.recorded_holding(project_id, topic_id)
             self.announcer.topic(topic_id, takeoff_allowed=False)
+        if returning and waits:
+            # 다른 문의 때문에 주제가 계속 HOLDING이어도 각 작성자의 유예와 대기 기간은 따로 끝난다.
+            waiting = {(wait.project_id, author): wait.topic_id for wait in waits.values() if not wait.archived
+                       for author in wait.author_profiles}
+            projects = {project for project, _ in waiting}
+            holding = {(r["project_id"], r["profile"]): r["approval"] for r in self.store.all(
+                "SELECT a.project_id, a.profile, EXISTS (SELECT 1 FROM pending p WHERE p.project_id = a.project_id "
+                "AND p.profile = a.profile AND p.kind = 'approval' AND p.state = 'pending') AS approval "
+                "FROM agent_status a WHERE a.status = 'HOLDING'")}
+            for (project, author), topic in waiting.items():
+                if (project, author) not in holding:
+                    self.announcer.agent(project, author, topic)
+            for (project, author), approval in holding.items():
+                if project in projects and (project, author) not in waiting and not approval:
+                    self.announcer.agent(project, author, None)
 
     def _channel(self, project_id: str) -> Channel | None:
         row = self.store.one("SELECT customer_channel, customer_connected_at, workspace_path FROM projects WHERE id = ?", (project_id,))
@@ -258,7 +338,7 @@ class CustomerChannelSync:
 
     def _still(self, project_id: str, channel: Channel) -> bool:
         """연결 시각이 유지돼도 출처나 작업 폴더가 달라지면 이전 조건으로 읽은 결과를 쓰지 않는다."""
-        return self._channel(project_id) == channel
+        return not self._discard_read and self._channel(project_id) == channel
 
     async def _sync_project(self, project_id: str, stats: CycleStats) -> None:
         channel = self._channel(project_id)
@@ -268,9 +348,8 @@ class CustomerChannelSync:
         if not self._still(project_id, channel):
             return
         candidates = self._candidates(project_id, channel, sessions)
-        histories = await asyncio.to_thread(self._read_candidates, channel.profile, candidates)
-        stats.skipped += len(candidates) - len(histories)  # 기록을 읽지 못한 후보 세션은 이번 주기에 건너뛴다
-        if not self._still(project_id, channel):
+        histories = await self._read_candidates(project_id, channel, candidates, stats)
+        if histories is None:
             return
         self._discover(project_id, channel, candidates, histories, stats)
         for topic in self._bound_topics(project_id, channel.profile):
@@ -313,17 +392,22 @@ class CustomerChannelSync:
             found.append(session)
         return found
 
-    def _read_candidates(self, profile: str, candidates: list[CustomerSession]) -> dict[str, list[CustomerRow]]:
-        """후보 세션의 기록을 읽는다(스레드에서 부른다). 한 세션의 읽기 실패는 그 세션만 이번 주기에 건너뛴다."""
+    async def _read_candidates(self, project_id: str, channel: Channel, candidates: list[CustomerSession],
+                               stats: CycleStats) -> dict[str, list[CustomerRow]] | None:
+        """한 세션을 읽을 때마다 연결을 대조한다. 연결이 바뀌면 그 프로필의 다음 기록을 열지 않는다."""
         histories: dict[str, list[CustomerRow]] = {}
         for session in candidates:
             try:
-                histories[session.id] = self.reader.read_history(profile, session.id)  # type: ignore[union-attr]
+                histories[session.id] = await asyncio.to_thread(self.reader.read_history, channel.profile, session.id)  # type: ignore[union-attr]
                 self._unavailable.pop(session.id, None)
             except CustomerSessionsUnavailable as exc:
+                stats.skipped += 1
                 self._warn_unavailable(session.id, f"고객 기록(세션 {short_id(session.id)})", exc.reason)
             except Exception as exc:  # noqa: BLE001
+                stats.skipped += 1
                 log.warning("고객 기록 읽기 실패(세션 %s): %s", short_id(session.id), type(exc).__name__)
+            if not self._still(project_id, channel):
+                return None
         return histories
 
     def _eligible_rows(self, channel: Channel, root_id: str, rows: list[CustomerRow]) -> Iterator[tuple[str, CustomerRow]]:
@@ -428,7 +512,7 @@ class CustomerChannelSync:
             self.announcer.card_author(topic_id)
             self.announcer.topic(topic_id, takeoff_allowed=False)
             stats.revived += 1
-        before = status.card_wait_author(self.store, project_id, topic_id)  # 새 메시지로 대기가 풀릴 수 있는 앞 카드의 작성자
+        before = status.card_wait_authors(self.store, project_id, topic_id)
         for uid, row, text, card, reason in pending:
             if reason is not None:
                 log.warning("고객 카드를 읽지 못함(행 %s): %s", row.id, reason)  # 행 id와 사유 코드만. 원문은 저장도 기록도 하지 않는다
@@ -438,7 +522,7 @@ class CustomerChannelSync:
                 continue  # 같은 message_uid가 그 사이 들어왔다(UNIQUE)
             stats.messages += 1
         # 새 메시지를 모두 낸 뒤 agent.status(바뀌면) → topic.updated(상태면 status, 아니면 responder). 11.4절 10항 (d)
-        for author in dict.fromkeys(p for p in (before, profile) if p):
+        for author in dict.fromkeys((*before, profile)):
             self.announcer.agent(project_id, author, topic_id)
         self.announcer.topic(topic_id, takeoff_allowed=False)
         log.info("고객 메시지 가져옴(세션 %s): %d개", short_id(root_id), len(pending))

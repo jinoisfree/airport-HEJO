@@ -1,7 +1,7 @@
 """6단계 활동(SPEC 4·6절): Hermes `tool.*`·`thinking.delta`·`reasoning.available` 프레임 → TurnEvent `activity` → 저장·`message.activity`.
 
 보호하는 계약: 5절 Activity·Message(`activities`·`activities_truncated`), 11절 `message.activity`(보관·재생, 순서 규칙 8),
-`args` 원문 미저장, context 120자, skill 구분, 활동 50개 상한."""
+`args` 원문 미저장, 고정 표시, skill 구분, 활동 50개 상한."""
 
 from __future__ import annotations
 
@@ -14,8 +14,7 @@ import pytest
 
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Gate, Think, ToolEnd, ToolGenerating, ToolStart, Wait
 from harness import async_test, make_env, new_topic, parse_sse, settle, wait_for
-from hejo_app.constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
-from hejo_app.engine import clean_context
+from hejo_app.constants import ACTIVITIES_MAX
 from hejo_app.gateway_frames import FrameTranslator, activity_kind
 from hejo_app.runner import HermesError, SessionRef, TurnRequest
 from stage6_util import agent_replies, dump_database_text, ok_message, stored_events
@@ -86,18 +85,6 @@ def test_tool_frames_without_an_id_or_name_still_translate():
     assert event["name"] == "tool"
 
 
-# -- context 정리 ---------------------------------------------------------------------------------------------------
-def test_clean_context_collapses_whitespace_and_cuts_at_120_chars_with_ellipsis():
-    assert ACTIVITY_CONTEXT_MAX_CHARS == 120
-    assert clean_context("  경쟁   사이트\n\t화면  ") == "경쟁 사이트 화면"
-    assert clean_context("가" * 120) == "가" * 120  # 정확히 120자는 그대로
-    cut = clean_context("가" * 121)
-    assert len(cut) == 120 and cut == "가" * 119 + "…"
-    long_text = " ".join(["단어"] * 200)
-    assert len(clean_context(long_text)) == 120 and clean_context(long_text).endswith("…")
-    assert clean_context("   \n ") is None and clean_context("") is None and clean_context(None) is None and clean_context(5) is None
-
-
 # -- 시나리오: 저장·이벤트 ---------------------------------------------------------------------------------------------
 @async_test
 async def test_tool_skill_and_thinking_are_stored_in_order_and_announced_between_created_and_completed(hermes_home):
@@ -125,8 +112,8 @@ async def test_tool_skill_and_thinking_are_stored_in_order_and_announced_between
         acts = reply["activities"]
         assert [(a["kind"], a["name"], a["label"], a["context"], a["state"]) for a in acts] == [
             ("thinking", "thinking", "생각 중", None, "done"),
-            ("tool", "web_search", "web_search", "경쟁 사이트 검색", "done"),
-            ("skill", "skill_view", "skill_view", "screenshot-compare", "failed"),
+            ("tool", "web_search", "웹 검색", None, "done"),
+            ("skill", "skill_view", "스킬 읽기", None, "failed"),
         ]
         assert all(set(a) == ACTIVITY_KEYS for a in acts)
         assert all(a["id"].startswith("act_") for a in acts) and len({a["id"] for a in acts}) == 3
@@ -233,10 +220,10 @@ async def test_tool_generating_is_merged_into_the_following_tool_start(hermes_ho
         await env.idle()
         (reply,) = await agent_replies(env, tid)
         assert [(a["name"], a["context"], a["state"]) for a in reply["activities"]] == [
-            ("terminal", "ls -la", "done"), ("write_file", None, "done")]
+            ("terminal", None, "done"), ("write_file", None, "done")]
         events = [(e["data"]["activity"]["name"], e["data"]["activity"]["state"], e["data"]["activity"]["context"])
                   for e in stored_events(env, "message.activity")]
-        assert events == [("terminal", "running", None), ("terminal", "running", "ls -la"), ("terminal", "done", "ls -la"),
+        assert events == [("terminal", "running", None), ("terminal", "done", None),
                           ("write_file", "running", None), ("write_file", "done", None)]
         ids = {e["data"]["activity"]["id"] for e in stored_events(env, "message.activity") if e["data"]["activity"]["name"] == "terminal"}
         assert len(ids) == 1  # 같은 활동의 상태 갱신이다
@@ -322,7 +309,11 @@ async def test_activities_are_capped_at_50_dropping_oldest_and_flagging_truncati
         replies = {r["author_profile"]: r for r in await agent_replies(env, tid)}
         mira = replies["mira"]
         assert len(mira["activities"]) == 50 and mira["activities_truncated"] is True
-        assert [a["name"] for a in mira["activities"]] == [f"tool_{n:02d}" for n in range(10, 60)]  # 오래된 10개를 버렸다
+        started_ids = [e["data"]["activity"]["id"] for e in stored_events(env, "message.activity")
+                       if e["data"]["message_id"] == mira["id"] and e["data"]["activity"]["state"] == "running"]
+        assert len(started_ids) == 60
+        assert [a["id"] for a in mira["activities"]] == started_ids[10:]  # 오래된 10개를 버렸다
+        assert {a["name"] for a in mira["activities"]} == {"tool"}
         assert all(a["state"] == "done" for a in mira["activities"])
         atlas = replies["atlas"]
         assert len(atlas["activities"]) == 50 and atlas["activities_truncated"] is False
@@ -333,29 +324,35 @@ async def test_activities_are_capped_at_50_dropping_oldest_and_flagging_truncati
 
 
 @async_test
-async def test_context_is_normalized_and_cut_to_120_chars_in_storage_and_events(hermes_home):
+async def test_fixed_descriptions_replace_context_and_unknown_names_before_storage_and_events(hermes_home, caplog):
     fake = FakeHermes.with_team()
+    caplog.set_level("DEBUG", logger="hejo_app")
     async with make_env(hermes_home, fake=fake) as env:
         _, tid = await new_topic(env)
-        long_ctx = "가나다 " * 100
+        long_ctx = "가" * 119 + " private-beyond-old-limit"
         fake.script(
             "mira",
-            ToolStart("a", "t_long", long_ctx), ToolEnd("a", "t_long"),
-            ToolStart("b", "t_exact", "x" * 120), ToolEnd("b", "t_exact"),
-            ToolStart("c", "t_blank", "  \n  "), ToolEnd("c", "t_blank"),
-            ToolStart("d", "t_none"), ToolEnd("d", "t_none"),
+            ToolStart("a", "browser_exec", long_ctx), ToolEnd("a", "browser_exec"),
+            ToolStart("b", "skill_private-name", "private-skill"), ToolEnd("b", "skill_private-name"),
+            ToolStart("c", "private-tool-name", "private-context"), ToolEnd("c", "private-tool-name"),
+            ToolStart("d", "web_search"), ToolEnd("d", "web_search"),
             Complete(),
         )
         await ok_message(env, tid, text="a", to=["mira"])
         await env.idle()
         (reply,) = await agent_replies(env, tid)
-        by_name = {a["name"]: a["context"] for a in reply["activities"]}
-        assert len(by_name["t_long"]) == 120 and by_name["t_long"].endswith("…") and by_name["t_long"].startswith("가나다 가나다")
-        assert by_name["t_exact"] == "x" * 120
-        assert by_name["t_blank"] is None and by_name["t_none"] is None
-        for event in stored_events(env, "message.activity"):
-            context = event["data"]["activity"]["context"]
-            assert context is None or len(context) <= 120
+        expected = [("browser_exec", "브라우저 조작", "브라우저 명령 실행"),
+                    ("skill", "스킬 확인", None), ("tool", "도구 사용", None), ("web_search", "웹 검색", None)]
+        assert [(a["name"], a["label"], a["context"]) for a in reply["activities"]] == expected
+        rows = env.runtime.store.all("SELECT name, label, context FROM message_activities WHERE message_id=? ORDER BY ord",
+                                     (reply["id"],))
+        assert [tuple(r) for r in rows] == expected
+        activity_events = [e["data"]["activity"] for e in stored_events(env, "message.activity")]
+        assert [(a["name"], a["label"], a["context"]) for a in activity_events] == [
+            fields for fields in expected for _ in range(2)]
+        dump = dump_database_text(env)
+        assert "private-" not in dump and "가" * 119 not in dump
+        assert "private-" not in caplog.text and "가" * 119 not in caplog.text
 
 
 @async_test

@@ -37,7 +37,7 @@ STATUS_FLOW = example("studio-jobs-post-status-flow.json")["response"]
 FLOW_EXAMPLE = example("studio-jobs-post-flow.json")
 OPTIONS_EXAMPLE = example("studio-jobs-post-flow-options.json")
 QUESTION_EXAMPLE = example("studio-jobs-post-question.json")
-JOB_KEYS = set(STATUS_FLOW["job"])
+JOB_KEYS = set(STATUS_FLOW["job"]) - {"execution", "usage_gauge"}  # Native 대역에는 해당 실행·잔여 근거가 없다.
 TIMELINE_KEYS = set(STATUS_FLOW["timeline"][0])
 DEV = Caller("server-a", frozenset({"dev"}))
 OTHER = Caller("server-a", frozenset({"helper"}))
@@ -89,6 +89,7 @@ class Native:
         self.usage = {"used": 25000, "max": 200000}
         self.plugin = "running"
         self.raw = None
+        self.session_reports = {}
         self.federation = None
         self.fail_state = False
         self.invokes = []
@@ -144,8 +145,9 @@ class Native:
     def flow_state(self, session):
         if self.fail_state:
             raise PaseoUnavailable("down", code="timeout")
-        state = {"plugin": self.plugin, "workflow": json.loads(json.dumps(self.raw))
-                 if self.plugin == "running" and self.raw is not None else None}
+        raw = self.session_reports.get(session, self.raw)
+        state = {"plugin": self.plugin, "workflow": json.loads(json.dumps(raw))
+                 if self.plugin == "running" and raw is not None else None}
         if self.federation is not None:
             state["federation"] = self.federation
         return state
@@ -693,6 +695,13 @@ def built(env, text="print('ok')\n"):
     env.connector.raw.update(startChoice=CHOICE, phase="execute", progress="active", managedPush=None,
                              pushTargets=reported(env.repo, head))
     return head
+
+
+def reported_in_session(env, job, head):
+    """별개 작업도 같은 커밋을 보고할 때 그 작업의 계획 세션에 귀속한다."""
+    session = job["session"]
+    env.connector.session_reports[session] = raw_view(session, env.repo, id=f"wf_{session}", phase="execute",
+                                                   startChoice=CHOICE, pushTargets=reported(env.repo, head))
 
 
 def review(env, job, request_id="prep_1"):
@@ -1311,6 +1320,8 @@ def test_watch_reads_one_remote_a_cycle_and_each_job_once_a_minute(env, monkeypa
         env.clock[0] += 1                                              # 처음 보는 순서는 updated_at이 정한다
         jobs.append(create(env, request_id=f"req_{n}"))
     head = built(env)
+    for job in jobs[1:]:
+        reported_in_session(env, job, head)
     reads = counted(monkeypatch)
     for count in (1, 2, 3, 3, 3):                                      # 한 주기에 하나, 1분 안에는 다시 읽지 않는다
         env.service.tick()
@@ -1350,7 +1361,8 @@ def test_unreadable_remote_rests_for_the_watch_but_not_for_the_user(env, monkeyp
 
 def test_watch_does_not_wait_for_a_held_job_and_keeps_others_going(env):
     held, free = create(env, request_id="req_held"), create(env, request_id="req_free")
-    built(env)
+    head = built(env)
+    reported_in_session(env, free, head)
     send_commit(*env.connector.raw["pushTargets"])
     with env.service._lock("job", DEV.server_id, held["job_id"]):       # 명령이 작업을 쥐고 있다
         env.service.tick()

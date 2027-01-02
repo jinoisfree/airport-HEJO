@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 from dataclasses import dataclass
 from typing import NoReturn
@@ -106,14 +105,24 @@ class Ship:
     # ---- 읽기 ----
 
     def _pair(self, db, topic_id: str) -> dict | None:
-        row = db.execute("""SELECT server_id, job_id FROM studio_jobs WHERE head_topic_id=? AND archived=0
-            AND state<>'cancelled'""", (topic_id,)).fetchone()
-        return self.jobs._row(db, row["server_id"], job_id=row["job_id"]) if row is not None else None
+        rows = db.execute("""SELECT server_id, job_id FROM studio_jobs WHERE head_topic_id=? AND archived=0
+            AND state<>'cancelled' LIMIT 2""", (topic_id,)).fetchall()
+        return self.jobs._row(db, rows[0]["server_id"], job_id=rows[0]["job_id"]) if len(rows) == 1 else None
+
+    def _paired_offer(self, db, job: dict | None, now: float) -> dict | None:
+        """보여 준 승인이 현재의 짝과 팀장 대화에 연결되어 있을 때만 돌려준다."""
+        record = offered(job, now) if job is not None else None
+        if record is None or record["job_id"] != job["job_id"]:
+            return None
+        try:
+            self.jobs._check_push_pair(db, job)
+        except ApiError:
+            return None
+        return record
 
     def _offer(self, topic_id: str) -> dict | None:
         with self.jobs._txn() as db:
-            job = self._pair(db, topic_id)
-        return offered(job, self.jobs.clock()) if job is not None else None
+            return self._paired_offer(db, self._pair(db, topic_id), self.jobs.clock())
 
     def _waiting(self, topic_id: str, record: dict | None) -> dict | None:
         """서명을 기다리는 요청의 응답 모양. record는 그 대화에 지금 보이는 승인이다."""
@@ -125,7 +134,7 @@ class Ship:
             return {"message_id": request.message_id, "approval_id": record["approval_id"]}
 
     def offers(self, topic_id: str) -> list[dict]:
-        """그 대화에 보여 준, 지금 유효한 승인 기록들. 작업 행만 읽는다."""
+        """그 대화에 보여 준, 지금 유효한 승인 기록들."""
         record = self._offer(topic_id)
         return [record] if record is not None else []
 
@@ -133,18 +142,23 @@ class Ship:
         return self._waiting(topic_id, self._offer(topic_id))
 
     def link(self, db, topic_id: str) -> dict | None:
-        """주제 응답이 읽는 값: 짝의 화면 값(JobService.head_view)과, 있을 때만 offers·offer_messages·sign_request. 작업 행은 한 번만
-        읽는다. offer_messages는 승인마다 그것을 보여 준 글이다. 기록의 열네 키는 서명하는 값이라 거기 넣지 않는다."""
-        found = self.jobs.head_view(db, topic_id, "approval", "revision")
+        """주제 응답이 읽는 값: 짝의 화면 값과, 연결이 유효할 때만 offers·offer_messages·sign_request.
+        offer_messages는 승인마다 그것을 보여 준 글이다. 기록의 열네 키는 서명하는 값이라 거기 넣지 않는다."""
+        found = self.jobs.head_view(db, topic_id, "approval", "server_id")
         if found is None:
             return None
-        stored, revision = found.pop("approval"), found.pop("revision")
-        approval = json.loads(stored) if stored else None
-        record = offered(dict(head_topic_id=topic_id, revision=revision, approval=approval), self.jobs.clock())
+        stored, server_id = found.pop("approval"), found.pop("server_id")
+        if stored is None:
+            return found
+        job = self._pair(db, topic_id)
+        if (job is None or job["server_id"] != server_id or job["job_id"] != found["job_id"]
+                or job["topic_id"] != found["topic_id"]):
+            return found
+        record = self._paired_offer(db, job, self.jobs.clock())
         if record is None:
             return found
         waiting = self._waiting(topic_id, record)
-        return dict(found, offers=[record], offer_messages={record["approval_id"]: approval["message"]},
+        return dict(found, offers=[record], offer_messages={record["approval_id"]: job["approval"]["message"]},
                     **({"sign_request": waiting} if waiting is not None else {}))
 
     def _written(self, db, topic_id: str, message_id: str) -> dict | None:
@@ -195,7 +209,7 @@ class Ship:
         with jobs._txn() as db:
             wrote = self._written(db, turn.topic_id, turn.message_id)
             job = self._pair(db, turn.topic_id) if wrote is not None else None
-            record = offered(job, now) if job is not None else None
+            record = self._paired_offer(db, job, now)
             before = record is not None and self._shown_before(db, job, wrote["seq"])
             used = approvals.used(db, approvals.said(turn.message_id))
         if wrote is None:
@@ -209,11 +223,15 @@ class Ship:
         if used:
             _refuse(SAID)
         missing = jobs._reasons(dict(conflicts=[], branch=record["branch"]), passkey=True)
-        with self._guard:
-            kept = self._requests.get(turn.topic_id)
-            repeated = kept is not None and kept.message_id == turn.message_id and now < kept.until
-            if not repeated and not missing:
-                self._requests[turn.topic_id] = _Request(turn.topic_id, turn.message_id, record, now + SECONDS)
+        with jobs._txn() as db:
+            current = self._paired_offer(db, self._pair(db, turn.topic_id), jobs.clock())
+            if current != record:
+                _refuse(CHANGED)
+            with self._guard:
+                kept = self._requests.get(turn.topic_id)
+                repeated = kept is not None and kept.message_id == turn.message_id and now < kept.until
+                if not repeated and not missing:
+                    self._requests[turn.topic_id] = _Request(turn.topic_id, turn.message_id, record, now + SECONDS)
         if repeated and kept.record["approval_id"] != approval_id:
             _refuse(ONE_REQUEST)
         if not repeated:
@@ -227,20 +245,24 @@ class Ship:
         if job is None:
             return NOTHING
         jobs = self.jobs
+        topic_id = job["head_topic_id"]
         try:
             with jobs._alone(job["server_id"], job["job_id"]):
                 with jobs._txn() as db:
                     job = jobs._row(db, job["server_id"], job_id=job["job_id"])
-                require(job is not None and job["head_topic_id"] is not None, 409)
-                targets, old = jobs._targets(), offered(job, jobs.clock())
+                    require(topic_id is not None and job is not None and job["head_topic_id"] == topic_id, 409)
+                    jobs._check_push_pair(db, job)
+                    old = offered(job, jobs.clock())
+                targets = jobs._targets()
                 at = jobs._outlook(job, targets)
                 if job["push_state"] is not None or at["asks"] != "push":
                     return NOTHING
                 review = jobs._review(job, at["raw"], targets)
+                jobs._check_push_source(job, at["raw"], targets, review)
                 self.show(jobs._offer(job, review, again=True), review)
                 with jobs._txn() as db:
-                    job = jobs._row(db, job["server_id"], job_id=job["job_id"])
-                    record = offered(job, jobs.clock())
+                    job = self._pair(db, topic_id)
+                    record = self._paired_offer(db, job, jobs.clock())
                     before = record is not None and self._shown_before(db, job, seq)
         except ApiError:
             return UNREAD

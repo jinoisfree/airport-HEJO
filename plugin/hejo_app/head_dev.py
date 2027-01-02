@@ -46,12 +46,8 @@ class HeadDev:
         return self._jobs().reads.record_branch(self.server_id, profile, topic, fields)
 
     def jobs(self, head_topic_id: str) -> list[dict]:
-        """짝이 있으면 그 작업 하나, 없으면 후보. 짝의 유효한 승인 기록을 `offer`로 붙인다. 편명은 프로젝트마다 매기므로 후보에는 맞추지
-        않는다."""
-        jobs = self._jobs()
-        rows = [self._with_flight(row) for row in jobs.head_jobs(self.server_id, head_topic_id)]
-        offers = {offer["flight"]: offer for offer in jobs.ship.offers(head_topic_id)}
-        return [dict(row, offer=offers[row["flight"]]) if row["linked"] and row["flight"] in offers else row for row in rows]
+        """개발 작업 서비스가 확인한 짝과 그 승인, 또는 후보에 편명을 붙인다."""
+        return [self._with_flight(row) for row in self._jobs().head_jobs(self.server_id, head_topic_id)]
 
     def branch_list(self, profile: str, topic: str) -> list[dict]:
         return self._jobs().reads.head_branches(self.server_id, profile, topic)

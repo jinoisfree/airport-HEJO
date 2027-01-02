@@ -26,7 +26,8 @@ from .artifacts.repo import ArtifactRepo
 from . import choice_cards, dev_announce
 from .announce import Announcer
 from .clock import format_ts
-from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS, FOLLOW_UP_WATCH_HOURS, is_browser_tool
+from .activity_display import display_fields
+from .constants import ACTIVITIES_MAX, FOLLOW_UP_WATCH_HOURS, is_browser_tool
 from .events import EventBus
 from .ids import PREFIXES, new_id
 from .runner import (
@@ -39,7 +40,6 @@ from .views import Views, topic_grant_offered
 log = logging.getLogger("hejo_app")
 
 Photo = tuple[bytes, Callable[[], bool]]  # 답에 붙일 사진과, 저장한 뒤에도 남겨도 되는지 다시 보는 확인 함수
-THINKING_LABEL = "생각 중"
 SEARCH_PHOTO_TIMEOUT = 3.0
 # `meta` 키 머리(뒤는 `topic_sessions.id`). 값 {"n": Hermes 세션을 바꾼 횟수, "intro": 첫 안내를 다시 실을지, "since": 바꾼 때의 마지막 글 순번}
 _ROTATED = "session_rotated."
@@ -59,18 +59,6 @@ class _WakeScopeChanged(HermesError):
 def _turn_tokens(value: Any) -> int | None:
     """완료 이벤트의 `tokens`: 0 이상의 정수만 받고 나머지는 모름(`None`)으로 본다."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-
-
-def clean_context(value: Any) -> str | None:
-    """Hermes `context`를 공백 정리 뒤 최대 120자로 자른다(넘으면 119자+`…`). 없거나 비면 `None`."""
-    if not isinstance(value, str):
-        return None
-    text = " ".join(value.split())
-    if not text:
-        return None
-    if len(text) > ACTIVITY_CONTEXT_MAX_CHARS:
-        return text[: ACTIVITY_CONTEXT_MAX_CHARS - 1] + "…"
-    return text
 
 
 def moved_replies(store: Store, message_id: str) -> list[dict[str, Any]]:
@@ -173,6 +161,7 @@ class Engine:
         self._acts: dict[str, _ActivityState] = {}
         self._plans: dict[str, context_attach.ContextPlan] = {}
         self._streams: dict[str, _ReplyStream] = {}
+        self._follow_inputs: dict[str, str] = {}  # 본문이 오기 전에 취소한 자동 차례도 식별한다.
         self.daily_task: asyncio.Task | None = None
         self.head = None  # `head.Head`(runtime이 넣는다). 없으면 헤드 기억 주입·정리 알림이 없다
         self.lead = None  # `studio.development.lead_reads.LeadReads`(runtime이 넣는다). 개발팀장에게 건넨 기억을 거뒀는지 묻는다
@@ -252,6 +241,8 @@ class Engine:
     def schedule_after_send(self, message_id: str, delivery_ids: list[str], client_message_id: str | None = None) -> None:
         """전송 응답 직후: 사용자 `message.created`·`topic.updated` 방출, 전달들을 동시에 시작.
         `client_message_id`는 그 전송 요청이 보낸 값이고 사용자 `message.created`에만 실린다."""
+        if self.head is not None:
+            self.head.input_saved(message_id)
         # 여기서(저장과 같은 차례에) 읽어 둔다: 이벤트를 낼 때 읽으면 그 사이 끼워 넣은 다음 글이 답을 또 옮겨 응답과 달라질 수 있다
         extra: dict[str, Any] = {}
         if client_message_id is not None:
@@ -410,6 +401,7 @@ class Engine:
         self.announcer.topic(d["topic_id"])
         return reply
 
+
     def say(self, delivery_id: str, text: str) -> None:
         """정해진 글(계약 6절 **먼저 말 걸기**)을 그 직원의 답으로 남기고 전달을 닫는다. Hermes와 세션 잠금을 쓰지 않는다. 루프 안에서 부른다."""
         self._open_reply(self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,)))
@@ -556,6 +548,14 @@ class Engine:
         if wanted.inherited_model and applied.model and not applied.model.applied:
             raise HermesError("직원 기본 모델을 적용하지 못해 메시지를 보내지 않았습니다.")
 
+    def _check_customer(self, delivery: Any, message: Any) -> None:
+        from .customer_channel import valid_button
+        if not self._is_open(delivery["id"]) or not valid_button(
+            self.store, delivery["topic_id"], message["customer_card_id"], message["text"],
+            [delivery["recipient_profile"]], before_submit=True,
+        ):
+            raise HermesError("고객 문의나 담당자가 바뀌어 보내지 않았습니다.")
+
     async def _execute(self, d: Any, reply: Any, resumed: bool) -> None:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
         user_msg = self.store.one("SELECT * FROM messages WHERE id = ?", (d["message_id"],))
@@ -576,6 +576,9 @@ class Engine:
             except NotSubmitted:
                 if not self._is_open(d["id"]):
                     return
+
+        if user_msg["customer_card_id"]:
+            self._check_customer(d, user_msg)
         topic = self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
         # 시크릿 대화(계약 6절): 설정은 언제든 바뀌므로 글을 보낼 때마다 확인한다. 할 수 없으면 `HermesError(이유)`로 이 전달이 닫힌다
         toolsets: list[str] | None = None
@@ -770,11 +773,19 @@ class Engine:
             if not self._is_open(d["id"]) or self._head_text(profile, relay_id, wake_id, wake_epoch=wake_epoch) != relay_text:
                 raise HermesError("보고나 알림의 내용이 바뀌어 보내지 않았습니다.")
 
+
+        def check_customer() -> None:
+            self._check_customer(d, user_msg)
+
+        check = check_head if special else None
+        if user_msg["customer_card_id"]:
+            check_customer()
+            check = check_customer
         if d["choice_card_id"]:
             block = (block or "") + "\n\n이번 선택은 hejo_choice의 current로 확인하세요."
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=relay_text if special else user_msg["text"],
-            before_submit=check_head if special else None,
+            before_submit=check,
             context_block=block,
             attachments=() if special else self._runner_attachments(user_msg),
             voice_turn=voice_route == voice_guide.ROUTE_FAST,
@@ -1009,7 +1020,12 @@ class Engine:
             if d["reply_message_id"]:
                 await self._fill_split_follow_up(d, turn)
                 return
-            await self._closing(d["id"], self._follow(d, turn))
+            if isinstance(turn.input_id, str) and turn.input_id:
+                self._follow_inputs[d["id"]] = turn.input_id
+            try:
+                await self._closing(d["id"], self._follow(d, turn))
+            finally:
+                self._follow_inputs.pop(d["id"], None)
             return
         try:  # 붙일 곳이 없는 차례: 어댑터 쪽에 쌓이지 않게 끝까지 읽고 버린다
             async for ev in turn.events:
@@ -1046,10 +1062,28 @@ class Engine:
                                   (sessions[0]["id"],))
         if base is None or turn.session.profile not in routing.project_members(self.store, base["project_id"]):
             return None
+        keyed = isinstance(turn.input_id, str) and bool(turn.input_id)
+        if keyed and self.store.scalar("SELECT 1 FROM stopped_follow_inputs WHERE topic_session=? AND input_id=?",
+                                       (base["topic_session"], turn.input_id)):
+            return None
+        if keyed and self.store.one(
+                "SELECT 1 FROM deliveries d JOIN messages m ON m.id=d.reply_message_id "
+                "WHERE d.topic_id=? AND d.topic_session=? AND d.follow_up_of IS NOT NULL "
+                "AND ((d.state='done' AND m.state='completed') OR (d.state='failed' AND m.state='cancelled' "
+                "AND d.error_code='interrupted' AND d.error_message IN (?,?))) "
+                "AND (m.follow_input_id=? OR (m.follow_input_id IS NULL AND EXISTS ("
+                "SELECT 1 FROM messages part WHERE part.topic_id=d.topic_id AND part.reply_part_of=d.id "
+                "AND part.follow_input_id=?))) LIMIT 1",
+                (base["topic_id"], base["topic_session"], STOPPED_BY_USER, STOPPED_ON_SCREEN,
+                 turn.input_id, turn.input_id)):
+            return None
         now = self.store.now_ts()
         if turn.at is not None:  # 채우는 답의 시각은 모두 Hermes에서 끝난 시각이다
             now = format_ts(datetime.fromtimestamp(turn.at, timezone.utc))
-            if not self._worth_filling(base["topic_session"], now):
+            after = base["seq"] if keyed and turn.after == base["id"] and base["state"] == "done" else None
+            if after is not None and base["finished_at"] and now < base["finished_at"]:
+                return None
+            if not self._worth_filling(base["topic_session"], now, keyed=keyed, after_seq=after):
                 return None
             if isinstance(turn.input_id, str) and turn.input_id:
                 # 자동 보고 자체를 나눈 뒤 꺼졌다면 같은 기록 행만 이어 쓴다. 본문이나 시각으로 추측하지 않는다.
@@ -1099,17 +1133,22 @@ class Engine:
                     self.store.run("INSERT OR REPLACE INTO meta(key,value) VALUES (?, 'accepted')",
                                    (_STEER_RECEIPT + member["id"],))
                     self._steer_accepted.add(member["id"])
-            self._streams[d["id"]] = _ReplyStream(d["topic_id"], d["reply_message_id"], whole=True)
+            self._streams[d["id"]] = _ReplyStream(d["topic_id"], d["reply_message_id"], whole=True,
+                                                   follow_input_id=turn.input_id)
             self._on_completed(d, {**event, "text": text}, text, None, at=ended, artifacts=blobs)
             return
 
-    def _worth_filling(self, topic_session: str, ended: str) -> bool:
+    def _worth_filling(self, topic_session: str, ended: str, *, keyed: bool = False, after_seq: int | None = None) -> bool:
         """`ended`에 끝난 차례가 아직 보이지 않은 최근 답인가(계약 6절 **놓친 답 채우기**). 시각은 모두 초 단위다.
 
         기준은 이 프로세스가 시작하기 전에 그 세션에서 마지막으로 완료된 전달이다. 실패한 전달은 그때까지의 답을 보았다는 증거가
         아니므로 세지 않는다. 시작한 뒤의 중복은 연결 계층이 막는다."""
         shown = self.store.scalar("SELECT MAX(finished_at) FROM deliveries WHERE topic_session = ? AND state = 'done' AND finished_ord <= ? "
-                                  f"AND {_HERMES_TURN}", (topic_session, self._start_ord)) or ""
+                                  f"AND {_HERMES_TURN} AND (?=0 OR follow_up_of IS NULL OR NOT EXISTS "
+                                  "(SELECT 1 FROM messages m WHERE m.topic_id=deliveries.topic_id AND m.follow_input_id<>'' "
+                                  "AND (m.id=deliveries.reply_message_id OR m.reply_part_of=deliveries.id))) "
+                                  "AND (? IS NULL OR follow_up_of IS NOT NULL OR seq<?)",
+                                  (topic_session, self._start_ord, int(keyed), after_seq, after_seq)) or ""
         oldest = format_ts(self.store.clock.now() - timedelta(hours=FOLLOW_UP_WATCH_HOURS))
         return ended >= oldest and ended > shown
 
@@ -1225,9 +1264,13 @@ class Engine:
         """이 전달에서 헤드가 일을 넘겼는가. 넘긴 표시는 답에 붙으므로, 말없이 끝난 후속 차례라도 답을 남긴다."""
         return self.head is not None and bool(self.head.mem.delegations_linked(delivery_id))
 
-    def _drop_follow_up(self, d: Any) -> None:
+    def _drop_follow_up(self, d: Any, *, stopped: bool = False) -> None:
         """보일 내용 없이 끝난 후속 전달의 행을 지우고, 그 사이 알린 상태를 되돌린다. 메시지 이벤트는 내지 않는다."""
-        self.store.run("DELETE FROM deliveries WHERE id = ? AND follow_up_of IS NOT NULL AND reply_message_id IS NULL", (d["id"],))
+        with self.store.txn():
+            removed = self.store.run("DELETE FROM deliveries WHERE id = ? AND follow_up_of IS NOT NULL AND reply_message_id IS NULL",
+                                     (d["id"],))
+            if removed.rowcount and stopped and (source := self._follow_inputs.get(d["id"])):
+                self.store.run("INSERT OR IGNORE INTO stopped_follow_inputs VALUES (?, ?)", (d["topic_session"], source))
         self._pop_result_photo(d["id"])  # 전달이 닫힌 뒤에 찍힌 사진은 도구가 스스로 버린다
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
@@ -1424,11 +1467,11 @@ class Engine:
                            (json.dumps(stream.preludes, ensure_ascii=False), stream.reply_id))
         return part
 
-    def _create_activity(self, d: Any, message_id: str, kind: str, name: str, context: str | None, state: str,
+    def _create_activity(self, d: Any, message_id: str, kind: str, name: str, state: str,
                          *, starts_tool: bool = False) -> str:
         now = self.store.now_ts()
         activity_id = new_id("activity")
-        label = THINKING_LABEL if kind == "thinking" else name
+        name, label, context = display_fields(kind, name)
         with self.store.txn():
             self.store.run(
                 "INSERT INTO message_activities(id, message_id, kind, name, label, context, state, started_at, ended_at) "
@@ -1447,15 +1490,13 @@ class Engine:
         self._emit_activity(d, message_id, self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,)), prelude)
         return activity_id
 
-    def _update_activity(self, d: Any, message_id: str, activity_id: str, *, state: str | None = None, context: str | None = None,
+    def _update_activity(self, d: Any, message_id: str, activity_id: str, *, state: str | None = None,
                          starts_tool: bool = False) -> None:
-        """상태·맥락을 바꾸고 달라졌을 때만 이벤트를 낸다. 50개 상한으로 이미 버려진 활동이면 아무것도 하지 않는다."""
+        """상태를 바꾸고 달라졌을 때만 이벤트를 낸다. 50개 상한으로 이미 버려진 활동이면 아무것도 하지 않는다."""
         row = self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,))
         if row is None:
             return
         sets: dict[str, Any] = {}
-        if context is not None and context != row["context"]:
-            sets["context"] = context
         if state is not None and state != row["state"] and row["state"] == "running":
             sets["state"] = state
             sets["ended_at"] = self.store.now_ts()
@@ -1471,11 +1512,9 @@ class Engine:
         st = self._acts.setdefault(d["id"], _ActivityState())
         key, kind, name = str(ev.get("key")), str(ev.get("kind")), str(ev.get("name") or "")
         state = ev.get("state") if ev.get("state") in ("running", "done", "failed") else "running"
-        from .head.vault_payment import requires_payment_confirmation
-        context = None if requires_payment_confirmation({"tool_name": name}) else clean_context(ev.get("context"))
         if kind == "thinking":
             if state == "running" and st.thinking is None:
-                st.thinking = self._create_activity(d, message_id, "thinking", "thinking", None, "running")
+                st.thinking = self._create_activity(d, message_id, "thinking", "thinking", "running")
             return
         if kind not in ("tool", "skill"):
             return
@@ -1493,10 +1532,10 @@ class Engine:
             activity_id = st.keys.pop(f"gen:{name}")  # `tool.generating` 뒤 같은 이름의 `tool.start`·`tool.complete`는 그 활동으로 합친다
             st.keys[key] = activity_id
         if activity_id is None:
-            st.keys[key] = self._create_activity(d, message_id, kind, name, context, state, starts_tool=starts_tool)
+            st.keys[key] = self._create_activity(d, message_id, kind, name, state, starts_tool=starts_tool)
         else:
             self._update_activity(d, message_id, activity_id, state=None if state == "running" else state,
-                                  context=context, starts_tool=starts_tool)
+                                  starts_tool=starts_tool)
 
     def _close_thinking(self, d: Any, message_id: str, st: _ActivityState) -> None:
         if st.thinking is not None:
@@ -1578,6 +1617,8 @@ class Engine:
                     self.announcer.agent(d["project_id"], profile, topic_id)
                     self.announcer.topic(topic_id)
                     return
+                if self.head is not None:
+                    self.head.status_changed(topic_id)
                 self.bus.emit(
                     "approval.resolved",
                     {"pending_id": pending_id, "topic_id": topic_id, "profile": profile, "delivery_id": d["id"],
@@ -1591,6 +1632,8 @@ class Engine:
             "VALUES (?, 'approval', ?, ?, ?, ?, ?, ?, 'pending', ?)",
             (pending_id, d["project_id"], topic_id, d["id"], profile, ev.get("request_id"), json.dumps(payload), now),
         )
+        if self.head is not None:
+            self.head.status_changed(topic_id)
         self.bus.emit("approval.requested", {"pending": self.views.pending_by_id(pending_id)})
         self.announcer.agent(d["project_id"], profile, topic_id)
         self.announcer.topic(topic_id)
@@ -1679,6 +1722,8 @@ class Engine:
             row = self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,))
             state = self.store.scalar("SELECT state FROM deliveries WHERE id = ?", (row["delivery_id"],))
             if state not in (None, "done", "failed"):
+                if row["kind"] == "approval" and self.head is not None:
+                    self.head.status_changed(row["topic_id"])
                 return True
             self.resolve_timeout(row)
         return False
@@ -1701,6 +1746,8 @@ class Engine:
         resolution = json.loads(row["resolution"])
         base = {"pending_id": row["id"], "topic_id": row["topic_id"], "profile": row["profile"], "delivery_id": row["delivery_id"]}
         if row["kind"] == "approval":
+            if self.head is not None:
+                self.head.status_changed(row["topic_id"])
             self.bus.emit("approval.resolved", {**base, "choice": resolution["choice"], "resolved_by": row["resolved_by"], "resolved_at": row["resolved_at"]})
         else:
             self.bus.emit("question.resolved", {**base, "answers": resolution["answers"], "resolved_by": row["resolved_by"], "resolved_at": row["resolved_at"]})
@@ -1846,7 +1893,8 @@ class Engine:
             return
         if d["follow_up_of"] and d["reply_message_id"] is None:  # 보일 내용이 없던 후속 전달: 어떻게 끝나든 행을 지운다
             if not self._delegated(delivery_id):
-                self._drop_follow_up(d)
+                self._drop_follow_up(d, stopped=message_state == "cancelled" and error_code == "interrupted"
+                                     and error_message in (STOPPED_BY_USER, STOPPED_ON_SCREEN))
                 return
             self._open_reply(d)
             d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
@@ -1915,8 +1963,10 @@ class Engine:
                     part["in_text"] = False
                 preludes = json.dumps(parts, ensure_ascii=False)
             self.store.run(
-                "UPDATE messages SET text = ?, preludes = ?, state = ?, error_code = ?, error_message = ?, completed_at = ?, completed_ord = ? WHERE id = ?",
-                (final_text, preludes, message_state, error_code, error_message, now, ordinal, reply["id"]),
+                "UPDATE messages SET text = ?, preludes = ?, state = ?, error_code = ?, error_message = ?, completed_at = ?, "
+                "completed_ord = ?, follow_input_id = COALESCE(?, follow_input_id) WHERE id = ?",
+                (final_text, preludes, message_state, error_code, error_message, now, ordinal,
+                 st.follow_input_id if st and d["follow_up_of"] else None, reply["id"]),
             )
             self.store.run(
                 "UPDATE deliveries SET state = ?, error_code = ?, error_message = ?, finished_at = ?, finished_ord = ?, tokens = ? WHERE id = ?",
@@ -2015,7 +2065,7 @@ class Engine:
         if notify_head:
             self._tell_head(d["id"])
 
-    def _detach_steer(self, delivery_id: str, *, after: str | None = None) -> None:
+    def _detach_steer(self, delivery_id: str, *, after: str | None = None, recovering: bool = False) -> None:
         """끼워 넣지 못한 전달을 줄 선 일반 전달로 바꾼다. `after`는 아직 이어질 수 있는 앞 답의 전달이다. 자기 차례가 시작될 때까지
         `steer_of`로 남겨, 그 답을 하는 중에 사용자가 말을 더했음을 안다(계약 1.9.1절 **푸시 요청** 조건 1)."""
         self._settle_steer(delivery_id)
@@ -2024,6 +2074,10 @@ class Engine:
                            (after, delivery_id))
             self.store.run("DELETE FROM meta WHERE key=?", (_STEER_RECEIPT + delivery_id,))
         self.devices.resolve_steer(delivery_id, accepted=False)
+        # 주 응답 상태는 그대로여도 끼워 넣기가 일반 대기열로 옮겨졌다.
+        topic_id = self.store.scalar("SELECT topic_id FROM deliveries WHERE id=?", (delivery_id,))
+        if topic_id and not recovering:
+            self.announcer.topic(topic_id, takeoff_allowed=False, queue_changed=True)
 
     async def _run_steer(self, delivery_id: str) -> None:
         """진행 중인 답에 사용자 메시지를 끼워 넣는다. 그 답이 끝나면 `_finish`가 이 전달도 같은 결과로 닫는다.
@@ -2209,7 +2263,7 @@ class Engine:
             if own_reply:
                 self._fail_steer(d, own_reply=True, notify_head=False)
             elif d["started_at"] is None or (legacy and not d["first_event"]):
-                self._detach_steer(d["id"], after=d["steer_of"])
+                self._detach_steer(d["id"], after=d["steer_of"], recovering=True)
             elif d["receipt"] == "accepted" or (legacy and not d["attachment_ids"]):
                 self._steer_accepted.add(d["id"])
             else:

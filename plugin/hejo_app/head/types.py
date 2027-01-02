@@ -26,6 +26,7 @@ KIND_OPEN_ITEM = "open_item"              # 남은 일. 끝나면 닫힌다(`sup
 KIND_USER_FACT = "user_fact"              # 사용자에 대한 사실(주제·프로젝트 없음)
 KIND_CONFLICT = "conflict"                # 정리 시간이 찾은 모순 표시
 KIND_RECORD = "record"                    # 기록(V7.8): 구매·예약·방문처럼 있었던 일. 주제에 딸리고 쌓이며 낡음·보관 전이를 받지 않는다
+STATUS_NOTE_PREFIX = "mem_status_"
 KINDS = (KIND_TOPIC_SUMMARY, KIND_PROJECT_SUMMARY, KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_CONFLICT, KIND_RECORD)
 # 다시 볼 날짜를 붙일 수 있는 종류(계약 1.9.1절 **다시 볼 날짜**). 요약과 모순 표시는 붙이지 않는다
 REMINDABLE_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_RECORD)
@@ -109,6 +110,10 @@ class HeadState:
     maint_session_id: str = ""      # 정리 전용 Hermes 세션 id
     last_summary_at: str | None = None        # 마지막 정리 성공 시각
     last_consolidated_at: str | None = None   # 모델 단계까지 성공한 마지막 정리 시간의 시각
+    auto_review_digest: str | None = None    # 마지막으로 적용한 자동 모델 검토 자료의 지문
+    auto_review_started_at: str | None = None   # 성공한 자동 검토가 자료를 읽기 시작한 시각
+    auto_review_retry: bool = False          # 미확정 실행·실패·범위 변경 뒤에는 이전 비교를 재사용하지 않는다
+    late_mark: str = ""                     # 늦은 답 경계를 보존한 작업기의 세대
     paused_until: str | None = None  # 이 시각까지 작업 전체 일시 정지(None이면 정지 아님). 사유가 사라질 때까지면 "9999-…"가 아니라 pause_reason으로 판단
     pause_reason: str | None = None  # PAUSE_* 코드
     hour_window: str = ""           # 정리 턴 수를 세는 시간 창(UTC "YYYY-MM-DDTHH")
@@ -542,7 +547,8 @@ class ConnectResult:
 class ModelCaller(Protocol):
     """정리 전용 세션에 보내기 직전 물음에 쓰인 주제들을 확인한다. 실패는 `ModelError`."""
 
-    async def __call__(self, prompt: str, *, topic_ids: Collection[str], epoch: int) -> str: ...
+    async def __call__(self, prompt: str, *, topic_ids: Collection[str], epoch: int,
+                       ready: Callable[[], bool] = ...) -> str: ...
 
 
 ConnectSender = Callable[[ConnectRequest], ConnectResult]
@@ -563,6 +569,13 @@ class ModelError(HeadError):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
+
+
+class ModelTurnLimit(ModelError):
+    """로컬 정리 작업이 이번 시간에 모델 차례를 더 시작할 수 없다."""
+
+    def __init__(self):
+        super().__init__("interrupted")
 
 
 class Refused(HeadError):
@@ -654,6 +667,26 @@ class MemoryStoreP(Protocol):
     def messages(self, topic_id: str, *, after_seq: int = 0, upto_seq: int | None = None) -> list[ConvMessage]:
         """`after_seq < seq <= upto_seq`의 끝난 글, seq 오름차순. 고객 채널에서 온 글(author_kind가 user·agent가 아닌 것)은 뺀다."""
         ...
+    def recent_user_messages(self, topic_id: str, *, before_seq: int | None, limit: int) -> list[ConvMessage]:
+        """`before_seq`보다 작은 끝난 사용자 글의 최신순 묶음. 관리 범위는 부르는 쪽에서 판정한다."""
+        ...
+    def review_message_boundaries(self) -> list[tuple[ConvMessage, str | None]]:
+        """자동 검토에서 쓸 완료 글의 순번·출처·완료 경계. 원문은 읽지 않는다."""
+        ...
+    def pending_summary_replies(self, topic_id: str, end_seq: int, *, tracked: Collection[str] = ()) -> list[ConvMessage]: ...
+    def summary_gaps(self) -> dict[str, dict[str, int]]: ...
+    def save_summary_gaps(self, topic_id: str, gaps: dict[str, int], *, settled: tuple[str, int, int] | None = None) -> None: ...
+    def summary_gap_generation(self) -> str: ...
+    def summary_moved_orders(self, topic_id: str) -> dict[str, int]: ...
+    def summary_source_end(self, source: MemorySource) -> int: ...
+    def summary_gap_rebuild_topics(self) -> set[str]: ...
+    def acknowledge_summary_gap_generation(self) -> None: ...
+    def delete_topic_metadata(self, topic_ids: Collection[str]) -> None: ...
+    def status_sources(self, topic_id: str) -> list[dict[str, Any]]: ...
+    def status_topics(self) -> list[str]: ...
+    def put_status(self, topic_id: str, line: str, body: str, sources: tuple[MemorySource, ...], *,
+                   source_allowed: Callable[[MemorySource], bool]) -> bool: ...
+    def trim_status_receipts(self) -> None: ...
     def message(self, message_id: str) -> ConvMessage | None: ...
     def source_messages(self, source: MemorySource, *, text: bool = True) -> tuple[ConvMessage, ...] | None:
         """그 출처 범위의 사용자 글과 완료된 직원 답(seq 오름차순). 지워진 글이 있으면 None. `text`가 거짓이면 본문을 읽지 않고 비워 둔다."""
@@ -747,14 +780,15 @@ class MemoryStoreP(Protocol):
 
     # 작업(`head_jobs`)
     def enqueue(self, kind: str, target: str = "", *, not_before: str | None = None, request_id: str | None = None,
-                digest: str | None = None) -> Job:
+                digest: str | None = None, earliest: bool = False) -> Job:
         """`request_id`가 없으면 같은 (kind, target)의 대기 작업에 합친다(있으면 그 작업의 not_before만 늦추고 그것을 돌려준다).
+        `earliest`이면 실패 재시도 시각을 보존하고, 다른 대기 작업은 먼저 온 시각을 사용한다.
         `request_id`가 있고 이미 있으면 그 작업을 그대로 돌려준다(digest 비교는 부르는 쪽)."""
         ...
     def job(self, job_id: str) -> Job | None: ...
     def job_by_request(self, request_id: str) -> Job | None: ...
-    def claim(self) -> Job | None:
-        """`not_before`가 지났거나 없는 가장 오래된 대기 작업을 실행 중으로 바꾸고(attempts +1) 돌려준다."""
+    def claim(self, *, prioritize_summary: Callable[[str], bool] | None = None) -> Job | None:
+        """실행 시각에 도달한 작업 중 하나를 claim한다. 맨 앞의 연속 정리 작업만 우선 판정으로 순서를 바꿀 수 있다."""
         ...
     def finish(self, job_id: str, result: dict[str, Any] | None = None) -> None: ...
     def retry(self, job_id: str, error_code: str, not_before: str) -> None:
@@ -974,7 +1008,10 @@ class WorkerP(Protocol):
     """`worker.Worker(mem, scope, runner, summarizer=..., clock=...)`."""
 
     def notify(self, topic_id: str) -> None:
-        """직원 답이 끝났다. 헤드가 지정돼 있으면 HEAD_SUMMARY_DEBOUNCE_SECONDS 뒤의 정리 작업을 등록(합치기)한다. 예외를 내지 않는다."""
+        """직원 답이 끝났다. 미처리 입력의 첫 시각을 기준으로 자동 정리 작업을 합친다."""
+        ...
+    def input_saved(self, message_id: str) -> None:
+        """새 사용자 글의 저장 직후 자동 정리를 등록한다. 긴급 입력이면 대기 중인 작업기를 깨운다."""
         ...
     def request_rebuild(self, scope: str, topic_id: str | None, request_id: str, digest: str) -> Job: ...
     def request_purge(self, profile: str) -> Job: ...
@@ -997,7 +1034,10 @@ class ConsolidatorP(Protocol):
     def due(self) -> bool:
         """자동 실행 조건: 헤드 지정, 마지막 실행 뒤 HEAD_CONSOLIDATE_INTERVAL_HOURS 경과, 마지막 전달 뒤 HEAD_CONSOLIDATE_IDLE_MINUTES 경과."""
         ...
-    async def run(self, *, dry_run: bool = False) -> dict[str, Any]:
+    def discard_resummary(self) -> None:
+        """중지할 때 미완료 재요약을 버린다."""
+        ...
+    async def run(self, *, dry_run: bool = False, auto: bool = False) -> dict[str, Any]:
         """보고 `{"run_id": str, "dry_run": bool, "changes": [{"action": str, "memory_id": str|None, "kind": str, "line": str}]}`.
         `dry_run`이면 아무것도 바꾸지 않는다(모델 단계의 물음은 보낼 수 있다). 모델 단계가 실패하면 `ModelError`·`FormatError`를 그대로 올린다."""
         ...

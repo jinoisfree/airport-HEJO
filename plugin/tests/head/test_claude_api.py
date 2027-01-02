@@ -5,6 +5,7 @@ import os
 
 from fake_hermes import Complete
 from harness import async_test, make_env, new_topic, send
+from hejo_app.constants import HEAD_SUMMARY_WINDOW_SECONDS
 
 API = "/head/claude-memory"
 
@@ -157,7 +158,7 @@ async def test_rebuild_and_consolidate_never_copy_claude(tmp_path, hermes_home, 
         await env.idle()
         summary = Complete(text='{"ops":[{"op":"upsert_summary","line":"일정 요약","body":"","keywords":[]}]}')
         env.fake.script("scribe", summary)
-        env.clock.advance(30)
+        env.clock.advance(HEAD_SUMMARY_WINDOW_SECONDS)
         await env.runtime.head.worker.drain()
         await env.ok(await env.post("/head/memory/rebuild", {"scope": "all", "request_id": "rebuild"}), 202)
         env.fake.script("scribe", summary)

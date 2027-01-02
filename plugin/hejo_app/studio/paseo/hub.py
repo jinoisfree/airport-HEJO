@@ -14,8 +14,7 @@ from ..consent import IDENTIFIER
 from .policy import is_agent_id
 
 MAX_AGENTS = 5000  # 끝없이 이어지는 커서에 대한 상한
-_STATES = {"initializing": "running", "running": "running", "idle": "finished",
-           "error": "error", "closed": "disconnected"}
+_STATES = {"initializing", "running", "idle", "error", "closed"}
 _KINDS = ("question", "tool", "plan", "mode", "other")
 
 
@@ -45,6 +44,11 @@ def _updated(value) -> str:
     return value
 
 
+def has_active_turn(turn) -> bool:
+    number = turn.get("turnId") if isinstance(turn, dict) else None
+    return isinstance(number, str) and bool(number.strip())
+
+
 def summary(server_id: str, agent: dict) -> tuple[str | None, dict] | None:
     """작업 공간은 HEJO 작업을 제외할 때만 쓴다. 허락·질문의 내용은 복사하지 않는다."""
     _need(isinstance(agent, dict) and is_agent_id(agent.get("id")), "id")
@@ -71,13 +75,19 @@ def summary(server_id: str, agent: dict) -> tuple[str | None, dict] | None:
     waiting = agent.get("waitingOn", work.get("count", 0))
     _need(type(waiting) is int and waiting >= 0, "waitingOn")
 
-    state = _STATES[status]
-    if agent.get("providerUnavailable"):
+    if status == "closed" or agent.get("providerUnavailable"):
         state = "disconnected"
-    elif pending and state != "disconnected":
+    elif pending:
         state = "waiting"
-    elif state == "finished" and (waiting or agent.get("nextTurnPending") or turn):
+    elif status == "error":
+        state = "error"
+    elif status == "running" and has_active_turn(turn):
         state = "running"
+    elif status == "initializing" or waiting or agent.get("nextTurnPending"):
+        state = "waiting"
+    else:
+        _need(status == "idle" and turn is None, "activeTurn")
+        state = "finished"
     agent_id = agent["id"]
     return workspace, {
         "server_id": server_id, "agent_id": agent_id,

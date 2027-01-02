@@ -31,7 +31,8 @@ class Announcer:
             snap["waiting_on"] = topic_view["waiting_on"]
         return snap
 
-    def topic(self, topic_id: str, *, takeoff_allowed: bool = True, continued_from: str | None = None) -> bool:
+    def topic(self, topic_id: str, *, takeoff_allowed: bool = True, continued_from: str | None = None,
+              queue_changed: bool = False) -> bool:
         """주제의 상태·보관·`default_recipient`·`pending_count`·`agents`·`waiting_on`이 마지막으로 알린 값과 다르면 `topic.updated`를 낸다.
 
         `takeoff_allowed=False`(고객 채널 가져오기 경로, 자동 보관 해제 포함): `DEPARTED`로 바뀌어도 이륙이 아니다
@@ -43,13 +44,13 @@ class Announcer:
         current = self.views.topic(row, project)
         snap = self._snapshot(current)
         prev = json.loads(row["announced"]) if row["announced"] else None
-        if prev == snap:
+        if prev == snap and not queue_changed:
             return False
         if prev is None:
             reason = "created"
         elif prev["archived"] != snap["archived"]:
             reason = "archived" if snap["archived"] else "unarchived"
-        elif (prev["status"] != snap["status"] or prev["pending_count"] != snap["pending_count"]
+        elif (queue_changed or prev["status"] != snap["status"] or prev["pending_count"] != snap["pending_count"]
                 or prev.get("waiting_on") != snap.get("waiting_on")):
             reason = "status"
         else:
@@ -96,8 +97,7 @@ class Announcer:
         row = self.store.one("SELECT project_id FROM topics WHERE id = ?", (topic_id,))
         if row is None:
             return
-        author = status.card_wait_author(self.store, row["project_id"], topic_id)
-        if author:
+        for author in status.card_wait_authors(self.store, row["project_id"], topic_id):
             self.agent(row["project_id"], author, topic_id)
 
     def recorded_holding(self, project_id: str, topic_id: str) -> None:

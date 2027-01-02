@@ -142,6 +142,7 @@ HEAD_INDEX_MARKER = "[HEJO 기억 목차]"           # 목차 블록의 첫 줄
 HEAD_RECALL_MARKER = "[HEJO 기억]"               # 턴별 관련 기억 블록의 첫 줄
 HEAD_BRIEF_MARKER = "[HEJO 헤드 브리핑]"         # 연결된 글의 전달에만 붙는 브리핑의 첫 줄
 HEAD_MAINT_SESSION_TITLE = "HEJO 기억 정리"      # 정리 전용 Hermes 세션의 제목
+HEAD_SUMMARY_WINDOW_SECONDS = 600                # 최초 미처리 입력부터 센 일반 기억 묶음의 상한
 HEAD_SUMMARY_DEBOUNCE_SECONDS = 20               # 연달아 끝나는 답을 한 정리 작업으로 합치는 대기
 HEAD_JOB_MAX_ATTEMPTS = 3
 HEAD_SUMMARY_INPUT_MAX_CHARS = 24000             # 한 정리 물음에 넣는 대화 글자 수. 넘으면 오래된 쪽부터 다음 작업으로 나눈다

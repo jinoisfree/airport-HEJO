@@ -84,7 +84,8 @@ class JoinedTurns:
         rows, owners = join(pending)
         self._rows = {row["admission_id"]: row for row in pending if isinstance(row, dict) and isinstance(row.get("admission_id"), str)}
         # 목록에서 빠진 접수의 짝은 남긴다(목록이 완료 이벤트보다 먼저 읽힐 수 있다). 줄로 되돌아온 접수의 짝은 지운다.
-        self._owners = owners or {key: owner for key, owner in self._owners.items() if key not in self._rows}
+        earlier = {key: owner for key, owner in self._owners.items() if key not in self._rows}
+        self._owners = {**earlier, **owners}
         return rows
 
     def _undecided(self, params: dict[str, Any]) -> bool:
@@ -101,9 +102,12 @@ class JoinedTurns:
     def _rename(self, params: dict[str, Any]) -> dict[str, Any]:
         admission = params.get("admission_id")
         owner = self._owners.get(admission) if isinstance(admission, str) else None
+        payload = params.get("payload")
+        if params.get("type") == "message.complete" and isinstance(payload, dict) and payload.get("status") is not None:
+            finished = owner or admission
+            self._owners = {key: value for key, value in self._owners.items() if value != finished}
         if owner is None:
             return params
-        payload = params.get("payload")
         if isinstance(payload, dict) and payload.get("admission_id") == admission:
             payload = {**payload, "admission_id": owner}
         return {**params, "admission_id": owner, "payload": payload}

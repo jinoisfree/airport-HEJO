@@ -21,7 +21,10 @@ async def test_owner_stream(hermes_home, tmp_path, monkeypatch):
     try:
         (tmp_path / "local-credential").write_text("example")
         worker = daemon.add_agent(status="running")
+        daemon.agents[worker]["activeTurn"] = {"turnId": "sample", "startedAt": "2026-12-31T01:00:00Z"}
         daemon.agents[worker]["lastUserMessageAt"] = "2026-12-31T01:00:00Z"
+        daemon.timelines[worker] = [{"seqStart": 1, "timestamp": "2026-12-31T01:00:00Z",
+                                     "item": {"type": "user_message", "clientMessageId": "first-input"}}]
         async with make_env(hermes_home) as env:
             @env.app.middleware("http")
             async def identity(request, call_next):
@@ -45,13 +48,19 @@ async def test_owner_stream(hermes_home, tmp_path, monkeypatch):
             async with env.stream() as stream:
                 await stream.events(1)
                 data = await env.ok(await env.get(url))
-                assert data["subtasks"]["items"][0]["state"] == "working"
+                original = data["subtasks"]["items"][0]
+                assert original["state"] == "working" and original["instruction_id"].startswith("ins_")
                 before = time.monotonic()
-                daemon.agents[worker]["lastUserMessageAt"] = "2026-12-31T01:05:00Z"
+                daemon.timelines[worker].append({"seqStart": 2, "timestamp": "2026-12-31T01:00:00Z",
+                                                 "item": {"type": "user_message", "clientMessageId": "second-input"}})
                 event = (await stream.events(2))[-1]
                 print("Paseo to SSE ms", round((time.monotonic() - before) * 1000, 2))
-                assert "01:05:00Z" in str(event.data) and worker not in str(event.data)
+                second = event.data["topic"]["subtasks"]["items"][0]
+                assert second["instructed_at"] == original["instructed_at"]
+                assert second["instruction_id"] != original["instruction_id"]
+                assert all(private not in str(event.data) for private in (worker, "first-input", "second-input"))
             assert len(daemon.of_type("fetch_agent_request")) == 2
+            assert len(daemon.of_type("fetch_agent_timeline_request")) == 2
             expiry = watch.expiry
             assert 29 < expiry.when() - asyncio.get_running_loop().time() <= 30
             await asyncio.sleep(2.1)
@@ -81,6 +90,7 @@ async def test_owner_stream(hermes_home, tmp_path, monkeypatch):
             assert len(daemon.of_type("fetch_agent_request")) == 2
             monkeypatch.setattr("hejo_app.subtask_watch.CACHE_TTL", .1)
             daemon.agents[worker]["status"] = "idle"
+            daemon.agents[worker]["activeTurn"] = None
             async with env.stream() as stream:
                 event = (await stream.events(1))[0]
                 assert expiry.cancelled()

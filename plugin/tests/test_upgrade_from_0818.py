@@ -39,7 +39,10 @@ DEV = Caller("local", frozenset({"dev"}))
 # 0.8.18 뒤에 DB에 더한 것. 표는 열까지, 옛 표는 더한 열만 적는다.
 ADDED = {
     "schedule_jobs": {"signal", "due", "artifact_id", "choice_only"},
-    "topics": {"secret", "pin_order"}, "messages": {"written_by", "preludes", "reply_part_of", "follow_input_id"}, "head_memory": {"zone"}, "studio_jobs": {"landed"},
+    "topics": {"secret", "pin_order"},
+    "messages": {"written_by", "preludes", "reply_part_of", "follow_input_id", "customer_card_id", "customer_card_disconnected"},
+    "client_messages": {"customer_card_id"}, "stopped_follow_inputs": {"topic_session", "input_id"},
+    "head_memory": {"zone"}, "studio_jobs": {"landed"},
     "secret_sessions": {"profile", "hermes_session_id", "deleted_at"},
     "topic_groups": {"id", "project_id", "code", "name", "name_key", "color_key", "position"},
     "topic_group_members": {"topic_id", "project_id", "group_id", "source"},
@@ -226,6 +229,10 @@ def test_opening_changes_nothing_but_the_guide_marks_and_opening_twice_changes_n
     assert rows(path, "SELECT DISTINCT secret FROM topics") == [{"secret": 0}]
     assert rows(path, "SELECT DISTINCT zone FROM head_memory") == [{"zone": ""}]
     assert rows(path, "SELECT DISTINCT written_by FROM messages") == [{"written_by": None}]  # 누가 썼는지 지어내지 않는다
+    assert not rows(path, "SELECT id FROM messages WHERE customer_card_id IS NOT NULL OR follow_input_id IS NOT NULL "
+                          "OR customer_card_disconnected <> 0")
+    assert not rows(path, "SELECT customer_card_id FROM client_messages WHERE customer_card_id IS NOT NULL")
+    assert not rows(path, "SELECT input_id FROM stopped_follow_inputs")
     assert rows(path, "SELECT DISTINCT landed FROM studio_jobs") == [{"landed": None}]
     assert rows(path, "SELECT DISTINCT signal, due, artifact_id, choice_only FROM schedule_jobs") == [
         {"signal": None, "due": None, "artifact_id": None, "choice_only": 0}]

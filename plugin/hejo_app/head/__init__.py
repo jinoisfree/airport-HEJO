@@ -35,6 +35,7 @@ from .recall_service import RecallService
 from .relay import Relay
 from .remind import Reminders, WakeRequest
 from .scope import Scope
+from .status_note import StatusNote
 from .search import Search
 from .summarizer import Summarizer
 from .tool import HeadOps
@@ -76,6 +77,9 @@ class Head:
         private_root = store.path.parent  # `$HERMES_HOME/hejo_app`
         self.files = HeadFiles(self.mem, private_root / HEAD_FILES_DIR, private_root)
         self.scope = Scope(self.mem)
+        self.status_note = StatusNote(self.mem, self.scope, clock=clock)
+        self.mem.status_changed = self.status_changed
+        self.mem.status_rebuild = self.status_note.rebuild
         self.external = RecallService(private_root, self.mem, clock)
         self.scope.external = self.external
         self.search = Search(self.mem, self.scope)
@@ -276,7 +280,25 @@ class Head:
         (엔진이 이어 듣는 깨우기는 그대로 둔다)."""
         made = self.relay.catch_up()
         self.reminders.recover()  # 예외를 내지 않는다
+        try:
+            self.status_note.rebuild()
+        except Exception:
+            log.warning("승인·위임 상태 기억을 다시 만들지 못했습니다.")
         return made
+
+    def status_changed(self, topic_id: str) -> None:
+        """승인과 위임의 원본 처리에 기억 사본의 실패가 영향을 미치지 않게 한다."""
+        try:
+            self.status_note.refresh(topic_id)
+        except Exception:
+            log.warning("승인·위임 상태 기억을 갱신하지 못했습니다.")
+
+    def input_saved(self, message_id: str) -> None:
+        """사용자 글이 저장되면 답변이 끝나기 전에도 긴급 요청을 판별한다."""
+        try:
+            self.worker.input_saved(message_id)
+        except Exception:
+            log.warning("입력 후 기억 정리 알림을 처리하지 못했습니다.")
 
     def completed(self, topic_id: str) -> None:
         """직원 답이 끝났다: 그 주제의 정리 작업을 예약한다(헤드가 없으면 아무것도 하지 않는다)."""

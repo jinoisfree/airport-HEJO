@@ -217,46 +217,52 @@ class HeadApi:
             raise errors.invalid_request("status는 current 또는 all이어야 합니다.", "status")
         limit = _query_int(query, "limit", HEAD_MEMORY_LIMIT_DEFAULT, 1, HEAD_MEMORY_LIMIT_MAX)
         offset = _query_int(query, "offset", 0, 0, None)
-        if q is not None:
-            found = self.search.search(q, kind=kind, include_old=status == "all", topic_id=topic_id, touch=False,
-                                       limit=HEAD_SEARCH_LIMIT_MAX)
-            rows = [i for i in found if i.status != STATUS_REMOVED]
-        else:
-            statuses = CURRENT_STATUSES + OLD_STATUSES if status == "all" else CURRENT_STATUSES
-            items = self.mem.items(kinds=(kind,) if kind is not None else None, statuses=statuses, topic_id=topic_id)
-            sources = self.mem.sources_of([i.id for i in items])
-            rows = [i for i in items if i.status != STATUS_REMOVED and self.scope.visible(i, sources.get(i.id, ()))]
-        page = rows[offset:offset + limit]
-        dates = self.mem.remind_dates([i.id for i in page]) if page else {}
-        return {"items": [memory_json(i, dates.get(i.id)) for i in page], "total": len(rows), "limit": limit,
-                "offset": offset}
+        with self.mem.txn():
+            if q is not None:
+                found = self.search.search(q, kind=kind, include_old=status == "all", topic_id=topic_id, touch=False,
+                                           limit=HEAD_SEARCH_LIMIT_MAX)
+                rows = [i for i in found if i.status != STATUS_REMOVED]
+            else:
+                statuses = CURRENT_STATUSES + OLD_STATUSES if status == "all" else CURRENT_STATUSES
+                items = self.mem.items(kinds=(kind,) if kind is not None else None, statuses=statuses, topic_id=topic_id)
+                sources = self.mem.sources_of([i.id for i in items])
+                rows = [i for i in items if i.status != STATUS_REMOVED and self.scope.visible(i, sources.get(i.id, ()))]
+            page = rows[offset:offset + limit]
+            dates = self.mem.remind_dates([i.id for i in page]) if page else {}
+            return {"items": [memory_json(i, dates.get(i.id)) for i in page], "total": len(rows), "limit": limit,
+                    "offset": offset}
 
     def _detail(self, item: MemoryItem) -> dict:
+        sources = self.mem.sources(item.id)
         out = memory_json(item, self.mem.remind_dates([item.id]).get(item.id))
         out["sources"] = [{"topic_id": s.topic_id, "seq_from": int(s.seq_from), "seq_to": int(s.seq_to),
-                           "profiles": list(self.mem.source_participants(s))} for s in self.mem.sources(item.id)]
+                           "profiles": list(self.mem.source_participants(s))} for s in sources]
         out["links"] = [{"from_id": l.from_id, "to_id": l.to_id, "relation": l.relation, "note": l.note}
                         for l in self.mem.links(item.id)]
         out["history"] = [{"version": int(h.version), "run_id": h.run_id, "reason": h.reason, "created_at": h.created_at}
                           for h in self.mem.history(item.id)]  # snapshot은 내지 않는다
+        if not self.scope.visible(item, sources):
+            raise errors.memory_not_found(item.id)
         return out
 
     def get_memory(self, memory_id: str) -> dict:
-        return self._detail(self._visible_item(memory_id))
+        with self.mem.txn():
+            return self._detail(self._visible_item(memory_id))
 
     def patch_memory(self, memory_id: str, body: Any) -> dict:
-        item = self._visible_item(memory_id)
-        if not isinstance(body, dict):
-            raise errors.invalid_memory("요청 본문은 JSON 객체여야 합니다.", "")
-        for key in body:
-            if key not in _PATCH_FIELDS and key != "remind_at":
-                raise errors.invalid_memory("고칠 수 없는 필드입니다.", key)
-        if not body:
-            raise errors.invalid_memory("line, body, keywords, remind_at 중 하나 이상이 필요합니다.", "")
-        # 검증을 모두 끝낸 뒤 한 트랜잭션으로 적용한다(어느 필드가 틀려도 아무것도 바뀌지 않는다)
-        edit = self.content_edit(item, body) if any(k in body for k in _PATCH_FIELDS) else None
-        due = self._remind_value(item, body["remind_at"]) if "remind_at" in body else None
         with self.mem.txn():
+            item = self._visible_item(memory_id)
+            if not isinstance(body, dict):
+                raise errors.invalid_memory("요청 본문은 JSON 객체여야 합니다.", "")
+            for key in body:
+                if key not in _PATCH_FIELDS and key != "remind_at":
+                    raise errors.invalid_memory("고칠 수 없는 필드입니다.", key)
+            if not body:
+                raise errors.invalid_memory("line, body, keywords, remind_at 중 하나 이상이 필요합니다.", "")
+            edit = self.content_edit(item, body) if any(k in body for k in _PATCH_FIELDS) else None
+            due = self._remind_value(item, body["remind_at"]) if "remind_at" in body else None
+            if not self.scope.visible(item, self.mem.sources(memory_id)):
+                raise errors.memory_not_found(memory_id)
             if edit is not None:
                 c_line, c_body, c_keywords = edit
                 self.mem.update(memory_id, line=c_line, body=c_body, keywords=tuple(c_keywords), user_confirmed=True,
@@ -270,9 +276,9 @@ class HeadApi:
                         self.mem.reminder_set(memory_id, due, True)
                     except ValueError:
                         raise errors.invalid_memory("이 항목에는 다시 볼 날짜를 붙일 수 없습니다.", "remind_at") from None
-        updated = self.mem.get(memory_id)
-        assert updated is not None
-        return self._detail(updated)
+            updated = self.mem.get(memory_id)
+            assert updated is not None
+            return self._detail(updated)
 
     @staticmethod
     def _remind_value(item: MemoryItem, value: Any) -> str | None:
@@ -316,9 +322,10 @@ class HeadApi:
         return c_line, c_body, tuple(c_keywords)
 
     def delete_memory(self, memory_id: str) -> dict:
-        self._visible_item(memory_id)
-        self.mem.update(memory_id, status=STATUS_REMOVED, user_confirmed=True, reason="user_delete")
-        return {"id": memory_id, "status": STATUS_REMOVED}
+        with self.mem.txn():
+            self._visible_item(memory_id)
+            self.mem.update(memory_id, status=STATUS_REMOVED, user_confirmed=True, reason="user_delete")
+            return {"id": memory_id, "status": STATUS_REMOVED}
 
     # 다시 만들기·정리 시간
     def rebuild(self, body: Any) -> dict:

@@ -14,7 +14,7 @@ import pytest
 from hejo_app.studio.development import remote
 from test_development_flow import (  # noqa: F401 (env는 fixture)
     DEV, LANDED, PUSH_ID, WORKFLOW, approve, built, by_hejo, by_paseo_app, by_terminal, commit, counted, create, disconnect, env,
-    git, landed, pushed, reported, review, run, said_pushed, send_commit, shown_push, status, stored, watch,
+    git, landed, pushed, reported, reported_in_session, review, run, said_pushed, send_commit, shown_push, status, stored, watch,
 )
 from test_push_destination import move, twin
 
@@ -525,6 +525,7 @@ def test_a_push_waiting_for_its_repository_does_not_hold_the_others(env):
     move(env.repo, other_repository(env, head))
     env.clock[0] += 1
     other = create(env, request_id="req_other")
+    reported_in_session(env, other, head)
     left(env, other, base=env.base)                                    # 그 커밋 앞에서 시작한 작업이다
     env.service.tick()                                                 # 오래된 작업부터 하나씩 본다
     env.service.tick()
@@ -969,6 +970,7 @@ def test_old_completions_are_confirmed_one_a_cycle_and_after_the_waiting_jobs(en
     env.clock[0] += 1
     waiting = create(env, request_id="req_waiting")
     newer = built(env, "print('more')\n")
+    reported_in_session(env, waiting, newer)
     reads = counted(monkeypatch)
 
     def shown():

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -19,7 +20,7 @@ import stat
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import closing, contextmanager
-from dataclasses import asdict, fields as dc_fields
+from dataclasses import asdict, fields as dc_fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
@@ -42,6 +43,7 @@ from .types import (
     JOB_QUEUED,
     JOB_RUNNING,
     JOB_SUMMARIZE,
+    KIND_RECORD,
     KINDS,
     RELATIONS,
     REMIND_FAILED,
@@ -53,7 +55,9 @@ from .types import (
     SETTLE_NONE,
     SETTLE_RETRY,
     SETTLE_SENT,
+    STATUS_ACTIVE,
     STATUS_REMOVED,
+    STATUS_NOTE_PREFIX,
     STATUSES,
     ZONE_DEV_PREFIX,
     ZONE_OUT,
@@ -83,6 +87,9 @@ MEMORY_ID_PREFIX = "mem_"
 _MANUAL_LINK = "relation='derived_from' AND note='user_note'"
 JOB_ID_PREFIX = "hjob_"
 RUN_ID_PREFIX = "c_"  # 정리 시간 실행 id의 접두
+_STATUS_RECEIPT_PREFIX = "head_status."
+_STATUS_DELETED_PREFIX = "head_status_deleted."
+log = logging.getLogger("hejo_app")
 
 _ITEM_FIELDS = tuple(f.name for f in dc_fields(MemoryItem))
 _FIXED_FIELDS = ("id", "version", "created_at", "updated_at")
@@ -199,6 +206,8 @@ class MemoryStore:
     def __init__(self, store: Store):
         self.store = store
         self.fts: bool = bool(getattr(store, "head_fts", False))
+        self.status_changed: Callable[[str], Any] | None = None
+        self.status_rebuild: Callable[[], Any] | None = None
 
     # -- 기본 ---------------------------------------------------------------------------------------------
     def now(self) -> str:
@@ -265,6 +274,14 @@ class MemoryStore:
             self.store.run("INSERT INTO head_scope(profile, managed, updated_at) VALUES (?, ?, ?) "
                            "ON CONFLICT(profile) DO UPDATE SET managed = excluded.managed, updated_at = excluded.updated_at",
                            (profile, int(managed), self.now()))
+            state = self.state()
+            if state.auto_review_digest is not None and not state.auto_review_retry:
+                self.save_state(replace(state, auto_review_retry=True))
+            if self.status_rebuild is not None:
+                try:
+                    self.status_rebuild()
+                except Exception as exc:
+                    log.warning("헤드 상태 기억 범위 갱신 실패: %s", type(exc).__name__)
 
     # -- 대화 읽기(시크릿 주제는 없는 것으로 본다) ---------------------------------------------------------
     def _project_info(self, row: Any) -> ProjectInfo:
@@ -323,6 +340,145 @@ class MemoryStore:
             sql += " AND seq <= ?"
             params.append(upto_seq)
         return [self._conv(r) for r in self.store.all(sql + " ORDER BY seq", params)]
+
+    def recent_user_messages(self, topic_id: str, *, before_seq: int | None, limit: int) -> list[ConvMessage]:
+        sql = f"SELECT {_MSG_COLS} FROM messages WHERE topic_id = ? AND author_kind = 'user' AND {_DONE_MSG}"
+        if before_seq is None:
+            params = (topic_id, limit)
+        else:
+            sql += " AND seq < ?"
+            params = (topic_id, before_seq, limit)
+        return [self._conv(r) for r in self.store.all(sql + " ORDER BY seq DESC LIMIT ?", params)]
+
+    def review_message_boundaries(self) -> list[tuple[ConvMessage, str | None]]:
+        rows = self.store.all(f"SELECT {_MSG_COLS_NO_TEXT}, completed_at FROM messages WHERE {_DONE_MSG} ORDER BY topic_id, seq")
+        return [(self._conv(row), row["completed_at"]) for row in rows]
+
+    def pending_summary_replies(self, topic_id: str, end_seq: int, *, tracked: Collection[str] = ()) -> list[ConvMessage]:
+        sql = (f"SELECT {_MSG_COLS_NO_TEXT} FROM messages WHERE topic_id = ? "
+               f"AND (seq <= ? OR id IN (SELECT value FROM json_each(?))) AND author_kind = 'agent' "
+               f"AND state = 'streaming' AND cleared = 0 AND {_open_topic()} ORDER BY seq")
+        return [self._conv(row) for row in self.store.all(sql, (topic_id, end_seq, json.dumps(list(tracked))))]
+
+    def _summary_gap_record(self) -> tuple[str, dict[str, dict[str, int]], dict[str, list[Any]] | None,
+                                            dict[str, dict[str, list[int]]]]:
+        raw = self.store.scalar("SELECT value FROM meta WHERE key = 'head_late'")
+        try:
+            data = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            return "", {}, None, {}
+        if not isinstance(data, dict):
+            return "", {}, None, {}
+        mark, topics = data.get("mark"), data.get("topics")
+        checkpoints = data.get("checkpoints")
+        raw_moved = data.get("moved")
+        if not isinstance(mark, str) or not isinstance(topics, dict):
+            mark, topics = "", data  # 세대가 없던 개발판의 번호·순번은 보존한다
+            checkpoints = None
+            raw_moved = None
+        gaps = {tid: {mid: seq for mid, seq in pending.items() if type(seq) is int and seq > 0}
+                for tid, pending in topics.items() if isinstance(pending, dict)}
+        moved = {tid: {mid: pair for mid, pair in entries.items() if isinstance(pair, list) and len(pair) == 2
+                       and all(type(seq) is int and seq > 0 for seq in pair)}
+                 for tid, entries in raw_moved.items() if isinstance(entries, dict)} if isinstance(raw_moved, dict) else {}
+        return mark, gaps, checkpoints if isinstance(checkpoints, dict) else None, moved
+
+    def summary_gaps(self) -> dict[str, dict[str, int]]:
+        return self._summary_gap_record()[1]
+
+    def summary_gap_generation(self) -> str:
+        return self._summary_gap_record()[0]
+
+    def summary_moved_orders(self, topic_id: str) -> dict[str, int]:
+        return {mid: original for mid, (_, original) in self._summary_gap_record()[3].get(topic_id, {}).items()}
+
+    def summary_source_end(self, source: MemorySource) -> int:
+        moved = self._summary_gap_record()[3].get(source.topic_id, {})
+        ordered = {}
+        for mid, (actual, original) in moved.items():
+            if source.seq_from <= actual <= source.seq_to:
+                message = self.message(mid)
+                if message is not None and message.seq == actual:
+                    ordered[actual] = original
+        last = source.seq_to
+        while last in ordered:
+            last -= 1
+        ends = list(ordered.values())
+        if last >= source.seq_from:
+            ends.append(last)
+        return max(ends, default=source.seq_to)
+
+    def _summary_checkpoints(self, topic_id: str | None = None) -> dict[str, list[Any]]:
+        sql = ("SELECT topic_id, last_seq, (SELECT id FROM head_jobs WHERE target = head_cursor.topic_id "
+               "AND kind = ? AND state = ? ORDER BY seq DESC LIMIT 1) AS job_id FROM head_cursor")
+        params = (JOB_SUMMARIZE, JOB_DONE)
+        if topic_id is not None:
+            sql += " WHERE topic_id = ?"
+            params = (*params, topic_id)
+        rows = self.store.all(sql + " ORDER BY topic_id", params)
+        return {row["topic_id"]: [row["last_seq"], row["job_id"]] for row in rows}
+
+    def summary_gap_rebuild_topics(self) -> set[str]:
+        _, gaps, before, _ = self._summary_gap_record()
+        current = self._summary_checkpoints()
+        if before is None:
+            return set(gaps) | set(current)
+        changed = before.keys() ^ current.keys()
+        for tid in before.keys() & current.keys():
+            previous, latest = before[tid], current[tid]
+            if (not isinstance(previous, list) or len(previous) != 2 or previous[0] != latest[0]
+                    or (latest[1] is not None and previous[1] != latest[1])):
+                changed.add(tid)
+        return set(gaps) | changed
+
+    def acknowledge_summary_gap_generation(self) -> None:
+        with self.txn():
+            _, gaps, _, moved = self._summary_gap_record()
+            self._write_summary_gaps(gaps, moved)
+
+    def save_summary_gaps(self, topic_id: str, gaps: dict[str, int], *, settled: tuple[str, int, int] | None = None) -> None:
+        with self.txn():
+            _, all_gaps, checkpoints, moved = self._summary_gap_record()
+            if gaps:
+                all_gaps[topic_id] = gaps
+            else:
+                all_gaps.pop(topic_id, None)
+            if checkpoints is not None:
+                checkpoints.pop(topic_id, None)
+                checkpoints.update(self._summary_checkpoints(topic_id))
+            if settled is not None:
+                mid, actual, original = settled
+                moved.setdefault(topic_id, {})[mid] = [actual, original]
+            self._write_summary_gaps(all_gaps, moved, checkpoints)
+
+    def _write_summary_gaps(self, topics: dict[str, dict[str, int]], moved: dict[str, dict[str, list[int]]],
+                            checkpoints: dict[str, list[Any]] | None = None) -> None:
+        mark = secrets.token_hex(12)
+        known = self._summary_checkpoints() if checkpoints is None else checkpoints
+        self._store_summary_gap_record(mark, topics, known, moved)
+        self.save_state(replace(self.state(), late_mark=mark))
+
+    def _store_summary_gap_record(self, mark: str, topics: dict[str, dict[str, int]],
+                                  checkpoints: dict[str, list[Any]] | None, moved: dict[str, dict[str, list[int]]]) -> None:
+        value = json.dumps({"mark": mark, "topics": topics, "checkpoints": checkpoints, "moved": moved})
+        self.store.run("INSERT INTO meta(key, value) VALUES ('head_late', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                       (value,))
+
+    def delete_topic_metadata(self, topic_ids: Collection[str]) -> None:
+        """삭제되는 주제의 상태 영수증과 늦은 답 기록만 지운다. 남은 세대는 그대로 둔다."""
+        if not topic_ids:
+            return
+        with self.txn():
+            keys = [prefix + tid for tid in topic_ids for prefix in (_STATUS_RECEIPT_PREFIX, _STATUS_DELETED_PREFIX)]
+            self.store.run("DELETE FROM meta WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(keys),))
+            mark, gaps, checkpoints, moved = self._summary_gap_record()
+            if any(tid in gaps or tid in moved or (checkpoints is not None and tid in checkpoints) for tid in topic_ids):
+                for tid in topic_ids:
+                    gaps.pop(tid, None)
+                    moved.pop(tid, None)
+                    if checkpoints is not None:
+                        checkpoints.pop(tid, None)
+                self._store_summary_gap_record(mark, gaps, checkpoints, moved)
 
     def title_sources(self, topic_ids: Iterable[str]) -> list[ConvMessage]:
         """그 주제들에 글을 쓰거나 받은 직원의 서로 다른 조합(글자는 읽지 않는다). 지우거나 실패한 글도 제목에 쓰였을 수 있어 함께 준다."""
@@ -463,6 +619,13 @@ class MemoryStore:
             before = self.get(memory_id)
             if before is None:
                 raise KeyError(memory_id)
+            if (before.status != STATUS_REMOVED and fields.get("status") == STATUS_REMOVED
+                    and reason in ("user_delete", "forget") and before.topic_id and memory_id.startswith(STATUS_NOTE_PREFIX)):
+                latest = self.store.scalar("SELECT id FROM head_memory WHERE topic_id = ? AND id GLOB ? ORDER BY seq DESC LIMIT 1",
+                                           (before.topic_id, STATUS_NOTE_PREFIX + "*"))
+                if latest == memory_id:
+                    self._remember_status_deletion(before.topic_id)
+                fields["user_confirmed"] = True
             self._history(memory_id, before.version + 1, self._snapshot(before), run_id, reason)
             sets = [f"{k} = ?" for k in fields] + ["version = ?", "updated_at = ?"]
             params = [self._db_value(k, v) for k, v in fields.items()] + [before.version + 1, self.now(), memory_id]
@@ -762,7 +925,7 @@ class MemoryStore:
                    created_at=row["created_at"], updated_at=row["updated_at"])
 
     def enqueue(self, kind: str, target: str = "", *, not_before: str | None = None, request_id: str | None = None,
-                digest: str | None = None) -> Job:
+                digest: str | None = None, earliest: bool = False) -> Job:
         with self.store.txn():
             now = self.now()
             if request_id is not None:
@@ -773,9 +936,15 @@ class MemoryStore:
                 row = self.store.one("SELECT * FROM head_jobs WHERE kind = ? AND target = ? AND state = ? AND request_id IS NULL "
                                      "ORDER BY seq LIMIT 1", (kind, target, JOB_QUEUED))
                 if row is not None:
-                    later = max(v for v in (row["not_before"], not_before) if v) if (row["not_before"] or not_before) else None
-                    if later != row["not_before"]:
-                        self.store.run("UPDATE head_jobs SET not_before = ?, updated_at = ? WHERE id = ?", (later, now, row["id"]))
+                    previous = row["not_before"]
+                    if earliest and row["error_code"] is None:
+                        due = min(previous, not_before) if previous is not None and not_before is not None else None
+                    elif earliest:
+                        due = previous  # 새 입력이 앞선 실패의 재시도 간격을 건너뛰지 않는다
+                    else:
+                        due = max((v for v in (previous, not_before) if v), default=None)
+                    if due != previous:
+                        self.store.run("UPDATE head_jobs SET not_before = ?, updated_at = ? WHERE id = ?", (due, now, row["id"]))
                     job = self.job(row["id"])
                     assert job is not None
                     return job
@@ -795,13 +964,23 @@ class MemoryStore:
         row = self.store.one("SELECT * FROM head_jobs WHERE request_id = ?", (request_id,))
         return self._job(row) if row else None
 
-    def claim(self) -> Job | None:
+    def claim(self, *, prioritize_summary: Callable[[str], bool] | None = None) -> Job | None:
         with self.store.txn():
             now = self.now()
-            row = self.store.one("SELECT id FROM head_jobs WHERE state = ? AND (not_before IS NULL OR not_before <= ?) "
-                                 "ORDER BY seq LIMIT 1", (JOB_QUEUED, now))
+            ready = "SELECT id, kind, target, seq FROM head_jobs WHERE state = ? AND (not_before IS NULL OR not_before <= ?)"
+            row = self.store.one(ready + " ORDER BY seq LIMIT 1", (JOB_QUEUED, now))
             if row is None:
                 return None
+            if prioritize_summary is not None and row["kind"] == JOB_SUMMARIZE:
+                # 관리·복구 작업의 순서는 보존한다. 실행 가능한 연속 정리 작업 안에서만 앞당긴다.
+                candidates = self.store.all(ready + " AND seq >= ? ORDER BY seq", (JOB_QUEUED, now, row["seq"]))
+                if len(candidates) > 1 and candidates[1]["kind"] == JOB_SUMMARIZE:
+                    for candidate in candidates:
+                        if candidate["kind"] != JOB_SUMMARIZE:
+                            break
+                        if prioritize_summary(candidate["target"]):
+                            row = candidate
+                            break
             self.store.run("UPDATE head_jobs SET state = ?, attempts = attempts + 1, updated_at = ? WHERE id = ?",
                            (JOB_RUNNING, now, row["id"]))
             return self.job(row["id"])
@@ -1123,6 +1302,7 @@ class MemoryStore:
              DELEGATION_SENT, self.now()))
         got = self.delegation(did)
         assert got is not None
+        self._delegation_status(got)
         return got
 
     def delegation(self, delegation_id: str) -> Delegation | None:
@@ -1181,6 +1361,148 @@ class MemoryStore:
             f"SELECT * FROM head_delegations WHERE state IN ({','.join('?' * len(DELEGATION_OPEN))}) ORDER BY seq",
             DELEGATION_OPEN)]
 
+    def _delegation_status(self, delegation: Delegation | None) -> None:
+        if delegation is not None and self.status_changed is not None:
+            try:
+                self.status_changed(delegation.origin_topic_id)
+            except Exception as exc:
+                log.warning("위임 상태 기억 갱신 실패: %s", type(exc).__name__)
+
+    def status_sources(self, topic_id: str) -> list[dict[str, Any]]:
+        # 승인 원본에서는 상태 선택과 시각만 읽고 요청 본문·명령·도구 인자는 가져오지 않는다.
+        approval_from, delegation_from = self._status_removed_through(topic_id) or (0, 0)
+        rows = self.store.all(
+            "SELECT 'approval' AS kind, p.profile, p.state, p.created_at, p.resolved_at, "
+            "CASE WHEN json_valid(p.resolution) THEN json_extract(p.resolution, '$.choice') END AS choice, "
+            "p.resolved_by, m.seq, 0 AS stopped, "
+            "p.seq AS source_order, COALESCE(p.resolved_at, p.created_at) AS changed_at "
+            "FROM pending p JOIN deliveries d ON d.id = p.delivery_id JOIN messages m ON m.id = d.message_id "
+            "JOIN topics t ON t.id = p.topic_id AND t.secret = 0 "
+            "WHERE p.kind = 'approval' AND p.topic_id = ? AND p.seq > ? AND m.author_kind = 'user' AND m.cleared = 0 "
+            "AND d.topic_id = p.topic_id AND m.topic_id = p.topic_id AND p.profile = d.recipient_profile "
+            "UNION ALL SELECT 'delegation', g.target_profile, g.state, g.created_at, g.reported_at, "
+            "NULL, NULL, m.seq, g.stopped_by_user, g.seq, "
+            "CASE WHEN g.stopped_by_user THEN NULL ELSE COALESCE(g.reported_at, report.created_at, g.created_at) END "
+            "FROM head_delegations g JOIN messages m ON m.id = g.origin_message_id "
+            "JOIN topics t ON t.id = g.origin_topic_id AND t.secret = 0 "
+            "JOIN topics target ON target.id = g.target_topic_id AND target.secret = 0 "
+            "LEFT JOIN deliveries report ON report.id = g.report_delivery_id "
+            "WHERE g.origin_topic_id = ? AND g.seq > ? AND m.topic_id = g.origin_topic_id "
+            "AND m.author_kind = 'user' AND m.cleared = 0 "
+            "ORDER BY changed_at DESC, source_order DESC", (topic_id, approval_from, topic_id, delegation_from))
+        return [dict(row) for row in rows]
+
+    def _status_removed_through(self, topic_id: str) -> tuple[int, int] | None:
+        raw = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_STATUS_DELETED_PREFIX + topic_id,))
+        try:
+            value = json.loads(raw) if raw else None
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(value, list) or len(value) != 2 or any(type(n) is not int or n < 0 for n in value):
+            return None
+        return value[0], value[1]
+
+    def _remember_status_deletion(self, topic_id: str) -> None:
+        boundary = self.store.one("SELECT (SELECT COALESCE(MAX(seq), 0) FROM pending WHERE kind = 'approval' AND topic_id = ?) "
+                                  "AS approval, (SELECT COALESCE(MAX(seq), 0) FROM head_delegations WHERE origin_topic_id = ?) "
+                                  "AS delegation", (topic_id, topic_id))
+        self.store.run("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                       (_STATUS_DELETED_PREFIX + topic_id, json.dumps(tuple(boundary))))
+
+    def status_topics(self) -> list[str]:
+        rows = self.store.all("SELECT topic_id AS id FROM pending WHERE kind = 'approval' "
+                              "UNION SELECT origin_topic_id FROM head_delegations "
+                              "UNION SELECT topic_id FROM head_memory WHERE topic_id IS NOT NULL AND id GLOB ?",
+                              (STATUS_NOTE_PREFIX + "*",))
+        return [row["id"] for row in rows]
+
+    def _erase_status(self, item: MemoryItem) -> bool:
+        """범위에서 거둔 내용과 이전 판을 비우고 지운 항목의 판 번호는 보존한다."""
+        if not (item.line or item.body or item.keywords or self.sources(item.id)):
+            return False
+        self.update(item.id, line="", body="", keywords=(), status=STATUS_REMOVED, sources=(),
+                    user_confirmed=item.status == STATUS_REMOVED and item.user_confirmed, reason="status_scope")
+        self.store.run("DELETE FROM head_memory_history WHERE memory_id = ?", (item.id,))
+        self.store.run("DELETE FROM head_memory_links WHERE from_id = ? OR to_id = ?", (item.id, item.id))
+        return True
+
+    def _status_history_revoked(self, item: MemoryItem, allowed: Callable[[MemorySource], bool]) -> bool:
+        for entry in self.history(item.id):
+            refs = (entry.snapshot or {}).get("sources", ())
+            if any(not allowed(MemorySource(ref["topic_id"], ref["seq_from"], ref["seq_to"], tuple(ref["profiles"])))
+                   for ref in refs):
+                return True
+        return False
+
+    @contextmanager
+    def _status_txn(self) -> Iterator[None]:
+        # 원본의 승인·위임 트랜잭션이 열려 있어도 표시 사본만 안전하게 되돌릴 수 있다.
+        with self.txn():
+            self.store.run("SAVEPOINT head_status_projection")
+            try:
+                yield
+            except BaseException:
+                self.store.run("ROLLBACK TO head_status_projection")
+                raise
+            finally:
+                self.store.run("RELEASE head_status_projection")
+
+    def put_status(self, topic_id: str, line: str, body: str, sources: tuple[MemorySource, ...], *,
+                   source_allowed: Callable[[MemorySource], bool]) -> bool:
+        with self._status_txn():
+            topic = self.topic(topic_id)
+            prefix = STATUS_NOTE_PREFIX + hashlib.sha256(topic_id.encode()).hexdigest()[:24] + "_"
+            rows = self.store.all("SELECT id, CAST(substr(id, ?) AS INTEGER) AS turn FROM head_memory "
+                                  "WHERE topic_id = ? AND id GLOB ? ORDER BY turn DESC",
+                                  (len(prefix) + 1, topic_id, prefix + "[0-9]*"))
+            changed = False
+            for row in rows:
+                item = self.get(row["id"])
+                if item is None:
+                    continue
+                if topic is None or any(not source_allowed(s) for s in self.sources(item.id)):
+                    changed = self._erase_status(item) or changed
+                elif self._status_history_revoked(item, source_allowed):
+                    self.store.run("DELETE FROM head_memory_history WHERE memory_id = ?", (item.id,))
+                    changed = True
+            latest = rows[0] if rows else None
+            item = self.get(latest["id"]) if latest else None
+            if topic is None or any(not source_allowed(s) for s in sources):
+                body, sources = "", ()
+            if (item is not None and item.status == STATUS_REMOVED and item.user_confirmed
+                    and self._status_removed_through(topic_id) is None):
+                self._remember_status_deletion(topic_id)
+                return changed
+            key = _STATUS_RECEIPT_PREFIX + topic_id
+            if not body:
+                self.store.run("DELETE FROM meta WHERE key = ?", (key,))
+                if item is not None and not item.user_confirmed and item.status != STATUS_REMOVED:
+                    return self._erase_status(item) or changed
+                return changed
+            receipt = hashlib.sha256(json.dumps((body, [(s.seq_from, s.profiles) for s in sources]), ensure_ascii=False).encode()).hexdigest()
+            previous = self.store.scalar("SELECT value FROM meta WHERE key = ?", (key,))
+            if item is not None and item.status == STATUS_ACTIVE:
+                if item.user_confirmed and previous == receipt:
+                    return changed
+                if (item.line, item.body, self.sources(item.id)) == (line, body, sources):
+                    return changed
+            if item is None or item.user_confirmed:
+                turn = int(latest["turn"]) + 1 if latest else 1
+                self.add(memory_id=prefix + str(turn), kind=KIND_RECORD, line=line, body=body, topic_id=topic_id,
+                         project_id=topic.project_id, sensitive=topic.finance, valid_from=self.now(),
+                         gen=constants.HEAD_MEMORY_GEN, sources=sources, reason="status_note")
+            else:
+                self.update(item.id, line=line, body=body, status=STATUS_ACTIVE, sources=sources, reason="status_note")
+            self.store.run("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                           (key, receipt))
+            return True
+
+    def trim_status_receipts(self) -> None:
+        for prefix in (_STATUS_RECEIPT_PREFIX, _STATUS_DELETED_PREFIX):
+            self.store.run("DELETE FROM meta WHERE key GLOB ? AND NOT EXISTS (SELECT 1 FROM topics "
+                           "WHERE topics.id = substr(meta.key, ?) AND topics.secret = 0)",
+                           (prefix + "*", len(prefix) + 1))
+
     def waiting_on(self, topic_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
         found: dict[str, list[dict[str, Any]]] = {}
         if not topic_ids:
@@ -1204,33 +1526,48 @@ class MemoryStore:
 
     def delegation_claim(self, delegation_id: str, report_delivery_id: str) -> bool:
         # 비교 후 교체 한 문장. 스스로 트랜잭션을 열지 않는다
-        return self.store.run("UPDATE head_delegations SET state = ?, report_delivery_id = ? WHERE id = ? AND state = ?",
-                              (DELEGATION_REPORTING, report_delivery_id, delegation_id, DELEGATION_SENT)).rowcount > 0
+        changed = self.store.run("UPDATE head_delegations SET state = ?, report_delivery_id = ? WHERE id = ? AND state = ?",
+                                 (DELEGATION_REPORTING, report_delivery_id, delegation_id, DELEGATION_SENT)).rowcount > 0
+        if changed:
+            self._delegation_status(self.delegation(delegation_id))
+        return changed
 
     def delegation_swap(self, delegation_id: str, expected_report_delivery_id: str, new_report_delivery_id: str, *,
                         auto: bool) -> bool:
         # 비교 후 교체 한 문장. 스스로 트랜잭션을 열지 않는다
         bump = "report_attempts = report_attempts + 1" if auto else "stopped_by_user = 0"
-        return self.store.run(
+        changed = self.store.run(
             f"UPDATE head_delegations SET report_delivery_id = ?, {bump} WHERE id = ? AND state = ? AND report_delivery_id = ? "
             "AND (SELECT state FROM deliveries WHERE id = ?) = 'failed'",
             (new_report_delivery_id, delegation_id, DELEGATION_REPORTING, expected_report_delivery_id,
              expected_report_delivery_id)).rowcount > 0
+        if changed:
+            self._delegation_status(self.delegation(delegation_id))
+        return changed
 
     def delegation_stop(self, report_delivery_id: str, stopped: bool = True) -> bool:
         with self.store.txn():
-            return self.store.run("UPDATE head_delegations SET stopped_by_user = ? WHERE report_delivery_id = ? AND state = ?",
-                                  (int(bool(stopped)), report_delivery_id, DELEGATION_REPORTING)).rowcount > 0
+            changed = self.store.run("UPDATE head_delegations SET stopped_by_user = ? WHERE report_delivery_id = ? AND state = ?",
+                                     (int(bool(stopped)), report_delivery_id, DELEGATION_REPORTING)).rowcount > 0
+            if changed:
+                self._delegation_status(self.delegation_by_report(report_delivery_id))
+            return changed
 
     def delegation_reported(self, delegation_id: str) -> bool:
         with self.store.txn():
-            return self.store.run("UPDATE head_delegations SET state = ?, reported_at = ? WHERE id = ? AND state = ?",
-                                  (DELEGATION_REPORTED, self.now(), delegation_id, DELEGATION_REPORTING)).rowcount > 0
+            changed = self.store.run("UPDATE head_delegations SET state = ?, reported_at = ? WHERE id = ? AND state = ?",
+                                     (DELEGATION_REPORTED, self.now(), delegation_id, DELEGATION_REPORTING)).rowcount > 0
+            if changed:
+                self._delegation_status(self.delegation(delegation_id))
+            return changed
 
     def delegation_skip(self, delegation_id: str) -> bool:
         with self.store.txn():
-            return self.store.run("UPDATE head_delegations SET state = ? WHERE id = ? AND state IN (?, ?)",
-                                  (DELEGATION_SKIPPED, delegation_id, *DELEGATION_OPEN)).rowcount > 0
+            changed = self.store.run("UPDATE head_delegations SET state = ? WHERE id = ? AND state IN (?, ?)",
+                                     (DELEGATION_SKIPPED, delegation_id, *DELEGATION_OPEN)).rowcount > 0
+            if changed:
+                self._delegation_status(self.delegation(delegation_id))
+            return changed
 
     def answered_by(self, profile: str, topic_id: str, message_id: str) -> tuple[str, str] | None:
         """그 주제의 그 글에 `profile`이 답한 전달과 세션 id(다시 시도했으면 마지막 것). 그 글을 빌려 쓰는 보고·깨우기·후속 전달은 뺀다."""

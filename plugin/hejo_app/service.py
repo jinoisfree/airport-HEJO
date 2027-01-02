@@ -29,7 +29,7 @@ from .finance_store import state_for
 from .artifacts import guide as artifact_guide
 from .artifacts.repo import ArtifactContext, ArtifactRepo
 from .announce import Announcer
-from .customer_channel import mark_deleted_messages
+from .customer_channel import disconnect_cards, mark_deleted_messages, valid_button
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
 from .approval_text import McpRequest
 from .clock import Clock, format_ts, local_date, parse_ts
@@ -711,6 +711,7 @@ class Service:
             self.store.run("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))  # 시작 멱등 기록
             mem = self.head.mem if self.head is not None else MemoryStore(self.store)
             mem.out_zone(topic_ids=topics, unmanaged=unmanaged_profiles(mem))
+            mem.delete_topic_metadata(topics)
             for row in self.store.all("SELECT id FROM topics WHERE project_id = ? AND secret = 1", (project_id,)):
                 self.bus.forget_topic(row["id"])  # 시크릿 대화의 글은 이벤트 기록에도 남기지 않는다
             # 외래 키 연쇄 삭제. 여기서 Hermes 세션은 지우지 않는다(시크릿 대화의 세션은 장부 `secret_sessions`를 보고 따로 지운다)
@@ -755,6 +756,7 @@ class Service:
                     self.store.run("UPDATE projects SET lead_profile = NULL WHERE id = ?", (project_id,))  # 대체하지 않는다
                 channel = json.loads(row["customer_channel"]) if row["customer_channel"] else None
                 if channel and channel.get("profile") == profile:  # 연결 직원을 해제하면 고객 채널도 비게 된다(만든 주제는 그대로)
+                    self._disconnect_customer_cards(project_id, channel)
                     self.store.run(
                         "UPDATE projects SET customer_channel = NULL, customer_connected_at = NULL WHERE id = ?", (project_id,))
                 self.store.run("UPDATE projects SET updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
@@ -779,6 +781,13 @@ class Service:
         return self.views.project_by_id(project_id)
 
     # -- 고객 채널(10단계) -------------------------------------------------------------------------------------------
+    def _disconnect_customer_cards(self, project_id: str, previous: dict, retained: tuple[str, ...] = ()) -> None:
+        removed = set(previous["sources"]).difference(retained)
+        if removed:
+            disconnect_cards(self.store, project_id, previous["profile"], removed)
+            if self.customers is not None:
+                self.customers.invalidate_read(project_id)
+
     def put_customer_channel(self, project_id: str, body: Any) -> dict[str, Any]:
         """`PUT /projects/{id}/customer-channel`. 검사 순서: 없는 프로젝트 404 → 본문 형식 400 → `sources` 값 400 → 멤버 422 → 사용 중 409.
         모두 아무것도 저장하기 전에 한다. 멱등(같은 프로젝트에 한해 통째로 바꾼다)."""
@@ -802,14 +811,17 @@ class Service:
                 raise errors.customer_channel_in_use(profile, other["id"])
         now = self.store.now_ts()
         # 연결 시점(보완 1): 이미 연결돼 있고 프로필이 같으면 값을 유지한다(sources만 바뀌어도). 첫 연결·끊긴 뒤·프로필 변경이면 지금.
-        current = self.store.one("SELECT customer_channel, customer_connected_at FROM projects WHERE id = ?", (project_id,))
-        previous = json.loads(current["customer_channel"]) if current["customer_channel"] else None
-        keep = previous is not None and previous.get("profile") == profile and current["customer_connected_at"]
-        self.store.run(
-            "UPDATE projects SET customer_channel = ?, customer_connected_at = ?, updated_at = ? WHERE id = ?",
-            (json.dumps({"profile": profile, "sources": unique}, ensure_ascii=False),
-             current["customer_connected_at"] if keep else now, now, project_id),
-        )
+        with self.store.txn():
+            current = self.store.one("SELECT customer_channel, customer_connected_at FROM projects WHERE id = ?", (project_id,))
+            previous = json.loads(current["customer_channel"]) if current["customer_channel"] else None
+            keep = previous is not None and previous.get("profile") == profile and current["customer_connected_at"]
+            if previous:
+                self._disconnect_customer_cards(project_id, previous, tuple(unique) if keep else ())
+            self.store.run(
+                "UPDATE projects SET customer_channel = ?, customer_connected_at = ?, updated_at = ? WHERE id = ?",
+                (json.dumps({"profile": profile, "sources": unique}, ensure_ascii=False),
+                 current["customer_connected_at"] if keep else now, now, project_id),
+            )
         if self.customers is not None:
             self.customers.kick()  # 다음 주기를 기다리지 않고 바로 찾기 시작한다
         return self.views.project_by_id(project_id)
@@ -819,9 +831,11 @@ class Service:
         row = self._project_row(project_id)
         builtin_space.reject_change(row)
         if row["customer_channel"]:
-            self.store.run(
-                "UPDATE projects SET customer_channel = NULL, customer_connected_at = NULL, updated_at = ? WHERE id = ?",
-                (self.store.now_ts(), project_id))
+            with self.store.txn():
+                self.store.run(
+                    "UPDATE projects SET customer_channel = NULL, customer_connected_at = NULL, updated_at = ? WHERE id = ?",
+                    (self.store.now_ts(), project_id))
+                self._disconnect_customer_cards(project_id, json.loads(row["customer_channel"]))
         return self.views.project_by_id(project_id)
 
     # -- 주제 -------------------------------------------------------------------------------------------------------
@@ -1200,6 +1214,7 @@ class Service:
         self.bus.forget_topic(topic_id)
         self.store.run("DELETE FROM topic_departures WHERE topic_id = ?", (topic_id,))
         mem.out_zone(topic_ids=[topic_id], unmanaged=unmanaged_profiles(mem))
+        mem.delete_topic_metadata([topic_id])
         Book(self.store).detach_topic(topic_id)
         self.store.run("DELETE FROM topics WHERE id = ?", (topic_id,))
         # 마지막 실패·성공이 사라지면 다음 상태 이벤트의 비교 기준도 달라진다.
@@ -1240,13 +1255,25 @@ class Service:
     def list_messages(self, topic_id: str, query: dict[str, str]) -> dict[str, Any]:
         self._topic_row(topic_id)
         limit = pages.parse_limit(query.get("limit"), MESSAGES_LIMIT_DEFAULT, MESSAGES_LIMIT_MAX)
-        return pages.build_page(
+        page = pages.build_page(
             self.store,
             pages.SqlSource(self.store, "messages", "seq", "topic_id = ?", (topic_id,)),
             pages.CursorScope("messages", topic_id),
             limit=limit, before=query.get("before"), after=query.get("after"),
             default_to_end=True, render=self.views.rated_message, now=self._now_epoch(),
         )
+        if query.get("include_queue") == "1" and not query.get("before") and not query.get("after"):
+            rows = self.store.all(
+                "SELECT * FROM deliveries WHERE topic_id=? AND state IN ('queued','running') "
+                "AND (steer_of IS NULL OR state='queued') AND follow_up_of IS NULL AND head_relay IS NULL AND head_wake IS NULL "
+                "AND choice_card_id IS NULL ORDER BY state='running' DESC, seq", (topic_id,))
+            page["delivery_queue"] = [self.views.delivery(row) for row in rows]
+        return page
+
+    def _check_customer_button(self, topic_id: str, card_id: str, text: str, recipients: list[str]) -> None:
+        # 판정과 사용자 글 저장은 같은 트랜잭션이다.
+        if not valid_button(self.store, topic_id, card_id, text, recipients):
+            raise errors.invalid_request("현재 고객 카드와 담당자를 다시 확인하세요.", "customer_card_id")
 
     def _attachment_rows(self, topic_id: str, ids: list[str]) -> list[Any]:
         """전송에 쓸 첨부 행들. 없는 id·다른 주제의 첨부는 404, 이미지 10개·전체 20개 초과는 400(둘 다 아무것도 저장하기 전)."""
@@ -1265,7 +1292,14 @@ class Service:
         topic = self._topic_row(topic_id)
         project = self._project_row(topic["project_id"])
         body = _require_object(body)
-        _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode", "finance_context", "voice", "artifact_context"})
+        _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode", "finance_context", "voice", "artifact_context",
+                            "customer_card_id"})
+        card_id = body.get("customer_card_id")
+        if "customer_card_id" in body and (
+                not isinstance(card_id, str) or not card_id or written_by != "user"
+                or body.get("mode", "queue") != "queue" or body.get("attachments")
+                or any(body.get(k) is not None for k in ("finance_context", "voice", "artifact_context"))):
+            raise errors.invalid_request("고객 카드 요청을 확인하세요.", "customer_card_id")
         finance_context = finance_guide.parse(body, finance_project=project["kind"] == FINANCE_PROJECT_KIND)
         voice = voice_guide.parse(body, head_project=project["kind"] == HEAD_PROJECT_KIND)
         if voice is not None and body.get("artifact_context") is not None:  # 아티팩트 조회보다 먼저: 없는 아티팩트여도 404가 아니라 400이다
@@ -1293,9 +1327,15 @@ class Service:
         self.store.run("DELETE FROM client_messages WHERE created_at <= ?", (cutoff,))  # 24시간이 지난 멱등 키는 새 요청으로 취급
         if client_message_id is not None:
             saved = self.store.one(
-                "SELECT response FROM client_messages WHERE topic_id = ? AND client_message_id = ?", (topic_id, client_message_id)
+                "SELECT response, customer_card_id FROM client_messages WHERE topic_id = ? AND client_message_id = ?", (topic_id, client_message_id)
             )
             if saved is not None:
+                if saved["customer_card_id"] != card_id:
+                    raise errors.invalid_request("처음 요청한 고객 카드와 다릅니다.", "customer_card_id")
+                if card_id:
+                    receipt = json.loads(saved["response"])["message"]
+                    if receipt["text"] != text or (to and receipt["recipients"] != to):
+                        raise errors.invalid_request("처음 요청한 고객 카드 선택과 다릅니다.", "customer_card_id")
                 return json.loads(saved["response"])  # 처음 응답 그대로. 아무것도 새로 만들지 않고 이벤트도 내지 않는다.
         if topic["archived"]:
             raise errors.ApiError(409, "topic_archived", "보관된 주제에는 메시지를 보낼 수 없습니다.")
@@ -1321,16 +1361,20 @@ class Service:
                        and not topic["secret"] and not attachment_ids and not voice and not artifact_context and continuity.command(text)
                        and not self._topic_busy(topic_id))
         with self.store.txn():  # 사용자 메시지 한 줄 + 수신자마다 전달 한 줄 + (주제, 직원) 세션 행: 한 트랜잭션
+            if card_id:
+                self._check_customer_button(topic_id, card_id, text, recipients)
             message_id, delivery_ids = self._insert_user_message(
                 topic_id, project["id"], text, recipients, attachment_ids, mode, now, finance_context=finance_context, voice=voice,
                 written_by=written_by)
+            if card_id:
+                self.store.run("UPDATE messages SET customer_card_id=? WHERE id=?", (card_id, message_id))
             if artifact_context is not None:
                 self.artifacts.add_request(message_id, topic_id, artifact_context)
             response = self._message_response(message_id, delivery_ids, rule)
             if client_message_id is not None:
                 self.store.run(
-                    "INSERT INTO client_messages(topic_id, client_message_id, response, created_at) VALUES (?, ?, ?, ?)",
-                    (topic_id, client_message_id, json.dumps(response, ensure_ascii=False), now),
+                    "INSERT INTO client_messages(topic_id, client_message_id, response, created_at, customer_card_id) VALUES (?, ?, ?, ?, ?)",
+                    (topic_id, client_message_id, json.dumps(response, ensure_ascii=False), now, card_id),
                 )
         if direct_move:
             self.live_moves.add(message_id)
@@ -1449,7 +1493,8 @@ class Service:
         if old["head_wake"]:
             # 깨우기 전달(V7.8)은 사용자가 다시 시도하지 않는다(주제·구성원과 무관하게 409). 플러그인이 실패 뒤 간격이 지나면 스스로 다시 깨운다
             raise errors.delivery_not_retryable(delivery_id, old["state"])
-        if old["follow_up_of"] or old["choice_card_id"]:  # 후속·선택 전달은 원래 사용자 글을 다시 보내지 않는다
+        if (old["follow_up_of"] or old["choice_card_id"]
+                or self.store.scalar("SELECT customer_card_id FROM messages WHERE id=?", (old["message_id"],))):
             raise errors.delivery_not_retryable(delivery_id, old["state"])
         topic = self._topic_row(old["topic_id"])
         if topic["archived"]:

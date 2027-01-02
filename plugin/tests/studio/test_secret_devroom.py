@@ -313,4 +313,4 @@ async def test_a_secret_head_session_never_reaches_the_development_service(w):
     await w.env.idle()
 
     _, listed = await w.ask("개발은 어때?", action="dev_list")                # 같은 헤드의 일반 대화에서는 닿는다
-    assert listed["ok"] and used == ["head_jobs", "offers"]
+    assert listed["ok"] and used == ["head_jobs"]

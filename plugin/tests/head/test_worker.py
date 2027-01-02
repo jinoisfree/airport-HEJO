@@ -10,6 +10,7 @@ import pytest
 
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Gate, Question, Raise, ToolStart, Usage, Wait
 from harness import async_test
+from hejo_app.constants import HEAD_RESUMMARIZE_AFTER_REWRITES, HEAD_SUMMARY_INPUT_MAX_CHARS, HEAD_SUMMARY_WINDOW_SECONDS
 from hejo_app.head.api_ops import HeadApi
 from hejo_app.head.consolidate import Consolidator
 from hejo_app.head.scope import Scope
@@ -22,6 +23,7 @@ from hejo_app.head.types import (
     JOB_SUMMARIZE,
     KIND_DECISION,
     KIND_OPEN_ITEM,
+    KIND_RECORD,
     KIND_TOPIC_SUMMARY,
     KIND_USER_FACT,
     PAUSE_HERMES_UNAVAILABLE,
@@ -88,7 +90,10 @@ class StubSummarizer:
         self.batches: list[list] = []
         self.applied: list[tuple[str, list[MemoryOp], MemorySource]] = []
 
-    def prompt(self, topic, messages, *, full=False) -> str:
+    def review_state(self, topic):
+        return {}
+
+    def prompt(self, topic, messages, *, full=False, draft=None, fragment=0, prior_ops=(), late_seq=None) -> str:
         self.batches.append(list(messages))
         return "PROMPT " + topic.id + " " + ",".join(str(m.seq) for m in messages)
 
@@ -97,7 +102,7 @@ class StubSummarizer:
             raise FormatError("형식 아님")
         return [MemoryOp("noop")]
 
-    def apply(self, topic, ops, source, *, full=False, run_id=None) -> list[str]:
+    def apply(self, topic, ops, source, *, full=False, run_id=None, late_seq=None, fragmented=False) -> list[str]:
         self.applied.append((topic.id, ops, source))
         return []
 
@@ -110,7 +115,10 @@ class StubConsolidator:
     def due(self) -> bool:
         return self.is_due
 
-    async def run(self, *, dry_run: bool = False):
+    def discard_resummary(self) -> None:
+        pass
+
+    async def run(self, *, dry_run: bool = False, auto: bool = False):
         self.runs += 1
         self.is_due = False
         return {"run_id": "c_1", "dry_run": dry_run, "changes": []}
@@ -150,7 +158,9 @@ class Office(World):
             fields.setdefault("project_id", self.mem.topic(fields["topic_id"]).project_id)
         return super().add(line, *sources, kind=kind, **fields)
 
-    async def model(self, prompt: str, *, previous_prompt: str | None = None, topic_ids=(), epoch=None) -> str:
+    async def model(self, prompt: str, *, previous_prompt: str | None = None, topic_ids=(), epoch=None,
+                    ready=lambda: True) -> str:
+        assert ready()
         self.asked.append(prompt)
         answer = self.answers.pop(0) if self.answers else []
         answer = answer(prompt) if callable(answer) else answer
@@ -247,14 +257,14 @@ def test_notify_never_raises(mem, clock):
 
 
 @async_test
-async def test_notifies_merge_into_one_job_and_wait_for_debounce(mem, seed, clock):
+async def test_notifies_merge_into_one_job_without_extending_the_first_window(mem, seed, clock):
     w, fake, summ = make(mem, clock)
     tid = conversation(seed)
     w.notify(tid)
     clock.advance(5)
     w.notify(tid)
     assert mem.job_counts()["queued"] == 1
-    clock.advance(19)
+    clock.advance(HEAD_SUMMARY_WINDOW_SECONDS - 6)
     assert await w.run_once() is False
     clock.advance(1)
     assert await w.run_once() is True
@@ -262,7 +272,286 @@ async def test_notifies_merge_into_one_job_and_wait_for_debounce(mem, seed, cloc
     assert await w.run_once() is False
 
 
+@async_test
+async def test_urgent_input_wakes_a_worker_waiting_for_its_next_poll(mem, seed, clock, monkeypatch):
+    w, fake, _ = make(mem, clock, poll_seconds=3600)
+    ready = asyncio.Event()
+    processed = asyncio.Event()
+    drain = w.drain
+
+    async def observe():
+        if await drain():
+            processed.set()
+        else:
+            ready.set()
+
+    monkeypatch.setattr(w, "drain", observe)
+    topic = seed.topic(seed.project())
+    w.start()
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=2)
+        fake.script("default", *OK)
+        w.input_saved(seed.user(topic, "정정: 새 장소는 동쪽입니다.", ["mira"]))
+        await asyncio.wait_for(processed.wait(), timeout=2)
+        assert mem.cursor(topic) == 1
+    finally:
+        await w.stop()
+
+
+@async_test
+async def test_restarted_worker_uses_the_first_unprocessed_input_deadline(mem, seed, clock):
+    w, _, _ = make(mem, clock)
+    topic = seed.topic(seed.project())
+    w.input_saved(seed.user(topic, "첫 일반 글", ["mira"]))
+    clock.advance(HEAD_SUMMARY_WINDOW_SECONDS - 1)
+    restarted, fake, summary = make(mem, clock)
+    restarted.input_saved(seed.user(topic, "다음 일반 글", ["mira"]))
+    assert await restarted.run_once() is False
+    clock.advance(1)
+    fake.script("default", *OK)
+    assert await restarted.run_once() is True
+    assert [m.text for m in summary.batches[0]] == ["첫 일반 글", "다음 일반 글"]
+
+
+def test_old_worker_late_boundary_is_rebuilt_atomically(mem, seed, clock, monkeypatch):
+    w, _, _ = make(mem, clock)
+    topic = conversation(seed)
+    pending = seed.agent(topic, "mira", "늦은 답", state="streaming")
+    old = mem.add(kind=KIND_TOPIC_SUMMARY, line="구판 요약", topic_id=topic)
+    confirmed = mem.add(kind=KIND_DECISION, line="사용자 확인", topic_id=topic, user_confirmed=True)
+    other = conversation(seed)
+    untouched = conversation(seed)
+    unchanged = mem.add(kind=KIND_TOPIC_SUMMARY, line="경계가 같은 요약", topic_id=untouched)
+    mem.set_cursor(topic, 3)
+    mem.set_cursor(untouched, 2)
+    mem.save_summary_gaps(topic, {pending: 3})
+    mark = mem.summary_gap_generation()
+    mem.set_cursor(other, 2)
+    other_summary = mem.add(kind=KIND_TOPIC_SUMMARY, line="추적 밖에서 생긴 구판 요약", topic_id=other)
+    mem.save_state(replace(mem.state(), late_mark=""))
+
+    def fail(_topic):
+        raise RuntimeError("합성 복구 실패")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(mem, "reset_cursors", fail)
+        with pytest.raises(RuntimeError, match="합성 복구 실패"):
+            w._recover_summary_gaps()
+
+    assert mem.get(old.id) == old and mem.cursor(topic) == 3
+    assert mem.get(other_summary.id) == other_summary and mem.cursor(other) == 2
+    assert mem.summary_gap_generation() == mark and mem.state().late_mark == ""
+    assert mem.job_counts()["queued"] == 0
+
+    w._recover_summary_gaps()
+    assert mem.get(old.id) is None and mem.cursor(topic) == 0
+    assert mem.get(other_summary.id) is None and mem.cursor(other) == 0
+    assert mem.get(unchanged.id) == unchanged and mem.cursor(untouched) == 2
+    assert mem.get(confirmed.id) == confirmed
+    assert mem.summary_gaps() == {topic: {pending: 3}}
+    assert mem.state().late_mark == mem.summary_gap_generation() != mark
+    assert mem.job_counts()["queued"] == 2
+
+
+def test_first_generation_without_any_gap_still_detects_an_old_worker(mem, seed, clock):
+    w, _, _ = make(mem, clock)
+    original = conversation(seed)
+    mem.set_cursor(original, 2)
+    w._recover_summary_gaps()
+    assert mem.summary_gap_generation() and not mem.summary_gaps()
+
+    other = conversation(seed)
+    mem.set_cursor(other, 2)
+    mem.save_state(replace(mem.state(), late_mark=""))
+    w._recover_summary_gaps()
+    assert mem.cursor(original) == 2 and mem.cursor(other) == 0
+    assert mem.job_counts()["queued"] == 1
+
+
+@async_test
+async def test_moved_streaming_reply_keeps_its_original_order_during_another_late_reply(mem, seed, clock):
+    w, fake, _ = make(mem, clock)
+    w.summarizer = Summarizer(mem, keep)
+    topic = seed.topic(seed.project())
+    seed.user(topic, "처음 요청", ["atlas"])
+    moving = seed.agent(topic, "atlas", "", state="streaming")
+    seed.user(topic, "중간 요청", ["mira"])
+    secondary = seed.agent(topic, "mira", "중간 작업 중", state="streaming")
+    seed.user(topic, "최근 요청", ["mira"])
+    seed.agent(topic, "mira", "최근 확정")
+
+    def reply(*operations):
+        fake.script("default", Complete(text=json.dumps({"ops": operations})))
+
+    mem.enqueue(JOB_SUMMARIZE, topic)
+    reply(op("add_decision", "최근 확정", dev=False))
+    assert await w.run_once()
+    newest, = mem.items(topic_id=topic, kinds=(KIND_DECISION,))
+    assert mem.cursor(topic) == 6 and mem.summary_gaps()[topic] == {moving: 2, secondary: 4}
+
+    mem.store.run("UPDATE messages SET seq=7, text='옛 자료 시작' WHERE id=?", (moving,))
+    mem.store.run("UPDATE messages SET state='completed' WHERE id=?", (secondary,))
+    w.notify(topic)
+    reply(op("add_decision", "중간 자료", dev=False))
+    assert await w.run_once()
+    assert mem.summary_gaps()[topic] == {moving: 2}
+
+    mem.store.run("UPDATE messages SET state='completed' WHERE id=?", (moving,))
+    w.notify(topic)
+    reply(op("add_decision", "옛 결정", dev=False, replaces=newest.id), op("add_decision", "옮겨 온 추가 자료", dev=False))
+    assert await w.run_once()
+    assert {item.line for item in mem.items(topic_id=topic, kinds=(KIND_DECISION,))} == {
+        "최근 확정", "중간 자료", "옮겨 온 추가 자료",
+    }
+    assert mem.cursor(topic) == 7 and not mem.summary_gaps()
+    assert mem.summary_moved_orders(topic) == {moving: 2}
+
+    # 완료한 뒤 다시 만들 때에도 늦게 옮겨진 순번을 최근 근거로 삼지 않는다.
+    w._rebuild_topic(topic)
+    reply(op("add_decision", "최근 확정", dev=False), op("add_decision", "중간 자료", dev=False))
+    assert await w.run_once() and mem.cursor(topic) == 6
+    newest = next(item for item in mem.items(topic_id=topic, kinds=(KIND_DECISION,)) if item.line == "최근 확정")
+    reply(op("add_decision", "옛 결정", dev=False, replaces=newest.id), op("add_decision", "옮겨 온 추가 자료", dev=False))
+    assert await w.run_once()
+    assert {item.line for item in mem.items(topic_id=topic, kinds=(KIND_DECISION,))} == {
+        "최근 확정", "중간 자료", "옮겨 온 추가 자료",
+    }
+    assert mem.cursor(topic) == 7
+
+
+@async_test
+async def test_two_moved_replies_compare_original_order_when_one_supersedes_the_other(mem, seed, clock):
+    w, fake, _ = make(mem, clock)
+    w.summarizer = Summarizer(mem, keep)
+    topic = seed.topic(seed.project())
+    seed.user(topic, "먼저 요청", ["atlas"])
+    earlier = seed.agent(topic, "atlas", "", state="streaming")
+    seed.user(topic, "새 요청", ["mira"])
+    later = seed.agent(topic, "mira", "", state="streaming")
+    seed.user(topic, "중립적인 요청", ["mira"])
+    seed.agent(topic, "mira", "중립적인 답")
+    mem.set_cursor(topic, 6)
+    mem.save_summary_gaps(topic, {earlier: 2, later: 4})
+    mem.store.run("UPDATE messages SET seq=7, state='completed', text=? WHERE id=?", ("먼저 정한 결정", earlier))
+    mem.store.run("UPDATE messages SET seq=8 WHERE id=?", (later,))
+
+    w.notify(topic)
+    fake.script("default", Complete(text=json.dumps({"ops": [op("add_decision", "먼저 정한 결정")]})))
+    assert await w.run_once()
+    old, = mem.items(topic_id=topic, kinds=(KIND_DECISION,))
+    source, = mem.sources(old.id)
+    assert (source.seq_from, source.seq_to, mem.summary_source_end(source)) == (7, 7, 2)
+
+    mem.store.run("UPDATE messages SET state='completed', text=? WHERE id=?", ("새로 정한 결정", later))
+    w.notify(topic)
+    fake.script("default", Complete(text=json.dumps({"ops": [op("add_decision", "새로 정한 결정", replaces=old.id)]})))
+    assert await w.run_once()
+    current, = mem.items(topic_id=topic, kinds=(KIND_DECISION,))
+    assert current.line == "새로 정한 결정" and mem.get(old.id).superseded_by == current.id
+
+
+@pytest.mark.parametrize("priority_text", [
+    "인계: 다음 담당은 조정팀입니다.",
+    "다음 담당자에게 인계해 주세요",
+    "이번 배포 승인할게요",
+    "마감은 사흘 뒤입니다",
+])
+@async_test
+async def test_ready_summary_prioritizes_only_direct_managed_requests(mem, seed, clock, priority_text):
+    w, fake, summ = make(mem, clock, StubScope(off=("off",)))
+    first = conversation(seed)
+    seed.user(first, '> 내일 오전 9시로 바뀌었으니 기억해 주세요.', ["mira"])
+    seed.user(first, "정정: 초안 대신 최종안", ["off"])
+    seed.agent(first, "mira", "인계: 다음 담당이 맡았습니다.")
+    pending = conversation(seed)
+    w.notify(first)
+    w.notify(pending)
+    clock.advance(HEAD_SUMMARY_WINDOW_SECONDS - 1)
+    assert await w.run_once() is False
+    w.input_saved(seed.user(pending, priority_text, ["mira"]))
+    fake.script("default", *OK)
+    assert await w.run_once() is True
+    assert mem.cursor(first) == 0
+    clock.advance(1)
+    fake.script("default", *OK)
+    assert await w.drain() == 1
+    assert [topic for topic, _, _ in summ.applied] == [pending, first]
+    assert [m.seq for m in summ.batches[0]] == [1, 2, 3]
+
+
+@async_test
+async def test_draining_ordinary_topics_does_not_reread_them_for_each_priority_check(mem, seed, clock, monkeypatch):
+    w, fake, _ = make(mem, clock)
+    topics = [conversation(seed) for _ in range(20)]
+    original = mem.messages
+    scans = []
+
+    def counted(topic_id, **kwargs):
+        if kwargs.get("upto_seq") is None:
+            scans.append(topic_id)
+        return original(topic_id, **kwargs)
+
+    monkeypatch.setattr(mem, "messages", counted)
+    for tid in topics:
+        fake.script("default", *OK)
+        mem.enqueue(JOB_SUMMARIZE, tid)
+
+    assert await w.drain() == len(topics)
+    # 주제마다 우선순위 판정과 실제 새 글 읽기가 각각 한 번이면 충분하다.
+    assert all(1 <= scans.count(tid) <= 2 for tid in topics)
+
+
+@pytest.mark.parametrize("edited", ["source", "memory"])
+@async_test
+async def test_summary_retries_with_changed_input_without_writing_the_stale_reply(mem, seed, clock, monkeypatch, edited):
+    w, fake, _ = make(mem, clock)
+    w.summarizer = Summarizer(mem, keep)
+    tid = conversation(seed)
+    item = mem.add(kind=KIND_TOPIC_SUMMARY, line="기존 요약", topic_id=tid)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    original = fake.run_turn
+
+    async def change(request):
+        async for event in original(request):
+            if event["type"] == "completed":
+                if edited == "source":
+                    mem.store.run("UPDATE messages SET text=? WHERE topic_id=? AND seq=1", ("바뀐 원문", tid))
+                else:
+                    mem.update(item.id, line="바뀐 기억")
+            yield event
+
+    monkeypatch.setattr(fake, "run_turn", change)
+    fake.script("default", Delta(json.dumps({"ops": [op("upsert_summary", "옛 답")]})), Complete())
+    assert await w.run_once() is True
+    assert mem.cursor(tid) == 0
+    assert (mem.job(job.id).state, mem.job(job.id).attempts) == ("queued", 0)
+    assert mem.get(item.id).line != "옛 답"
+
+    monkeypatch.setattr(fake, "run_turn", original)
+    fake.script("default", Delta(json.dumps({"ops": [op("upsert_summary", "새 답")]})), Complete())
+    assert await w.run_once() is True
+    assert mem.get(item.id).line == "새 답" and mem.cursor(tid) == 2
+    assert ("바뀐 원문" if edited == "source" else "바뀐 기억") in fake.calls_of("run_turn")[-1]["text"]
+
+
 # -- 정리 ------------------------------------------------------------------------------------------------------------
+@async_test
+async def test_summary_failure_logs_its_kind_without_exception_content(mem, seed, clock, monkeypatch, caplog):
+    w, _, _ = make(mem, clock)
+    job = mem.enqueue(JOB_SUMMARIZE, conversation(seed))
+
+    async def fail(_job):
+        raise RuntimeError("공개되면 안 되는 합성 표식")
+
+    monkeypatch.setattr(w, "_summarize", fail)
+    assert await w.run_once()
+    records = [record for record in caplog.records if record.name == "hejo_app"]
+    assert [record.getMessage() for record in records] == ["헤드 작업 처리 실패(summarize)"]
+    assert all(record.exc_info is None for record in records)
+    assert "합성 표식" not in caplog.text
+    assert mem.job(job.id).error_code == "internal"
+
+
 @async_test
 async def test_summarize_moves_cursor_and_records_time(mem, seed, clock):
     w, fake, summ = make(mem, clock)
@@ -741,7 +1030,7 @@ async def test_head_is_not_asked_after_the_scope_changed(mem, seed, clock, monke
 @async_test
 async def test_daily_consolidation_tries_the_dedicated_profile_again(mem, seed, clock):
     class Asking(StubConsolidator):
-        async def run(self, *, dry_run: bool = False):
+        async def run(self, *, dry_run: bool = False, auto: bool = False):
             await w.call_model("하루 정리")
             return await super().run(dry_run=dry_run)
 
@@ -813,7 +1102,7 @@ async def test_long_input_is_split_oldest_first(mem, seed, clock):
     seed.user(tid, "가" * 15000, ["mira"])
     seed.agent(tid, "mira", "나" * 15000)
     seed.user(tid, "다" * 30000, ["mira"])
-    for _ in range(3):
+    for _ in range(4):
         fake.script("default", *OK)
     mem.enqueue(JOB_SUMMARIZE, tid)
     assert await w.run_once() is True
@@ -823,10 +1112,186 @@ async def test_long_input_is_split_oldest_first(mem, seed, clock):
     assert mem.cursor(tid) == 2
     assert await w.run_once() is True
     assert mem.cursor(tid) == 3
-    assert [[(m.seq, len(m.text)) for m in b] for b in summ.batches] == [[(1, 15000)], [(2, 15000)], [(3, 24000)]]
+    assert [[(m.seq, len(m.text)) for m in b] for b in summ.batches] == [
+        [(1, 15000)], [(2, 15000)], [(3, 24000)], [(3, 6000)],
+    ]
     assert [a[2] for a in summ.applied] == [MemorySource(tid, 1, 1, ("mira",)), MemorySource(tid, 2, 2, ("mira",)),
                                             MemorySource(tid, 3, 3, ("mira",))]
     assert await w.run_once() is False
+
+
+@pytest.mark.parametrize("fail_once", [False, True])
+@async_test
+async def test_oversized_reply_preserves_every_fragment_and_commits_once(mem, seed, clock, fail_once):
+    w, fake, _ = make(mem, clock)
+    w.summarizer = Summarizer(mem, keep)
+    tid = seed.topic(seed.project())
+    limit = HEAD_SUMMARY_INPUT_MAX_CHARS
+    decisions = ("앞 결정", "중간 결정", "끝 결정")
+    text = "".join(line + fill * (limit - len(line)) for line, fill in zip(decisions[:2], "가나")) + decisions[-1]
+    seed.agent(tid, "mira", text)
+    old = mem.add(kind=KIND_TOPIC_SUMMARY, line="기존 요약", topic_id=tid)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+
+    def answer(n):
+        seen = " / ".join(decisions[: n + 1])
+        return Complete(text=json.dumps({"ops": [
+            op("upsert_summary", seen, dev=False),
+            op("add_decision", decisions[n], dev=False),
+        ]}))
+
+    if fail_once:
+        fake.script("default", answer(0))
+        fake.script("default", Complete(status="error", error="모델 오류"))
+        assert await w.run_once()
+        assert mem.cursor(tid) == 0 and mem.get(old.id) == old
+        assert mem.items(topic_id=tid, kinds=(KIND_DECISION,)) == []
+        assert mem.job(job.id).state == "queued"
+        clock.advance(60)
+
+    for n in range(3):
+        fake.script("default", answer(n))
+    assert await w.run_once()
+    prompts = [call["text"] for call in fake.calls_of("run_turn")]
+    assert len(prompts) == (5 if fail_once else 3)
+    raw = [p.split("\n[새 대화]\n#1 mira:\n", 1)[1] for p in prompts[-3:]]
+    assert "".join(raw) == text
+    assert all(len(part) <= limit and decision in part for part, decision in zip(raw, decisions))
+    assert "[현재 요약]\n앞 결정 / 중간 결정\n" in prompts[-1]
+    assert {item.line for item in mem.items(topic_id=tid, kinds=(KIND_DECISION,))} == set(decisions)
+    assert (mem.get(old.id).line, mem.get(old.id).rewrites) == ("앞 결정 / 중간 결정 / 끝 결정", 1)
+    assert all(mem.sources(item.id) == (MemorySource(tid, 1, 1, ("mira",)),) for item in mem.items(topic_id=tid))
+    assert mem.job(job.id).result == {"seq_to": 1} and mem.cursor(tid) == 1
+
+
+@pytest.mark.parametrize("change", ["secret", "delete", "scope"])
+@async_test
+async def test_oversized_reply_rechecks_access_before_sending_the_tail(mem, seed, clock, monkeypatch, change):
+    scope = StubScope()
+    w, fake, _ = make(mem, clock, scope)
+    w.summarizer = Summarizer(mem, keep)
+    tid = seed.topic(seed.project())
+    seed.agent(tid, "mira", "가" * HEAD_SUMMARY_INPUT_MAX_CHARS + "미전송 뒷부분")
+    fake.script("default", Complete(text=json.dumps({"ops": [op("add_decision", "앞의 결정", dev=False)]})))
+    original = fake.run_turn
+
+    async def change_before_next_fragment(request):
+        async for event in original(request):
+            if event["type"] == "completed":
+                if change == "delete":
+                    mem.store.run("DELETE FROM topics WHERE id=?", (tid,))
+                elif change == "secret":
+                    mem.store.run("UPDATE topics SET secret=1 WHERE id=?", (tid,))
+                else:
+                    scope.approval_epoch += 1
+            yield event
+
+    monkeypatch.setattr(fake, "run_turn", change_before_next_fragment)
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once()
+    assert len(fake.calls_of("run_turn")) == 1
+    assert mem.cursor(tid) == 0 and mem.items(topic_id=tid) == []
+
+
+@pytest.mark.parametrize("old_reference", [False, True])
+@async_test
+async def test_oversized_reply_chains_decision_corrections_and_closes_earlier_open_item(mem, seed, clock, old_reference):
+    w, fake, _ = make(mem, clock)
+    w.summarizer = Summarizer(mem, keep)
+    tid = seed.topic(seed.project())
+    seed.user(tid, "흰색으로 정합니다.", ["mira"])
+    mem.set_cursor(tid, 1)
+    old = mem.add(kind=KIND_DECISION, line="흰색", topic_id=tid, user_confirmed=True,
+                  sources=(MemorySource(tid, 1, 1, ("mira",)),))
+    seed.agent(tid, "mira", "파랑으로 정합니다. " + "가" * HEAD_SUMMARY_INPUT_MAX_CHARS + " 정정해서 노랑으로 확정합니다.")
+    record = op("add_record", "보고서 회의 기록", dev=False)
+    replies = [
+        [op("add_decision", "파랑", dev=False, replaces=old.id), op("add_open_item", "회신 대기", dev=False), record],
+        [op("add_decision", "노랑", dev=False, replaces=old.id if old_reference else "draft_op_1"),
+         {"op": "close_item", "target": "draft_op_2"}, record],
+    ]
+    for reply in replies:
+        fake.script("default", Complete(text=json.dumps({"ops": reply})))
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once()
+    _, tail = [c["text"] for c in fake.calls_of("run_turn")]
+    assert "[현재 결정]\n- draft_op_1: 파랑\n" in tail and f"- {old.id}: 흰색" not in tail
+    assert "[현재 남은 일]\n- draft_op_2: 회신 대기\n" in tail
+    assert "[현재 기록]\n- draft_op_3: 보고서 회의 기록\n" in tail
+    white, blue, yellow = (next(item for item in mem.items(topic_id=tid, kinds=(KIND_DECISION,), statuses=STATUSES)
+                               if item.line == line) for line in ("흰색", "파랑", "노랑"))
+    assert (white.status, blue.status, yellow.status) == ("superseded", "superseded", "active")
+    assert (white.superseded_by, blue.superseded_by) == (blue.id, yellow.id)
+    todo, = mem.items(topic_id=tid, kinds=(KIND_OPEN_ITEM,), statuses=STATUSES)
+    assert todo.status == "superseded"
+    assert len(mem.items(topic_id=tid, kinds=(KIND_RECORD,))) == 1
+    assert mem.cursor(tid) == 2
+
+
+@pytest.mark.parametrize("source_changed", [False, True])
+@async_test
+async def test_oversized_reply_resumes_after_hour_limit_without_resending_unchanged_fragments(
+    mem, seed, clock, monkeypatch, source_changed,
+):
+    monkeypatch.setattr("hejo_app.head.worker.HEAD_TURNS_PER_HOUR_MAX", 2)
+    w, fake, _ = make(mem, clock)
+    w.summarizer = Summarizer(mem, keep)
+    tid = seed.topic(seed.project())
+    text = "가" * HEAD_SUMMARY_INPUT_MAX_CHARS + "나" * HEAD_SUMMARY_INPUT_MAX_CHARS + "끝 결정"
+    seed.agent(tid, "mira", text)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    for line in ("앞 기록", "중간 기록"):
+        fake.script("default", Complete(text=json.dumps({"ops": [op("add_record", line, dev=False)]})))
+    assert await w.run_once()
+    assert len(fake.calls_of("run_turn")) == 2
+    assert (mem.job(job.id).state, mem.job(job.id).attempts) == ("queued", 0)
+    assert mem.cursor(tid) == 0 and mem.items(topic_id=tid) == []
+    assert not await w.run_once()
+    replacement = "다" * HEAD_SUMMARY_INPUT_MAX_CHARS + "교체 결정"
+    if source_changed:
+        mem.store.run("UPDATE messages SET text=? WHERE topic_id=? AND seq=1", (replacement, tid))
+        fake.script("default", Complete(text='{"ops": []}'))
+    clock.advance(3600)
+    line = "교체 결정" if source_changed else "끝 결정"
+    fake.script("default", Complete(text=json.dumps({"ops": [op("add_decision", line, dev=False)]})))
+    assert await w.run_once()
+    turns = fake.calls_of("run_turn")
+    sent_after_limit = [turn["text"].split("\n[새 대화]\n#1 mira:\n", 1)[1] for turn in turns[2:]]
+    assert len(sent_after_limit) == (2 if source_changed else 1)
+    assert "".join(sent_after_limit) == (replacement if source_changed else "끝 결정")
+    assert {i.line for i in mem.items(topic_id=tid)} == ({line} if source_changed else {line, "앞 기록", "중간 기록"})
+    assert mem.cursor(tid) == 1 and mem.job(job.id).state == "done"
+
+
+@async_test
+async def test_oversized_reply_queues_an_urgent_correction_that_arrives_between_fragments(mem, seed, clock, monkeypatch):
+    w, _, _ = make(mem, clock)
+    w.summarizer = Summarizer(mem, keep)
+    tid = seed.topic(seed.project())
+    seed.agent(tid, "mira", "가" * HEAD_SUMMARY_INPUT_MAX_CHARS + "노랑으로 확정합니다.")
+    queued = mem.enqueue(JOB_SUMMARIZE, tid)
+    prompts = []
+
+    async def model(prompt, *, topic_ids, epoch, ready):
+        assert topic_ids == (tid,) and ready()
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            seed.user(tid, "정정: 노랑을 취소하고 연두로 확정합니다.", ["mira"])
+            ops = []
+        elif len(prompts) == 2:
+            ops = [op("add_decision", "노랑", dev=False)]
+        else:
+            old, = mem.items(topic_id=tid, kinds=(KIND_DECISION,))
+            assert f"- {old.id}: 노랑" in prompt and "정정: 노랑을 취소하고 연두로 확정합니다." in prompt
+            ops = [op("add_decision", "연두", dev=False, replaces=old.id)]
+        return json.dumps({"ops": ops})
+
+    monkeypatch.setattr(w, "call_model", model)
+    assert await w.run_once()
+    assert mem.job(queued.id).result == {"seq_to": 1}
+    assert await w.run_once()  # 새 직접 정정이 들어온 시각에서 더 기다리지 않는다
+    assert [item.line for item in mem.items(topic_id=tid, kinds=(KIND_DECISION,))] == ["연두"]
+    assert mem.cursor(tid) == 2 and len(prompts) == 3 and not await w.run_once()
 
 
 # -- 다시 만들기·지난 대화 읽기·관리 끔 -------------------------------------------------------------------------------
@@ -1165,12 +1630,35 @@ async def test_successful_consolidation_resumes_failed_topics(mem, seed, clock):
     assert mem.cursor(tid) == 2
 
 
+@async_test
+async def test_automatic_consolidation_retries_quiet_topic_while_other_topic_stays_active(office):
+    w = office
+    w.worker.consolidator = w.cons
+    quiet = w.add("조용한 주제의 옛 요약", w.src(w.t1, 1, 6), kind=KIND_TOPIC_SUMMARY)
+    rewrites = HEAD_RESUMMARIZE_AFTER_REWRITES + 1
+    w.mem.update(quiet, rewrites=rewrites)
+    w.mem.save_state(replace(w.mem.state(), last_consolidated_at=w.mem.now()))
+
+    for day in range(3):
+        w.say(w.t2, f"다른 주제의 새 글 {day}")
+        w.clock.advance(24 * 3600)
+        w.answers = [[], "잘못된 형식" if day < 2 else [op("upsert_summary", "원문으로 다시 쓴 요약")]]
+        w.worker._maybe_consolidate()
+        assert await w.worker.run_once() is True
+        assert "[대화 전체]" in w.asked[-1] and "개발 가" in w.asked[-1]
+        item = w.mem.get(quiet)
+        assert item.rewrites == (rewrites if day < 2 else 0)
+
+    assert w.mem.get(quiet).line == "원문으로 다시 쓴 요약"
+    assert len([prompt for prompt in w.asked if "[대화 전체]" in prompt]) == 3
+
+
 @pytest.mark.parametrize("error, code", [(ModelError("hermes_error"), "hermes_error"), (FormatError("형식 아님"), "format")])
 @async_test
 async def test_failed_consolidation_is_a_failed_job_and_waits_a_day(mem, seed, clock, error, code):
     """H-02: 모델 단계가 실패한 하루 정리는 작업의 실패로 남고, 24시간 안에는 새 작업을 만들지 않는다."""
     class Failing(StubConsolidator):
-        async def run(self, *, dry_run: bool = False):
+        async def run(self, *, dry_run: bool = False, auto: bool = False):
             self.runs += 1
             raise error
 

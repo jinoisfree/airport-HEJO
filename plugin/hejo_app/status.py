@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import timedelta
+from itertools import groupby
 from typing import Any, NamedTuple
 
 from .clock import format_ts
@@ -16,34 +18,39 @@ from .store import Store
 
 
 class CardWait(NamedTuple):
-    """고객 카드 대기인 주제 하나. `author_profile`은 그 카드 메시지(마지막으로 가져온 메시지)를 쓴 직원."""
+    """고객 카드 대기인 주제 하나와 아직 답을 기다리는 카드의 작성자들."""
 
     topic_id: str
     project_id: str
-    author_profile: str | None
+    author_profiles: tuple[str, ...]
     archived: bool
     created_at: str  # 주제의 created_at
 
 
-def _asks_owner(card_json: str | None) -> bool:
-    """사장의 답을 기다리는 카드인가: 초안의 승인을 기다리거나(`승인`) 답변 방향을 묻는다(`의견`). `종결`만으로는 아니다."""
-    if not card_json:
-        return False
+def _inquiry_card(card_json: str) -> tuple[set[str], bool]:
+    """원본이 명시한 문의 참조와 사장의 답을 기다리는지 여부를 읽는다."""
     try:
         card: Any = json.loads(card_json)
     except ValueError:
-        return False
-    nxt = card.get("next") if isinstance(card, dict) else None
-    return isinstance(nxt, list) and any(label in nxt for label in CUSTOMER_CARD_ASK_LABELS)
+        return set(), False
+    if not isinstance(card, dict):
+        return set(), False
+    cards = card.get("cards")
+    refs = {ref for item in cards if isinstance(item, dict)
+            and isinstance(ref := item.get("ref"), str) and ref.strip()} if isinstance(cards, list) else set()
+    nxt = card.get("next")
+    return refs, isinstance(nxt, list) and any(label in nxt for label in CUSTOMER_CARD_ASK_LABELS)
 
 
 def card_waits(store: Store, project_id: str | None = None, topic_id: str | None = None) -> list[CardWait]:
-    """고객 카드 대기(계약 8절)인 주제들: 마지막으로 가져온 메시지의 `card.next`에 `승인`이나 `의견`이 정확히 있고, 그 카드가 주제의
-    마지막 메시지이거나 그 뒤의 글이 처리되지 않았다(도는 전달 없음, 끝난 뒤 결과 카드를 기다리는 시간이 지남, 카드가 돌아오는 기간 안).
+    """D225 고객 문의별 최신 카드로 대기 여부를 구한 뒤 주제별로 모은다.
 
-    보관 여부와 무관하게 판정한다(보관 여부는 결과에 담아 부르는 쪽이 쓴다). 범위(전체·프로젝트·주제 하나)를 한 번의 조회로 판정한다."""
+    참조가 있는 카드는 해당 카드의 버튼 답만 기다린다. 참조 없는 구판 기록만 있는 주제는 기존의 최신 글과 결과 유예를 사용한다.
+    보관 여부는 결과에 담아 부르는 쪽이 쓴다."""
     now = store.clock.now()
-    params = [format_ts(now - timedelta(days=CUSTOMER_WAIT_RETURN_DAYS)), format_ts(now - timedelta(seconds=CUSTOMER_RESULT_GRACE_SECONDS))]
+    oldest = format_ts(now - timedelta(days=CUSTOMER_WAIT_RETURN_DAYS))
+    due = format_ts(now - timedelta(seconds=CUSTOMER_RESULT_GRACE_SECONDS))
+    params = []
     scope = ""
     if project_id is not None:
         scope += " AND t.project_id = ?"
@@ -55,30 +62,79 @@ def card_waits(store: Store, project_id: str | None = None, topic_id: str | None
     rows = store.all(
         """
         SELECT t.id AS topic_id, t.project_id AS project_id, t.archived AS archived, t.created_at AS created_at,
-               m.author_profile AS author_profile, m.card AS card
+               m.id, m.author_profile, m.card, m.created_at AS card_at,
+               CASE WHEN m.seq = imported.seq THEN (
+                   m.seq = last.seq OR (
+                       m.created_at > ?
+                       AND NOT EXISTS (SELECT 1 FROM deliveries WHERE topic_id = t.id AND state IN ('queued','running'))
+                       AND COALESCE((SELECT MAX(finished_at) FROM deliveries WHERE topic_id = t.id AND finished_ord > m.completed_ord),
+                                    last.created_at) <= ?))
+               ELSE 0 END AS legacy_wait
         FROM topics t
-        CROSS JOIN messages m ON m.topic_id = t.id
-             AND m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = t.id AND hermes_message_uid IS NOT NULL)
+        CROSS JOIN messages imported ON imported.topic_id = t.id
+             AND imported.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = t.id AND hermes_message_uid IS NOT NULL)
         CROSS JOIN messages last ON last.topic_id = t.id AND last.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = t.id)
-        WHERE t.origin_session_id IS NOT NULL AND m.card IS NOT NULL
-          AND (last.seq = m.seq OR (
-              m.created_at > ?
-              AND NOT EXISTS (SELECT 1 FROM deliveries WHERE topic_id = t.id AND state IN ('queued','running'))
-              AND COALESCE((SELECT MAX(finished_at) FROM deliveries WHERE topic_id = t.id AND finished_ord > m.completed_ord),
-                           last.created_at) <= ?))
-        """ + scope,
-        tuple(params),
+        CROSS JOIN messages m ON m.topic_id = t.id AND m.hermes_message_uid IS NOT NULL AND m.card IS NOT NULL
+        WHERE t.origin_session_id IS NOT NULL
+        """ + scope + " ORDER BY t.id, m.seq DESC",
+        (oldest, due, *params),
     )
+    keyed: list[sqlite3.Row] = []
+    waiting: list[sqlite3.Row] = []
+    for _, cards in groupby(rows, key=lambda row: row["topic_id"]):
+        seen: set[str] = set()
+        ambiguous = False
+        legacy = None
+        for row in cards:
+            refs, asks = _inquiry_card(row["card"])
+            if not refs:
+                if asks and row["legacy_wait"]:
+                    legacy = row
+                continue
+            if len(refs) > 1:
+                ambiguous = True
+                continue
+            ref, = refs
+            if ref not in seen:
+                seen.add(ref)
+                if asks:
+                    keyed.append(row)
+        if not seen and not ambiguous and legacy is not None:
+            waiting.append(legacy)
+
+    if keyed:
+        replies = {r["customer_card_id"]: r for r in store.all(
+            """
+            SELECT r.customer_card_id,
+                   MAX(COALESCE((SELECT MAX(d.finished_at) FROM deliveries d WHERE d.topic_id = t.id AND d.message_id = r.id),
+                                r.created_at)) AS answered_at,
+                   MAX(EXISTS (SELECT 1 FROM deliveries d WHERE d.topic_id = t.id AND d.message_id = r.id
+                               AND d.state IN ('queued','running'))) AS running
+            FROM topics t
+            CROSS JOIN messages r ON r.topic_id = t.id AND r.customer_card_id IS NOT NULL
+            WHERE t.origin_session_id IS NOT NULL
+            """ + scope + " GROUP BY r.customer_card_id",
+            tuple(params),
+        )}
+        for row in keyed:
+            reply = replies.get(row["id"])
+            if reply is None or (not reply["running"] and row["card_at"] > oldest and reply["answered_at"] <= due):
+                waiting.append(row)
+
+    by_topic: dict[str, list[sqlite3.Row]] = {}
+    for row in waiting:
+        by_topic.setdefault(row["topic_id"], []).append(row)
     return [
-        CardWait(r["topic_id"], r["project_id"], r["author_profile"], bool(r["archived"]), r["created_at"])
-        for r in rows if _asks_owner(r["card"])
+        CardWait(topic, cards[0]["project_id"], tuple(dict.fromkeys(r["author_profile"] for r in cards if r["author_profile"])),
+                 bool(cards[0]["archived"]), cards[0]["created_at"])
+        for topic, cards in by_topic.items()
     ]
 
 
-def card_wait_author(store: Store, project_id: str, topic_id: str) -> str | None:
-    """주제가 고객 카드 대기이면 그 카드를 쓴 직원, 아니면 None(보관 여부와 무관)."""
+def card_wait_authors(store: Store, project_id: str, topic_id: str) -> tuple[str, ...]:
+    """주제에서 답을 기다리는 고객 카드를 쓴 직원들(보관 여부와 무관)."""
     waits = card_waits(store, project_id, topic_id)
-    return waits[0].author_profile if waits else None
+    return waits[0].author_profiles if waits else ()
 
 
 def pending_card_topics(store: Store, project_id: str | None = None, topic_id: str | None = None) -> list[dict[str, str]]:
@@ -159,7 +215,7 @@ def agent_status(store: Store, project_id: str, profile: str) -> str:
             (project_id, profile, kind),
         ) is not None
 
-    if has_pending("approval") or any(not w.archived and w.author_profile == profile for w in card_waits(store, project_id)):
+    if has_pending("approval") or any(not w.archived and profile in w.author_profiles for w in card_waits(store, project_id)):
         return "HOLDING"
     if has_pending("question"):
         return "PAGING"

@@ -99,6 +99,16 @@ def test_start_waits_for_the_list_and_everything_keeps_its_order():
     assert s.names() == [("message.delta", "q1"), ("session.info", None), ("message.complete", "q1")]
 
 
+def test_new_joined_question_keeps_the_older_completion_with_its_owner():
+    s = Stream()
+    s.pending(*JOINED)
+    s.pending(started("n2", generation=6), started("q2", "dlv_2", generation=6))
+    s.names()
+    s.emit("message.complete", "n1", status="complete")
+    s.emit("message.complete", "n2", status="complete")
+    assert s.names() == [("message.complete", "q1"), ("message.complete", "q2")]
+
+
 def test_only_a_turn_that_starts_with_someone_elses_waiting_row_is_held():
     s = Stream()
     s.emit("message.start", "모르는 접수")

@@ -215,8 +215,10 @@ class Views:
         return [by_id[aid] for aid in ids if aid in by_id]
 
     def activity(self, row: sqlite3.Row) -> dict[str, Any]:
+        from .activity_display import display_fields
+        name, label, context = display_fields(row["kind"], row["name"])
         return {
-            "id": row["id"], "kind": row["kind"], "name": row["name"], "label": row["label"], "context": row["context"],
+            "id": row["id"], "kind": row["kind"], "name": name, "label": label, "context": context,
             "state": row["state"], "started_at": row["started_at"], "ended_at": row["ended_at"],
         }
 

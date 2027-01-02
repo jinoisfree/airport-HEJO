@@ -602,26 +602,24 @@ def test_ship_refusals_reach_the_head_as_written(d, status, approval_id, message
     assert d.dev.calls == [("ship", ship_turn(d, d.origin), "push", approval_id)]
 
 
-def head_dev(d, rows: list[dict], records: list[dict], asked: list) -> HeadDev:
+def head_dev(d, rows: list[dict], asked: list) -> HeadDev:
     """실제 창구에 개발 작업 서비스만 대역으로 붙인다."""
-    ship = SimpleNamespace(offers=lambda topic: records if topic == d.t_head else [],
-                           ask=lambda *args: asked.append(args) or WAITING)
+    ship = SimpleNamespace(ask=lambda *args: asked.append(args) or WAITING)
     reads = SimpleNamespace(head_branches=lambda server, head, topic: [])
     jobs = SimpleNamespace(head_jobs=lambda _server, _topic: rows, ship=ship, reads=reads)
     return HeadDev(SimpleNamespace(store=d.store, studio_jobs=jobs))
 
 
-def test_the_adapter_joins_the_offer_to_the_pair_by_flight(d):
-    """승인 기록에는 작업의 대화 id가 없어 편명으로 맞춘다. 편명은 프로젝트마다 매기므로 짝이 아닌 후보에는 붙이지 않는다."""
+def test_the_adapter_shows_the_offer_supplied_for_the_pair(d):
+    """개발 작업 서비스가 짝에 붙인 승인만 보여 주고, 푸시 요청은 기존 서비스에 넘긴다."""
     row = {k: None for k in LIST_KEYS - {"flight"}} | {"topic_id": d.t_work, "linked": True}
     flight = HeadDev(SimpleNamespace(store=d.store))._flight(d.t_work)
-    mine, other = {**RECORD, "flight": flight}, {**RECORD, "flight": "HJ999", "approval_id": "apr_example_2"}
     asked: list = []
 
-    d.dev = head_dev(d, [row], [other, mine], asked)
+    d.dev = head_dev(d, [{**row, "offer": {**RECORD, "flight": flight}}], asked)
     assert d.call(LIST)["rows"][0]["offer"] == OFFER
-    for rows, records in (([row], [other]), ([row], []), ([{**row, "linked": False}], [mine])):
-        d.dev = head_dev(d, rows, records, asked)
+    for candidate in (row, {**row, "linked": False}):
+        d.dev = head_dev(d, [candidate], asked)
         assert "offer" not in d.call(LIST)["rows"][0]
 
     assert d.call(SHIP)["rows"] == [WAITING]

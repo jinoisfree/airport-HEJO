@@ -5,12 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from ..paseo.connector import PaseoConnector, PaseoUnavailable
+from ..paseo.connector import PaseoConnector, PaseoUnavailable, message_origin
+from ..paseo.hub import Unreadable, has_active_turn
 from ..paseo.policy import is_agent_id
 from .material import veil
+
+INSTRUCTION_TAIL_LIMIT = 40
 
 
 @dataclass(frozen=True)
@@ -25,6 +29,20 @@ class Observation:
     started_at: str | None = None
     finished_at: str | None = None
     instructed_at: str | None = None
+    next_turn_pending: bool = False
+    instruction_source: str | None = None
+    instructions_confirmed: bool = False
+    instruction_history: tuple[tuple[str, str | None, bool], ...] = ()
+
+
+@dataclass(frozen=True)
+class SnapshotEvidence:
+    """조회 순서와 공간을 대조하는 내부 근거. 공개 항목에는 쓰지 않는다."""
+
+    server: str | None
+    workspace: str | None
+    updated: datetime | None
+    matches: bool
 
 
 def _utc(value):
@@ -34,30 +52,95 @@ def _utc(value):
     return None
 
 
-def observe(port, session, root):
-    """담당 번호와 작업 폴더를 모두 대조한다. 대화 본문과 보고는 조회하지 않는다."""
-    if not is_agent_id(session):
+def _instruction_history(conn, session, instructed_at, deadline):
+    remaining = None if deadline is None else deadline - time.monotonic()
+    if remaining is not None and remaining <= 0:
         return None
     try:
-        agent = port._read(lambda conn: PaseoConnector._fetch_agent(conn, session))
+        entries = PaseoConnector._parent_entries(
+            conn, session, INSTRUCTION_TAIL_LIMIT, strict=True, timeout=remaining,
+            require_complete_tail=True)
+    except (PaseoUnavailable, Unreadable):
+        return None
+    users = {}
+    for entry in entries:
+        item = entry.get("item")
+        if not isinstance(item, dict) or item.get("type") != "user_message":
+            continue
+        seq, stamp = entry.get("seqStart"), _utc(entry.get("timestamp"))
+        if type(seq) is not int or seq < 0 or seq in users or stamp is None:
+            return None
+        source = next((value for key in ("clientMessageId", "messageId")
+                       if isinstance(value := item.get(key), str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,512}", value)), None)
+        users[seq] = (stamp, source, message_origin(item) == "paseo")
+    if not users or users[max(users)][0] != instructed_at:
+        return None  # 해당 스냅숏의 마지막 사용자 글까지 읽었다는 근거가 없다.
+    history, seen = [], set()
+    for _, (stamp, source, direct) in sorted(users.items()):
+        if source not in seen:
+            history.append((stamp, source, direct))
+            if source:
+                seen.add(source)
+    return tuple(history)
+
+
+def observe(port, session, root, *, evidence=None, deadline=None, may_read_history=None):
+    """담당 번호와 폴더를 대조한 뒤 지시 번호에 필요한 최근 상위 기록만 확인한다."""
+    if not is_agent_id(session):
+        return None
+
+    def read(conn):
+        agent = PaseoConnector._fetch_agent(conn, session)
+        if not agent:
+            return None, None, None
+        info = getattr(conn, "server_info", None)
+        workspace = agent.get("workspaceId")
+        server = info.get("serverId") if isinstance(info, dict) else None
+        proof = SnapshotEvidence(
+            server if isinstance(server, str) and server.strip() else None,
+            workspace if isinstance(workspace, str) and workspace.strip() else None,
+            _instant(agent.get("updatedAt")), agent.get("id") == session and agent.get("cwd") == root)
+        history = None
+        if (proof.matches and not agent.get("archivedAt") and not agent.get("providerUnavailable")
+                and agent.get("status") in ("running", "idle", "error", "initializing")
+                and (stamp := _utc(agent.get("lastUserMessageAt")))
+                and (may_read_history is None or may_read_history(proof))):
+            history = _instruction_history(conn, session, stamp, deadline)
+        return agent, proof, history
+
+    try:
+        agent, proof, history = port._read(read)
     except PaseoUnavailable:
         return None
-    if (not agent or agent.get("id") != session or agent.get("cwd") != root
-            or agent.get("archivedAt") or agent.get("providerUnavailable")):
+    if not agent:
+        return None
+    if evidence is not None:
+        evidence[session, root] = proof
+    if not proof.matches or agent.get("archivedAt") or agent.get("providerUnavailable"):
         return None
     status, pending = agent.get("status"), agent.get("pendingPermissions")
-    if status not in ("running", "idle", "error", "closed", "initializing") or not isinstance(pending, list):
+    if status not in ("running", "idle", "error", "initializing") or not isinstance(pending, list):
         return None
     turn = agent.get("activeTurn")
-    turn_id = turn.get("turnId") if isinstance(turn, dict) else None
-    finished = (status in ("idle", "closed") and turn is None and not agent.get("nextTurnPending")
+    if turn is not None and not isinstance(turn, dict):
+        return None
+    active = has_active_turn(turn)
+    queued = agent.get("nextTurnPending", False)
+    if type(queued) is not bool:
+        return None
+    finished = (status == "idle" and turn is None and not queued
                 and agent.get("requiresAttention") is True and agent.get("attentionReason") == "finished")
+    if history is None:
+        instructed, source = _utc(agent.get("lastUserMessageAt")), None
+    else:
+        instructed, source = next(((stamp, number) for stamp, number, direct in reversed(history) if direct), (None, None))
     return Observation(status, pending=bool(pending), model=agent.get("model"),
                        reasoning=agent.get("effectiveThinkingOptionId") or agent.get("thinkingOptionId"),
-                       started_at=_utc(turn.get("startedAt")) if isinstance(turn, dict) else None,
-                       has_active_turn=isinstance(turn_id, str) and bool(turn_id.strip()),
+                       started_at=_utc(turn.get("startedAt")) if active else None,
+                       has_active_turn=active, next_turn_pending=queued,
                        finished_at=_utc(agent.get("attentionTimestamp")) if finished else None,
-                       instructed_at=_utc(agent.get("lastUserMessageAt")))
+                       instructed_at=instructed, instruction_source=source, instructions_confirmed=history is not None,
+                       instruction_history=history or ())
 
 
 def _instant(value):
@@ -106,13 +189,42 @@ def _model(name):
     return f"Astra {astra[1]}" if astra else name
 
 
+def instruction_id(key, session, source):
+    scope = json.dumps([key, session, source], separators=(",", ":")).encode()
+    return "ins_" + hashlib.sha256(scope).hexdigest()
+
+
+def _instruction_fields(key, row, observations, previous):
+    observed = []
+    for session in (row["implementation"], row.get("verification")):
+        agent = observations.get(session)
+        if agent and (at := _instant(agent.instructed_at)):
+            observed.append((at, session, agent))
+    if not observed:
+        return {}
+
+    instant = max(at for at, _, _ in observed)
+    current = [(session, agent) for at, session, agent in observed if at == instant]
+    earlier = _instant(previous.get("instructed_at")) if previous else None
+    if earlier and instant < earlier and (previous.get("instruction_id") or not all(
+            agent.instructions_confirmed for _, agent in current)):
+        return {name: previous[name] for name in ("instructed_at", "instruction_id") if name in previous}
+
+    fields = {"instructed_at": instant.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")}
+    if len(current) == 1:
+        session, agent = current[0]
+        if agent.instruction_source:
+            fields["instruction_id"] = instruction_id(key, session, agent.instruction_source)
+    return fields
+
+
 def public_item(key, row, observations, previous=None):
     build = observations.get(row["implementation"])
     review = observations.get(row["verification"]) if row.get("verification") else None
     if row["state"] not in ("open", "closed"):
         return None
     agents = [agent for agent in (review, build) if agent is not None]
-    active = next((agent for agent in agents if agent.status == "running"), None)
+    active = next((agent for agent in agents if agent.status == "running" and agent.has_active_turn), None)
     result = dict(id=key, title=_public(row, row["title"]))
     if row["state"] == "closed":
         result["state"] = "done"
@@ -120,23 +232,23 @@ def public_item(key, row, observations, previous=None):
         result["state"] = "blocked"
     elif active:
         result["state"] = "working"
-        # 다음 차례를 기다릴 때도 running이다. 종료 알림으로 검증 완료를 알 수는 없다.
-        if active is review and review.has_active_turn:
+        if active is review:
             result["phase"] = "reviewing"
         elif not row.get("verification"):
             result["phase"] = "building"
         if _instant(active.started_at):
             result["started_at"] = active.started_at
-    elif build and (not row.get("verification") or review) and all(a.status in ("idle", "closed", "initializing") for a in agents):
+    elif build and (not row.get("verification") or review) and all(
+        a.status in ("idle", "initializing") or (a.status == "running" and a.next_turn_pending)
+        for a in agents
+    ):
         result["state"] = "waiting"
     else:
         return None
 
-    times = [at for a in agents if (at := _instant(a.instructed_at))]
-    if times:
-        result["instructed_at"] = max(times).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    result.update(_instruction_fields(key, row, observations, previous))
 
-    if not active and previous and result.get("instructed_at") == previous.get("instructed_at"):
+    if not active and previous and all(result.get(k) == previous.get(k) for k in ("instructed_at", "instruction_id")):
         # 쉬는 동안 모델 설정만 바뀌어도 표시에는 마지막으로 일할 때 관측한 값을 유지한다.
         result.update({k: previous[k] for k in ("model", "reasoning") if k in previous})
         return result

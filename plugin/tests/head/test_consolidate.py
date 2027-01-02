@@ -7,10 +7,15 @@ from dataclasses import replace
 
 import pytest
 
+from fake_hermes import Complete
 from harness import async_test
 from hejo_app.clock import format_ts
-from hejo_app.constants import HEAD_ARCHIVE_AFTER_DAYS, HEAD_RESUMMARIZE_AFTER_REWRITES, HEAD_STALE_AFTER_DAYS
+from hejo_app.constants import (
+    HEAD_ARCHIVE_AFTER_DAYS, HEAD_RESUMMARIZE_AFTER_REWRITES, HEAD_STALE_AFTER_DAYS, HEAD_SUMMARY_INPUT_MAX_CHARS,
+    HEAD_TURNS_PER_HOUR_MAX,
+)
 from hejo_app.head.consolidate import _MODEL_KINDS, Consolidator
+from hejo_app.head.scope import Scope
 from hejo_app.head.summarizer import Summarizer
 from hejo_app.head.types import (
     KIND_OPEN_ITEM,
@@ -25,7 +30,7 @@ from hejo_app.head.types import (
     ModelError,
 )
 
-from .test_worker import Office, office, op  # noqa: F401 - office는 고정 장치다
+from .test_worker import Office, make as make_worker, office, op  # noqa: F401 - office는 고정 장치다
 
 DAY = 86400
 
@@ -70,7 +75,9 @@ class FakeModel:
     def __init__(self, *answers, by=None):
         self.answers, self.by, self.prompts = list(answers), by, []
 
-    async def __call__(self, prompt: str, *, topic_ids=(), epoch=None) -> str:
+    async def __call__(self, prompt: str, *, topic_ids=(), epoch=None, ready=lambda: True) -> str:
+        if not ready():
+            raise ModelError("interrupted")
         self.prompts.append(prompt)
         if self.by is not None:
             a = self.by(prompt)
@@ -86,7 +93,7 @@ class FakeSummarizer:
     def __init__(self, mem):
         self.mem, self.prompts, self.applied = mem, [], []
 
-    def prompt(self, topic, messages, *, full=False, draft=None):
+    def prompt(self, topic, messages, *, full=False, draft=None, fragment=0):
         self.prompts.append((topic.id, [m.seq for m in messages], [m.text for m in messages], full))
         return f"SUMMARIZE {topic.id} full={full}"
 
@@ -130,6 +137,66 @@ def src(tid, a, b, profiles=("atlas",)):
 def snapshot_all(mem):
     items = mem.items(statuses=STATUSES)
     return ([(i, mem.sources(i.id), mem.links(i.id), mem.history(i.id)) for i in items], mem.state())
+
+
+@async_test
+async def test_repeated_plan_and_overlapping_sources_are_reviewed_once(mem, clock, conv):
+    _, tid = conv
+    kept = mem.add(kind="decision", line="금요일 보고", sources=(src(tid, 1, 2),))
+    old = mem.add(kind="decision", line="금요일에 보고", sources=(src(tid, 2, 3),))
+    merge = {"op": "merge", "keep": kept.id, "drop": [old.id], "line": "금요일마다 보고"}
+    cons, model, _ = make(mem, model=FakeModel(ops(merge, merge), verdicts((1, True))), clock=clock)
+
+    report = await cons.run()
+
+    assert len(model.prompts) == 2
+    verification = model.prompts[1]
+    assert verification.count("[변경 ") == 1
+    assert all(verification.count(f"주제 {tid} #{seq} ") == 1 for seq in (1, 2, 3))
+    assert [(c["action"], c["memory_id"]) for c in report["changes"]] == [("merge", kept.id)]
+    assert mem.get(old.id).superseded_by == kept.id
+
+
+@async_test
+async def test_two_approved_merges_cannot_overwrite_the_same_kept_sources(mem, clock, conv):
+    _, tid = conv
+    keep, first, second = [mem.add(kind="decision", line=line, sources=(src(tid, n, n),))
+                           for n, line in enumerate(("보고 날짜", "금요일 보고", "주말 전 보고"), 1)]
+    merges = [{"op": "merge", "keep": keep.id, "drop": [i.id], "line": i.line} for i in (first, second)]
+    cons, model, _ = make(mem, model=FakeModel(ops(*merges), verdicts((1, True), (2, True))), clock=clock)
+
+    report = await cons.run()
+
+    assert model.prompts[-1].count("[변경 ") == 2
+    assert [(c["action"], c["memory_id"]) for c in report["changes"]] == [("merge", keep.id)]
+    assert mem.sources(keep.id) == (src(tid, 1, 1), src(tid, 2, 2))
+    assert mem.get(first.id).superseded_by == keep.id
+    assert mem.get(second.id).status == "active"
+
+
+@pytest.mark.parametrize("changed", ["message", "memory"])
+@async_test
+async def test_consolidation_cannot_write_a_review_after_its_input_changes(mem, clock, seed, conv, changed):
+    _, tid = conv
+    kept = mem.add(kind="decision", line="금요일 보고", sources=(src(tid, 1, 2),))
+    old = mem.add(kind="decision", line="금요일에 보고", sources=(src(tid, 2, 3),))
+    merge = {"op": "merge", "keep": kept.id, "drop": [old.id], "line": "옛 답의 금요일 보고"}
+
+    def by(prompt):
+        if "[변경 1]" in prompt:
+            if changed == "message":
+                seed.user(tid, "정정: 이제 월요일에 보고합니다.", ["atlas"])
+            else:
+                mem.update(kept.id, line="새 판의 월요일 보고")
+            return verdicts((1, True))
+        return ops(merge)
+
+    cons, _, _ = make(mem, model=FakeModel(by=by), clock=clock)
+    report = await cons.run()
+
+    assert report["changes"] == []
+    assert mem.get(kept.id).line != merge["line"]
+    assert mem.get(old.id).superseded_by is None
 
 
 @pytest.fixture
@@ -625,12 +692,138 @@ async def test_resummarize_saves_only_the_final_summary_once(mem, clock, seed):
 
 
 @async_test
+async def test_resummarize_splits_a_single_oversized_reply(mem, clock, seed):
+    pid = seed.project("p")
+    tid = seed.topic(pid)
+    limit = HEAD_SUMMARY_INPUT_MAX_CHARS
+    marker = "[빛상자창은세개]"
+    text = ("가" * (limit - 5) + " " + marker + "나" * limit)[: 2 * limit]
+    seed.agent(tid, "atlas", text)
+    old = mem.add(kind=KIND_TOPIC_SUMMARY, line="기존 요약", project_id=pid, topic_id=tid, sources=(src(tid, 1, 1),))
+    mem.update(old.id, rewrites=HEAD_RESUMMARIZE_AFTER_REWRITES + 1)
+    model = FakeModel(NO_OPS, ops(_upsert("앞쪽 요약")), ops(_upsert("앞과 중간 요약")), ops(_upsert("전체 요약")))
+    cons = Consolidator(mem, FakeScope(), model, Summarizer(mem, fake_clean), clock=clock, clean=fake_clean)
+    await cons.run()
+
+    _, first, middle, tail = model.prompts
+    fragments = [p.split("\n#1 atlas:\n", 1)[1] for p in (first, middle, tail)]
+    assert len(fragments[0]) == limit - 4 and marker in fragments[1]
+    assert "".join(fragments) == text and all(len(fragment) <= limit for fragment in fragments)
+    assert all(f"같은 글의 {n}번째 부분" in p for n, p in enumerate((first, middle, tail), 1))
+    assert "[현재 요약]\n앞과 중간 요약\n" in tail
+    assert (mem.get(old.id).line, mem.get(old.id).rewrites) == ("전체 요약", 0)
+
+
+@async_test
 async def test_resummarize_keeps_draft_when_later_chunk_has_nothing_to_change(mem, clock, seed):
     tid, sid = _long_topic(mem, seed, seed.project("p"))
     model = FakeModel(NO_OPS, ops(_upsert("앞 묶음 요약")), ops({"op": "noop"}))
     cons = Consolidator(mem, FakeScope(), model, Summarizer(mem, fake_clean), clock=clock, clean=fake_clean)
     await cons.run()
     assert (mem.get(sid).line, mem.get(sid).rewrites, mem.sources(sid)) == ("앞 묶음 요약", 0, (src(tid, 1, 3),))
+
+
+def make_worker_consolidator(mem, clock):
+    scope = Scope(mem)
+    scope.assign("default", "scribe")
+    worker, fake, _ = make_worker(mem, clock, scope)
+    fake.add_profile("scribe", "Scribe")
+    summarizer = Summarizer(mem, fake_clean, scope)
+    cons = worker.consolidator = Consolidator(mem, scope, worker.call_model, summarizer, clock=clock, clean=fake_clean)
+    return worker, fake, cons
+
+
+@pytest.mark.parametrize("change", ["none", "read", "restart", "scope", "source", "summary"])
+@async_test
+async def test_resummarize_resumes_after_turn_limit_only_for_the_same_inputs(mem, clock, seed, monkeypatch, change):
+    monkeypatch.setattr("hejo_app.head.worker.HEAD_TURNS_PER_HOUR_MAX", 3)
+    worker, fake, cons = make_worker_consolidator(mem, clock)
+    pid = seed.project("p")
+    tid = seed.topic(pid)
+    seed.user(tid, "앞 요청", ["atlas"])
+    seed.agent(tid, "atlas", "가" * HEAD_SUMMARY_INPUT_MAX_CHARS + "긴 글의 마지막 결정")
+    seed.user(tid, "뒤 요청", ["atlas"])
+    old = mem.add(kind=KIND_TOPIC_SUMMARY, line="기존 요약", project_id=pid, topic_id=tid, sources=(src(tid, 1, 3),))
+    mem.update(old.id, rewrites=HEAD_RESUMMARIZE_AFTER_REWRITES + 1)
+    old = mem.get(old.id)
+
+    def script(*summaries):
+        fake.script("scribe", Complete(text=NO_OPS))  # 하루 정리 모델 단계
+        for summary in summaries:
+            fake.script("scribe", Complete(text=ops(_upsert(summary))))
+
+    script("앞 요청 초안", "이월 직전 초안")
+    assert (await cons.run(auto=True))["changes"] == []
+    assert len(fake.calls_of("run_turn")) == 3 and mem.get(old.id) == old
+
+    if change == "restart":
+        await worker.stop()
+    elif change == "scope":
+        worker.scope.set_managed("atlas", False)
+        clock.advance(DAY)
+        assert (await cons.run(auto=True))["changes"] == []
+        assert len(fake.calls_of("run_turn")) == 3
+        worker.scope.set_managed("atlas", True)
+    elif change == "source":
+        mem.store.run("UPDATE messages SET text=? WHERE topic_id=? AND seq=1", ("교체된 앞 요청", tid))
+    elif change == "summary":
+        mem.update(old.id, line="교체된 요약")
+    clock.advance(DAY)
+    if change == "read":
+        mem.touch([old.id])
+    restart = change not in ("none", "read")
+    if restart:
+        script("다시 읽은 앞 요청", "새 이월 초안")
+        assert (await cons.run(auto=True))["changes"] == []
+        again = [c["text"] for c in fake.calls_of("run_turn")][4:]
+        assert len(again) == 2 and "[대화 전체]" in again[0] and "이월 직전 초안" not in again[0]
+        assert ("교체된 앞 요청" if change == "source" else "앞 요청") in again[0]
+        if change == "summary":
+            assert "[현재 요약]\n교체된 요약" in again[0]
+        clock.advance(DAY)
+
+    sent = len(fake.calls_of("run_turn"))
+    script("마지막 결정 포함", "전체 요약")
+    report = await cons.run(auto=True)
+    prompts = [c["text"] for c in fake.calls_of("run_turn")][sent:]
+    assert len(prompts) == 3 and "긴 글의 마지막 결정" in prompts[1] and "뒤 요청" in prompts[2]
+    draft = "새 이월 초안" if restart else "이월 직전 초안"
+    assert f"[현재 요약]\n{draft}\n" in prompts[1]
+    assert all("가" * 500 not in prompt for prompt in prompts)
+    assert report["changes"] == [{"action": "resummarize", "memory_id": old.id, "kind": KIND_TOPIC_SUMMARY, "line": "전체 요약"}]
+    assert (mem.get(old.id).line, mem.get(old.id).rewrites, mem.sources(old.id)) == ("전체 요약", 0, (src(tid, 1, 3),))
+
+
+@async_test
+async def test_resummarize_reaches_tail_at_the_production_turn_limit(mem, clock, seed):
+    _, fake, cons = make_worker_consolidator(mem, clock)
+    pid = seed.project("p")
+    tid = seed.topic(pid)
+    length = HEAD_SUMMARY_INPUT_MAX_CHARS
+    limit = HEAD_TURNS_PER_HOUR_MAX
+    body = "".join(str(n).zfill(3) + "가" * (length - 3) for n in range(limit))
+    seed.agent(tid, "atlas", body + "끝 결정")
+    old = mem.add(kind=KIND_TOPIC_SUMMARY, line="기존 요약", project_id=pid, topic_id=tid, sources=(src(tid, 1, 1),))
+    mem.update(old.id, rewrites=HEAD_RESUMMARIZE_AFTER_REWRITES + 1)
+    mem.set_cursor(tid, 1)
+
+    fake.script("scribe", Complete(text=NO_OPS))
+    for _ in range(limit - 1):
+        fake.script("scribe", Complete(text=ops(_upsert("재요약 초안"))))
+    assert (await cons.run(auto=True))["changes"] == []
+    assert mem.state().hour_turns == limit
+    assert mem.get(old.id).rewrites == HEAD_RESUMMARIZE_AFTER_REWRITES + 1
+    clock.advance(DAY)
+    fake.script("scribe", Complete(text=NO_OPS))
+    fake.script("scribe", Complete(text=ops(_upsert("마지막 앞부분 처리"))))
+    fake.script("scribe", Complete(text=ops(_upsert("끝 결정까지 반영"))))
+    assert (await cons.run(auto=True))["changes"]
+
+    model_turns = [c["text"] for c in fake.calls_of("run_turn")]
+    assert len(model_turns) == limit + 3 and mem.state().hour_turns == 3
+    fragments = [p.split("\n#1 atlas:\n", 1)[1] for p in model_turns if "\n#1 atlas:\n" in p]
+    assert len(fragments) == limit + 1 and "".join(fragments) == body + "끝 결정"
+    assert (mem.get(old.id).line, mem.get(old.id).rewrites) == ("끝 결정까지 반영", 0)
 
 
 @pytest.mark.parametrize("second", [ModelError("hermes_error"), ModelError("hermes_unavailable"), "형식 아님"])

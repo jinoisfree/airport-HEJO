@@ -459,10 +459,13 @@ async def _prepare(env: Env, name: str) -> None:
         env.fake.unavailable = True
     elif name in ("app-release-ok.json", "app-release-archive-changed.json"):  # 게시된 빌드 202601010000
         publish(env.home, build="202601010000")
-    elif name == "pending-list-ok.json":  # 예시는 topic_example_11의 마지막 메시지가 seq 2 승인 카드인 시점(card_topics 1개, hejo-v1-4)
+    elif name in ("pending-list-ok.json", "messages-send-customer-button.json"):  # 둘 다 마지막 메시지가 seq 2 승인 카드인 시점
         store.run("DELETE FROM messages WHERE topic_id = 'topic_example_11' AND seq > 2")
         store.run("DELETE FROM deliveries WHERE topic_id = 'topic_example_11'")
         store.run("UPDATE topics SET last_message_at = '2026-01-01T00:01:00Z' WHERE id = 'topic_example_11'")
+        if name == "messages-send-customer-button.json":
+            # 이 요청은 00:05에 일어난다. 다른 조회 예시의 00:10 재연결 전, 최초 연결을 재현한다.
+            store.run("UPDATE projects SET customer_connected_at = '2026-01-01T00:00:00Z' WHERE id = 'proj_example_5'")
     elif name.startswith(SETTING_EXAMPLES):
         _prepare_settings(env, name)
     elif name.startswith(SMS_EXAMPLES):
@@ -523,6 +526,9 @@ def _prepare_push_offer(env: Env, topic: dict[str, Any]) -> None:
                head_topic_id=topic["id"], head_view=json.dumps({"attention": "push", "stage": "push", "failed": False}),
                approval=json.dumps({"record": record, "revision": 0, "message": "msg_example_shown"}))
     store.run(f"INSERT INTO studio_jobs({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+    store.run("CREATE TABLE IF NOT EXISTS studio_chat_topics (key TEXT PRIMARY KEY, topic_id TEXT NOT NULL, created_at TEXT NOT NULL)")
+    store.run("INSERT INTO studio_chat_topics(key, topic_id, created_at) VALUES (?, ?, ?)",
+              ("local:" + record["job_id"], link["topic_id"], topic["updated_at"]))
     jobs.ship.ask(ShipTurn("default", topic["id"], asked, 4), "push", record["approval_id"])
     env.runtime.views.dev_links = lambda head_topic_id: jobs.ship.link(store.conn, head_topic_id)
 

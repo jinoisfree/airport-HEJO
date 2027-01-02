@@ -165,8 +165,6 @@ async def test_two_turns_that_ended_at_the_same_moment_are_both_handed(fake_gate
             message["timestamp"] = int(time.time())
 
     await collect(s.runner, s.ref, "dlv_1")
-    s.session.messages[-1]["timestamp"] -= 10
-    s.runner._turns.session("mira", s.session.id).mark -= 10  # noqa: SLF001 - 내 답은 10초 전에 끝났다
     await s.gap(s.auto(Complete("하나")), s.auto(Complete("둘")), s.idle(), same_time())
     await s.listener.finished(2)
     await s.gap()

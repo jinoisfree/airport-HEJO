@@ -213,7 +213,8 @@ class _Connection:
         return f if isinstance(f, dict) else {}
 
     def request(self, message: dict, response_type: str, *, timeout: float | None = None,
-                request_id: str | None = None, match: Callable[[dict], bool] | None = None) -> dict:
+                request_id: str | None = None, match: Callable[[dict], bool] | None = None,
+                on_message: Callable[[str, dict], None] | None = None) -> dict:
         """request_id를 주면 새 ID 대신 그 값을 싣는다(권한 응답처럼 요청 ID가 대상 ID인 메시지).
         match를 주면 response_type 응답 중 그 조건을 만족하는 것만 받는다."""
         rid = request_id if request_id is not None else str(uuid.uuid4())
@@ -256,6 +257,8 @@ class _Connection:
             if inner.get("type") == "rpc_error":
                 raise PaseoUnavailable(f"{message['type']} failed: {str(payload.get('error'))[:200]}",
                                        code="rejected", detail=str(payload.get("error"))[:4000])
+            if on_message is not None and isinstance(inner.get("type"), str):
+                on_message(inner["type"], payload)
             if inner.get("type") == response_type and (match is None or match(payload)):
                 return payload
 
@@ -270,6 +273,17 @@ class _SharedReads:
         self._connect = connect
         self._conn: _Connection | None = None
         self._left = SHARED_ATTEMPTS
+
+    def optional(self, fn: Callable[[_Connection], Any]) -> Any:
+        """상세 응답을 보강할 때만 쓴다. 새 접속이나 자동 재시도는 하지 않는다."""
+        if self._conn is None:
+            return None
+        try:
+            return fn(self._conn)
+        except PaseoUnavailable as exc:
+            if exc.code in _BROKEN_CODES:
+                self.close()
+            return None
 
     def run(self, fn: Callable[[_Connection], Any]) -> Any:
         retried = False
@@ -487,21 +501,26 @@ class PaseoConnector:
 
     # ---- 공통 조회 ----
     @staticmethod
-    def _fetch_agent(conn: _Connection, session: str) -> dict | None:
-        p = conn.request({"type": "fetch_agent_request", "agentId": session}, "fetch_agent_response")
+    def _fetch_agent(conn: _Connection, session: str, *, timeout: float | None = None) -> dict | None:
+        p = conn.request({"type": "fetch_agent_request", "agentId": session}, "fetch_agent_response",
+                         **({} if timeout is None else {"timeout": timeout}))
         if p.get("error"):
             raise PaseoUnavailable("agent lookup failed", code="rejected")
         agent = p.get("agent")
         return agent if isinstance(agent, dict) else None
 
     @staticmethod
-    def _parent_entries(conn: _Connection, session: str, limit: int, *, strict: bool = False) -> list[dict]:
+    def _parent_entries(conn: _Connection, session: str, limit: int, *, strict: bool = False,
+                        timeout: float | None = None, require_complete_tail: bool = False) -> list[dict]:
         p = conn.request({"type": "fetch_agent_timeline_request", "agentId": session, "direction": "tail",
-                          "limit": limit}, "fetch_agent_timeline_response")
+                          "limit": limit}, "fetch_agent_timeline_response", **({} if timeout is None else {"timeout": timeout}))
         if p.get("error"):
             raise PaseoUnavailable("timeline lookup failed", code="not_found")
         entries = p.get("entries")
-        if strict and (p.get("agentId") != session or not isinstance(entries, list) or len(entries) > limit):
+        if (strict or require_complete_tail) and (p.get("agentId") != session or not isinstance(entries, list) or len(entries) > limit):
+            raise hub.Unreadable("timeline")
+        if require_complete_tail and (any(p.get(k) for k in ("gap", "staleCursor", "hasNewer", "reset"))
+                                      or not all(isinstance(e, dict) for e in entries)):
             raise hub.Unreadable("timeline")
         return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
 
@@ -592,8 +611,19 @@ class PaseoConnector:
                     wid, aid = snap.get("workspaceId"), snap.get("agentId")
                     if not (isinstance(wid, str) and wid and isinstance(aid, str) and aid):
                         raise PaseoUnavailable("workspace creation record lacks ids", code="outcome_unknown")
-                    if self._fetch_agent(conn, _check_agent_id(aid)) is None:
+                    # 완료 뒤의 조회 거절은 생성 거절이 아니다. 같은 요청의 재시도 지문을 유지한다.
+                    if not _policy.is_agent_id(aid) or not wid.strip() or len(wid) > 512:
+                        raise PaseoUnavailable("invalid workspace creation record", code="protocol")
+                    try:
+                        observed = self._fetch_agent(conn, aid)
+                    except PaseoUnavailable as exc:
+                        if exc.code != "rejected":
+                            raise
+                        raise PaseoUnavailable("created session lookup rejected", code="protocol") from None
+                    if observed is None:
                         raise PaseoUnavailable("created session no longer exists", code="not_found")
+                    if observed.get("id") != aid or observed.get("workspaceId") != wid:
+                        raise PaseoUnavailable("created session does not match record", code="protocol")
                     return {"workspace": wid, "session": aid, "created": False}
                 if snap.get("phase") != "failed":
                     raise PaseoUnavailable("workspace creation is still in progress", code="pending")
@@ -610,9 +640,11 @@ class PaseoConnector:
             aid = ag.get("id") if isinstance(ag, dict) else None
             if not (isinstance(wid, str) and wid and isinstance(aid, str) and aid):
                 raise PaseoUnavailable("workspace creation returned no workspace or session", code="outcome_unknown")
-            if creation.get("workspaceId") not in (None, wid) or creation.get("agentId") not in (None, aid):
+            if not wid.strip() or len(wid) > 512 or not _policy.is_agent_id(aid):
+                raise PaseoUnavailable("workspace creation returned invalid ids", code="protocol")
+            if (creation.get("workspaceId") not in (None, wid) or creation.get("agentId") not in (None, aid)
+                    or ag.get("workspaceId") not in (None, wid)):
                 raise PaseoUnavailable("workspace creation returned mismatched ids", code="protocol")
-            _check_agent_id(aid)
             return {"workspace": wid, "session": aid, "created": True}
         return self._with(run)
 
@@ -648,6 +680,7 @@ class PaseoConnector:
         def run(conn: _Connection):
             server = hub.server(conn.server_info, PROTOCOL_VERSION)
             rows, broken, seen, cursors, count = [], [], set(), set(), 0
+            total = None
             page = {"limit": TABS_READ_LIMIT}
             deadline = time.monotonic() + conn.timeout
             while True:
@@ -662,7 +695,16 @@ class PaseoConnector:
                 if (payload.get("error") or not isinstance(entries, list) or len(entries) > TABS_READ_LIMIT
                         or not isinstance(info, dict) or type(info.get("hasMore")) is not bool):
                     raise hub.Unreadable("directory")
+                # 총수는 일부 쪽에만 올 수 있다. 제외·오류 행도 수신한 원본 수에 포함한다.
+                if "totalCount" in info:
+                    declared = info["totalCount"]
+                    if (type(declared) is not int or not 0 <= declared <= hub.MAX_AGENTS
+                            or (total is not None and declared != total)):
+                        raise hub.Unreadable("directory total")
+                    total = declared
                 count += len(entries)
+                if count > hub.MAX_AGENTS or (cursors and not entries):
+                    raise hub.Unreadable("incomplete directory")
                 for entry in entries:
                     agent = entry.get("agent") if isinstance(entry, dict) else None
                     try:
@@ -677,12 +719,11 @@ class PaseoConnector:
                         rows.append(row)
                 cursor = info.get("nextCursor")
                 if not info["hasMore"]:
-                    total = info.get("totalCount", count)
-                    if cursor is not None or type(total) is not int or total != count:
+                    if cursor is not None or (total is not None and count != total):
                         raise hub.Unreadable("incomplete directory")
                     return rows, broken, count
-                if (not entries or not isinstance(cursor, str) or not cursor or cursor in cursors
-                        or count >= hub.MAX_AGENTS):
+                if (not entries or not isinstance(cursor, str) or not cursor.strip() or cursor in cursors
+                        or count >= hub.MAX_AGENTS or (total is not None and count >= total)):
                     raise hub.Unreadable("directory cursor")
                 cursors.add(cursor)
                 page["cursor"] = cursor
@@ -1127,6 +1168,15 @@ class PaseoConnector:
                     "report": report if isinstance(report, str) else None}
 
         return self._read(run)
+
+    def usage_gauge(self, session: str, *, clock: Callable[[], float]) -> dict | None:
+        from .usage import LOOKUP_BUDGET_SECONDS, read_gauge
+        _check_agent_id(session)
+        deadline = time.monotonic() + LOOKUP_BUDGET_SECONDS
+        def lookup(conn):
+            return read_gauge(conn, session, self._fetch_agent, clock, deadline=deadline)
+        shared = getattr(self._local, "reads", None)
+        return shared.optional(lookup) if shared is not None else self._read(lookup)
 
     def snapshot(self, session: str) -> dict:
         _check_agent_id(session)

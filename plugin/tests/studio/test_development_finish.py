@@ -193,6 +193,58 @@ def test_t2_3c_unread_state_keeps_the_stored_value_and_sends_nothing(paseo, name
     assert len(titled(paseo, topic)) == count == stored
 
 
+@pytest.mark.parametrize("workflow", [{"phase": "execute"}, {"id": "wf_other", "planAgentId": "ses_other"}])
+def test_partial_or_foreign_flow_cannot_clear_a_confirmed_ending(paseo, monkeypatch, workflow):
+    topic = ended(paseo)
+    count = len(titled(paseo, topic))
+    monkeypatch.setattr(paseo.connector, "flow_state", lambda _: {"plugin": "running", "workflow": workflow})
+
+    ticks(paseo)
+
+    assert in_list(paseo, topic) is None
+    assert record(paseo, topic)["finished"] == 1 and values(paseo) == DONE
+    assert len(titled(paseo, topic)) == count
+
+
+def test_tabs_without_the_main_session_do_not_clear_a_confirmed_ending(paseo, monkeypatch):
+    topic = ended(paseo)
+    count = len(titled(paseo, topic))
+    tabs = paseo.connector.tabs
+    monkeypatch.setattr(paseo.connector, "tabs", lambda workspace, *, include_archived=False:
+                        [tab("side")] if include_archived else tabs(workspace))
+
+    ticks(paseo)
+
+    assert in_list(paseo, topic) is None
+    assert record(paseo, topic)["finished"] == 1 and values(paseo) == DONE
+    assert len(titled(paseo, topic)) == count
+
+
+def test_archive_during_tab_observation_cannot_record_a_new_ending(paseo, monkeypatch):
+    topic = begun(paseo)
+    ticks(paseo)
+    answered(paseo, topic)
+    service, tabs = paseo.service, paseo.connector.tabs
+    observed = []
+
+    def archive_while_reading(workspace, *, include_archived=False):
+        found = tabs(workspace, include_archived=include_archived)
+        if include_archived and not observed:
+            with service._txn() as db:
+                current = service._row(db, SERVER, job_id=record(paseo, topic)["job_id"])
+            service._store_archived(current, True)
+            observed.append(workspace)
+        return found
+
+    monkeypatch.setattr(paseo.connector, "tabs", archive_while_reading)
+
+    ticks(paseo)
+
+    current = record(paseo, topic)
+    assert observed and current["archived"] == 1 and current["finished"] == 0
+    assert not current["endings"] and titled(paseo, topic) == []
+
+
 def test_t2_3e_deleting_still_sees_a_running_archived_tab(paseo):
     """T-2.3e 보관된 탭이 실행 중이면 삭제는 지금처럼 거절된다."""
     topic = ended(paseo)

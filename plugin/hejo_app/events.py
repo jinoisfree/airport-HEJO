@@ -112,9 +112,19 @@ class EventBus:
         return seq
 
     def replay_after(self, seq: int) -> list[Event]:
+        from .activity_display import display_fields
         events = []
         for row in self.store.all("SELECT seq, type, data FROM events WHERE seq > ? ORDER BY seq", (seq,)):
-            events.append(Event(seq=row["seq"], id=f"{self.store.epoch}-{row['seq']}", type=row["type"], data=json.loads(row["data"])))
+            data = json.loads(row["data"])
+            # 이전 버전의 이벤트는 원본을 덮어쓰지 않고 재생본만 정제한다.
+            message = data.get("message")
+            activities = message.get("activities") if isinstance(message, dict) else None
+            for activity in [data.get("activity"), *(activities if isinstance(activities, list) else [])]:
+                if isinstance(activity, dict):
+                    name = activity.get("name")
+                    activity["name"], activity["label"], activity["context"] = display_fields(
+                        activity.get("kind"), name if isinstance(name, str) else "")
+            events.append(Event(seq=row["seq"], id=f"{self.store.epoch}-{row['seq']}", type=row["type"], data=data))
         return events
 
     def forget_topic(self, topic_id: str) -> None:
@@ -147,10 +157,12 @@ class EventBus:
         topic_filter: Callable[[dict], dict] | None = None,
     ) -> AsyncIterator[str]:
         """SSE 본문. 첫머리 `retry:`, `since` 뒤의 보관 이벤트, 이어서 실시간 이벤트, 비는 동안 keepalive 주석."""
-        def outgoing(event):
+        def outgoing(event, *, live=False):
             data = event.data
             if topic_filter and event.type == "topic.updated":
-                data = dict(data, topic=topic_filter(data["topic"]))
+                at_event = getattr(topic_filter, "at_event", None) if live else None
+                topic = at_event(data["topic"], event.seq) if callable(at_event) else topic_filter(data["topic"])
+                data = dict(data, topic=topic)
                 if event.live_topic:
                     data["topic"] = event.live_topic(data["topic"])
             return format_sse_event(event.id, event.type, encode_data(data))
@@ -169,6 +181,6 @@ class EventBus:
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
-                yield outgoing(event)
+                yield outgoing(event, live=True)
         finally:
             self.unsubscribe(queue)

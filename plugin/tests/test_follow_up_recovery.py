@@ -116,12 +116,14 @@ async def test_filled_answer_carries_the_time_it_ended_in_hermes(world):
 
 
 @pytest.mark.parametrize("offset,shown", [(-DAY - 1, False), (-DAY, True)])
+@pytest.mark.parametrize("input_id", [None, "sample-window-input"])
 @async_test
-async def test_answers_older_than_the_watch_window_are_not_filled(world, offset, shown):
+async def test_answers_older_than_the_watch_window_are_not_filled(world, offset, shown, input_id):
     async with world.run() as env:
         tid, _, sid = await answered(env)
         world.clock.advance(3 * DAY)
-        await fill(env, sid, ("오래된 답", world.at(offset)))
+        env.fake.auto_turn(sid, Complete(text="오래된 답"), at=world.at(offset), input_id=input_id)
+        await env.idle()
         assert (await texts(env, tid))[1:] == (["오래된 답"] if shown else [])
 
 
@@ -136,6 +138,25 @@ async def test_only_turns_that_ended_after_the_last_finished_delivery_are_filled
     async with world.run() as env:
         await fill(env, sid, ("놓친 답", finished + offset))
         assert (await texts(env, tid))[1:] == (["놓친 답"] if shown else [])
+
+
+@async_test
+async def test_input_with_proven_origin_can_complete_in_the_same_second_as_its_origin(world):
+    source = "sample-same-second-as-origin"
+    async with world.run() as env:
+        tid, base, sid = await answered(env)
+        assert env.runtime.store.scalar("SELECT finished_at FROM deliveries WHERE id=?", (base,)) == world.ts()
+        ended = world.at(0.5)
+
+    for _ in range(2):
+        world.clock.advance(10)
+        async with world.run() as env:
+            env.fake.auto_turn(sid, Complete(text="같은 초 자동 답"), after=base, at=ended, input_id=source)
+            env.runtime.ensure_background()
+            await env.idle()
+            assert await texts(env, tid) == ["첫 답", "같은 초 자동 답"]
+            (auto,) = follow_rows(env)
+            assert auto["follow_up_of"] == base and auto["state"] == "done"
 
 
 @pytest.mark.parametrize("restarted", [False, True])
@@ -172,6 +193,128 @@ async def test_a_live_follow_up_is_not_filled_again_after_a_restart(world):
         assert await texts(env, tid) == ["첫 답", "들은 답", "못 들은 답"]
 
 
+@pytest.mark.parametrize("replay", ["live", "history"])
+@async_test
+async def test_matching_input_is_private_and_skipped_after_restart_even_with_a_different_base(world, replay):
+    source = "sample-automatic-input"
+    async with world.run() as env:
+        tid, base, sid = await answered(env)
+        world.clock.advance(10)
+        env.fake.auto_turn(sid, Complete(text="자동 답"), after=base, input_id=source)
+        await env.idle()
+        (automatic,) = follow_rows(env)
+        mid = automatic["reply_message_id"]
+        saved = env.runtime.store.one("SELECT state, follow_input_id FROM messages WHERE id=?", (mid,))
+        assert tuple(saved) == ("completed", source)
+        public = await messages(env, tid)
+        assert all("follow_input_id" not in message and source not in str(message) for message in public)
+        assert all(source not in str(event) for event in stored_events(env, "message.created", "message.completed"))
+        world.clock.advance(10)
+        env.fake.script("mira", Complete(text="후속 질문 답"))
+        later = (await ok_message(env, tid, text="후속 질문", to=["mira"]))["deliveries"][0]["id"]
+        await env.idle()
+
+    world.clock.advance(10)
+    async with world.run() as env:
+        at = world.at(-1) if replay == "history" else None
+        env.fake.auto_turn(sid, Complete(text="늦게 재생된 답"), after=later, at=at, input_id=source)
+        env.runtime.ensure_background()
+        await env.idle()
+        assert await texts(env, tid) == ["첫 답", "자동 답", "후속 질문 답"]
+        assert [(row["reply_message_id"], row["follow_up_of"]) for row in follow_rows(env)] == [(mid, base)]
+
+
+@pytest.mark.parametrize("first_input", ["sample-first-input", None], ids=["keyed", "legacy"])
+@pytest.mark.parametrize("later_answer", ["none", "with-origin", "without-origin"])
+@async_test
+async def test_new_automatic_input_at_the_same_time_as_a_saved_input_is_recovered(world, first_input, later_answer):
+    async with world.run() as env:
+        tid, base, sid = await answered(env)
+        world.clock.advance(10)
+        ended = world.at()
+        env.fake.auto_turn(sid, Complete(text="앞 자동 답"), after=base, at=ended, input_id=first_input)
+        await env.idle()
+        assert await texts(env, tid) == ["첫 답", "앞 자동 답"]
+        if later_answer != "none":
+            world.clock.advance(10)
+            env.fake.script("mira", Complete(text="나중 일반 답"))
+            await ok_message(env, tid, text="나중 지시", to=["mira"])
+            await env.idle()
+        expected = await texts(env, tid)
+
+    after = None if later_answer == "without-origin" else base
+    recovered = first_input is not None and after is not None
+    if recovered:
+        expected.append("뒤 자동 답")
+
+    for _ in range(2):
+        world.clock.advance(10)
+        async with world.run() as env:
+            env.fake.auto_turn(sid, Complete(text="앞 자동 답"), after=base, at=ended, input_id=first_input)
+            env.fake.auto_turn(sid, Complete(text="뒤 자동 답"), after=after, at=ended, input_id="sample-second-input")
+            env.runtime.ensure_background()
+            await env.idle()
+            assert await texts(env, tid) == expected
+            assert len(follow_rows(env)) == 1 + int(recovered)
+
+
+@async_test
+async def test_same_input_in_different_sessions_remains_independent(world):
+    source = "sample-shared-input"
+    async with world.run() as env:
+        _, tid = await new_topic(env, ("mira", "nova"))
+        first_base = (await send(env, tid, "첫 질문", ["mira"]))["deliveries"][0]["id"]
+        await env.idle()
+        first_session = env.fake.calls_of("run_turn")[-1]["session"]
+        second_base = (await send(env, tid, "둘째 질문", ["nova"]))["deliveries"][0]["id"]
+        await env.idle()
+        second_session = env.fake.calls_of("run_turn")[-1]["session"]
+        world.clock.advance(10)
+        env.fake.auto_turn(first_session, Complete(text="첫 자동 답"), after=first_base, input_id=source)
+        await env.idle()
+
+    world.clock.advance(10)
+    async with world.run() as env:
+        env.fake.auto_turn(second_session, Complete(text="둘째 자동 답"), after=second_base, at=world.at(-1), input_id=source)
+        env.runtime.ensure_background()
+        await env.idle()
+        replies = await agent_replies(env, tid)
+        assert [message["text"] for message in replies if message.get("follow_up")] == ["첫 자동 답", "둘째 자동 답"]
+        saved = env.runtime.store.all(
+            "SELECT d.topic_session, d.follow_up_of FROM messages m JOIN deliveries d ON d.reply_message_id=m.id "
+            "WHERE m.topic_id=? AND m.follow_input_id=?", (tid, source))
+        assert {row["follow_up_of"] for row in saved} == {first_base, second_base}
+        assert len({row["topic_session"] for row in saved}) == 2
+
+
+@async_test
+async def test_failed_completion_transaction_does_not_block_recovery_of_the_same_input(world):
+    source = "sample-write-retry"
+    async with world.run() as env:
+        tid, base, sid = await answered(env)
+        world.clock.advance(10)
+        env.runtime.store.run(
+            "CREATE TEMP TRIGGER abort_follow_completion BEFORE UPDATE OF state ON deliveries "
+            "WHEN NEW.follow_up_of IS NOT NULL AND NEW.state='done' "
+            "BEGIN SELECT RAISE(ABORT, 'test completion rollback'); END")
+        env.fake.auto_turn(sid, Delta("쓰는 중"), Complete(text="자동 답"), after=base, input_id=source)
+        await env.idle()
+        (failed,) = follow_rows(env)
+        assert failed["state"] == "failed"
+        assert env.runtime.store.scalar("SELECT state FROM messages WHERE id=?", (failed["reply_message_id"],)) == "failed"
+        assert not any(event["data"]["message"]["state"] == "completed" and event["data"]["message"]["id"] == failed["reply_message_id"]
+                       for event in stored_events(env, "message.completed"))
+
+    world.clock.advance(20)
+    async with world.run() as env:
+        env.fake.auto_turn(sid, Complete(text="자동 답"), after=base, at=world.at(-15), input_id=source)
+        env.runtime.ensure_background()
+        await env.idle()
+        assert await texts(env, tid) == ["첫 답", "쓰는 중", "자동 답"]
+        saved = env.runtime.store.all("SELECT text FROM messages WHERE follow_input_id=? AND state='completed'", (source,))
+        assert [row["text"] for row in saved] == ["자동 답"]
+
+
 @async_test
 async def test_order_holds_when_turns_take_different_time_and_a_live_one_follows(world):
     """앞 차례가 답하느라 오래 걸려도 뒤 차례가 앞지르지 않는다. 도는 차례도 채우기가 끝난 뒤에 뜬다."""
@@ -206,6 +349,66 @@ async def test_a_stuck_session_does_not_hold_back_another(world):
         assert await texts(env, tid) == ["첫 답", "빠름"]
         gate.open()
         await env.idle()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@async_test
+async def test_new_question_is_saved_while_an_earlier_reply_is_being_recovered(world, monkeypatch, restart):
+    answer = Gate()
+
+    def recover_reply(env):
+        env.fake.auto_turn(sid, Complete(text="복구 답"), after=base, at=ended, input_id="sample-recovered")
+
+    def completed(env):
+        return [event["data"]["message"]["text"] for event in stored_events(env, "message.completed")]
+
+    async with world.run() as env:
+        tid, base, sid = await answered(env)
+        world.clock.advance(100)
+        ended = world.at(-50)
+        reading, release = asyncio.Event(), asyncio.Event()
+
+        async def files(delivery, text):
+            if text == "복구 답":
+                reading.set()
+                await release.wait()
+            return {}
+
+        monkeypatch.setattr(env.runtime.engine, "_saves_artifacts", lambda delivery: True)
+        monkeypatch.setattr(env.runtime.engine, "_artifact_files", files)
+        recover_reply(env)
+        await asyncio.wait_for(reading.wait(), 5)
+        env.fake.script("mira", Wait(answer), Complete(text="새 지시 답"))
+        sent = await ok_message(env, tid, text="새 지시", to=["mira"])
+        new = sent["deliveries"][0]["id"]
+        assert sent["message"]["text"] == "새 지시"
+        assert delivery_state(env, new) == "queued" and completed(env) == ["첫 답"]
+        if not restart:
+            release.set()
+            await wait_for(lambda: completed(env) == ["첫 답", "복구 답"])
+            answer.open()
+            await env.idle()
+            assert completed(env) == ["첫 답", "복구 답", "새 지시 답"]
+            assert run_counts(env) == [1, 1]
+            return
+
+    async with world.run() as env:
+        recover_reply(env)
+        env.runtime.ensure_background()
+        await wait_for(lambda: completed(env) == ["첫 답", "복구 답"])
+        answer.open()
+        await env.idle()
+        assert delivery_state(env, new) == "done"
+        assert completed(env) == ["첫 답", "복구 답", "새 지시 답"]
+        assert [(row["follow_up_of"], row["state"]) for row in follow_rows(env)] == [(base, "done")]
+        assert run_counts(env) == [1, 1]
+
+    async with world.run() as env:
+        recover_reply(env)
+        env.runtime.ensure_background()
+        await env.idle()
+        assert completed(env) == ["첫 답", "복구 답", "새 지시 답"]
+        assert run_counts(env) == [1, 1]
 
 
 def test_turns_kept_until_the_loop_is_known_start_in_the_order_they_ended(world):
@@ -287,6 +490,53 @@ async def test_question_the_user_stopped_is_not_heard_again(world):
         await env.idle()
         assert await texts(env, tid) == ["첫 답", "하다가"] and not follow_rows(env)
         assert not env.fake.calls_of("resume_turn") and run_counts(env) == [1, 1]
+
+
+@async_test
+async def test_stopped_automatic_answer_is_not_reopened_by_a_late_completion(world):
+    source = "sample-stopped-input"
+    async with world.run() as env:
+        tid, base, sid = await answered(env)
+        world.clock.advance(10)
+        env.fake.auto_turn(sid, Delta("하다가"), Wait(Gate()), after=base, input_id=source)
+        await wait_for(lambda: env.runtime.store.scalar("SELECT 1 FROM messages WHERE text='하다가'"))
+        await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
+        await env.idle()
+        (stopped,) = follow_rows(env)
+        assert stopped["state"] == "failed" and stopped["error_code"] == "interrupted"
+
+    world.clock.advance(20)
+    async with world.run() as env:
+        env.fake.auto_turn(sid, Complete(text="늦은 완료"), after=base, at=world.at(-10), input_id=source)
+        env.runtime.ensure_background()
+        await env.idle()
+        assert [(message["state"], message["text"]) for message in await agent_replies(env, tid)] == [
+            ("completed", "첫 답"), ("cancelled", "하다가")]
+        assert [row["id"] for row in follow_rows(env)] == [stopped["id"]]
+        assert run_counts(env) == [1]
+
+
+@async_test
+async def test_stopped_automatic_turn_without_a_message_is_not_reopened_after_restart(world):
+    source = "sample-stopped-before-text"
+    async with world.run() as env:
+        tid, base, sid = await answered(env)
+        world.clock.advance(10)
+        env.fake.auto_turn(sid, Wait(Gate()), after=base, input_id=source)
+        automatic = await row_made(env)
+        assert automatic["state"] == "running" and automatic["reply_message_id"] is None
+        await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
+        await env.idle()
+        assert len(env.fake.calls_of("interrupt")) == 1
+        assert follow_rows(env) == [] and await texts(env, tid) == ["첫 답"]
+
+    world.clock.advance(20)
+    async with world.run() as env:
+        env.fake.auto_turn(sid, Complete(text="늦은 완료"), after=base, at=world.at(-10), input_id=source)
+        env.runtime.ensure_background()
+        await env.idle()
+        assert await texts(env, tid) == ["첫 답"]
+        assert follow_rows(env) == [] and run_counts(env) == [1]
 
 
 @async_test
@@ -446,5 +696,43 @@ async def test_interrupted_split_follow_up_uses_its_own_history_row(world):
             rows = await messages(env, tid)
             assert [m["text"] for m in rows[2:]] == ["보고 중", "언제 끝나?", "확인 중입니다.", "다른 보고"]
             assert rows[-2]["id"] == mid and rows[-2]["state"] == "completed"
+            assert env.runtime.store.scalar("SELECT follow_input_id FROM messages WHERE id=?", (mid,)) == "auto-one"
             assert not env.runtime.store.scalar("SELECT 1 FROM deliveries WHERE state!='done'")
         world.clock.advance(10)
+
+
+@async_test
+async def test_legacy_completed_split_is_not_replayed_when_only_its_earlier_part_has_the_input(world):
+    from test_reply_bubbles import correct
+
+    source = "sample-legacy-split-input"
+    async with world.run() as env:
+        tid, base, sid = await answered(env)
+        world.clock.advance(10)
+        resume = Gate()
+        env.fake.auto_turn(sid, Delta("먼저"), Wait(resume), Delta("완료"), Complete("먼저\n\n\n완료"),
+                           after=base, input_id=source)
+        await wait_for(lambda: env.runtime.store.scalar("SELECT 1 FROM messages WHERE text='먼저'"))
+        await correct(env, tid, "지금 상태는?")
+        resume.open()
+        await env.idle()
+        (saved,) = follow_rows(env)
+        assert saved["state"] == "done"
+        ended = world.at()
+        assert env.runtime.store.scalar("SELECT follow_input_id FROM messages WHERE reply_part_of=?", (saved["id"],)) == source
+        env.runtime.store.run("UPDATE messages SET follow_input_id=NULL WHERE id=?", (saved["reply_message_id"],))
+        world.clock.advance(10)
+        env.fake.script("mira", Complete(text="새 질문의 답"))
+        latest = (await ok_message(env, tid, text="새 질문", to=["mira"]))["deliveries"][0]["id"]
+        await env.idle()
+        before = await texts(env, tid)
+
+    world.clock.advance(10)
+    async with world.run() as env:
+        env.fake.auto_turn(sid, Complete(text="뒤늦은 재생"), after=latest, at=world.at(-1), input_id=source)
+        env.fake.auto_turn(sid, Complete(text="같은 초 새 자동 답"), after=base, at=ended, input_id="sample-new-split-input")
+        env.runtime.ensure_background()
+        await env.idle()
+        assert await texts(env, tid) == before + ["같은 초 새 자동 답"]
+        kept, added = follow_rows(env)
+        assert kept["id"] == saved["id"] and added["follow_up_of"] == base

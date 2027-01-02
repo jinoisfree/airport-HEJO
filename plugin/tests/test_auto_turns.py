@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -185,7 +186,7 @@ async def test_interrupt_stops_the_auto_turn_once_and_cancels_the_waiting_questi
 # -- 콜백을 직접 불러 보는 규칙 ----------------------------------------------------------------------------------------
 def row(admission, input_id=None, status="started", **extra):
     """대기 목록의 행. `input_id`를 주지 않으면 자동 차례다."""
-    return {"admission_id": admission, "status": status, "input_id": input_id or '["process_complete", "x"]',
+    return {"admission_id": admission, "status": status, "input_id": input_id or f"auto-{admission}",
             "automation": input_id is None, **extra}
 
 
@@ -232,13 +233,118 @@ class Direct:
         self.runner._turns.session("mira", "s").issued[delivery] = own  # noqa: SLF001
         return own
 
-    async def interrupt(self, generation):
-        await self.runner._turns.interrupt("mira", "s", SessionState("s", generation=generation))  # noqa: SLF001
+    async def interrupt(self, generation, epoch=None):
+        await self.runner._turns.interrupt("mira", "s", SessionState("s", replay_epoch=epoch, generation=generation))  # noqa: SLF001
 
 
 async def read(turn):
     async with asyncio.timeout(2):
         return [event async for event in turn.events]
+
+
+def recorded_turn(key, text, ended, delivery=None, reason="stop"):
+    return [
+        dict(role="user", message_id=key, display_kind="automation" if delivery is None else None,
+             display_metadata={"submission_id": delivery}),
+        dict(role="assistant", content=text, timestamp=ended, finish_reason=reason),
+    ]
+
+
+@async_test
+async def test_snapshot_recovers_an_unseen_answer_at_the_same_time_as_a_live_completion():
+    d = Direct()
+    d.start("heard")
+    d.emit("message.complete", "heard", status="complete", text="전에 들은 답")
+    d.submit("dlv_2", "mine")
+    d.start("mine", "dlv_2")
+    d.emit("message.complete", "mine", status="complete", text="내 답")
+    ended = int(time.time()) - 1
+    heard = recorded_turn("auto-heard", "전에 들은 답", ended)
+    missed = recorded_turn("new-input", "놓친 답", ended)
+    mine = recorded_turn("mine", "내 답", ended, delivery="dlv_2")
+    d.cut()
+    d.rejoin(*heard, *missed, *mine)
+    d.cut()
+    d.rejoin(*heard, *missed, *mine)
+    d.emit("message.start", "duplicate-admission")
+    d.pending(row("duplicate-admission", "new-input", automation=True))
+    d.emit("message.complete", "duplicate-admission", status="complete", text="놓친 답")
+    heard_turn, recovered = d.turns
+    assert heard_turn.input_id == "auto-heard" and (await read(heard_turn))[-1]["text"] == "전에 들은 답"
+    assert recovered.input_id == "new-input" and (await read(recovered))[-1]["text"] == "놓친 답"
+
+
+@async_test
+async def test_recovery_preserves_original_input_independently_in_each_session():
+    received = []
+    runner = SimpleNamespace(auto_turn_listener=received.append, _forget_start=lambda stored: None)
+    listener = auto_turns.AutoTurns(runner)
+    sessions = [SessionRef("mira", "one"), SessionRef("mira", "two"), SessionRef("nova", "one")]
+    snapshot = {"messages": recorded_turn("sample-same-input", "자동 답", time.time()), "pending": []}
+    for _ in range(2):
+        for ref in sessions:
+            listener.on_event(ref.profile, ref.hermes_session_id, {"type": "_recovered", "payload": {"snapshot": snapshot}})
+    assert [(turn.session, turn.input_id) for turn in received] == [(ref, "sample-same-input") for ref in sessions]
+    assert [(await read(turn))[-1]["text"] for turn in received] == ["자동 답"] * len(sessions)
+
+
+@async_test
+async def test_an_unknown_event_does_not_close_the_open_automatic_turn():
+    d = Direct()
+    d.start("running")
+    d.emit("message.delta", "unresolved", text="관계없는 늦은 이벤트")
+    d.emit("message.complete", "running", status="complete", text="실제 답")
+    (turn,) = d.turns
+    assert (await read(turn))[-1]["text"] == "실제 답"
+
+
+@pytest.mark.parametrize("completed", [False, True])
+@async_test
+async def test_an_already_handed_input_with_another_admission_does_not_replace_the_open_turn(completed):
+    d = Direct()
+    d.start("first")
+    if completed:
+        d.emit("message.complete", "first", status="complete", text="첫 답")
+        d.start("next")
+    active = "next" if completed else "first"
+    d.emit("message.start", "duplicate")
+    d.pending(row(active), row("duplicate", "auto-first", automation=True))
+    d.emit("message.complete", "duplicate", status="complete", text="중복 답")
+    d.emit("message.complete", active, status="complete", text="진행 중이던 차례의 답")
+    assert [turn.admission_id for turn in d.turns] == (["first", "next"] if completed else ["first"])
+    assert (await read(d.turns[-1]))[-1]["text"] == "진행 중이던 차례의 답"
+
+
+@async_test
+async def test_steering_admission_does_not_close_or_replace_an_automatic_turn():
+    d = Direct()
+    d.submit("dlv_1", "base")
+    d.start("base", "dlv_1")
+    d.emit("message.complete", "base", status="complete", text="원래 답")
+    d.start("running")
+    d.pending(row("running"), row("steer", "dlv_steered", steering=True))
+    d.emit("message.complete", "steer", outcome="steered")
+    d.emit("message.complete", "running", status="complete", text="끼워 넣은 글 이후 답")
+    d.start("following")
+    current, following = d.turns
+    assert (await read(current))[-1]["text"] == "끼워 넣은 글 이후 답"
+    assert current.after == following.after == "dlv_1"
+
+
+@async_test
+async def test_conflicting_history_cannot_supply_the_open_turn_with_an_answer():
+    d = Direct()
+    d.start("open")
+    d.cut()
+    ended = int(time.time()) - 1
+    first = recorded_turn("auto-open", "첫 결과", ended)
+    conflict = recorded_turn("auto-open", "다른 결과", ended)
+    stopped = recorded_turn("stopped", "", ended, reason="interrupted")
+    d.rejoin(*first, *conflict, *stopped)
+    d.cut()
+    d.rejoin(*recorded_turn("stopped", "중단 뒤 늦은 결과", ended))
+    (turn,) = d.turns
+    assert (await read(turn))[-1]["status"] == "error"
 
 
 def test_after_is_the_last_started_delivery_not_a_submitted_one():
@@ -287,11 +393,14 @@ async def test_next_start_closes_a_turn_whose_completion_was_missed():
     d.start("a1")  # 같은 차례의 시작을 다시 받음
     d.emit("message.delta", "a1", text="중간")
     d.start("t1", "tui-1")
+    assert "s" not in d.runner._token_starts  # noqa: SLF001 - 놓친 차례가 쓴 양이 다음 턴에 붙지 않는다
     d.emit("message.complete", "a1", text="늦은 완료", status="complete")
-    events = await read(d.turns[0])
+    d.cut()
+    d.rejoin(*recorded_turn("auto-a1", "늦은 완료", time.time()), rows=[row("t1", "tui-1")])
+    (turn,) = d.turns
+    events = await read(turn)
     assert [e["type"] for e in events] == ["started", "started", "delta", "completed"]
     assert events[-1]["status"] == "error" and events[-1]["tokens"] is None
-    assert "s" not in d.runner._token_starts  # noqa: SLF001 - 놓친 차례가 쓴 양이 다음 턴에 붙지 않는다
 
 
 @pytest.mark.parametrize("replayed", [True, False])
@@ -372,6 +481,14 @@ async def test_interrupt_is_sent_once_per_generation_even_when_called_together()
     await d.interrupt(4)
     await d.interrupt(5)
     assert d.sent == [("session.interrupt", 4), ("session.interrupt", 5)]
+
+
+@async_test
+async def test_a_new_epoch_can_interrupt_a_reused_generation():
+    d = Direct()
+    for epoch in ("first", "first", "restarted", "restarted"):
+        await d.interrupt(4, epoch)
+    assert d.sent == [("session.interrupt", 4), ("session.interrupt", 4)]
 
 
 @async_test
