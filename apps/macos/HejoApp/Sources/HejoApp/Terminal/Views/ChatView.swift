@@ -791,10 +791,11 @@ struct MessageList: View {
             + ticketMark
         // 고객 카드 버튼은 주제의 마지막 메시지가 카드일 때 그 카드 아래에만 보인다.
         let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
+        let gate = gateCode
         // 조용한 답은 행을 만들지 않는다(카드 버튼 판정은 위처럼 전체 목록 기준 그대로).
         let keys = rows.filter { !SilentReply.isSilent($0.message) }.map { row in
             MessageRowKey(
-                row: row, members: members, gate: gateCode,
+                row: row, members: members, gate: gate,
                 cardButtons: activeButtons?.messageID == row.message.id ? (activeButtons?.labels ?? []) : [],
                 target: target(destination, id: row.message.id))
         }
@@ -1033,7 +1034,7 @@ struct MessageList: View {
         var ids: [String] = []
         // 대기 카드(순번 없음)는 불러온 글이 아니다.
         if moved, let first = new.first, first.seq != nil { ids.append(first.id) }
-        if new.bottom, moved || !old.bottom, let last { ids.append(last) }
+        if new.bottom, moved || !old.bottom, let last, last != ids.first { ids.append(last) }
         return ids
     }
 

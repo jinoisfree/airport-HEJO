@@ -444,6 +444,7 @@ import Testing
         #expect(MessageList.appeared(from: view("a"), to: view("a", bottom: true), last: "z") == ["z"])
         #expect(MessageList.appeared(from: view("a", bottom: true), to: view("a", bottom: true), last: "z").isEmpty)
         #expect(MessageList.appeared(from: view("a", bottom: true), to: view("k", bottom: true), last: "z") == ["k", "z"])
+        #expect(MessageList.appeared(from: view(nil), to: view("a", bottom: true), last: "a") == ["a"])
         #expect(MessageList.appeared(from: view("a"), to: view("a", bottom: true), last: nil).isEmpty, "더 받을 글이 없다")
     }
 }

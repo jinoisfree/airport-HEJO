@@ -167,7 +167,10 @@ import Testing
 
     // MARK: 이벤트
 
-    private final class Counter { var value = 0 }
+    private final class Counter {
+        var value = 0
+        var deltaIndex = 0
+    }
     private let ids = Counter()
 
     private func nextID() -> String {
@@ -185,6 +188,12 @@ import Testing
         try #require(await waitUntil { (m.messages.items.last?.activities.count ?? 0) == before + count }, "활동 이벤트가 모델에 반영되지 않았다")
     }
 
+    private func emitDelta(_ text: String, to h: TerminalHarness) {
+        let data = #"{"topic_id":"topic_b","message_id":"msg_run","delivery_id":"dlv_run","author_profile":"atlas","index":\#(ids.deltaIndex),"text":"\#(Self.jsonEscaped(text))"}"#
+        h.server.emit("message.delta", id: nextID(), data: data)
+        ids.deltaIndex += 1
+    }
+
     /// 긴 조각 `count`개를 보내고 모델의 마지막 글 길이로 반영을 확인한다.
     private func emitLongDeltas(_ h: TerminalHarness, count: Int) async throws {
         let m = h.model
@@ -193,8 +202,7 @@ import Testing
         for _ in 0..<count {
             let text = Self.longText("조각 \(ids.value + 1)")
             expected += text.count
-            let data = #"{"topic_id":"topic_b","message_id":"msg_run","delivery_id":"dlv_run","author_profile":"atlas","index":\#(ids.value),"text":"\#(Self.jsonEscaped(text))"}"#
-            h.server.emit("message.delta", id: nextID(), data: data)
+            emitDelta(text, to: h)
         }
         try #require(await waitUntil { m.messages.items.last?.id == "msg_run" && m.messages.items.last?.text.count == expected },
                      "조각이 모델에 반영되지 않았다(마지막 글 길이 \(m.messages.items.last?.text.count ?? -1), 기대 \(expected))")
@@ -222,6 +230,11 @@ import Testing
         let window = show(h.model)
         defer { window.orderOut(nil); window.contentView = nil }
         let start = try await openRunningTopic(h, window, lastID: lastID)
+        if lastID == "msg_run" {
+            // 첫 조각은 GET 응답에 이미 들어 있다. 0번부터 재생해 이후 조각의 위치를 맞춘다.
+            let opening = try #require(h.model.messages.items.last?.text)
+            emitDelta(opening, to: h)
+        }
         try await body(h, window, start)
     }
 
@@ -247,8 +260,7 @@ import Testing
     private func emitOneCharDelta(_ h: TerminalHarness) async throws {
         let m = h.model
         let expected = (m.messages.items.last?.text.count ?? 0) + 1
-        let data = #"{"topic_id":"topic_b","message_id":"msg_run","delivery_id":"dlv_run","author_profile":"atlas","index":\#(ids.value),"text":"가"}"#
-        h.server.emit("message.delta", id: nextID(), data: data)
+        emitDelta("가", to: h)
         try #require(await waitUntil { m.messages.items.last?.id == "msg_run" && m.messages.items.last?.text.count == expected },
                      "1자 조각이 모델에 반영되지 않았다(마지막 글 길이 \(m.messages.items.last?.text.count ?? -1), 기대 \(expected))")
     }

@@ -241,13 +241,15 @@ struct DeparturesBoard: View {
     private var screenVisible: Bool { windowVisible && isEnabled }
 
     var body: some View {
+        let topics = model.boardTopics
+        let arrangedTopics = rowOrder.arranged(topics)
         VStack(spacing: 0) {
             header
             TopicGroupShelf(model: model)
             // 목록의 스크롤 영역이 위로 조금 겹치므로, 머리줄이 앞에 있어야 '모두 고르기' 단추가 온전히 눌린다.
-            columns.zIndex(1)
-            list
-            if let bulk = model.topicBulk { bulkBar(bulk) }
+            columns(isEmpty: topics.isEmpty).zIndex(1)
+            list(topics: arrangedTopics)
+            if let bulk = model.topicBulk { bulkBar(bulk, rows: topics) }
         }
         .padding(EdgeInsets(top: 12, leading: CenterMetrics.boardPadding, bottom: 4, trailing: CenterMetrics.boardPadding))
         .frame(maxHeight: .infinity)
@@ -256,16 +258,16 @@ struct DeparturesBoard: View {
         .foregroundStyle(TerminalPalette.boardText)
         .background(WindowVisibilityReader { windowVisible = $0 })
         .background(WindowVisibilityReader(requiresKey: true) { front = $0 })
-        .onChange(of: FlightFeed(entries: model.boardTopics.map(model.waitingEntry), screenVisible: screenVisible), initial: true) { _, feed in
+        .onChange(of: FlightFeed(entries: topics.map(model.waitingEntry), screenVisible: screenVisible), initial: true) { _, feed in
             flights.follow(feed.entries, screenVisible: feed.screenVisible)
         }
         // 포인터를 움직이거나 누르는 동안에는 TopicRowOrder와 함께 자동 높이 변경을 보류한다.
         .onChange(of: rowOrder.held ? nil : TaskFeed(source: GroupSource(project: model.selectedProjectID,
                                                                        connection: model.pluginClient?.connectionID),
                                                      initialPageLoaded: model.topics.hasLoadedInitialPage,
-                                                     topics: model.boardTopics),
+                                                     topics: topics),
                   initial: true) { _, feed in
-            if let feed { follow(feed) }
+            if let feed { follow(feed, topics: arrangedTopics) }
         }
         .topicDeleteAlert($pendingDeletion)
         .task(id: GroupSource(project: model.selectedProjectID, connection: model.pluginClient?.connectionID)) { model.openTopicGroups() }
@@ -276,16 +278,15 @@ struct DeparturesBoard: View {
         let connection: UUID?
     }
 
-    private func follow(_ feed: TaskFeed) {
+    private func follow(_ feed: TaskFeed, topics: [Topic]) {
         let next = model.subtaskBoard.receive(feed.tasks, animate: screenVisible, now: Date.timeIntervalSinceReferenceDate)
         let animate = loadedFoldPage == feed.source && feed.initialPageLoaded
         if feed.initialPageLoaded { loadedFoldPage = feed.source }
-        setFolds(next, animate: animate)
+        setFolds(next, animate: animate, topics: topics)
     }
 
-    private func setFolds(_ next: [String: SubtaskFold], animate: Bool) {
+    private func setFolds(_ next: [String: SubtaskFold], animate: Bool, topics: [Topic]) {
         guard next != folds else { return }
-        let topics = rowOrder.arranged(model.boardTopics)
         let anchor = scroll.firstTitle
         var above = anchor != nil
         var preserve = false
@@ -362,7 +363,7 @@ struct DeparturesBoard: View {
 
     /// 선택 모드를 켜는 단추(C7). FLIGHT 열 이름 앞의 작은 체크 동그라미라 머리줄 폭을 늘리지 않는다.
     /// 선택 모드에서는 줄 앞 체크 칸과 같은 자리라 '모두 고르기'와 짝이 맞는다.
-    private var selectButton: some View {
+    private func selectButton(isEmpty: Bool) -> some View {
         Button { model.submit(model.topicBulk == nil ? .startTopicBulk(checking: nil) : .endTopicBulk) } label: {
             Image(systemName: model.topicBulk == nil ? "checklist" : "xmark.circle")
                 .font(.system(size: 11, weight: .medium))
@@ -371,14 +372,13 @@ struct DeparturesBoard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.hejo)
-        .disabled(model.boardTopics.isEmpty && model.topicBulk == nil)
+        .disabled(isEmpty && model.topicBulk == nil)
         .help(model.topicBulk == nil ? TopicBulkText.startMenuTitle : TopicBulkText.cancelTitle)
         .accessibilityLabel(model.topicBulk == nil ? TopicBulkText.startMenuTitle : TopicBulkText.cancelTitle)
     }
 
     /// 선택 모드의 아래 막대(C7): 고른 개수 · 전체 선택 · 취소, 그 아래 고정 · 옮기기 · 보관 · 삭제. 삭제는 확인 카드를 거친다.
-    private func bulkBar(_ bulk: TopicBulk) -> some View {
-        let rows = model.boardTopics
+    private func bulkBar(_ bulk: TopicBulk, rows: [Topic]) -> some View {
         let visible = rows.map(\.id)
         let allChecked = !visible.isEmpty && Set(visible).isSubset(of: bulk.checked)
         let chosen = rows.filter { bulk.isChecked($0.id) }
@@ -446,10 +446,10 @@ struct DeparturesBoard: View {
         Text(title).font(.mono(9, .medium)).tracking(1.4).lineLimit(1).fixedSize()
     }
 
-    var columns: some View {
+    private func columns(isEmpty: Bool) -> some View {
         BoardColumns {
             HStack(spacing: 3) {
-                selectButton
+                selectButton(isEmpty: isEmpty)
                 Self.columnLabel("FLIGHT")
             }
         } subject: {
@@ -464,9 +464,8 @@ struct DeparturesBoard: View {
     private func rank(_ topic: Topic) -> Int { TopicOrder.rank(topic, unread: model.isTopicUnread(topic.id)) }
 
     /// 지금 볼 것, 고정, 나머지의 세 칸. 찾거나 고른 묶음 안에서도 같은 순서다. 고정한 줄은 내려도 위에 남는다.
-    private var list: some View {
+    private func list(topics: [Topic]) -> some View {
         let state = model.topics
-        let topics = rowOrder.arranged(model.boardTopics)
         let rows = Array(topics.enumerated())
         let ranks = topics.map { rowOrder.rank(of: $0.id, now: rank($0)) }
         let parts = (0...2).map { part in rows.filter { ranks[$0.offset] == part } }
@@ -484,7 +483,7 @@ struct DeparturesBoard: View {
                     }
                     Section {
                         ForEach(parts[2], id: \.element.id) { index, topic in row(topic, at: index, rank: 2, count: topics.count) }
-                        footer(state)
+                        footer(state, isEmpty: topics.isEmpty)
                     } header: {
                         if !parts[1].isEmpty {
                             VStack(spacing: 0) {
@@ -559,7 +558,7 @@ struct DeparturesBoard: View {
             toggle: {
                 var next = folds
                 next[topic.id] = model.subtaskBoard.toggle(topic.id)
-                setFolds(next, animate: true)
+                setFolds(next, animate: true, topics: rowOrder.arranged(model.boardTopics))
             }
         ) { departure in
             Button {
@@ -612,8 +611,8 @@ struct DeparturesBoard: View {
         }
     }
 
-    @ViewBuilder private func footer(_ state: ListState<Topic>) -> some View {
-        if model.topicGroups.isNarrowed { narrowedFooter } else if let failure = state.failure {
+    @ViewBuilder private func footer(_ state: ListState<Topic>, isEmpty: Bool) -> some View {
+        if model.topicGroups.isNarrowed { narrowedFooter(isEmpty: isEmpty) } else if let failure = state.failure {
             RetryRow(message: "주제를 불러오지 못했어요 · \(failure.error.description)") { model.submit(.retryTopics) }.padding(.top, 8)
         } else if state.phase == .loadingInitial || state.phase == .loadingBelow {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(10)
@@ -625,7 +624,7 @@ struct DeparturesBoard: View {
 }
 
 extension DeparturesBoard {
-    @ViewBuilder fileprivate var narrowedFooter: some View {
+    @ViewBuilder fileprivate func narrowedFooter(isEmpty: Bool) -> some View {
         let desk = model.topicGroups
         if let failure = desk.readFailure {
             RetryRow(message: "주제를 모두 읽지 못했어요 · \(failure)") { desk.retry() }.padding(.top, 8)
@@ -635,7 +634,7 @@ extension DeparturesBoard {
                 Text("더 찾는 중").font(.system(size: 12)).foregroundStyle(TerminalPalette.boardDim)
             }
             .frame(maxWidth: .infinity).padding(10)
-        } else if model.boardTopics.isEmpty {
+        } else if isEmpty {
             if desk.hasSearch, model.boardCounts?.all == 0 {
                 emptyNote("일치하는 주제가 없어요", "검색 지우기") { desk.find("") }
             } else if model.topicFilter != .all {
