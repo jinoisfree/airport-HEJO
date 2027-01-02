@@ -18,6 +18,7 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
     @ViewBuilder let attachment: () -> Attachment
     @ViewBuilder let context: () -> Context
     @Local private var showsContext = false
+    @Local private var input = ComposerInputReference()
     @Environment(\.palette) private var palette
     @Environment(\.isLightTerminal) private var isLight
     @Environment(\.composerCompositionChanged) private var compositionChanged
@@ -61,6 +62,11 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
         field.onCompositionChange = compositionChanged
         field.textColor = NSColor(palette.composerInk)
         field.onEmptyTab = prefix?.toggle
+        let ready = field.onEditorReady
+        field.onEditorReady = { [input] coordinator in
+            input.coordinator = coordinator
+            ready?(coordinator)
+        }
         if isLight {
             field.expandsFromSingleLine = true
             field.maxLines = 6
@@ -80,9 +86,14 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
         // 첨부 상태는 보내기 가능 여부만 바꾼다. 대기 전송이 없는 화면은 정지를 유지한다.
         let empty = bindings.text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let stopping = bindings.running && (!allowsQueuedSend || empty)
+        // 단추 누름은 초점을 옮기지 않는다. 조합 중인 마지막 글자를 확정한 뒤 보낸다(조합 중 Enter는 키 규칙이 막는다).
+        let send = { [input, bindings] in
+            input.coordinator?.textView?.finishMarkedTextForTransition()
+            bindings.send()
+        }
         return ComposerSendButton(side: side, enabled: stopping || bindings.canSend, size: 32,
                                   stopping: stopping, pressTime: pressTime,
-                                  action: stopping ? bindings.stop : bindings.send)
+                                  action: stopping ? bindings.stop : send)
             .help(stopping ? "답 멈추기 (Esc)" : sendHelp)
             .accessibilityLabel(stopping ? "정지" : "보내기")
             .accessibilityIdentifier(stopping ? "composer.stop" : "composer.send")
@@ -104,6 +115,11 @@ struct SharedComposer<Header: View, Attachment: View, Context: View>: View {
         .accessibilityIdentifier("composer.context")
         .popover(isPresented: $showsContext, arrowEdge: .top, content: context)
     }
+}
+
+@MainActor
+private final class ComposerInputReference {
+    weak var coordinator: ComposerTextView.Coordinator?
 }
 
 private struct ComposerCompositionChangedKey: EnvironmentKey {

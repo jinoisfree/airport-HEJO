@@ -326,6 +326,57 @@ struct HeadDevSessionTests {
         #expect(workspace.timeline.map(\.summary) == ["복구된 대화"] && workspace.draftText("L") == "남은 초안")
     }
 
+    // 일시 실패 동안에는 화면을 두고 보내기·승인만 막는다. 다음 상태를 읽으면 다시 열린다.
+    @Test(arguments: [HejoError.connectionFailed(.timeout), .http(status: 500, ServerMessage()),
+                      .internalError(ServerMessage())])
+    func aTransientReadFailureHoldsSendingAndApproval(failure: HejoError) async {
+        let fake = FakeStudioSessionClient()
+        let job = F.leadJob("L", proposals: [F.proposal("g")], topicID: "topic-L")
+        let session = await make(fake, jobs: [job])
+        let workspace = session.workspace
+        let healthy = F.status(job, timeline: [(1, "lead_message", "user", "이전 대화")])
+        await fake.scriptStatus("L", .success(healthy))
+        await fake.scriptStatus("L", .failure(failure))
+        await session.attach(link())
+        workspace.text = "남은 초안"
+        #expect(workspace.canSend && workspace.pushBlocker == nil)
+
+        await workspace.refreshStatus()
+        #expect(workspace.transientStatusFailure != nil)
+        #expect(HubPairedMonitor.mountedJob(link: link(), workspace: workspace)?.jobID == "L")
+        #expect(HubPairedMonitor.matchingJob(link: link(), workspace: workspace) == nil)
+        #expect(!workspace.canSend && workspace.sendBlocker != nil && workspace.pushBlocker != nil)
+        await workspace.send()
+        workspace.openPushReview()
+        #expect(await workspace.flow("transition", input: [:]) == nil)
+        #expect(await workspace.answer(questionID: "q-1", answers: nil, actionID: "allow") == false)
+        #expect(await workspace.proposal("g", action: "accept") == false)
+        #expect(workspace.reviewing == nil && workspace.text == "남은 초안")
+        for command in ["message", "flow", "question", "proposal"] { #expect(await fake.count(command) == 0) }
+
+        await fake.scriptStatus("L", .success(healthy))
+        await workspace.refreshStatus()
+        await workspace.refreshStatus()
+        #expect(workspace.canSend && workspace.pushBlocker == nil)
+        workspace.openPushReview()
+        #expect(workspace.reviewing?.jobID == "L")
+    }
+
+    @Test func aFailedReadHoldsScopeApproval() async {
+        let fake = FakeStudioSessionClient()
+        let job = F.job("L", topicID: "topic-L", access: "approve", scope: F.proposed())
+        let session = await make(fake, jobs: [job])
+        let workspace = session.workspace
+        await fake.scriptStatus("L", .success(F.status(job)))
+        await fake.scriptStatus("L", .failure(HejoError.connectionFailed(.timeout)))
+        await session.attach(link())
+        #expect(workspace.approveBlocker == nil)
+        await workspace.refreshStatus()
+        #expect(workspace.approveBlocker != nil)
+        await workspace.approveScope()
+        #expect(await fake.count("approve_scope") == 0)
+    }
+
     @Test(arguments: ["message", "resume", "approve_scope"], [401, 403])
     func writeAccessDenialLocksTheRoomAndKeepsTheDraft(command: String, status: Int) async {
         let fake = FakeStudioSessionClient()

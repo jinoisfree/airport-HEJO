@@ -238,6 +238,70 @@ extension HubRefreshTests {
         #expect(h.server.sent("POST", "/studio/jobs").count == 1)
     }
 
+    // 일시 단절과 일부만 읽은 목록은 제거 확인이 아니다. 보낸 지시의 결과는 원래 대상에 남는다.
+    @Test(arguments: ["disconnected", "recovered", "partial"])
+    func aTransientListGapRecordsTheSentInstruction(mode: String) async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let hub = DevHub()
+        func list(_ ids: [String], skipped: Int = 0) throws -> HubList {
+            let json = listJSON(ids).dropLast() + #","skipped":\#(skipped)}"#
+            return try JSONDecoder().decode(HubList.self, from: Data(json.utf8))
+        }
+        let both = try list(["a", "b"])
+        hub.apply(both)
+        hub.selected = "demo/a"
+        hub.draft = "보낸 지시"
+        h.server.plugin("POST", "/studio/jobs", .ok(#"{"state":"accepted"}"#))
+        let gate = h.server.gate("POST", "/studio/jobs")
+        defer { gate.open() }
+        let send = try #require(hub.send(client))
+        try #require(await waitUntil { h.server.sent("POST", "/studio/jobs").count == 1 })
+
+        if mode == "partial" { hub.apply(try list(["b"], skipped: 1)) }
+        else { hub.apply(nil) }
+        #expect(!hub.canSend)
+        if mode != "disconnected" { hub.apply(both) }
+        gate.open()
+        await send.value
+        hub.apply(both)
+
+        #expect(hub.messages == ["보낸 지시\n접수됨"])
+        #expect(hub.draft.isEmpty && !hub.canSend)
+        #expect(h.server.sent("POST", "/studio/jobs").count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func aTransientListGapRecordsTheSentAnswer(recovered: Bool) async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let client = try #require(h.model.pluginClient)
+        let hub = DevHub()
+        let snapshot = try JSONDecoder().decode(HubList.self, from: Data(listJSON(["a"]).utf8))
+        hub.apply(snapshot)
+        let a = try #require(hub.items.first)
+        let detail = try page()
+        h.server.plugin("POST", "/studio/jobs") { request in
+            request.json["command"] == .string("hub_answer") ? .ok(#"{"state":"accepted"}"#) : .ok(detail)
+        }
+        await hub.details.read(a, client: client)
+        let card = try #require(hub.details.page(a)?.questions.first)
+        let gate = h.server.gate("POST", "/studio/jobs")
+        defer { gate.open() }
+        hub.details.answer(card, item: a, client: client, action: "accept")
+        try #require(await waitUntil { h.server.sent("POST", "/studio/jobs").count == 2 })
+
+        hub.apply(nil)
+        if recovered { hub.apply(snapshot) }
+        gate.open()
+        try #require(await waitUntil { !hub.work.answering })
+
+        #expect(hub.work.settled == [card.fingerprint])
+        #expect(hub.details.notices[a.id]?.contains("전달했어요") == true)
+        #expect(h.server.sent("POST", "/studio/jobs").filter { $0.json["command"] == .string("hub_answer") }.count == 1)
+    }
+
     @Test(arguments: [401, 403]) func deniedListClearsPreviouslyAllowedDetail(_ status: Int) async throws {
         let h = await TerminalHarness.make()
         defer { h.cleanup() }

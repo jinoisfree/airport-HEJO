@@ -44,14 +44,17 @@ struct HubPairedMonitor: Identifiable, Equatable {
     let canOpen: Bool
     let note: String?
 
+    /// 최신 상태까지 확인한 짝. 상태 표시와 작업 전환에 쓴다.
     @MainActor static func matchingJob(link: DevLink, workspace: StudioWorkspaceModel?) -> StudioDevJob? {
-        guard let workspace, workspace.statusError == nil else { return nil }
-        return verifiedJob(link: link, workspace: workspace)
+        guard let workspace, workspace.statusError == nil, workspace.listError == nil else { return nil }
+        return mountedJob(link: link, workspace: workspace)
     }
 
-    @MainActor static func verifiedJob(link: DevLink, workspace: StudioWorkspaceModel?) -> StudioDevJob? {
-        guard let workspace, workspace.listError == nil, workspace.developer == link.lead,
-              workspace.selectedID == link.jobID, let job = workspace.selectedJob,
+    /// 팀장 화면을 올려 둘 짝. 일시적인 읽기 실패에는 내리지 않고(보내기·승인은 모델이 막는다),
+    /// 권한 상실·짝 불일치·확인할 수 없는 작업에서만 내린다.
+    @MainActor static func mountedJob(link: DevLink, workspace: StudioWorkspaceModel?) -> StudioDevJob? {
+        guard let workspace, workspace.statusError == nil || workspace.transientStatusFailure != nil,
+              workspace.developer == link.lead, workspace.selectedID == link.jobID, let job = workspace.selectedJob,
               job.jobID == link.jobID, job.topicID == link.topicID, job.developer == link.lead,
               job.isLead, job.lead?.profile == link.lead, !job.isArchived else { return nil }
         return job
@@ -212,7 +215,7 @@ struct HubAnswerKey: Hashable {
             listComplete = false
             listNotice = "연결 끊김"
             fresh = []
-            details.listed([])
+            details.dropPages()
             for i in listed.indices { listed[i].state = "disconnected" }
             return
         }
@@ -220,13 +223,14 @@ struct HubAnswerKey: Hashable {
         listGeneration = work.accessGeneration
         var seen = Set<String>()
         let items = page.items.filter { seen.insert($0.id).inserted }
-        details.listed(items)
+        let complete = (page.skipped ?? 0) == 0
+        details.listed(items, complete: complete)
         let sorted = items.sorted { $0.monitorState == .waiting && $1.monitorState != .waiting }
         let now = Set(sorted.filter { $0.monitorState == .waiting }.map(\.id))
         if !gates.isEmpty { fresh = fresh.intersection(now).union(now.subtracting(previous)) }
         for item in sorted where gates[item.id] == nil { gates[item.id] = gates.count + 1 }
         if listed != sorted { listed = sorted }
-        listComplete = (page.skipped ?? 0) == 0
+        listComplete = complete
         listNotice = listComplete ? "" : "개발 목록 일부를 읽지 못했어요."
     }
 
@@ -296,7 +300,7 @@ struct HubAnswerKey: Hashable {
             if details.access(for: id) == access { revokeAccess() }
             return
         } catch HejoError.notFound, HejoError.http(404, _) {
-            if details.access(for: id) == access, let current = items.first(where: { $0.id == id }) { details.deny(current) }
+            if details.access(for: id) == access { details.deny(item) }
             return
         } catch { reply = nil }
         guard details.access(for: id) == access else { return }

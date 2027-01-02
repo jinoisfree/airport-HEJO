@@ -539,7 +539,9 @@ private struct FlipHost: View {
     }
 
     /// `jobs`에 짝인 작업(`L`)이 없으면 뒷면은 '여는 중'이다.
-    init(jobs: [StudioDevJob] = [PairedChat.leadJob()], reduceMotion: Bool = true, opensFromList: Bool = false) async {
+    /// `unreadStatus`면 상태 조회가 실패한 채 작업 영역을 처음 연다.
+    init(jobs: [StudioDevJob] = [PairedChat.leadJob()], reduceMotion: Bool = true, opensFromList: Bool = false,
+         unreadStatus: Bool = false) async {
         let project = ControlRoomScene.projectID
         let paired = Self.topic()
         let other = Fixture.topic("topic_b", project: project, title: "견적 정리", no: 2)
@@ -566,6 +568,7 @@ private struct FlipHost: View {
         harness.model.navigation.context = context
         let client = FakeStudioSessionClient()
         await client.setJobs(jobs)
+        if unreadStatus { await client.scriptStatus("L", .failure(HejoError.connectionFailed(.timeout))) }
         let opened = HeadDevSession(client: client, server: { "server-1" }, interval: .milliseconds(50))
         _ = harness.model.devRooms.session(topicID: "topic_a", link: Self.link) { opened }
         // 가짜 연결을 준비한다. 작업 영역은 창이 보이면 같은 연결을 꺼낸다.
@@ -805,6 +808,88 @@ private struct FlipHost: View {
         #expect(chat.side == .dev && chat.flipEnabled == false)
         chat.h.model.overlay = nil
         #expect(await chat.wait(for: .tower))
+    }
+
+    // T20-5: 팀장에게 쓰는 중의 상태 조회 실패와 가림은 편집기를 바꾸지 않고 보내기만 막는다.
+    @Test(arguments: [false, true]) func aTransientInterruptionKeepsTheLeadEditor(covered: Bool) async throws {
+        let chat = await PairedChat()
+        defer { chat.close() }
+        try #require(await chat.openDevSide(draft: ""))
+        let workspace = chat.session.workspace
+        let window = try #require(chat.window as? CoverableWindow)
+        try #require(await waitUntil { workspace.visible && window.firstResponder is ComposerNSTextView })
+        let editor = try #require(window.firstResponder as? ComposerNSTextView)
+        editor.setMarkedText("ㅎ", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(editor.hasMarkedText() && workspace.inputComposing)
+
+        if covered {
+            window.isCovered = true
+            try #require(await waitUntil { !workspace.visible })
+        } else {
+            await chat.fake.scriptStatus("L", .failure(HejoError.connectionFailed(.timeout)))
+            try #require(await waitUntil { workspace.transientStatusFailure != nil })
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(editor.window === window && window.firstResponder === editor)
+        #expect(workspace.text == "ㅎ")
+
+        if covered {
+            window.isCovered = false
+            try #require(await waitUntil { workspace.visible })
+        } else {
+            #expect(editor.hasMarkedText() && workspace.inputComposing)
+            #expect(!workspace.canSend && workspace.sendBlocker != nil)
+            await workspace.send()
+            await chat.fake.scriptStatus("L", .success(StudioFixture.status(PairedChat.leadJob())))
+            try #require(await waitUntil { workspace.statusError == nil })
+            #expect(editor.hasMarkedText() && workspace.canSend)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(editor.window === window && window.firstResponder === editor)
+        #expect(await chat.fake.count("message") == 0)
+    }
+
+    // 검토 창이 열린 채의 실패·가림은 창을 닫지 않는다.
+    @Test(arguments: [false, true]) func aTransientInterruptionKeepsTheOpenReview(covered: Bool) async throws {
+        let chat = await PairedChat()
+        defer { chat.close() }
+        try #require(await chat.openDevSide(draft: ""))
+        let workspace = chat.session.workspace
+        let window = try #require(chat.window as? CoverableWindow)
+        workspace.reviewing = try #require(workspace.selectedJob)
+        defer { workspace.reviewing = nil }
+        try #require(await waitUntil { window.attachedSheet != nil })
+        let sheet = try #require(window.attachedSheet)
+
+        if covered {
+            window.isCovered = true
+            try #require(await waitUntil { !workspace.visible })
+        } else {
+            await chat.fake.scriptStatus("L", .failure(HejoError.connectionFailed(.timeout)))
+            try #require(await waitUntil { workspace.transientStatusFailure != nil })
+        }
+        try await Task.sleep(for: .seconds(1))
+        #expect(window.attachedSheet === sheet && workspace.reviewing != nil)
+    }
+
+    // 상태를 읽지 못한 연결로 들어온 개발실 창도 복구 뒤의 누름에 반응한다.
+    @Test func theWindowBuiltDuringAFailureOpensAfterRecovery() async throws {
+        let chat = await PairedChat(unreadStatus: true)
+        defer { chat.close() }
+        let workspace = chat.session.workspace
+        func window() -> StudioViewLabels.Node? {
+            StudioViewLabels.nodes(chat.window).first { $0.identifier == "chat.devRoomWindow" }
+        }
+        try #require(await waitUntil(timeout: .seconds(10)) { workspace.statusError != nil && window() != nil })
+        await chat.fake.scriptStatus("L", .success(StudioFixture.status(PairedChat.leadJob())))
+        try #require(await waitUntil(timeout: .seconds(10)) { workspace.statusError == nil && window()?.enabled == true })
+        for _ in 0..<3 where chat.side != .dev {
+            guard let button = window() else { break }
+            await RowInteraction.click(chat.window, AXNode(element: button.element))
+            _ = await waitUntil(timeout: .seconds(2)) { chat.side == .dev }
+        }
+        #expect(await chat.wait(for: .dev))
     }
 
     // AC-27: 필터를 바꿔 같은 주제의 내용이 잠시 없어도 보던 뒷면과 초안이 그대로다. 그동안은 갱신을 멈춘다.

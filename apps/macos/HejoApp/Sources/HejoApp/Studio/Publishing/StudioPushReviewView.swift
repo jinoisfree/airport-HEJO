@@ -178,14 +178,18 @@ struct StudioPushReviewView: View {
     private let clipboard: any SettingsClipboard
     private let openDevices: () -> Void
     private let close: () -> Void
+    /// 부른 화면이 지금 승인을 막는 이유. 내용은 그대로 두고 최종 버튼만 끈다.
+    private let hold: @MainActor () -> String?
     @SettingsLocal private var openingDevices = false
 
     init(job: StudioDevJob, client: any PushReviewClient, clipboard: any SettingsClipboard = SystemSettingsClipboard(),
-         openDevices: @escaping () -> Void, close: @escaping () -> Void) {
+         openDevices: @escaping () -> Void, close: @escaping () -> Void,
+         hold: @escaping @MainActor () -> String? = { nil }) {
         storage = State(initialValue: StudioPushReviewModel(job: job, client: client))
         self.clipboard = clipboard
         self.openDevices = openDevices
         self.close = close
+        self.hold = hold
     }
 
     var body: some View {
@@ -214,6 +218,9 @@ struct StudioPushReviewView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 status.fixedSize(horizontal: false, vertical: true)
+                if let reason = hold() {
+                    Text(verbatim: reason).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
                 actions
             }
             .padding()
@@ -305,7 +312,7 @@ struct StudioPushReviewView: View {
                 .studioControl("studio.push.close", "닫기")
             if canApprove {
                 Button("푸시 승인") { Task { await model.confirm() } }
-                    .disabled(!model.canConfirm)
+                    .disabled(!model.canConfirm || hold() != nil)
                     .studioControl("studio.push.approve", "푸시 승인")
             }
         }

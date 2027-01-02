@@ -20,23 +20,12 @@ struct DevRoomBackView: View {
     var body: some View {
         let workspace = session.workspace
         if let settings = model.navigation.context?.agents {
-            // 목록을 받는 동안 다른 작업이 잠깐 골라질 수 있다. 짝인 작업이 잡힌 뒤에만 조작할 수 있게 한다.
-            if workspace.visible, HubPairedMonitor.matchingJob(link: link, workspace: workspace) != nil {
+            // 목록을 받는 동안 다른 작업이 잠깐 골라질 수 있다. 짝인 작업이 잡힌 뒤에만 올린다.
+            // 일시 실패와 가림에는 같은 화면을 두어 쓰는 중인 글과 검토 창을 지킨다.
+            if HubPairedMonitor.mountedJob(link: link, workspace: workspace) != nil {
                 StudioWorkspaceChat(model: settings, workspace: workspace, push: SettingsPushReviewClient(model: settings),
                                     hire: nil, leadProfile: link.lead, hosted: true, flightLink: link)
                     .environment(\.agentPhotoClient, model.pluginClient)
-            } else if workspace.visible, workspace.otherTab == nil, workspace.hasReadTimeline,
-                      let failure = workspace.transientStatusFailure,
-                      let job = HubPairedMonitor.verifiedJob(link: link, workspace: workspace) {
-                // 확인된 주 탭의 이전 기록과 다시 읽기만 제공한다. 질문·승인·입력은 새 상태를 받은 뒤에 올린다.
-                let rows = workspace.flightEntries.filter { entry in
-                    switch entry.row {
-                    case .card(_, let card): return card.kind == "report"
-                    case .photos: return false
-                    default: return true
-                    }
-                }
-                StudioFlightLog(workspace: workspace, job: job, link: link, rows: rows, loaded: true, failure: failure)
             } else if let failure = workspace.listError ?? workspace.statusError {
                 VStack {
                     Text(failure)

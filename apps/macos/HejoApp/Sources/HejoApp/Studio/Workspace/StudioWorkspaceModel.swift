@@ -166,6 +166,9 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         return nil
     }
     private(set) var listError: String?
+    /// 연결된 방에서 최신 상태를 읽지 못한 동안의 보내기·승인 차단 이유. 화면·초안·검토 창은 그대로 둔다.
+    /// 가려진 동안의 명령은 `canReadRoom`이 막는다.
+    var roomReadBlocker: String? { linkedRoom == nil ? nil : statusError ?? listError }
     var hasReadTimeline: Bool {
         otherTab == nil ? changes != nil : tabTimelineID == selectedTab
     }
@@ -841,6 +844,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     static let noTopicNote = "왼쪽에서 주제를 고르거나 + New Project로 시작하세요."
 
     var sendBlocker: String? {
+        if let roomReadBlocker { return roomReadBlocker }
         guard developer != nil else { return "개발 담당 직원을 먼저 선택하세요." }
         guard let selectedID else { return Self.noTopicNote }
         if inFlight.contains(selectedID) { return "요청을 처리하는 중이에요." }
@@ -903,6 +907,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     var pushBlocker: String? {
         guard let job = selectedJob else { return "작업을 고르면 푸시를 검토할 수 있어요." }
+        if let roomReadBlocker { return roomReadBlocker }
         if job.isArchived { return Self.archivedNote }
         if job.isChat { return Self.chatPushBlocker }
         if job.isCheckingPush { return StudioPushReviewModel.checkingNote }
@@ -1438,6 +1443,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     var approveBlocker: String? {
         guard let job = selectedJob, case .proposal = scopeDisplay else { return "승인할 파일 범위가 없어요." }
+        if let roomReadBlocker { return roomReadBlocker }
         if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
         return nil
     }
@@ -1493,6 +1499,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 흐름 카드·질문 카드를 누를 수 없는 이유. nil이면 보낼 수 있다.
     func flowBlocker(_ command: String) -> String? {
         guard let job = selectedJob, job.isPaseo else { return "Paseo 개발 작업에서만 쓸 수 있어요." }
+        if let roomReadBlocker { return roomReadBlocker }
         if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
         if !job.can(command) { return "지금 상태에서는 서버가 이 요청을 받지 않아요." }
         return nil
@@ -1666,6 +1673,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
             error = "이미 처리된 제안이에요."
             return false
         }
+        if let roomReadBlocker { error = roomReadBlocker; return false }
         if inFlight.contains(job.jobID) { error = "요청을 처리하는 중이에요."; return false }
         guard job.can("proposal") else { error = "지금 상태에서는 서버가 이 요청을 받지 않아요."; return false }
         let token = generation
@@ -1698,7 +1706,8 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         switch error as? HejoError {
         case .connectionFailed(.timeout): .transient("서버 응답이 늦어 대화를 읽지 못했어요.")
         case .connectionFailed: .transient("서버에 연결하지 못해 대화를 읽지 못했어요.")
-        case .hermesUnavailable, .databaseUnavailable, .http(503, _): .transient("개발 대화를 읽지 못했어요.")
+        case .hermesUnavailable, .hermesError, .databaseUnavailable, .internalError, .http(500..., _):
+            .transient("개발 대화를 읽지 못했어요.")
         case .decoding: .unavailable("서버가 보낸 대화 형식을 읽지 못했어요.")
         case .notAMember: .unavailable("이 대화를 볼 권한이 없어요.")
         case .conflict(.topicDeleted, _): .unavailable("삭제된 주제예요.")

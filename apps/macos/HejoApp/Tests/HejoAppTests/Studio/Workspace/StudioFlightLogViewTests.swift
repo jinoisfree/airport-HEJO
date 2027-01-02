@@ -209,7 +209,12 @@ struct StudioFlightLogViewTests {
         if scene == "failure" {
             #expect(workspace.transientStatusFailure != nil)
             #expect(labels.contains("다시 읽기"))
-            #expect(!StudioViewLabels.nodes(window).contains { $0.identifier == "composer.send" })
+            // 입력창은 남고 보내기만 막는다(쓰는 중인 글을 지킨다).
+            workspace.text = "남은 초안"
+            #expect(workspace.sendBlocker == workspace.transientStatusFailure && !workspace.canSend)
+            #expect(await waitUntil {
+                StudioViewLabels.nodes(window).first { $0.identifier == "composer.send" }?.enabled == false
+            })
         }
         if scene == "long" {
             func find(_ view: NSView) -> NSScrollView? {

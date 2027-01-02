@@ -199,10 +199,10 @@ struct StudioWorkspaceChat: View {
         .foregroundStyle(palette.cardInk)
         .modifier(StudioChatCard(hosted: hosted))
         .sheet(item: Binding(get: { workspace.reviewing }, set: { workspace.reviewing = $0 })) { job in
-            StudioPushReviewView(job: job, client: push, openDevices: { model.openStudioDevices() }) {
+            StudioPushReviewView(job: job, client: push, openDevices: { model.openStudioDevices() }, close: {
                 workspace.reviewing = nil
                 Task { await workspace.refreshStatus() }
-            }
+            }, hold: { workspace.roomReadBlocker })
         }
         .background {
             if !hosted, let hire {

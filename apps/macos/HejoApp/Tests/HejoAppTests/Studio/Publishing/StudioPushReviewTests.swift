@@ -221,6 +221,10 @@ struct StudioPushReviewTests {
     }
 }
 
+@MainActor @Observable private final class ReviewHold {
+    var reason: String?
+}
+
 /// 실제 창에 띄운 검토 화면.
 @MainActor
 @Suite(.serialized, .oneWindow) struct StudioPushReviewViewTests {
@@ -274,6 +278,23 @@ struct StudioPushReviewTests {
         #expect(labels.contains("서명할 제목") && labels.contains(PushFixtures.commit), "\(labels)")
         #expect(!labels.contains { $0.contains("남은 시간") }, "\(labels)")
         #expect(node(window, "studio.enrollment.open") == nil && node(window, "studio.push.copy") == nil)
+    }
+
+    /// 방의 상태를 읽지 못한 동안에는 창을 두고 최종 승인만 막는다.
+    @Test func aHeldRoomKeepsTheReviewAndBlocksOnlyApproval() async throws {
+        let hold = ReviewHold(), reason = "개발 대화를 읽지 못했어요."
+        let window = RowInteraction.show(
+            StudioPushReviewView(job: PushFixtures.job(), client: StaticPushClient(review: PushFixtures.review(PushFixtures.push())),
+                                 clipboard: MockClipboard(), openDevices: {}, close: {}, hold: { hold.reason }),
+            size: CGSize(width: 600, height: 760))
+        defer { RowInteraction.close(window) }
+        try #require(await waitUntil(timeout: .seconds(10)) { node(window, "studio.push.approve")?.enabled == true })
+        hold.reason = reason
+        try #require(await waitUntil(timeout: .seconds(10)) { node(window, "studio.push.approve")?.enabled == false })
+        #expect(StudioViewLabels.collect(window).contains(reason))
+        #expect(node(window, "studio.push.close")?.enabled == true)
+        hold.reason = nil
+        #expect(await waitUntil(timeout: .seconds(10)) { node(window, "studio.push.approve")?.enabled == true })
     }
 
     @Test func pushOnlyNoteSharesTheRowWithoutSqueezingTheButtons() async throws {

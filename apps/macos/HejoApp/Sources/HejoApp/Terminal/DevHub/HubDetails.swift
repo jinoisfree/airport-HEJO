@@ -81,8 +81,14 @@ extension HubItem {
         ReadKey(item: item, attempt: retry[item.id] ?? 0)
     }
 
+    /// 일시 단절은 목록 제거가 아니다. 접근 번호와 보낸 결과는 두고, 상세만 버려 복구 뒤 다시 읽는다.
+    func dropPages() {
+        pages.removeAll()
+    }
+
     // 기존 목록 갱신 주기를 이용한다. 읽기에 실패한 화면만 다시 시도한다.
-    func listed(_ items: [HubItem]) {
+    // 일부만 읽은 목록에서 빠진 대상은 제거로 확인된 것이 아니다.
+    func listed(_ items: [HubItem], complete: Bool = true) {
         let previous = listGeneration == work.accessGeneration ? listedItems ?? [:] : [:]
         if listGeneration != work.accessGeneration {
             listGeneration = work.accessGeneration
@@ -97,7 +103,7 @@ extension HubItem {
             placement = nil
             lastShown = []
         }
-        var listed: [String: ListedItem] = [:]
+        var listed = complete ? [:] : previous
         for item in items {
             listed[item.id] = ListedItem(item: item, access: previous[item.id]?.access ?? UUID())
             if canRetry(item) { retry[item.id, default: 0] += 1 }
@@ -126,9 +132,11 @@ extension HubItem {
         return listedItems?[id]?.access
     }
 
+    /// 지금 목록의 같은 대상을 막는다. 단절 중에 온 거절도 반영한다.
     func deny(_ item: HubItem) {
-        guard canAddress(item) else { return }
+        guard listGeneration == work.accessGeneration else { return }
         let id = item.id
+        let item = listedItems?[id]?.item ?? item
         pages[id] = nil
         denied[id] = item
         if listedItems?[id] != nil { listedItems?[id] = ListedItem(item: item, access: UUID()) }
@@ -246,14 +254,10 @@ extension HubItem {
             do {
                 reply = try await client.hubAnswer(item, request: request, action: action, answers: answers)
             } catch HejoError.unauthorized, HejoError.forbidden {
-                if generation == work.accessGeneration, listedItems?[item.id]?.access == access {
-                    denyAccess(listedItems?[item.id]?.item ?? item)
-                }
+                if generation == work.accessGeneration, listedItems?[item.id]?.access == access { denyAccess(item) }
                 return
             } catch HejoError.notFound, HejoError.http(404, _) {
-                if generation == work.accessGeneration, listedItems?[item.id]?.access == access {
-                    deny(listedItems?[item.id]?.item ?? item)
-                }
+                if generation == work.accessGeneration, listedItems?[item.id]?.access == access { deny(item) }
                 return
             } catch { reply = nil }
             guard generation == work.accessGeneration, listedItems?[item.id]?.access == access else { return }

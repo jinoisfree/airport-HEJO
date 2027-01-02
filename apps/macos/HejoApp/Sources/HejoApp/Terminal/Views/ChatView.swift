@@ -424,7 +424,8 @@ struct ChatViewport: PreferenceKey, Equatable, Sendable {
     }
 }
 
-/// 대화 목록 끝의 개발실 창이 쓰는 값. 클로저를 두지 않아 채팅 카드가 다시 그려져도(글자 입력 등) 값이 같으면 목록은 그대로다.
+/// 대화 목록 끝의 개발실 창이 쓰는 값. 채팅 카드가 다시 그려져도(글자 입력 등) 값이 같으면 목록은 그대로다.
+/// 그래서 `open`은 처음 만든 것이 계속 남는다. 열 수 있는지는 누를 때 판정하는 동작을 넣는다.
 struct DevRoomSlot: Equatable {
     let link: DevLink
     let session: HeadDevSession

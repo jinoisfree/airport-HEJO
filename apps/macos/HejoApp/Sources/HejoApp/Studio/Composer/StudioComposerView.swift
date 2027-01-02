@@ -27,7 +27,7 @@ extension StudioWorkspaceModel {
             }),
             placeholder: placeholder,
             running: selectedJob?.busy == true,
-            canSend: canSend && !inputComposing,
+            canSend: canSend,
             model: noTopic ? Self.pickTopicChip : selectedModel?.label ?? "모델 없음",
             reasoning: noTopic ? Self.pickTopicReasoning : selectedReasoning?.label ?? "추론 없음",
             permission: Self.permissionLabel,

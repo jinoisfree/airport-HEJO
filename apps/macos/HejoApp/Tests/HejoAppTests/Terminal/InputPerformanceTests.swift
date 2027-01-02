@@ -122,6 +122,36 @@ struct InputPerformanceTests {
         #expect(!workspace.protectsRoom)
     }
 
+    // 마지막 글자가 조합 중이어도 단추로 보낼 수 있고, 조합 중 Enter로는 보내지 않는다.
+    @Test func theSendButtonCommitsTheComposingCharacterAndEnterDoesNot() async throws {
+        let fake = FakeStudioSessionClient()
+        let job = StudioFixture.job("w")
+        await fake.setJobs([job])
+        await fake.script("message", .success(job))
+        let workspace = StudioWorkspaceModel(client: fake)
+        await workspace.configure(developer: "dev", server: "server-1")
+        let window = RowInteraction.show(
+            StudioCompositionFixture(workspace: workspace, probe: StudioCompositionProbe()),
+            size: CGSize(width: 540, height: 240))
+        defer { RowInteraction.close(window) }
+        let field = try #require(editor(in: window.contentView))
+        try #require(window.makeFirstResponder(field))
+        field.setMarkedText("ㅎ", selectedRange: NSRange(location: 1, length: 0),
+                            replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(field.hasMarkedText() && workspace.inputComposing && workspace.text == "ㅎ")
+        #expect(field.resolve(.init(key: .returnKey, hasMarkedText: true)) == .passThrough)
+        func button() -> StudioViewLabels.Node? {
+            StudioViewLabels.nodes(window).first { $0.identifier == "composer.send" }
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(button()?.enabled == true && field.hasMarkedText() && workspace.inputComposing)
+        #expect(await fake.count("message") == 0)
+        await RowInteraction.click(window, AXNode(element: try #require(button()).element))
+        try #require(await waitUntil { workspace.text.isEmpty })
+        #expect(!field.hasMarkedText() && !workspace.inputComposing && field.string.isEmpty)
+        #expect(await fake.calls.filter { $0.command == "message" }.map(\.text) == ["ㅎ"])
+    }
+
     @Test(arguments: [TimeInterval(1.0 / 60), 1])
     func coveredAndHiddenCanvasesStopTheirClockAndResume(interval: TimeInterval) {
         NSApplication.shared.finishLaunching()

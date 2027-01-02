@@ -202,6 +202,7 @@ struct ChatStage: View {
     @Local private var input = DevFlipInputState()
     @Local private var showingPair = true
     @Local private var openedIndependent = false
+    @Local private var pairOpenRequest = 0
     @Environment(\.isEnabled) private var enabled
     @EffectiveReduceMotion private var reduceMotion
 
@@ -264,7 +265,7 @@ struct ChatStage: View {
     }
     private var pairedReady: Bool {
         guard let link, let workspace = session?.workspace, workspace.visible else { return false }
-        return HubPairedMonitor.matchingJob(link: link, workspace: workspace) != nil
+        return HubPairedMonitor.mountedJob(link: link, workspace: workspace) != nil
     }
     private var holding: Bool {
         if input.composing || input.typingElsewhere || !active || sheet || model.vaultApproval.busy || hub.work.answering { return true }
@@ -340,6 +341,7 @@ struct ChatStage: View {
         .onChange(of: pairedReady) { _, ready in
             if ready, active, showingPair { flip.backReady() }
         }
+        .onChange(of: pairOpenRequest) { openPair() }
         .onChange(of: active && showTower && authorized && !sheet && !flip.state.blocksInput, initial: true) { _, tower in
             if tower { model.visibleTower = flip }
             else if model.visibleTower === flip { model.visibleTower = nil }
@@ -417,15 +419,12 @@ struct ChatStage: View {
         let columns = model.columns(windowWidth: windowWidth)
         let independentAction: (() -> Void)? = authorized ? { openIndependentList() } : nil
         let problem = developmentProblem
-        let pairAction: (() -> Void)?
-        if let expected = pair, problem == nil {
-            pairAction = { if self.pair == expected { openPair() } }
-        } else {
-            pairAction = nil
-        }
+        // 누름만 남기고 판정은 그때의 화면에서 한다. 목록의 창은 처음 받은 동작을 계속 쓴다.
+        let requestPair: () -> Void = { pairOpenRequest += 1 }
+        let pairAction = pair != nil && problem == nil ? requestPair : nil
         let room: DevRoomSlot?
         if let session, let link {
-            room = DevRoomSlot(link: link, session: session, open: pairAction ?? {})
+            room = DevRoomSlot(link: link, session: session, open: requestPair)
         } else {
             room = nil
         }
