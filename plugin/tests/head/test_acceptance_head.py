@@ -486,18 +486,18 @@ async def test_t03_3_bad_format_is_asked_once_more_then_fails_without_moving_the
 async def test_t03_4_no_head_no_job_replies_coalesce_and_input_is_only_conversation_text(tmp_path):
     async with make_env(tmp_path) as env:
         _, topic = await new_topic(env, members=("mira", "atlas"), lead="atlas")
-        await talk(env, topic, "헤드 없는 대화", ["atlas"])
+        await talk(env, topic, "헤드 없는 모형을 보았어요", ["atlas"])
         assert env.runtime.store.scalar("SELECT COUNT(*) FROM head_jobs") == 0
         await assign(env)
         env.fake.script(SCRIBE, reply(summary("합쳐진 요약")))
-        await send(env, topic, "둘 다 답해줘", ["mira", "atlas"])
-        await send(env, topic, "하나 더", ["atlas"])
+        await send(env, topic, "함께 같은 모형을 보았어요", ["mira", "atlas"])
+        await send(env, topic, "다른 모형을 하나 더 보았어요", ["atlas"])
         await env.idle()
         assert env.runtime.store.scalar("SELECT COUNT(*) FROM head_jobs WHERE state = 'queued'") == 1  # 연달아 끝난 답은 한 작업
         assert await env.runtime.head.worker.drain() == 0  # 대기 시간 전에는 처리하지 않는다
         assert await digest(env) == 1 and len(prompts(env)) == 1
         asked = prompts(env)[0]
-        assert "둘 다 답해줘" in asked and "하나 더" in asked and "헤드 없는 대화" in asked
+        assert "함께 같은 모형을 보았어요" in asked and "다른 모형을 하나 더 보았어요" in asked and "헤드 없는 모형을 보았어요" in asked
         assert "[HEJO 서식 안내]" not in asked and turns(env, SCRIBE)[0]["context_block"] is None
 
 

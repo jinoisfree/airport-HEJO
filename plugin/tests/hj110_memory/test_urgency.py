@@ -181,6 +181,72 @@ class UrgencyTests(unittest.TestCase):
                 kinds = classify_user_message(text, author_kind="user", written_by="user", in_scope=True)
                 self.assertIs(summary_due(first, now, window, urgent=bool(kinds)), expected)
 
+    def test_anything_not_clearly_ordinary_is_reviewed_at_once(self):
+        cases = (
+            "개발 방향을 바꾸자. 웹부터 하자",
+            "회의 장소는 3층이 아니라 4층이야",
+            "금요일까지 해 주세요",
+            "이 일은 atlas한테 넘겨줘",
+            "승인",
+            "앞으로는 존댓말로 답해줘",
+            "A안으로 확정",
+            "좋아",
+            "2번",
+            "두 번째 안",
+            "확인했어",
+            "다시 확인했어요",
+            "이번 배포 해도 돼",
+            "이것도 해줄래?",
+            "고객이 세 시로 바꿔 달라고 했어요.",
+            "제안서를 봤는데 그걸로 가자",
+            "결재 서류를 확인했어요",
+            "회의는 세 시야, 알겠지?",
+            "그렇게 해",
+            "메일 보내",
+            "창 닫아",
+            "웹 먼저",
+            "배포 보류함",
+            "안내문에 ‘3층’이라고 적혀 있는데 4층으로 바꿔",
+            "가격은 삼만 원이야 답해줘",
+            "로그인 기능 삭제",
+            "웹 버전 제외",
+            "운영 서버 재시작",
+            "고객 환불 처리",
+            "그 건은 폐기",
+            "예산 500만 원",
+            "계약서를 다시 봤는데 금액이 틀린 걸 확인했어요",
+            "이 일 네가 맡을래?",
+            "회의 4시 아니야?",
+            "숫자를 잘못 적은 표를 봤어요",
+            "앞의 값은 아닌 것을 확인했어요",
+            "가격은 삼만 원이고 견본을 봤어요",
+            "이거 지울래?",
+            "네가 해 볼래?",
+            "계약서를 보니 금액이 다른 걸 확인했어요",
+            "고객이 환불을 원한다는 글을 읽었어요",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertTrue(urgency.needs_priority_review(text))
+
+    def test_clearly_ordinary_wording_can_wait_for_the_batch(self):
+        cases = (
+            "종이등 모형을 다시 보았어요.",
+            "전시용 빈 판지를 한 번 펼쳐 봤어요.",
+            "작업대 위의 남은 종이를 살펴봤어요.",
+            "모형을 돌아보며 그림자만 확인했어요.",
+            "안녕하세요. 고마워요!",
+            "ㅋㅋㅋ",
+            "첫 모형을 보았어요",
+            "모형 0을 보았어요",
+            "작업대는 어디에 있나요?",
+            "> 정정: 파란 표식",
+            "지난 문서에 ‘정정: 시제품 폭은 7cm입니다’라고 적혀 있어요.",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertFalse(urgency.needs_priority_review(text))
+
     def test_only_in_scope_direct_user_messages_are_eligible(self):
         text = "정정: 시제품 폭은 7cm입니다."
         cases = (

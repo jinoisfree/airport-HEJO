@@ -45,7 +45,9 @@ def _inquiry_card(card_json: str) -> tuple[set[str], bool]:
 def card_waits(store: Store, project_id: str | None = None, topic_id: str | None = None) -> list[CardWait]:
     """D225 고객 문의별 최신 카드로 대기 여부를 구한 뒤 주제별로 모은다.
 
-    참조가 있는 카드는 해당 카드의 버튼 답만 기다린다. 참조 없는 구판 기록만 있는 주제는 기존의 최신 글과 결과 유예를 사용한다.
+    참조가 있는 카드는 지목한 문의마다 그 문의 하나만 지목한 새 카드가 올 때까지 남는다. 여럿을 지목한 카드는 다른 문의를
+    닫거나 갈음하지 않는다. 답은 그 카드의 버튼 답과, 그 카드가 마지막으로 가져온 카드일 때 쓴 사용자 글이며, 답한 뒤에는
+    결과 유예와 카드가 돌아오는 기간을 따른다. 참조 없는 카드는 마지막으로 가져온 글일 때 기존의 최신 글과 결과 유예를 사용한다.
     보관 여부는 결과에 담아 부르는 쪽이 쓴다."""
     now = store.clock.now()
     oldest = format_ts(now - timedelta(days=CUSTOMER_WAIT_RETURN_DAYS))
@@ -82,38 +84,33 @@ def card_waits(store: Store, project_id: str | None = None, topic_id: str | None
     keyed: list[sqlite3.Row] = []
     waiting: list[sqlite3.Row] = []
     for _, cards in groupby(rows, key=lambda row: row["topic_id"]):
-        seen: set[str] = set()
-        ambiguous = False
-        legacy = None
+        seen: set[str] = set()  # 더 새로운 카드가 하나만 지목한 문의
         for row in cards:
             refs, asks = _inquiry_card(row["card"])
             if not refs:
                 if asks and row["legacy_wait"]:
-                    legacy = row
+                    waiting.append(row)
                 continue
-            if len(refs) > 1:
-                ambiguous = True
-                continue
-            ref, = refs
-            if ref not in seen:
-                seen.add(ref)
-                if asks:
-                    keyed.append(row)
-        if not seen and not ambiguous and legacy is not None:
-            waiting.append(legacy)
+            if asks and not refs <= seen:
+                keyed.append(row)
+            if len(refs) == 1:
+                seen |= refs
 
     if keyed:
-        replies = {r["customer_card_id"]: r for r in store.all(
+        replies = {r["card_id"]: r for r in store.all(
             """
-            SELECT r.customer_card_id,
+            SELECT COALESCE(r.customer_card_id,
+                            (SELECT c.id FROM messages c WHERE c.topic_id = t.id AND c.seq < r.seq
+                             AND c.hermes_message_uid IS NOT NULL AND c.card IS NOT NULL
+                             ORDER BY c.seq DESC LIMIT 1)) AS card_id,
                    MAX(COALESCE((SELECT MAX(d.finished_at) FROM deliveries d WHERE d.topic_id = t.id AND d.message_id = r.id),
                                 r.created_at)) AS answered_at,
                    MAX(EXISTS (SELECT 1 FROM deliveries d WHERE d.topic_id = t.id AND d.message_id = r.id
                                AND d.state IN ('queued','running'))) AS running
             FROM topics t
-            CROSS JOIN messages r ON r.topic_id = t.id AND r.customer_card_id IS NOT NULL
+            CROSS JOIN messages r ON r.topic_id = t.id AND (r.customer_card_id IS NOT NULL OR r.author_kind = 'user')
             WHERE t.origin_session_id IS NOT NULL
-            """ + scope + " GROUP BY r.customer_card_id",
+            """ + scope + " GROUP BY card_id",
             tuple(params),
         )}
         for row in keyed:

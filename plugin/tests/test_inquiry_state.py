@@ -265,6 +265,9 @@ async def test_multiple_inquiry_references_refuse_even_the_latest_button(tmp_pat
         env.customers.add_session("mira", root, cwd=workspace)
         path, snapshot = await show_approval_inquiry(env, project, root, ("inquiry-a", "inquiry-b"), delivery_number=1)
         [card] = snapshot["items"]
+        topic = await only_topic(env, project)
+        assert topic["status"] == "HOLDING"
+        assert (await pending(env))["card_topics"] == [card_entry(topic)]
         seq = env.runtime.bus.last_seq
 
         await assert_card_request_refused(env, path, {
@@ -274,6 +277,88 @@ async def test_multiple_inquiry_references_refuse_even_the_latest_button(tmp_pat
         assert (await env.ok(await env.get(path))) == snapshot
         assert not env.runtime.bus.replay_after(seq)
         assert not env.fake.calls_of("run_turn")
+        assert (await topic_of(env, topic["id"]))["status"] == "HOLDING"
+
+
+@async_test
+async def test_ambiguous_approval_waits_until_every_named_inquiry_has_its_own_card(tmp_path):
+    async with make_env(tmp_path / "h") as env:
+        project, workspace = await connect(env)
+        root = sid(1)
+        env.customers.add_session("mira", root, cwd=workspace)
+        await show_approval_inquiry(env, project, root, ("inquiry-a", "inquiry-b"), delivery_number=1)
+        for index, (ref, waiting) in enumerate((("inquiry-a", True), ("inquiry-b", False))):
+            env.customers.add_card("mira", root, inquiry_card("결과", (ref,), buttons=()),
+                                   uid=f"sample-result-{index}", ts=at(20 + index))
+            assert (await env.runtime.customers.run_once()).messages == 1
+            topic = await only_topic(env, project)
+            assert topic["status"] == ("HOLDING" if waiting else "DEPARTED")
+            assert (await pending(env))["card_topics"] == ([card_entry(topic)] if waiting else [])
+
+
+@async_test
+async def test_latest_card_without_reference_waits_beside_a_closed_inquiry(tmp_path):
+    async with make_env(tmp_path / "h") as env:
+        project, workspace = await connect(env)
+        root = sid(1)
+        env.customers.add_session("mira", root, cwd=workspace)
+        env.customers.add_card("mira", root, inquiry_card("종결", ("inquiry-a",), buttons=()), uid="sample-closed", ts=at(10))
+        assert (await env.runtime.customers.run_once()).messages == 1
+        assert (await only_topic(env, project))["status"] == "DEPARTED"
+
+        await show_approval_inquiry(env, project, root, (), delivery_number=2)
+        topic = await only_topic(env, project)
+        assert topic["status"] == "HOLDING"
+        assert (await pending(env))["card_topics"] == [card_entry(topic)]
+
+
+@pytest.mark.parametrize("references", [("inquiry-a",), ("inquiry-a", "inquiry-b")], ids=["identified", "ambiguous"])
+@async_test
+async def test_typed_answer_follows_the_result_grace_and_expires(tmp_path, references):
+    async with make_env(tmp_path / "h") as env:
+        project, workspace = await connect(env)
+        root = sid(1)
+        env.customers.add_session("mira", root, cwd=workspace)
+        env.fake.bind_session(root, "mira")
+        path, _ = await show_approval_inquiry(env, project, root, references, delivery_number=1)
+        env.clock.advance(40)
+        env.fake.script("mira", Complete("처리하겠습니다"))
+        await env.ok(await env.post(path, {"text": "승인", "client_message_id": "sample-typed"}), 201)
+        await env.idle()
+        topic = await only_topic(env, project)
+        assert topic["status"] == "DEPARTED" and (await pending(env))["card_topics"] == []
+
+        env.clock.advance(CUSTOMER_RESULT_GRACE_SECONDS)
+        assert (await topic_of(env, topic["id"]))["status"] == "HOLDING"
+
+        env.customers.add_text("mira", root, "보냈어요", uid="sample-plain-result", ts=at(120))
+        assert (await env.runtime.customers.run_once()).messages == 1
+        env.clock.advance(40 * 86400)
+        assert (await topic_of(env, topic["id"]))["status"] == "DEPARTED"
+        assert (await pending(env))["card_topics"] == []
+        await env.ok(await env.delete(f"/topics/{topic['id']}"))
+
+
+@async_test
+async def test_typed_answer_does_not_answer_a_newer_inquiry(tmp_path):
+    async with make_env(tmp_path / "h") as env:
+        project, workspace = await connect(env)
+        root = sid(1)
+        env.customers.add_session("mira", root, cwd=workspace)
+        env.fake.bind_session(root, "mira")
+        path, _ = await show_approval_inquiry(env, project, root, ("inquiry-a",), delivery_number=1)
+        env.clock.advance(40)
+        env.fake.script("mira", Complete("처리하겠습니다"))
+        await env.ok(await env.post(path, {"text": "승인", "client_message_id": "sample-typed"}), 201)
+        await env.idle()
+
+        await show_approval_inquiry(env, project, root, ("inquiry-b",), delivery_number=8)
+        topic = await only_topic(env, project)
+        assert topic["status"] == "HOLDING"
+        env.clock.advance(40 * 86400)
+        # 답이 없는 새 문의는 기간이 지나도 남는다.
+        assert (await topic_of(env, topic["id"]))["status"] == "HOLDING"
+        assert (await pending(env))["card_topics"] == [card_entry(topic)]
 
 
 @async_test

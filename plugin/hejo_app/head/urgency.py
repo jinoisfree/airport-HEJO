@@ -97,11 +97,6 @@ _STATUS_VALUE = re.compile(
     rf"|{_STATUS_ACTION}[이가]?\s*(?:완료|접수|보류)된\s*상태"
     r"|(?:한\s*번|계속)\s*허락|보냄|보고\s*(?:중|끝|안\s*함)"
 )
-_REVIEW_STATUS = re.compile(
-    r"^(?:승인|허락|거절|결재|인계|위임|기한|마감)\s*[:：]\s*\S"
-    rf"|(?<![가-힣])(?:승인|허락|거절|결재|인계|위임)\s*"
-    rf"(?:{_DECLARED}|해{_REQUEST}|완료(?:했(?:습니다|어요|다)|입니다)?){_END}"
-)
 _PATTERNS = (
     ("remember", re.compile(
         rf"(?<![가-힣])(?:기억|메모)\s*(?:해{_REQUEST}|해\s*둬{_REQUEST}|해\s*두세요){_END}"
@@ -124,6 +119,22 @@ _PATTERNS = (
     )),
 )
 _ORDER = tuple(kind for kind, _ in _PATTERNS) + ("schedule",)
+# 아래는 묶어 정리해도 되는 일반 글의 모양이다. 여기 들지 않으면 중요도를 모르므로 바로 정리한다.
+_SOCIAL = re.compile(
+    r"(?:안녕(?:하세요)?|고마워요?|고맙습니다|감사(?:합니다|해요)|수고(?:했어요?|하셨습니다|하세요)|[ㅋㅎㅠㅜ]+)[~^\s]*"
+)
+_OBSERVATION = re.compile(r"[을를]\s.*(?:확인했|보았|봤|읽었)(?:어요|어|습니다|다)[~^\s]*$")
+_QUOTED_DOCUMENT = re.compile(rf"{_QUOTE_MARK}\s*(?:이)?라고\s*(?:적혀|써|쓰여)\s*있(?:어요?|습니다|다)[~^\s]*$")
+_JOINED = re.compile(r"(?:데|지만|고|니|다는|라는|[이가])\s")  # 이어지는 말이나 주어·내용이 실린 글은 관찰만 적은 글이 아니다
+_ASKING = re.compile(r"(?:[?？]|(?<![아니])까(?:요)?|나요|[습입합]니까)$")
+_ASKING_FOR_WORK = re.compile(r"래[?？]?$|주겠|수\s*있|해\s*줘|주세요|주십시오|부탁")
+# 관찰이나 질문이라도 이 말이 있으면 일반 글로 단정하지 않는다.
+_SIGNAL = re.compile(
+    r"승인|허락|거절|반려|결재|결정|확정|채택|선택|옵션|인계|위임|담당|마감|기한|납기|일정|예약|정정|수정|변경|취소|철회|보류|중단|"
+    r"확인\s*(?:요|필)|요청|요망|부탁|기억|메모|앞으로|이제|먼저|우선|부터|까지|말고|진행|번째|\d\s*번|[A-Za-z0-9가-힣]안(?![가-힣])|"
+    r"틀[리린렸림릴]|잘못|맡|아[니닌닙님냐]|"
+    rf"로(?=\s|$)|{_TIME}|{_QUOTED_TIME}"
+)
 
 
 def _is_asserted_value(value: str) -> bool:
@@ -170,9 +181,12 @@ def classify_user_message(text: str, *, author_kind: str, written_by: str | None
     return ()
 
 
+def _visible(text: str) -> str:
+    return _QUOTED.sub(_mask_quotation, unicodedata.normalize("NFC", text))
+
+
 def _direct_clauses(text: str) -> Iterator[str]:
-    visible = _QUOTED.sub(_mask_quotation, unicodedata.normalize("NFC", text))
-    for part in _CLAUSE.finditer(visible):
+    for part in _CLAUSE.finditer(_visible(text)):
         sentence = part[0].strip()
         if _HYPOTHETICAL.search(sentence):
             continue
@@ -207,7 +221,23 @@ def classify(text: str) -> tuple[str, ...]:
     return _classify_clauses(tuple(_direct_clauses(text)))
 
 
+def _clearly_ordinary(clause: str) -> bool:
+    if _SOCIAL.fullmatch(clause):
+        return True
+    if _SIGNAL.search(clause):
+        return False
+    if _ASKING.search(clause):
+        return not _ASKING_FOR_WORK.search(clause)
+    return bool(_QUOTED_DOCUMENT.search(clause) or (_OBSERVATION.search(clause) and not _JOINED.search(clause)))
+
+
 def needs_priority_review(text: str) -> bool:
-    """정리 순서만 정한다. 승인·인계·기한의 진위나 효력은 판정하지 않는다."""
-    clauses = tuple(_direct_clauses(text))
-    return any(_REVIEW_STATUS.search(clause) for clause in clauses) or bool(_classify_clauses(clauses))
+    """정리 시점과 순서만 정한다. 일반 글로 확실히 볼 수 있는 절만 있으면 묶고, 그 밖에는 바로 정리한다.
+
+    인용 블록과 코드 블록은 사용자의 말이 아니라서 보지 않는다. 승인·인계·기한의 진위나 효력은 판정하지 않는다."""
+    return any(
+        not _clearly_ordinary(clause)
+        for part in _CLAUSE.finditer(_visible(text))
+        for piece in re.split("[,，]", part[0])
+        if (clause := piece.strip())
+    )

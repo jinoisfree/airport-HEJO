@@ -230,7 +230,7 @@ def make(mem, clock, scope: StubScope | Scope | None = None, fake: FakeHermes | 
 def conversation(seed, n_pairs: int = 1) -> str:
     tid = seed.topic(seed.project())
     for i in range(n_pairs):
-        seed.user(tid, f"질문 {i}", ["mira"])
+        seed.user(tid, f"모형 {i}을 보았어요", ["mira"])  # 묶어 정리하는 일반 글
         seed.agent(tid, "mira", f"답 {i}")
     return tid
 
@@ -302,15 +302,15 @@ async def test_urgent_input_wakes_a_worker_waiting_for_its_next_poll(mem, seed, 
 async def test_restarted_worker_uses_the_first_unprocessed_input_deadline(mem, seed, clock):
     w, _, _ = make(mem, clock)
     topic = seed.topic(seed.project())
-    w.input_saved(seed.user(topic, "첫 일반 글", ["mira"]))
+    w.input_saved(seed.user(topic, "첫 모형을 보았어요", ["mira"]))
     clock.advance(HEAD_SUMMARY_WINDOW_SECONDS - 1)
     restarted, fake, summary = make(mem, clock)
-    restarted.input_saved(seed.user(topic, "다음 일반 글", ["mira"]))
+    restarted.input_saved(seed.user(topic, "다음 모형을 보았어요", ["mira"]))
     assert await restarted.run_once() is False
     clock.advance(1)
     fake.script("default", *OK)
     assert await restarted.run_once() is True
-    assert [m.text for m in summary.batches[0]] == ["첫 일반 글", "다음 일반 글"]
+    assert [m.text for m in summary.batches[0]] == ["첫 모형을 보았어요", "다음 모형을 보았어요"]
 
 
 def test_old_worker_late_boundary_is_rebuilt_atomically(mem, seed, clock, monkeypatch):
@@ -455,6 +455,13 @@ async def test_two_moved_replies_compare_original_order_when_one_supersedes_the_
     "다음 담당자에게 인계해 주세요",
     "이번 배포 승인할게요",
     "마감은 사흘 뒤입니다",
+    "개발 방향을 바꾸자. 웹부터 하자",
+    "회의 장소는 3층이 아니라 4층이야",
+    "금요일까지 해 주세요",
+    "이 일은 atlas한테 넘겨줘",
+    "승인",
+    "앞으로는 존댓말로 답해줘",
+    "A안으로 확정",
 ])
 @async_test
 async def test_ready_summary_prioritizes_only_direct_managed_requests(mem, seed, clock, priority_text):
@@ -1570,7 +1577,7 @@ async def test_start_resumes_only_topics_whose_summary_failed(mem, seed, clock):
         await asyncio.sleep(0.01)
     await w.stop()
     assert (mem.cursor(t1), mem.cursor(t2), mem.cursor(old)) == (4, 2, 0)
-    assert [c["text"] for c in fake.calls_of("run_turn")] == ["질문 0\n답 0"] * 2
+    assert [c["text"] for c in fake.calls_of("run_turn")] == ["모형 0을 보았어요\n답 0"] * 2
     assert mem.job_counts() == {"queued": 0, "running": 0, "failed": 0}
 
 
