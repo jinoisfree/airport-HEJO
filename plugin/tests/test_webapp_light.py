@@ -1459,7 +1459,7 @@ NOT_BUTTONS = {
     "topics-empty", "newtopic", "newtopic-input", "newtopic-recipient",
     "newtopic-notice", "newtopic-guide", "newtopic-place", "agent-reasoning", "office", "office-canvas", "office-setup", "chathead-code", "chathead-status",
     "rename-input", "rename-error", "shield-guide", "chat-empty", "chat-connect", "message", "message-text", "message-state",
-    "message-avatar", "message-read", "message-voice", "message-deep", "message-activity", "message-cleared", "rate-error",
+    "message-avatar", "message-read", "message-delivery-status", "message-voice", "message-deep", "message-activity", "message-cleared", "rate-error",
     "composer-switch",  # 화면 읽기에만 있다. test_webapp_composer_switch.py가 누른다
     "composer-input", "composer-notice", "outbox-item", "attach-input", "attach-item", "attach-error", "photo-view", "photo-error",
     "context-usage", "setting-notice", "setting-error", "menu", "skill-empty", "approval-card", "payment-guide", "question-card",
@@ -2301,11 +2301,12 @@ async def test_card_scene_shows_the_board_and_unfolds(browser, hermes_home):
 async def test_card_button_sends_label_once(browser, hermes_home, label):
     async with stage(browser, hermes_home, before=add_customer_card) as s:
         topic = await open_customer_card(s)
+        card_id = await s.page.evaluate("document.querySelector('[data-testid=card-next]').closest('[data-message-id]').dataset.messageId")
         s.fake.script("mira", Complete(text="버튼을 받았어요."))
         await s.page.tap(css("card-next"), label)
         await s.page.shows(TEXT, "버튼을 받았어요.")
         await s.page.gone(css("card-next"))  # 마지막 글이 카드가 아니다
-        await s.only("POST", f"/topics/{topic}/messages", {"text": label})
+        await s.only("POST", f"/topics/{topic}/messages", {"text": label, "mode": "queue", "customer_card_id": card_id})
         assert user_texts(s, topic) == [label]
         assert [turn["text"] for turn in s.fake.calls_of("run_turn")].count(label) == 1
 

@@ -46,7 +46,7 @@ export function messageRow(mine,label,text) {
 export const refused = error => [400,401,403,404,409,413,422,429].includes(error?.status);
 
 // 모니터와 채팅이 한 번의 읽기를 공유한다. 항목이 달라지면 이전 응답을 버린다.
-export function createHubDetails(api,newId,refresh,now = () => performance.now(), work = {}) {
+export function createHubDetails(api,newId,refresh,now = () => performance.now(), work = {}, revoke = () => {}) {
   const pages = new Map(), notices = new Map(), timelines = new Map();
   const { answers = new Map(), locked = new Set() } = work;
   const answerKey = card => JSON.stringify([card.id, card.fingerprint]);
@@ -60,20 +60,37 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
     if (!record || (record.stamp !== stamp(item) && answering !== id)) return null;
     return record.data;
   }
-  async function read(item, force = false) {
+  function read(item, force = false) {
     if (!item || dead || unsupported || item.state === 'disconnected') return;
     const id = key(item), old = pages.get(id);
     if (!force && (answering === id || (old?.stamp === stamp(item) && now() < old.retryAt))) return;
     old?.controller.abort();
     const record = { item, retryAt:Infinity, stamp:stamp(item), controller:new AbortController() };
     pages.set(id,record);
+    const previous = work.detailRead;
+    const next = (previous || Promise.resolve()).then(() => fetchPage(record), () => fetchPage(record));
+    work.detailRead = next;
+    return next;
+  }
+  async function fetchPage(record) {
+    const { item, controller } = record;
+    const id = key(item);
+    if (dead || controller.signal.aborted || pages.get(id) !== record) return;
+    if (unsupported || (typeof document !== 'undefined' && document.hidden)) {
+      pages.delete(id);
+      return;
+    }
     try {
-      record.data = await api.devHub({command:'hub_detail',server_id:item.server_id,agent_id:item.agent_id},record.controller.signal);
+      record.data = await api.devHub({command:'hub_detail',server_id:item.server_id,agent_id:item.agent_id},controller.signal);
     } catch (error) {
-      if (dead || record.controller.signal.aborted) return;
-      if ([401,403,404].includes(error.status)) timelines.delete(id);
-      if ([400,422].includes(error.status)) unsupported = true;
-      record.data = {state:error.status === 404 || unsupported ? 'unsupported' : 'disconnected'};
+      if (dead || controller.signal.aborted) return;
+      if ([401,403].includes(error?.status)) {
+        revoke(error);
+        return;
+      }
+      if (error?.status === 404) timelines.delete(id);
+      if ([400,422].includes(error?.status)) unsupported = true;
+      record.data = {state:error?.status === 404 || unsupported ? 'unsupported' : 'disconnected'};
     }
     if (record.data?.state === 'disconnected') record.retryAt = now() + 1500;
     if (dead || pages.get(id) !== record) return;
@@ -92,6 +109,7 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
     const id = key(item), token = card.fingerprint;
     const active = pages.get(id)?.data?.questions?.some(q => q.id === card.id && q.fingerprint === token);
     if (dead || blocked() || locked.has(token) || !active || !box.isConnected) return;
+    const history = work.history;
     answering = id;
     locked.add(token);
     box.disabled = true;
@@ -102,7 +120,11 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
       const receipt = await api.devHub({command:'hub_answer',server_id:item.server_id,agent_id:item.agent_id,
         request_id:newId(),question_id:card.id,fingerprint:token,...choice});
       state = receipt.state;
-    } catch (error) { state = refused(error) ? 'rejected' : 'unknown'; }
+    } catch (error) {
+      if (history === work.history && [401,403].includes(error?.status)) (work.revoke || revoke)(error);
+      state = refused(error) ? 'rejected' : 'unknown';
+    }
+    if (history !== work.history) return;
     if (state === 'disconnected' || state === 'rejected') locked.delete(token);
     if (['accepted','changed','resolved'].includes(state)) answers.get(id)?.delete(answerKey(card));
     if (dead) { work.reload?.(id); return; }
@@ -144,19 +166,29 @@ export function createHubDetails(api,newId,refresh,now = () => performance.now()
       const validate = () => { submit.disabled = !card.questions.length || card.questions.some(q => !values[q.question]?.trim()); };
       for (const q of card.questions) {
         const input = h('input',{'aria-label':visible(q.question),placeholder:'직접 답하기',value:values[q.question] || ''});
-        input.oninput = () => { values[q.question] = input.value; validate(); };
-        box.append(h('p',{text:visible(q.question)}));
-        for (const option of q.options) {
-          const pick = button(visible(option.label),() => {
+        const group = h('div',{class:'hub-options',role:'group','aria-label':visible(q.question)});
+        const picks = q.options.map(option => {
+          const pick = button('',() => {
             const set = new Set(input.value.split(', ').filter(Boolean));
             if (set.has(option.label)) set.delete(option.label); else set.add(option.label);
             input.value = q.multi_select ? [...set].join(', ') : option.label;
             input.oninput();
           });
-          box.append(pick);
-          if (option.description) box.append(h('small',{text:visible(option.description)}));
-        }
+          pick.append(h('strong',{text:visible(option.label)}));
+          if (option.description) pick.append(h('small',{text:visible(option.description)}));
+          group.append(pick);
+          return [option.label,pick];
+        });
+        input.oninput = () => {
+          values[q.question] = input.value;
+          const selected = new Set(q.multi_select ? input.value.split(', ') : [input.value]);
+          for (const [label,pick] of picks) pick.setAttribute('aria-pressed',String(selected.has(label)));
+          validate();
+        };
+        box.append(h('p',{text:visible(q.question)}));
+        if (picks.length) box.append(group);
         box.append(input);
+        input.oninput();
       }
       validate();
       box.append(submit);

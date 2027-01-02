@@ -16,7 +16,6 @@ const AVATAR_PX = 66;                 // 지름 22px을 3배 화면에 그리는
 const PHOTO_BOX = { width: 220, height: 160 };
 const PHOTO_SMALL = { width: 136, height: 102 }; // 여러 장이면 한 줄에 둘. chatrow.css와 같은 값이다
 const PAST_STEPS = 3;
-const SKILL_NAME_CHARS = 40;
 const FLIP_MS = 640;                  // 번호판이 뒤집히는 시간. 이 뒤에 비행기가 뜬다
 const DEPART_MS = 1500;
 const DRAG_PX = 10;                   // 이보다 움직였다 떼면 누른 것이 아니라 민 것이다
@@ -27,21 +26,20 @@ const STAMP_RING = 'CLEARED · HEJO TERMINAL · GATE ';
 const UNDO_TEXT = '이미 바꾼 것을 먼저 목록으로 보여 주고, 확인 뒤 되돌려 줘';
 
 const ACTIONS = new Map([
-  ['skills_list', '스킬 목록 확인'], ['web_search', '웹 검색'], ['web_extract', '웹페이지 읽기'], ['read_file', '파일 읽기'],
+  ['web_search', '웹 검색'], ['web_extract', '웹페이지 읽기'], ['read_file', '파일 읽기'],
   ['write_file', '파일 쓰기'], ['patch', '파일 수정'], ['search_files', '파일 검색'], ['terminal', '명령 실행'],
   ['execute_code', '코드 실행'], ['delegate_task', '작업 위임'],
+  ['browser_vault', '저장된 로그인·카드 입력'], ['browser_cdp', '브라우저 조작'],
+  ['computer_use', '컴퓨터 조작'], ['hejo_secure_input', '보안 입력'],
+  ['hejo_vault_request', '금고 접근 요청'], ['hejo_vault_wait', '금고 확인 대기'],
 ]);
-/**
- * 주소나 코드로 보는 모양(맥 ActivityText.rawBrowserPatterns와 같은 순서). 한국어 설명 속 괄호·따옴표는 걸리지 않게 영문에 붙은 것만 본다.
- * 공백은 이미 한 칸으로 정리돼 있어 빈칸 하나로 견준다. 맥의 \d는 모든 글자의 숫자라 \p{Nd}로 쓴다.
- */
-const RAW_BROWSER_PATTERNS = [
-  /:\/\/|^\/|^[a-z][a-z0-9+.-]*:[^ ]/,                            // 스킴·경로·이름과 포트
-  /\.[A-Za-z]{2,}[/?]|\.\p{Nd}+(:\p{Nd}|\/[A-Za-z0-9])/u,         // 주소 뒤의 경로, 숫자 주소와 포트
-  /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/,                            // 점으로 이은 이름
-  /[;{}=`]|[a-z_$][([]|[A-Za-z]_[A-Za-z]/,                        // 문장 끝·대입·호출·첨자·snake_case
-  /^["'][^"']*["']$|(^| )[#.@][A-Za-z]|[A-Za-z]#[A-Za-z]/,        // 따옴표로 감싼 값, 선택자(#id, .class, @e5)
-];
+const SKILL_ACTIONS = new Map([
+  ['skill_view', '스킬 읽기'], ['skill_manage', '스킬 관리'], ['skills_list', '스킬 목록 확인'],
+]);
+const BROWSER_SUMMARIES = new Map([
+  ['browser_click', '화면 요소 누르기'], ['browser_exec', '브라우저 명령 실행'], ['browser_navigate', '페이지 열기'],
+  ['browser_snapshot', '페이지 상태 확인'], ['browser_type', '화면에 글 입력'],
+]);
 const STATE_LABEL = { running: '진행', done: '완료', failed: '실패' };
 const GATE_LABEL = { running: '실행 중', done: '완료', failed: '실패' };
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -79,8 +77,9 @@ export const openTopicOf = ({ topics, topicId }, session) => topics.items.find((
 /** 카드의 버튼 글자를 그대로 보낸다. 다시 그리기 전에 상태가 바뀌었을 수 있어 누른 순간에 다시 판정한다. */
 function pressCard(message, label, { store, session, outbox }) {
   const state = store.get();
-  if (!buttonState(state, openTopicOf(state, session), message).enabled) return;
-  outbox.send(message.topic_id, { text: label, to: [], mode: 'queue', id: sendIdOf(message, label) });
+  const { enabled, labels } = buttonState(state, openTopicOf(state, session), message);
+  if (!message.id || !enabled || !labels.includes(label)) return;
+  outbox.send(message.topic_id, { text: label, to: [], mode: 'queue', id: sendIdOf(message, label), customerCardId: message.id });
 }
 
 // ── 본문 ──
@@ -257,7 +256,7 @@ function mountMine(node, body, deps) {
     return [h('span', { class: 'chatrow-tower' }, '↘ TWR'), h('span', { class: 'chatrow-caption' }, caption),
       h('button', { class: 'chatrow-origin press tap', type: 'button', testid: 'message-delegation', data: { topicId: origin }, on: { click: () => session.selectTopic(origin) } }, '원래 대화 보기')];
   });
-  const drawReceipt = slot(receipt, (isVoice, sent, isRead) => {
+  const drawReceipt = slot(receipt, (isVoice, sent, isRead, deliveryStatus) => {
     const text = sent ? ' · 읽음' : '읽음';
     const isNew = wasRead === false && isRead;
     wasRead = isRead;
@@ -266,7 +265,9 @@ function mountMine(node, body, deps) {
       h('span', { class: 'chatrow-delivery' }, sent,
         // 아직 읽지 않았어도 자리를 비워 둔다. 나중에 나타나도 줄이 움직이지 않는다.
         isRead === null ? null : isRead ? h('span', { class: isNew ? 'chatrow-read chatrow-read-new' : 'chatrow-read', testid: 'message-read' }, text)
-          : h('span', { class: 'chatrow-unread', 'aria-hidden': 'true' }, text)),
+          : h('span', { class: 'chatrow-unread', 'aria-hidden': 'true' }, text),
+        deliveryStatus && sent ? ' · ' : null,
+        deliveryStatus && h('span', { testid: 'message-delivery-status' }, deliveryStatus)),
     ];
   });
 
@@ -275,7 +276,7 @@ function mountMine(node, body, deps) {
       drawRoute(message.route?.origin_topic_id ?? null, message.route?.authored === 'head');
       files.update(message);
       const sent = [shortTime(message.created_at, new Date(message.created_at)), receiverText(message, context)].filter(Boolean).join(' · ');
-      drawReceipt(Boolean(message.voice), sent, context.isCustomer ? isRead(context.deliveries) : null);
+      drawReceipt(Boolean(message.voice), sent, context.isCustomer ? isRead(context.deliveries) : null, context.deliveryStatus);
     },
     destroy: files.destroy,
   };
@@ -864,49 +865,33 @@ function createUsage() {
 }
 
 function usageLine(activity) {
-  const { kind, name, label, state } = activity;
-  const isThinking = kind === 'thinking';
-  const browser = browserStep(activity);
-  const context = browser ? browser.summary : activity.context;
+  const { kind, state } = activity;
+  const summary = activitySummary(activity);
   return h('div', { class: 'chatrow-used', data: { state } },
-    isThinking ? icon('brain') : kind === 'skill' ? icon('file') : icon('sliders'),
-    h('div', { class: 'chatrow-used-text' }, h('p', {}, browser?.action || label || (isThinking ? '생각 중' : name)),
-      !isThinking && context && h('p', { class: 'chatrow-used-context' }, context)),
+    kind === 'thinking' ? icon('brain') : kind === 'skill' ? icon('file') : icon('sliders'),
+    h('div', { class: 'chatrow-used-text' }, h('p', {}, activityAction(activity)),
+      summary && h('p', { class: 'chatrow-used-context' }, summary)),
     h('span', { class: 'chatrow-used-state' }, [STATE_LABEL[state], durationText(activity)].filter(Boolean).join(' · ')));
 }
 
 /** 단계의 글(맥 FlightStep). */
 function stepText(activity) {
-  const { name, kind, state, context } = activity;
-  const isSkillRead = name === 'skill_view' || name === 'skill_manage';
-  const browser = browserStep(activity);
-  const action = isSkillRead ? (name === 'skill_view' ? '스킬 읽기' : '스킬 관리')
-    : browser?.action || ACTIONS.get(name) || (kind === 'skill' ? '스킬 확인' : '도구 사용');
-  const summary = isSkillRead ? skillText(context) : browser ? browser.summary : context;
-  const title = state === 'running' ? `${action} 중` : action;
-  return summary ? `${title} · ${summary}` : title;
+  const action = activityAction(activity);
+  const title = activity.state === 'running' ? `${action} 중` : action;
+  return [title, activitySummary(activity)].filter(Boolean).join(' · ');
 }
 
-/** 브라우저 도구의 동작 이름과 보일 설명(맥 ActivityText.browserStep). 다른 도구면 null. */
-function browserStep({ kind, name, context }) {
-  if (kind !== 'tool' || !name.startsWith('browser_')) return null;
-  if (name === 'browser_vault') return { action: '저장된 로그인·카드 입력', summary: null };
-  // browser_type의 context는 설명이 아니라 화면에 입력한 글이다.
-  return { action: '브라우저 조작', summary: name === 'browser_type' ? null : browserSummary(context) };
+/** 활동 이름은 고정 문구를 고르는 데만 쓴다(맥 ActivityText.action). */
+function activityAction({ kind, name }) {
+  if (kind === 'thinking') return '생각';
+  if (kind === 'skill') return SKILL_ACTIONS.get(name) ?? '스킬 확인';
+  if (kind !== 'tool') return '도구 사용';
+  if (BROWSER_SUMMARIES.has(name)) return '브라우저 조작';
+  return ACTIONS.get(name) ?? '도구 사용';
 }
 
-/** 사람이 읽을 설명만 고른다. 첫 줄 주석은 표시를 떼고, 코드 원문이나 주소로 보이면 null(맥 ActivityText.browserSummary). */
-function browserSummary(context) {
-  const text = (context ?? '').split(/\p{White_Space}+/u).filter(Boolean).join(' ').replace(/^(#+|\/\/)( |$)/, '');
-  return !text || RAW_BROWSER_PATTERNS.some((pattern) => pattern.test(text)) ? null : text;
-}
-
-/** `<스킬 이름> → <파일 경로>`에서 이름은 40자까지만. */
-function skillText(context) {
-  const [skill, ...path] = (context || '').split(' → ').map((part) => part.trim().replace(/\s+/g, ' '));
-  const letters = [...skill];
-  const name = letters.length > SKILL_NAME_CHARS ? `${letters.slice(0, SKILL_NAME_CHARS - 1).join('')}…` : skill;
-  return [name, path.join(' → ')].filter(Boolean).join(' · ');
+function activitySummary({ kind, name }) {
+  return kind === 'tool' ? BROWSER_SUMMARIES.get(name) : null;
 }
 
 function durationText({ started_at: start, ended_at: end }) {

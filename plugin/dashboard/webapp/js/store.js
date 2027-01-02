@@ -632,12 +632,33 @@ export function mergeMessagePage(state, topicId, page, mode) {
   }
   let next = { ...state, chat: { ...chat, items, before, streams, error: null, loading: mode === 'older' ? chat.loading : false } };
   if (mode !== 'older') {
+    next.chat.deliveryQueue = checkedDeliveryQueue(page.delivery_queue, chat.deliveryQueue !== undefined);
+    // 재연결 전 카드의 대상은 현재 세대의 최신 페이지에서만 다시 확인한다.
+    if (chat.latestUnconfirmed) {
+      const last = chat.items.at(-1);
+      next.chat.latestUnconfirmed = Boolean(last) && !page.items.some((item) =>
+        item.seq > last.seq || (item.seq === last.seq && item.id === last.id));
+    }
     for (const message of page.items) {
       // 페이지에는 예전 글도 있으므로 보내기 시작한 뒤에 만들어진 글만 본다.
       if (!known.has(message.id)) next = markDelivered(next, message, Date.parse(message.created_at) + CLOCK_SKEW_MS);
     }
   }
   return next;
+}
+
+/** 누락은 구판, null은 확인 중 또는 잘못된 응답, 배열은 서버 순서 그대로다. */
+function checkedDeliveryQueue(queue, supported) {
+  if (queue === undefined && !supported) return undefined;
+  if (!Array.isArray(queue)) return null;
+  const ids = new Set();
+  for (const row of queue) {
+    if (!row || !['queued', 'running'].includes(row.state)
+        || ![row.id, row.message_id, row.recipient_profile, row.topic_session_id].every((value) => typeof value === 'string' && value)
+        || ids.has(row.id)) return null;
+    ids.add(row.id);
+  }
+  return queue;
 }
 
 /** `streams`는 호출한 쪽의 사본이며 이 메시지의 조각 상태를 함께 맞춘다. */
@@ -685,7 +706,7 @@ export function holdStreams(chat) {
   for (const item of chat.items) {
     if (!isFinished(item)) streams[item.id] = { first: null, parts: [], base: item.text, waiting: true };
   }
-  return { ...chat, streams };
+  return { ...chat, streams, latestUnconfirmed: true, deliveryQueue: chat.deliveryQueue === undefined ? undefined : null };
 }
 
 /** `GET /pending` 응답으로 바꾸고 요청 중에 온 이벤트를 다시 적용한다. */
@@ -817,7 +838,8 @@ export function applyDeliveryEvent(state, { type, data }) {
     return message.author_kind === 'user' ? recordDeliveries(state, message.id, data.deliveries || []) : advanceDeliveries(state, [message]);
   }
   const delivery = type === 'message.completed' ? data.delivery : null;
-  if (!delivery) return state;
+  // 같은 원문을 가리켜도 후속 답은 원래 질문의 전송 결과를 바꾸지 않는다.
+  if (!delivery || data.message?.follow_up) return state;
   return recordDeliveries(state, delivery.message_id, [delivery], { onlyKnown: !['running', 'done'].includes(delivery.state) });
 }
 

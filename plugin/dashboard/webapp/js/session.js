@@ -436,7 +436,15 @@ export function createSession({ api, store, ui, window, createEventStream }) {
       onReady: ({ resumed }) => { if (own === stream) onReady(!resumed, false); },
       onReset: () => { if (own === stream) onReady(true, true); },
       onEvent: (event) => { if (own === stream) receive(event); },
-      onState: (value) => { if (own === stream) patch({ stream: value }); },
+      onState: (value) => {
+        if (own !== stream) return;
+        const { chat } = store.get();
+        if (value !== 'live' && chat.deliveryQueue !== undefined) {
+          patch({ stream: value, chat: { ...chat, deliveryQueue: null } });
+        } else {
+          patch({ stream: value });
+        }
+      },
       onUnauthorized: () => { if (own === stream) onUnauthorized(); },
     });
     stream = own;
@@ -486,10 +494,25 @@ export function createSession({ api, store, ui, window, createEventStream }) {
       const state = store.get();
       if (state.chat.topicId === topic.id && openSeq(state) !== Infinity) readMessages();
     }
-    if (!messageRun && store.get().chat.refresh !== seenRefresh) readMessages();
+    const { chat, stream: connection } = store.get();
+    const queueChanged = chat.deliveryQueue !== undefined && changesDeliveryQueue(event, chat.topicId);
+    if (queueChanged && chat.deliveryQueue !== null) patchChat({ deliveryQueue: null });
+    if (!messageRun && (chat.refresh !== seenRefresh || (queueChanged && connection === 'live'))) readMessages();
     // 카드 없이 바로 바꾼 설정은 답이 끝날 때 이 이벤트로만 안다.
     if (type === 'message.completed') reloadChanged(data.message.setting_changes ?? []);
     notify(eventListeners, event);
+  }
+
+  function changesDeliveryQueue({ type, data }, topicId) {
+    if (topicId === null) return false;
+    if (type === 'topic.updated') {
+      return data.topic.id === topicId && ['status', 'archived', 'unarchived'].includes(data.reason);
+    }
+    if (data.topic_id !== topicId || data.message?.follow_up || data.message?.reply_part) return false;
+    if (type === 'message.created') {
+      return Boolean(data.message?.delivery_id) || Boolean(data.deliveries?.length);
+    }
+    return type === 'message.completed' && ['done', 'failed'].includes(data.delivery?.state);
   }
 
   /** 목록 밖에 따로 가진 주제도 새 값으로 바꾼다. 보관한 주제에는 새 글 표시를 두지 않는다. */
@@ -777,14 +800,18 @@ export function createSession({ api, store, ui, window, createEventStream }) {
       do {
         run.again = false;
         seenRefresh = store.get().chat.refresh;
+        const sync = syncRun;
         const since = rateTime;
         const result = await request(() => latestPage(run));
         if (result.stale || messageRun !== run || store.get().chat.topicId !== run.topicId) return;
         if (isGone(result.error)) return dropTopic(run.topicId);
-        if (!result.ok) return patchChat({ loading: false, error: shownError(result.error) });
+        if (!result.ok) {
+          const { deliveryQueue } = store.get().chat;
+          return patchChat({ loading: false, error: shownError(result.error), deliveryQueue: deliveryQueue === undefined ? undefined : null });
+        }
         const mode = run.replace ? 'replace' : 'latest';
         run.replace = false;
-        takeMessages(run.topicId, mode, result, since);
+        if (takeMessages(run.topicId, mode, result, since, sync)) run.again = true;
         confirmedTopic = run.topicId;
         rememberHead();
       } while (run.again || store.get().chat.refresh !== seenRefresh);
@@ -795,8 +822,13 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   }
 
   /** `since`는 이 페이지를 요청할 때의 rateTime. */
-  function takeMessages(topicId, mode, { value, events }, since) {
-    store.update((state) => advanceDeliveries(replayMessages(mergeMessagePage(state, topicId, value, mode), events), value.items));
+  function takeMessages(topicId, mode, { value, events }, since, sync = syncRun) {
+    const queueRead = mode !== 'older' && value.delivery_queue !== undefined;
+    const sameStream = syncRun === sync && store.get().stream === 'live';
+    const queueChanged = queueRead && sameStream && events.some((event) => changesDeliveryQueue(event, topicId));
+    // 조회 중에 큐가 바뀌면 이벤트로 순위를 짐작하지 않고 최신 배열을 한 번 더 받는다.
+    const page = queueRead && (!sameStream || queueChanged) ? { ...value, delivery_queue: null } : value;
+    store.update((state) => advanceDeliveries(replayMessages(mergeMessagePage(state, topicId, page, mode), events), value.items));
     // 요청을 잃은 뒤에는 해당 카드를 다시 읽었을 때만 잠금을 푼다. 빈 페이지·조회 실패는 근거가 아니다.
     const { choiceAnswers } = store.get();
     if (Object.values(choiceAnswers).includes('checking')) {
@@ -804,9 +836,11 @@ export function createSession({ api, store, ui, window, createEventStream }) {
       if (ids.length) store.update((state) => ({ ...state, choiceAnswers: ids.reduce(without, state.choiceAnswers) }));
     }
     const fresh = value.items.filter((item) => rated.get(item.id) <= since).map((item) => item.id);
-    if (!fresh.length) return;
-    for (const id of fresh) rated.delete(id);
-    store.update((state) => ({ ...state, ratings: fresh.reduce(without, state.ratings) }));
+    if (fresh.length) {
+      for (const id of fresh) rated.delete(id);
+      store.update((state) => ({ ...state, ratings: fresh.reduce(without, state.ratings) }));
+    }
+    return queueChanged;
   }
 
   /**
@@ -815,7 +849,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
    */
   async function latestPage(run) {
     const { topicId, replace, reach } = run;
-    let page = await api.messages(topicId, { limit: LIMITS.messages });
+    let page = await api.messages(topicId, { limit: LIMITS.messages, includeQueue: true });
     for (let count = 0; page.page.before && page.items.length; count += 1) {
       const state = store.get();
       if (messageRun !== run || state.chat.topicId !== topicId) break;
@@ -834,7 +868,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
         break;
       }
       if (!older.items.length || older.items[0].seq >= page.items[0]?.seq) break;
-      page = { items: [...older.items, ...page.items], page: { ...page.page, before: older.page.before } };
+      page = { ...page, items: [...older.items, ...page.items], page: { ...page.page, before: older.page.before } };
     }
     return page;
   }
@@ -1017,7 +1051,7 @@ export function createSession({ api, store, ui, window, createEventStream }) {
   /** 새 주제를 읽는 동안에도 원래 화면을 남긴다. 중간에 다른 주제를 다녀왔다면 그 선택이 우선이다. */
   async function followContinuation(topic) {
     const { id, project_id: project, continued_from: source } = topic;
-    if (continuations.has(id) || !id || id === source || topic.archived || topic.secret) return;
+    if (continuations.has(id) || !id || !source || id === source || topic.archived || topic.secret) return;
     continuations.add(id);
     const current = topicSelection;
     function watching() {
@@ -1028,23 +1062,47 @@ export function createSession({ api, store, ui, window, createEventStream }) {
         && state.projectId === project && state.topicId === source && state.chat.topicId === source
         && temporaryTopic !== source && confirmedTopic === source && openTopic?.id === source && openTopic.project_id === project
         && !openTopic.archived && !openTopic.secret && !state.chat.error && !state.chat.loading
+        && !state.chat.latestUnconfirmed
         && !state.drafts[source]?.text && !state.uploads[source]?.length;
     }
-    if (!watching()) return;
-    const since = rateTime;
-    const result = await request(() => api.messages(id, { limit: LIMITS.messages }));
-    if (!result.ok || result.stale || !watching() || deleted.has(id)) return;
-    const updated = topicOf(id) ?? topic;
-    if (updated.archived || updated.secret || updated.project_id !== project) return;
-    temporaryTopic = null;
-    await openChat(id, null, updated, { result, since, source });
+    // 원본 연결은 위 최초 생성 이벤트로만 확인한다. 현재 조회와 상태 이벤트에는 그 키가 없다.
+    const available = (target) => target?.id === id && target.project_id === project && !target.archived && !target.secret;
+    const topicFromEvents = (events) => events.findLast(({ type, data }) => type === 'topic.updated' && data.topic.id === id)?.data.topic;
+    let verifyTarget = false;
+    while (watching() && !deleted.has(id)) {
+      const sync = syncRun;
+      let target = topicOf(id) ?? topic;
+      if (verifyTarget) {
+        const current = await request(() => api.topic(id));
+        if (!watching() || deleted.has(id)) return;
+        if (sync !== syncRun) continue;
+        if (!current.ok || current.stale) return;
+        target = topicFromEvents(current.events) ?? current.value;
+      }
+      if (!available(target)) return;
+      const since = rateTime;
+      const result = await request(() => api.messages(id, { limit: LIMITS.messages, includeQueue: true }));
+      if (!watching() || deleted.has(id)) return;
+      if (sync !== syncRun) {
+        verifyTarget = true;
+        continue;
+      }
+      if (!result.ok || result.stale) return;
+      const updated = topicFromEvents(result.events) ?? (verifyTarget ? target : topicOf(id) ?? target);
+      if (!available(updated)) return;
+      temporaryTopic = null;
+      await openChat(id, null, updated, { result, since, source, sync });
+      return;
+    }
   }
 
   /** 열린 대화를 메모리에 두고 비운다. 아직 읽지 못한 대화는 두지 않는다. */
   function keepChat() {
     const { topicId, chat } = store.get();
     if (topicId === null || chat.loading || deleted.has(topicId)) return;
-    recent.set(topicId, { topic: openTopic, chat: { ...chat, loadingOlder: false, error: null } });
+    // 다시 열면 메시지는 바로 보여도 그동안 바뀌었을 수 있는 순위는 새 조회로 확인한다.
+    const deliveryQueue = chat.deliveryQueue === undefined ? undefined : null;
+    recent.set(topicId, { topic: openTopic, chat: { ...chat, loadingOlder: false, error: null, deliveryQueue } });
     if (recent.size > LIMITS.recentTopics) forgetOldest();
   }
 
@@ -1101,12 +1159,12 @@ export function createSession({ api, store, ui, window, createEventStream }) {
     if (firstPage) {
       messageRun = null;
       seenRefresh = 0;
-      takeMessages(id, 'replace', firstPage.result, firstPage.since);
+      const queueChanged = takeMessages(id, 'replace', firstPage.result, firstPage.since, firstPage.sync);
       confirmedTopic = id;
       rememberHead();
       // 다음 프레임 전에 도착하는 입력과 붙여넣기도 같은 주제에서 받는다.
       notify(continuationListeners, firstPage.source);
-      if (store.get().chat.refresh !== 0) await readMessages();
+      if (queueChanged || store.get().chat.refresh !== 0) await readMessages();
       return;
     }
     const jobs = [readMessages({ restart: true })];

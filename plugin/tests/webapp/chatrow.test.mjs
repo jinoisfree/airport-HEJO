@@ -974,13 +974,13 @@ test('카드 버튼은 누른 순간의 상태로 다시 판정해 켜졌을 때
   }
   lab.state = ready;
   approve.click();
-  assert.deepEqual(lab.named('send'), [['t1', { text: '승인', to: [], mode: 'queue', id: 'card-m1-0' }]]);
+  assert.deepEqual(lab.named('send'), [['t1', { text: '승인', to: [], mode: 'queue', id: 'card-m1-0', customerCardId: 'm1' }]]);
 
   // '확인 필요'에서 연 주제는 목록에 없고 session만 안다.
   lab.state = { ...ready, topics: { items: [] } };
   lab.deps.session.currentTopic = () => topic;
   close.click();
-  assert.deepEqual(lab.named('send')[1], ['t1', { text: '종결', to: [], mode: 'queue', id: 'card-m1-3' }]);
+  assert.deepEqual(lab.named('send')[1], ['t1', { text: '종결', to: [], mode: 'queue', id: 'card-m1-3', customerCardId: 'm1' }]);
 
   row.update(message, { ...CONTEXT, buttons: { ...ON, enabled: false } });
   approve.click();
@@ -1073,8 +1073,8 @@ test('진행 중: 도는 단계와 끝난 최근 3개, 남은 수, 경과 시간
   assert.equal(one(row, 'message-text'), null, '빈 답에는 말풍선이 없다');
   assert.equal(byClass(row, 'chatrow-earlier')[0].textContent, '이전 1단계');
   assert.deepEqual(byClass(row, 'chatrow-step').map((step) => [step.dataset.state, step.childNodes[1].textContent, step.childNodes[2].textContent]), [
-    ['done', '파일 읽기', '2초'], ['done', `스킬 읽기 · ${'가'.repeat(39)}… · a/b.md`, '2초'],
-    ['failed', '파일 수정 · a.js', '실패 · 2초'], ['running', '웹 검색 중 · 날씨', ''],
+    ['done', '파일 읽기', '2초'], ['done', '스킬 읽기', '2초'],
+    ['failed', '파일 수정', '실패 · 2초'], ['running', '웹 검색 중', ''],
   ]);
   assert.deepEqual(byClass(row, 'chatrow-gate').map((gate) => gate.getAttribute('aria-label')), ['2단계 완료', '3단계 완료', '4단계 실패', '5단계 실행 중']);
   assert.equal(text(row, 'message-state'), '작업 중');
@@ -1083,7 +1083,7 @@ test('진행 중: 도는 단계와 끝난 최근 3개, 남은 수, 경과 시간
   const fold = byClass(row, 'chatrow-fold')[0];
   fold.click();
   assert.equal(byClass(row, 'chatrow-step').length, 0);
-  assert.equal(text(row, 'message-state'), '웹 검색 중 · 날씨');
+  assert.equal(text(row, 'message-state'), '웹 검색 중');
   assert.equal(fold.getAttribute('aria-label'), '단계 펼치기');
 });
 
@@ -1147,7 +1147,7 @@ test('쓴 도구 한 줄을 누르면 한 일이 펼쳐지고 다시 누르면 �
   assert.equal(toggle().getAttribute('aria-expanded'), 'false');
   toggle().click();
   assert.equal(toggle().getAttribute('aria-expanded'), 'true');
-  assert.deepEqual(byClass(row, 'chatrow-used').map((line) => line.textContent), ['생각 중완료 · 2초', '명령ls실패 · 2초', 'patch완료 · 1초 미만']);
+  assert.deepEqual(byClass(row, 'chatrow-used').map((line) => line.textContent), ['생각완료 · 2초', '명령 실행실패 · 2초', '파일 수정완료 · 1초 미만']);
   assert.ok(one(row, 'message-activity').textContent.endsWith('오래된 활동은 생략됐어요'));
   toggle().click();
   assert.equal(byClass(row, 'chatrow-used').length, 0);
@@ -1164,10 +1164,10 @@ test('브라우저에 입력한 글과 저장된 로그인·카드의 설명은 
     assert.doesNotMatch(row.node.textContent, /홍길동|내 카드/);
     return byClass(row, 'chatrow-step-text').map((node) => node.textContent);
   };
-  assert.deepEqual(steps('running'), ['브라우저 조작 중', '저장된 로그인·카드 입력 중', '브라우저 조작 중 · 날짜 고르기', '명령 실행 중 · ls']);
-  assert.deepEqual(steps('done'), ['저장된 로그인·카드 입력', '브라우저 조작 · 날짜 고르기', '명령 실행 · ls'], '끝난 단계는 최근 3개다');
+  assert.deepEqual(steps('running'), ['브라우저 조작 중 · 화면에 글 입력', '저장된 로그인·카드 입력 중', '브라우저 조작 중 · 브라우저 명령 실행', '명령 실행 중']);
+  assert.deepEqual(steps('done'), ['저장된 로그인·카드 입력', '브라우저 조작 · 브라우저 명령 실행', '명령 실행'], '끝난 단계는 최근 3개다');
 
-  for (const [item, title] of [[activities('running')[0], '브라우저 조작 중'], [activities('running')[1], '저장된 로그인·카드 입력 중']]) {
+  for (const [item, title] of [[activities('running')[0], '브라우저 조작 중 · 화면에 글 입력'], [activities('running')[1], '저장된 로그인·카드 입력 중']]) {
     const folded = open(agent({ state: 'streaming', activities: [item] }));
     byClass(folded, 'chatrow-fold')[0].click();
     assert.equal(text(folded, 'message-state'), title, '단계를 접은 상태 글도 같다');
@@ -1176,7 +1176,7 @@ test('브라우저에 입력한 글과 저장된 로그인·카드의 설명은 
   const used = open(agent({ activities: activities('done') }));
   one(used, 'message-activity').firstChild.click();
   assert.deepEqual(byClass(used, 'chatrow-used-text').map((node) => node.childNodes.map((line) => line.textContent)),
-    [['브라우저 조작'], ['저장된 로그인·카드 입력'], ['브라우저 조작', '날짜 고르기'], ['terminal', 'ls']]);
+    [['브라우저 조작', '화면에 글 입력'], ['저장된 로그인·카드 입력'], ['브라우저 조작', '브라우저 명령 실행'], ['명령 실행']]);
 });
 
 /** 브라우저 단계 하나가 단계 줄, 접은 상태 글, 사용 목록에 보이는 글. */
@@ -1193,26 +1193,45 @@ const summarized = (summary) => ({
   step: `브라우저 조작 중 · ${summary}`, folded: `브라우저 조작 중 · ${summary}`, used: ['브라우저 조작', summary],
 });
 
-// 아래 세 시험의 예시는 맥 WorkLineTests·FlightStepTests와 같다.
-test('브라우저 단계의 코드 원문·주소·선택자는 단계 줄에도 사용 목록에도 보이지 않는다', () => {
+test('브라우저 단계와 사용 목록은 코드·주소·선택자·자유형 설명 대신 고정 동작을 표시한다', () => {
   for (const context of [
     'https://example.com', 'example.com', 'example.com/path?q=1', '예약 화면 example.com/path 열기', '127.0.0.1:80/a', 'localhost:8080',
     'about:blank', '# https://example.com/path', "new_tab('https://example.com')", 'print(page_info())', 'x = 3', 'a; b', 'wait_for_load',
     'document.title[0]', '"확인"', '#submit', '.price', '@e5', 'button#submit', '//div/a', '  ', '#', null,
-  ]) assert.deepEqual(browserTexts(context), { step: '브라우저 조작 중', folded: '브라우저 조작 중', used: ['브라우저 조작'] }, String(context));
-  assert.deepEqual(browserTexts('https://example.com/path', 'browser_navigate').used, ['브라우저 조작']);
-});
-
-test('브라우저 단계의 읽을 수 있는 설명은 괄호·따옴표가 있어도 그대로 보인다', () => {
-  for (const context of [
     '날짜 고르는 중', '3월 5일 (왕복) 선택', "'다음' 버튼 누르기", 'KTX(서울) 예매 화면 여는 중', 'example.com에서 가격 비교', '[MacBook] 날짜 고르는 중',
-    'Pick a date', "Check today's price",
-  ]) assert.deepEqual(browserTexts(context), summarized(context), context);
-  assert.deepEqual(browserTexts('  날짜\n 고르는\t중 '), summarized('날짜 고르는 중'), '공백은 한 칸으로 줄인다');
+    'Pick a date', "Check today's price", '# 날짜 고르기', '## 날짜 고르기', '// 날짜 고르기', '  날짜\n 고르는\t중 ',
+  ]) assert.deepEqual(browserTexts(context), summarized('브라우저 명령 실행'));
+  assert.deepEqual(browserTexts('https://example.com/path', 'browser_navigate'), summarized('페이지 열기'));
 });
 
-test('브라우저 단계의 첫 줄 주석은 표시를 떼고 보인다', () => {
-  for (const mark of ['#', '##', '//']) assert.deepEqual(browserTexts(`${mark} 날짜 고르기`), summarized('날짜 고르기'), mark);
+test('활동의 시작·결과에서 알 수 없는 이름과 민감한 값이 화면 글이나 속성에 나타나지 않는다', () => {
+  const { row: open } = setup();
+  const starts = [
+    activity('a', 'read_file', 'running', { label: 'sample-private-label', context: '/tmp/sample-private-file' }),
+    activity('b', 'skill_view', 'running', { context: 'sample-private-skill → refs/sample-private.md' }),
+    activity('c', 'browser_sample-private', 'running', { context: '다음 줄\nsample-private-code' }),
+  ];
+  const row = open(agent({ state: 'streaming', activities: starts }));
+  const states = () => byClass(row, 'chatrow-gate').map((gate) => gate.getAttribute('aria-label'));
+  const titles = () => byClass(row, 'chatrow-step-text').map((line) => line.textContent);
+  const displayed = () => [row.node.textContent, ...[...within(row.node)].flatMap((node) =>
+    node.getAttributeNames().map((name) => node.getAttribute(name)))].join(' ');
+  assert.deepEqual(titles(), ['파일 읽기 중', '스킬 읽기 중', '도구 사용 중']);
+  assert.deepEqual(states(), ['1단계 실행 중', '2단계 실행 중', '3단계 실행 중']);
+  assert.doesNotMatch(displayed(), /sample-private/);
+
+  const ends = starts.map((item, index) => ({ ...item, state: index === 1 ? 'failed' : 'done',
+    ended_at: '2026-12-23T13:00:02Z', context: 'sample-private-result' }));
+  row.update(agent({ state: 'streaming', activities: ends }), CONTEXT);
+  assert.deepEqual(titles(), ['파일 읽기', '스킬 읽기', '도구 사용']);
+  assert.deepEqual(states(), ['1단계 완료', '2단계 실패', '3단계 완료']);
+  assert.doesNotMatch(displayed(), /sample-private/);
+
+  const completed = open(agent({ activities: ends }));
+  one(completed, 'message-activity').firstChild.click();
+  assert.deepEqual(byClass(completed, 'chatrow-used').map((line) => line.textContent),
+    ['파일 읽기완료 · 2초', '스킬 읽기실패 · 2초', '도구 사용완료 · 2초']);
+  assert.doesNotMatch(completed.node.textContent, /sample-private/);
 });
 
 test('destroy는 남은 타이머를 모두 거둔다', async () => {

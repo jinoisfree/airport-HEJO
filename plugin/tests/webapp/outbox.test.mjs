@@ -181,6 +181,35 @@ test('앞 글이 끊겨 실패하면 뒤 글도 멈추고, 연결 뒤 보낸 순
   assert.deepEqual(env.ids(), ['c1', 'c1', 'c2']);
 });
 
+test('앞 글의 접수가 불명확하면 뒤 글의 재시도와 새 전송이 추월하지 않는다', async () => {
+  const env = setup();
+  env.outbox.send('t1', { text: '먼저', to: [] });
+  env.outbox.send('t1', { text: '둘째', to: [] });
+  await env.calls[0].fail('network');
+  env.outbox.retry('c2');
+  env.outbox.send('t1', { text: '셋째', to: [] });
+  env.outbox.send('t2', { text: '다른 주제', to: [] });
+  assert.deepEqual(env.ids(), ['c1', 'c4']);
+
+  env.outbox.retry('c1');
+  assert.deepEqual(env.ids(), ['c1', 'c4', 'c1']);
+  await env.calls[2].ok();
+  await env.calls[3].ok();
+  assert.deepEqual(env.ids(), ['c1', 'c4', 'c1', 'c2', 'c3']);
+});
+
+test('접수가 불명확한 앞 글을 지우면 뒤에 보내기로 한 글부터 보낸다', async () => {
+  const env = setup();
+  env.outbox.send('t1', { text: '먼저', to: [] });
+  await env.calls[0].fail('network');
+  env.outbox.send('t1', { text: '그 다음', to: [] });
+  assert.deepEqual(env.ids(), ['c1']);
+  env.outbox.discard('c1');
+  assert.deepEqual(env.ids(), ['c1', 'c2']);
+  await env.calls[1].ok();
+  assert.deepEqual(env.sends(), []);
+});
+
 test('앞 글이 거절되면 뒤 글은 그대로 보낸다', async () => {
   const env = setup();
   env.outbox.send('t1', { text: '1', to: ['ghost'] });
@@ -285,6 +314,23 @@ test('카드 버튼으로 보낸 글은 연결이 돌아와도, 다시 보내기
     assert.deepEqual(env.calls.map((call) => call.text), ['승인', '뒤에 쓴 글'], kind);
     assert.deepEqual(env.brief()[0], ['card-m1-0', 'failed', kind]);
   }
+});
+
+test('대기한 고객 버튼은 클릭 당시의 카드 메시지와 전송 번호를 함께 보낸다', async () => {
+  const env = setup();
+  env.outbox.send('t1', { text: '일반 글', to: [] });
+  const button = { text: '승인', to: [], id: 'card-m1-0', customerCardId: 'm1', mode: 'queue' };
+  env.outbox.send('t1', button);
+  env.outbox.send('t1', button);
+  assert.deepEqual(env.ids(), ['c1']);
+  assert.equal('customerCardId' in env.calls[0], false);
+  await env.calls[0].ok();
+  const { topicId, clientMessageId, text, mode, customerCardId } = env.calls[1];
+  assert.deepEqual([topicId, clientMessageId, text, mode, customerCardId], ['t1', 'card-m1-0', '승인', 'queue', 'm1']);
+  await env.calls[1].fail('network');
+  env.outbox.onLive();
+  env.outbox.retry('card-m1-0');
+  assert.deepEqual(env.ids(), ['c1', 'card-m1-0']);
 });
 
 test('응답을 잃은 카드 버튼의 글이 대화에 와 있으면 실패로 남기지 않는다', async () => {

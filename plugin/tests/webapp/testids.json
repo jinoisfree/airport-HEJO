@@ -374,6 +374,10 @@
   "branch": "ROW",
   "data": []
  },
+ "message-delivery-status": {
+  "branch": "ROW",
+  "data": []
+ },
  "message-voice": {
   "branch": "ROW",
   "data": []

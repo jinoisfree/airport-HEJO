@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { initialState } from '../../dashboard/webapp/js/contract.js';
 import { buttonState, instagramReplyText, layoutOf, needsFolding, sendIdOf, summaryOf } from '../../dashboard/webapp/js/customercard.js';
+import { holdStreams, mergeMessagePage } from '../../dashboard/webapp/js/store.js';
 
 const example = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/messages-list-card.json', import.meta.url), 'utf8')).response.items;
 const PENDING = example[1];
@@ -240,6 +241,39 @@ test('보이는 버튼이 켜지는 조건', () => {
     assert.deepEqual(stateOf(change, more), { visible: true, enabled, labels: ['승인', '거절', '의견', '종결'] }, name);
   }
 });
+
+test('최신 조회를 실패한 캐시의 종결 버튼은 새 카드가 확인될 때까지 잠근다', () => {
+  const closed = { ...PENDING, id: 'closed', seq: PENDING.seq + 1, card: { ...DRAFT, next: [] } };
+  const fresh = { ...PENDING, id: 'fresh', seq: PENDING.seq + 2, card: DRAFT };
+  const cached = { topicId: TOPIC.id, items: [PENDING], error: '최신 글을 읽지 못했어요' };
+  assert.equal(stateOf({ chat: cached }).enabled, false);
+  assert.equal(stateOf({ chat: { items: [PENDING, closed, fresh] } }).visible, false);
+  assert.equal(stateOf({ chat: { items: [PENDING, closed, fresh] } }, { message: fresh }).enabled, true);
+});
+
+for (const [name, rows] of [
+  ['빈 응답', []],
+  ['이전 순번 응답', [{ ...example[0], seq: 1 }]],
+  ['같은 글의 이전 순번 응답', [{ ...PENDING, seq: 1 }]],
+]) {
+  test(`재연결 뒤 ${name}만 받으면 종결 버튼을 계속 잠근다`, () => {
+    const card = { ...PENDING, seq: 2 };
+    const base = initialState();
+    const held = { ...base, stream: 'live', chat: holdStreams({ ...base.chat, topicId: TOPIC.id, items: [card] }) };
+    const merge = (state, items) => mergeMessagePage(state, TOPIC.id, { items, page: { limit: 30, before: null, after: null } }, 'latest');
+
+    const reconnected = merge(held, rows);
+    const cached = reconnected.chat.items.at(-1);
+    assert.equal(cached.id, card.id);
+    assert.equal(cached.seq, 2);
+    assert.deepEqual(buttonState(reconnected, TOPIC, cached), {
+      visible: true, enabled: false, labels: ['승인', '거절', '의견', '종결'],
+    });
+
+    const confirmed = merge(reconnected, [card]);
+    assert.equal(buttonState(confirmed, TOPIC, confirmed.chat.items.at(-1)).enabled, true);
+  });
+}
 
 test('전송 번호는 카드와 버튼으로 정해지고 서버의 64자 안이다', () => {
   const ids = PENDING.card.next.map((label) => sendIdOf(PENDING, label));

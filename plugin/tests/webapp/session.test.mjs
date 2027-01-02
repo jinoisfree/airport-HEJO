@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { ApiError, createApi } from '../../dashboard/webapp/js/api.js';
 import { LIMITS } from '../../dashboard/webapp/js/contract.js';
+import { buttonState } from '../../dashboard/webapp/js/customercard.js';
 import { createEventStream } from '../../dashboard/webapp/js/events.js';
 import { createOutbox } from '../../dashboard/webapp/js/outbox.js';
 import { createPush } from '../../dashboard/webapp/js/push.js';
@@ -1954,6 +1955,44 @@ test('다시 연결을 누르면 재시도를 기다리지 않고 바로 새로 
   await settle();
   session.wake();
   assert.equal(opened, 3);
+});
+
+test('재연결 후 최신 페이지가 확인될 때까지 종결 버튼을 잠근다', async () => {
+  const card = (seq, next) => message('t2', seq, {
+    card: { cards: [{ type: 'composed', sections: [{ items: [{ kind: 'text', text: `가짜 문의 ${seq}` }] }] }], next },
+  });
+  const oldCard = card(2, ['종결']);
+  const newCard = card(4, ['종결']);
+  const env = await setup({ messages: () => page([oldCard], { before: 'c2' }) }).ready();
+  const canPress = (message) => buttonState(env.state, env.session.currentTopic(), message).enabled;
+  assert.equal(canPress(oldCard), true);
+
+  const earlier = deferred();
+  const oldLatest = deferred();
+  const newLatest = deferred();
+  env.on.messages = (_id, { before }) => before ? earlier.promise : oldLatest.promise;
+  const loadingOlder = env.session.loadOlder();
+  env.stream.handlers.onState('reconnecting');
+  await env.live(true);
+  assert.equal(env.state.chat.loading, false);
+  assert.equal(canPress(oldCard), false);
+
+  env.on.messages = () => newLatest.promise;
+  env.stream.handlers.onState('reconnecting');
+  await env.live(true);
+  earlier.resolve(page([message('t2', 1)]));
+  await loadingOlder;
+  assert.equal(canPress(oldCard), false);
+
+  oldLatest.resolve(page([oldCard]));
+  await settle();
+  assert.equal(canPress(oldCard), false);
+
+  newLatest.resolve(page([card(3, []), newCard]));
+  await settle();
+  assert.equal(canPress(oldCard), false);
+  assert.equal(canPress(newCard), true);
+  await env.session.logout();
 });
 
 test('첫 주제를 열기 전에 만료됐으면 다시 로그인해 이어받은 연결에서 연다', async () => {

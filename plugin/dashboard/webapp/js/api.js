@@ -198,8 +198,8 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     /** 그 순번까지 읽었다고 적는다. 서버의 읽은 자리는 앞으로만 간다. */
     markRead: (topicId, seq) => plugin(`/topics/${seg(topicId)}/read`, { method: 'POST', body: { seq } }),
     topic: (id) => plugin(`/topics/${seg(id)}`),
-    messages: (topicId, { before, after, limit = LIMITS.messages } = {}) =>
-      plugin(withQuery(`/topics/${seg(topicId)}/messages`, { limit, before, after })),
+    messages: (topicId, { before, after, limit = LIMITS.messages, includeQueue = false } = {}) =>
+      plugin(withQuery(`/topics/${seg(topicId)}/messages`, { limit, before, after, include_queue: includeQueue && before == null && after == null ? 1 : undefined })),
     pending: () => plugin('/pending'),
     artifact: (id, version) => plugin(`/artifacts/${seg(id)}/versions/${seg(version)}`),
     /** 파일 사본. 서버가 말한 mime은 쓰지 않는다. @returns {Promise<{name: string, bytes: Uint8Array}>} */
@@ -216,12 +216,13 @@ export function createApi({ fetch, openStream = fetch, base, timeoutMs = TIMING.
     },
 
     /** `attachments`는 첨부 id 배열. 빈 칸은 싣지 않는다. */
-    send(topicId, { text, to, clientMessageId, attachments, mode, voice }) {
+    send(topicId, { text, to, clientMessageId, attachments, mode, voice, customerCardId }) {
       const body = { text, client_message_id: clientMessageId };
       if (to?.length) body.to = to; // 없으면 서버가 받는 직원을 정한다.
       if (attachments?.length) body.attachments = attachments;
       if (mode) body.mode = mode;
       if (voice) body.voice = voice;
+      if (customerCardId != null) body.customer_card_id = customerCardId;
       return plugin(`/topics/${seg(topicId)}/messages`, { method: 'POST', body });
     },
     respond: (pendingId, body) => plugin(`/pending/${seg(pendingId)}/respond`, { method: 'POST', body }),

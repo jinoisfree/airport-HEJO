@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { monitors, instruction } from '../../dashboard/webapp/js/devhub.js';
+import { monitors, listStatus, instruction } from '../../dashboard/webapp/js/devhub.js';
 
 test('답 대기 우선, 연결 실패 때 이전 목록을 끊김으로 표시', () => {
   const items = [{state:'running'}, {state:'waiting'}];
@@ -8,6 +8,17 @@ test('답 대기 우선, 연결 실패 때 이전 목록을 끊김으로 표시'
   assert.equal(sorted[0].state, 'waiting');
   assert.deepEqual(monitors(null, sorted).map(x => x.state), ['disconnected','disconnected']);
   assert.equal(items[0].state, 'running');
+});
+
+test('정상 빈 목록만 0편이며 조회 중, 거절, 단절, 일부 결과를 구분한다', () => {
+  assert.equal(listStatus({state:'connected', items:[]}), null);
+  assert.equal(listStatus({state:'connected', items:[], skipped:0}), null);
+  assert.deepEqual(listStatus(undefined), {title:'조회 중', detail:'개발 목록 조회 중'});
+  assert.equal(listStatus({state:'forbidden'}).title, '권한 없음');
+  assert.equal(listStatus(null).title, '연결 끊김');
+  assert.equal(listStatus({state:'connected'}).title, '연결 끊김');
+  assert.deepEqual(listStatus({state:'connected', items:[], skipped:2}),
+    {title:'일부만 조회됨', detail:'읽지 못한 개발 2'});
 });
 
 test('일반 글은 고른 서버와 개발에만 전송', () => {

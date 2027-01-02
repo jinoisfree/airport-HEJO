@@ -41,17 +41,20 @@ export function createOutbox({ api, store, session, onUnauthorized, onSent, newI
     running.set(topicId, epoch);
     try {
       while (store.get().epoch === epoch) {
-        const item = store.get().sends.find((entry) => entry.topicId === topicId && entry.state === 'sending');
+        const item = store.get().sends.find((entry) => entry.topicId === topicId && (entry.state === 'sending' || canRetry(entry)));
         if (!item) return;
         if (isOld(item)) {
           patch((entry) => entry.id === item.id, { state: 'failed', error: EXPIRED_SEND });
           continue;
         }
+        // 앞 글의 접수 여부가 모호하면 사용자가 그 글을 다시 보내거나 지울 때까지 뒤 글을 기다린다.
+        if (item.state === 'failed') return;
         const liveBefore = liveCount;
         let result;
         try {
           result = await api.send(topicId, {
             text: item.text, to: item.to, clientMessageId: item.id, attachments: item.attachments.map((file) => file.id), mode: item.mode,
+            ...(item.customerCardId != null && { customerCardId: item.customerCardId }),
           });
         } catch (failure) {
           if (store.get().epoch !== epoch) return;
@@ -89,11 +92,12 @@ export function createOutbox({ api, store, session, onUnauthorized, onSent, newI
      * `id`는 다시 눌러도 같은 글이어야 할 때(카드 버튼)만 준다. 같은 id가 대기줄에 남아 있으면 아무것도 하지 않는다.
      * 그런 글은 실패해도 다시 보내지 않는다. 지우고, 카드가 아직 마지막 글일 때 버튼을 다시 누른다.
      */
-    send(topicId, { text, to, attachments = [], mode = 'queue', offers = [], id = null }) {
+    send(topicId, { text, to, attachments = [], mode = 'queue', offers = [], id = null, customerCardId }) {
       if (id !== null && store.get().sends.some((entry) => entry.id === id)) return;
       const item = {
         id: id ?? newId(), topicId, text, to: [...(to || [])], attachments: [...attachments], mode, offers, isOnce: id !== null,
         state: 'sending', maybeDelivered: false, error: null, createdAt: now(),
+        ...(customerCardId != null && { customerCardId }),
       };
       setSends((sends) => [...sends, item]);
       drain(topicId);
@@ -108,7 +112,10 @@ export function createOutbox({ api, store, session, onUnauthorized, onSent, newI
 
     /** 화면에서만 치운다. 이미 서버에 닿은 글을 취소하지 않는다. */
     discard(id) {
-      if (store.get().sends.some((item) => item.id === id && item.state === 'failed')) remove(id);
+      const item = store.get().sends.find((item) => item.id === id && item.state === 'failed');
+      if (!item) return;
+      remove(id);
+      drain(item.topicId);
     },
 
     onLive() {

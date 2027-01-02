@@ -13,6 +13,132 @@ PATH = API + "/studio/jobs"
 
 
 @async_test
+async def test_selected_pair_is_a_read_only_summary_and_list_recovers(browser, hermes_home):
+    async with opened(browser, hermes_home, screen={"width": 390, "height": 852}, still=True) as room:
+        page, route = room.page, room.server._route
+        topic = await room.env.ok(await room.env.get(f"/topics/{room.topic}"))
+        topic["dev_link"] = dict(job_id="job_a", topic_id="topic_lead", title="짝인 개발", lead="mira",
+                                 flight="HJ101", status="paging", attention="question", stage="build", hold=None)
+        room.env.runtime.bus.emit("topic.updated", dict(topic=topic, previous_status=topic["status"],
+                                                       reason="status", takeoff=False))
+        session_ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+        items = [dict(server_id="demo", agent_id=agent_id, name="동명 개발", state="running",
+                      permissions=0, questions=0, updated_at="2027-01-02T01:00:00Z") for agent_id in session_ids]
+        items[0]["state"] = "waiting"
+        calls = []
+        sends = {agent_id: asyncio.Event() for agent_id in session_ids}
+        allowed = True
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            request = json.loads(body)
+            calls.append(request)
+            if request["command"] == "hub_list":
+                return await _json(send, 200, dict(state="connected", items=items)) if allowed else await _json(send, 403, {})
+            if request["command"] == "hub_message":
+                await sends[request["agent_id"]].wait()
+                return await _json(send, 200, dict(state="unknown" if request["agent_id"] == session_ids[0] else "accepted"))
+            assert request["command"] == "hub_detail" and request["agent_id"] in session_ids
+            return await _json(send, 200, dict(state="connected", timeline=[], questions=[]))
+
+        room.server._route = fake
+        await page.type("#composer .composer-input", "헤드에게 남기는 초안")
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.shows(".hub-paired button", "짝인 개발")
+        await page.shows(".hub-wall button", "대기 중")
+        await page.shows(".hub-summary", "내 답 0")
+        assert not await page.count(".hub-needs-answer")
+        await page.tap(".hub-paired button")
+        await page.shows(".hub-pair-info", "macOS 앱")
+        assert not await page.count(".hub-back .composer:not([hidden])")
+        assert not await page.evaluate("document.querySelector('.hub-back').getAnimations().length")
+        await page.tap(".hub-nav button:last-child")
+        await page.shows("#composer .composer-input")
+        assert await page.value("#composer .composer-input") == "헤드에게 남기는 초안"
+        await page.tap(".hub-nav button:nth-child(2)")
+        allowed = False
+        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        await page.shows(".hub-summary", "권한 없음")
+        assert not await page.count(".hub-wall button")
+        assert "짝인 개발" not in await page.evaluate("document.querySelector('.hub-shell').textContent")
+        allowed = True
+        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        await page.shows(".hub-paired button", "짝인 개발")
+        assert await page.count(".hub-wall button") == 2
+        assert all(call["command"] in {"hub_list", "hub_detail"} for call in calls)
+
+        async def edit(index, text):
+            await page.tap(f".hub-wall button:nth-child({index})")
+            await page.type(".hub-back textarea", text)
+            await page.tap(".hub-back .composer-send")
+            await page.until(lambda: sent(index), "고른 세션으로 지시 전송")
+
+        async def sent(index):
+            return any(call["command"] == "hub_message" and call["agent_id"] == session_ids[index - 1] for call in calls)
+
+        await edit(1, "첫째 세션 지시")
+        await page.tap(".hub-nav button:nth-child(2)")
+        await edit(2, "둘째 세션 지시")
+        sends[session_ids[1]].set()
+        await page.shows(".hub-log", "둘째 세션 지시\n접수됨")
+        sends[session_ids[0]].set()
+        await page.tap(".hub-nav button:nth-child(2)")
+        await page.tap(".hub-wall button:first-child")
+        await page.shows(".hub-log", "첫째 세션 지시\n접수 불명")
+        assert await page.value(".hub-back textarea") == "첫째 세션 지시"
+        assert "둘째 세션 지시" not in await page.evaluate("document.querySelector('.hub-log').textContent")
+        sent_bodies = [call for call in calls if call["command"] == "hub_message"]
+        assert [(body["agent_id"], body["text"]) for body in sent_bodies] == list(zip(session_ids, ["첫째 세션 지시", "둘째 세션 지시"]))
+        assert len({body["request_id"] for body in sent_bodies}) == 2
+
+
+@pytest.mark.parametrize("width,scheme,zoom", [(320, "dark", 150), (1280, "light", 100)])
+@async_test
+async def test_question_options_wrap_and_keep_selection_separate_from_focus(browser, hermes_home, width, scheme, zoom):
+    async with opened(browser, hermes_home, screen={"width": width, "height": 852}, scheme=scheme, still=True) as room:
+        page, route = room.page, room.server._route
+        item = dict(server_id="demo", agent_id="11111111-1111-4111-8111-111111111111", name="질문하는 개발",
+                    state="waiting", permissions=0, questions=1, updated_at="2027-01-02T01:00:00Z")
+        labels = ["끝 표시를 확인할 수 있어야 하는 아주 긴 한글 선택지 " * 3 + f"마지막 {n}" for n in range(1, 41)]
+        card = dict(id="one", kind="question", title="검사 순서", blocked="", masked=False, detail="", fingerprint="a" * 64,
+                    questions=[dict(question="어떤 순서로 진행할까요?", header="순서", multi_select=False,
+                                    options=[dict(label=label, description="첫째 줄 설명\n둘째 줄 설명") for label in labels])], actions=[])
+
+        async def fake(method, path, body, token, scope, receive, send):
+            if path != PATH:
+                return await route(method, path, body, token, scope, receive, send)
+            request = json.loads(body)
+            if request["command"] == "hub_list":
+                return await _json(send, 200, dict(state="connected", items=[item]))
+            assert request["command"] == "hub_detail"
+            return await _json(send, 200, dict(state="connected", timeline=[], questions=[card]))
+
+        room.server._route = fake
+        await page.evaluate(f"document.documentElement.style.fontSize = '{zoom}%'")
+        await page.tap('[data-testid="chathead-menu"]')
+        await page.tap(".hub-entry")
+        await page.tap(".hub-wall button")
+        last = ".hub-options button:nth-child(40)"
+        chosen = ".hub-options button:nth-child(37)"
+        await page.shows(".hub-options button", "마지막 1")
+        await page.tap(chosen)
+        assert await page.value(".hub-request input") == labels[36]
+        assert await page.evaluate(f"""(() => {{
+            const selected = document.querySelector('{chosen}');
+            const focus = document.querySelector('{last}');
+            focus.focus();
+            const label = focus.querySelector('strong');
+            return selected.getAttribute('aria-pressed') === 'true' && focus.getAttribute('aria-pressed') === 'false'
+                && document.activeElement === focus && label.textContent.endsWith('마지막 40')
+                && label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight
+                && parseFloat(getComputedStyle(label).fontSize) >= {16 * zoom / 100}
+                && document.querySelector('.hub-log').scrollWidth === document.querySelector('.hub-log').clientWidth;
+        }})()""")
+
+
+@async_test
 async def test_hub_on_phone(browser, hermes_home):
     async with opened(browser, hermes_home, screen={"width": 390, "height": 852}) as room:
         page = room.page

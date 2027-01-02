@@ -132,9 +132,10 @@ export function instagramReplyText(card) {
  */
 export function buttonState(state, topic, message) {
   const { chat, sends, sentSeq, stream } = state;
-  const labels = (chat.items.at(-1)?.id === message.id && layoutOf(message.card)?.next) || [];
   const topicId = message.topic_id;
-  const enabled = labels.length > 0 && topic?.id === topicId && !topic.archived && stream === 'live' && !chat.loading
+  const labels = (chat.items.at(-1)?.id === message.id && layoutOf(message.card)?.next) || [];
+  const enabled = labels.length > 0 && topic?.id === topicId && !topic.archived && stream === 'live'
+    && !chat.loading && !chat.latestUnconfirmed && !chat.error
     && !sends.some((item) => item.topicId === topicId) && (sentSeq[topicId] ?? 0) <= message.seq;
   return { visible: labels.length > 0, enabled, labels };
 }

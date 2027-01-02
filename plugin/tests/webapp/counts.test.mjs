@@ -40,6 +40,12 @@ test('정말 없을 때만 0이다', () => {
   assert.deepEqual([runningCount, count], [0, 0]);
 });
 
+test('모르는 주제 상태가 있으면 활동 목록을 끝까지 읽었어도 진행 개수는 미확인이다', () => {
+  const summary = topicSummary(state([topic('known', 'BOARDING'), topic('unknown', 'FUTURE_STATE')]));
+  assert.equal(summary.runningCount, null);
+  assert.equal(summary.waitingCount, 0);
+});
+
 test('끝까지 읽기 전, 다시 읽는 중, 읽기 실패, 실시간이 끊긴 동안은 둘 다 확정하지 않고 읽은 줄은 남긴다', () => {
   const items = [topic('b', 'BOARDING'), topic('a')];
   const unsure = [
@@ -144,6 +150,7 @@ test('프로젝트 줄의 확인 필요도 답할 주제의 프로젝트에 붙�
   // 대기를 다 알지 못하면 요약 상태로 안다.
   assert.deepEqual(marks({ pendingInfo: { loaded: true, truncated: true } }), ['확인 필요', '확인 필요']);
   assert.deepEqual(marks({ pending: [], pendingInfo: { loaded: false, truncated: false } }), ['', '확인 필요']);
+  assert.deepEqual(marks({ pendingInfo: { loaded: false, truncated: false } }), ['확인 필요', '확인 필요']);
 });
 
 test('프로젝트 줄의 새 글은 그 프로젝트의 것만이고 연결이 끊겨도 남는다 (AC-3.1)', () => {

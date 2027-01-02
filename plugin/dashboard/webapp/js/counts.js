@@ -32,9 +32,11 @@ export function topicSummary({ projectId, topics: page, pending, pendingInfo, ca
   const waiting = targets.map((id) => byId.get(id)).filter(Boolean);
   const isCurrent = projectId !== null && page.complete && !page.loading && !page.error && stream === 'live';
   const isPendingKnown = pendingInfo.loaded && !pendingInfo.truncated && targets.length === waiting.length;
+  const topics = [...byId.values()];
+  const isStatusKnown = topics.every((topic) => Object.hasOwn(STATUS_TONE, topic.status));
   return {
     waiting,
-    runningCount: isCurrent ? [...byId.values()].filter((topic) => topic.status === 'BOARDING').length : null,
+    runningCount: isCurrent && isStatusKnown ? topics.filter((topic) => topic.status === 'BOARDING').length : null,
     waitingCount: isCurrent && isPendingKnown ? waiting.length : null,
     cardsElsewhere,
   };
@@ -56,9 +58,9 @@ export function marksOf(project, state, summary) {
     ...state.cardTopicIds.filter((topicId) => state.cardProjects[topicId] === project.id),
   ]).size;
   const tone = STATUS_TONE[project.status];
-  const elsewhere = asked && !state.pendingInfo.truncated ? asked : null;
   // 서버의 요약 상태는 직원 주제의 것이라, 다른 프로젝트에서 답할 대기만 있어도 waiting이다. 대기를 다 알면 쓰지 않는다.
   const isKnown = state.pendingInfo.loaded && !state.pendingInfo.truncated && state.cardTopicIds.every((topicId) => state.cardProjects[topicId]);
+  const elsewhere = isKnown ? asked : null;
   return {
     waiting: markText('확인 필요', isCurrent ? summary.waitingCount : elsewhere, asked > 0 || (tone === 'waiting' && !isKnown)),
     running: markText('진행 중', isCurrent ? summary.runningCount : null, tone === 'running'),

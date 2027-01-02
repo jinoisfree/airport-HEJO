@@ -151,7 +151,7 @@ registerHooks({
 
 const { mountChat } = await import('../../dashboard/webapp/js/views/chat.js');
 const { createMacPreview } = await import('../../dashboard/webapp/js/views/macpreview.js');
-const { applyChatEvent, emptyChat } = await import('../../dashboard/webapp/js/store.js');
+const { applyChatEvent, applyDeliveryEvent, emptyChat, holdStreams, mergeMessagePage } = await import('../../dashboard/webapp/js/store.js');
 
 // ── 도우미 ──
 
@@ -163,6 +163,114 @@ const MESSAGE = {
 const mine = (id, seq) => ({ ...MESSAGE, id, seq, author_kind: 'user', author_profile: null, text: '부탁해' });
 const agent = (id, seq, more) => ({ ...MESSAGE, id, seq, author_kind: 'agent', author_profile: 'jarvis', text: '했어요', ...more });
 const writing = (id, seq) => agent(id, seq, { state: 'streaming', completed_at: null });
+
+test('보낸 글의 대기와 실행을 구분하고 연결이 끊기면 확인 중으로 표시한다', (t) => {
+  const lab = setup(t, { height: 80 });
+  lab.open('t1', [mine('u1', 1), mine('u2', 2), mine('u3', 3), mine('u4', 4)]);
+  const delivery = (messageId, state, profile = 'jarvis') => ({ id: `d-${messageId}`, recipient_profile: profile, message_id: messageId, state });
+  const statuses = () => lab.seen('message-delivery-status').map((node) => node.textContent);
+  const waiting = {
+    u1: [delivery('u1', 'running')], u2: [delivery('u2', 'queued')],
+    u3: [delivery('u3', 'queued', 'atlas')], u4: [delivery('u4', 'queued')],
+  };
+  lab.change({ stream: 'live', deliveries: waiting });
+  assert.deepEqual(statuses(), ['자비스 · 답하는 중', '자비스 · 대기 중', 'atlas · 대기 중', '자비스 · 대기 중']);
+
+  lab.change({ stream: 'reconnecting' });
+  assert.deepEqual(statuses(), ['자비스 · 전달 상태 확인 중', '자비스 · 전달 상태 확인 중', 'atlas · 전달 상태 확인 중', '자비스 · 전달 상태 확인 중']);
+  lab.apply({
+    type: 'message.completed', data: { topic_id: 't1', message: agent('done', 5, { delivery_id: 'd-u1' }), delivery: delivery('u1', 'done') },
+  });
+  lab.apply({
+    type: 'message.completed', data: {
+      topic_id: 't1', message: agent('cancelled', 6, { state: 'cancelled', delivery_id: 'd-u2' }), delivery: delivery('u2', 'failed'),
+    },
+  });
+  lab.apply({
+    type: 'message.created', data: {
+      topic_id: 't1', message: { ...writing('new-answer', 7), author_profile: 'atlas', delivery_id: 'd-u3' }, deliveries: [],
+    },
+  });
+  lab.resumeStream();
+  assert.deepEqual(statuses(), ['자비스 · 전달하지 못했어요', 'atlas · 전달 상태 확인 중', '자비스 · 전달 상태 확인 중']);
+  lab.latest();
+  assert.deepEqual(statuses(), ['자비스 · 전달하지 못했어요', 'atlas · 답하는 중', '자비스 · 대기 중']);
+});
+
+test('서버 대기열 순서만 세션별 순위로 보이고 새 스냅숏에서 빠진 대기는 사라진다', (t) => {
+  const lab = setup(t, { height: 80 });
+  lab.open('t1', [mine('u1', 1), mine('u2', 2), mine('u3', 3), mine('u4', 4)]);
+  lab.change({ stream: 'live' });
+  const row = (id, message, session, recipient, state = 'queued') => ({
+    id, message_id: message, topic_session_id: session, recipient_profile: recipient, state,
+  });
+  const running = row('active', 'u1', 'a', 'jarvis', 'running');
+  const earlier = row('z', 'u4', 'a', 'jarvis');
+  const later = row('a', 'u2', 'a', 'jarvis');
+  const other = row('b', 'u3', 'b', 'atlas');
+  const statuses = () => lab.seen('message-delivery-status').map((node) => node.textContent);
+  lab.change({ deliveries: { u4: [earlier] } });
+
+  lab.latest(undefined, [running, earlier, other, later]);
+  assert.deepEqual(statuses(), ['자비스 · 답하는 중', '자비스 · 대기 2번째', 'atlas · 대기 1번째', '자비스 · 대기 1번째']);
+  lab.resumeStream();
+  assert.deepEqual(statuses(), ['자비스 · 전달 상태 확인 중']);
+  lab.latest(undefined, [other, later]);
+  assert.deepEqual(statuses(), ['자비스 · 대기 1번째', 'atlas · 대기 1번째']);
+  lab.latest(undefined, []);
+  assert.deepEqual(statuses(), []);
+  lab.latest();
+  assert.deepEqual(statuses(), ['자비스 · 전달 상태 확인 중']);
+});
+
+test('일반 큐에서 빠져도 진행 중인 답을 공유하는 끼워 넣기 전달은 따로 남는다', (t) => {
+  const lab = setup(t, { height: 80 });
+  const reply = { ...writing('live-reply', 4), delivery_id: 'ordinary' };
+  lab.open('t1', [mine('u1', 1), mine('u2', 2), mine('u3', 3), reply]);
+  lab.change({ stream: 'live' });
+  const primary = {
+    id: 'ordinary', message_id: 'u1', topic_session_id: 'session', recipient_profile: 'jarvis',
+    state: 'running', reply_message_id: reply.id,
+  };
+  lab.change({ deliveries: {
+    u2: [{ ...primary, id: 'steer', message_id: 'u2' }],
+    u3: [{ ...primary, id: 'cancelled', message_id: 'u3', state: 'queued', reply_message_id: null }],
+  } });
+  const statuses = () => lab.seen('message-delivery-status').map((node) => node.textContent);
+  lab.latest(undefined, [primary]);
+  assert.deepEqual(statuses(), ['자비스 · 답하는 중', '자비스 · 답하는 중']);
+
+  lab.latest([mine('u1', 1), mine('u2', 2), mine('u3', 3), { ...reply, state: 'completed' }], []);
+  assert.deepEqual(statuses(), []);
+});
+
+test('일반 답과 후속 답의 완료·최신 페이지·중복 이벤트가 겹쳐도 서버 순서로 한 번씩 보인다', (t) => {
+  const lab = setup(t, { height: 80 });
+  const earlier = mine('u1', 1);
+  const own = mine('u2', 2);
+  const ordinary = agent('m4', 4, { delivery_id: 'ordinary' });
+  const followup = agent('m3', 3, { delivery_id: 'background', follow_up: true });
+  const failedFollowup = agent('m5', 5, { delivery_id: 'background-failed', follow_up: true, state: 'failed' });
+  const completion = (message, userId, state = 'done') => ({
+    type: 'message.completed', data: {
+      topic_id: 't1', message,
+      delivery: { id: message.delivery_id, message_id: userId, recipient_profile: 'jarvis', state, reply_message_id: message.id },
+    },
+  });
+  lab.open('t1', [earlier, own]);
+  lab.change({ stream: 'reconnecting' });
+  lab.apply(completion(ordinary, own.id));
+  lab.latest([earlier, own, followup, ordinary]);
+  lab.apply(completion(followup, earlier.id));
+  lab.change({ stream: 'live' });
+  lab.apply(completion(ordinary, own.id));
+  lab.apply(completion(followup, earlier.id));
+  lab.apply(completion(failedFollowup, own.id, 'failed'));
+  lab.apply(completion(failedFollowup, own.id, 'failed'));
+
+  assert.deepEqual(lab.order, ['u1', 'u2', 'm3', 'm4', 'm5']);
+  assert.equal(lab.seen('message-delivery-status').length, 0);
+});
 
 /** 지난 글 둘과 높이가 `height`인 쓰는 중인 답을 맨 아래에서 보고 있는 대화. */
 function setup(t, { height, now = MESSAGE.created_at, macPreview = { destroy() {} } }) {
@@ -214,6 +322,14 @@ function setup(t, { height, now = MESSAGE.created_at, macPreview = { destroy() {
       state = { ...state, chat: applyChatEvent(state.chat, { type: 'message.created', data: { topic_id: 't1', message, ...(moved && { moved }) } }) };
       render();
       lab.layout();
+    },
+    apply(event) {
+      lab.change(applyDeliveryEvent({ ...state, chat: applyChatEvent(state.chat, event) }, event));
+    },
+    resumeStream() { lab.change({ stream: 'live', chat: holdStreams(state.chat) }); },
+    latest(items = state.chat.items, queue) {
+      const value = { items, page: { limit: 30, before: null, after: null }, ...(queue !== undefined && { delivery_queue: queue }) };
+      lab.change(mergeMessagePage(state, state.topicId, value, 'latest'));
     },
     grow(value) { heights.set('m3', value); lab.layout(); },
     scroll(top) { scroller.scrollTop = top; scroller.fire('scroll'); },
@@ -1295,7 +1411,7 @@ test('카드 버튼을 연달아 눌러도 글자 그대로 한 번만 보내고
   const lab = setupCard(t);
   const [approve, reject] = lab.seen('card-next');
   for (const button of [approve, approve, reject]) button.fire('click');
-  assert.deepEqual(lab.sent, [['t1', { text: '승인', to: [], mode: 'queue', id: 'card-m3-0' }]]);
+  assert.deepEqual(lab.sent, [['t1', { text: '승인', to: [], mode: 'queue', id: 'card-m3-0', customerCardId: 'm3' }]]);
   lab.frame();
   assert.equal(isOn(lab), false);
 });

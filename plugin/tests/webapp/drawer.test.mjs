@@ -436,6 +436,8 @@ test('새 글이 있는 프로젝트의 줄에 점이 보인다. 최근 대화�
   await lab.change({ stream: 'reconnecting' });
   assert.deepEqual(look(), [[false, '관제실'], [true, '랜딩 페이지, 새 글']]);
   await lab.change({ stream: 'live', cardTopicIds: ['x'], cardProjects: { x: 'web' } });
+  assert.deepEqual(look()[1], [true, '랜딩 페이지, 확인 필요, 새 글']);
+  await lab.change({ pendingInfo: { loaded: true, truncated: false } });
   assert.deepEqual(look()[1], [true, '랜딩 페이지, 확인 필요 1, 새 글']);
   await lab.change({ unread: { a: { projectId: 'head' } } });
   assert.deepEqual(look(), [[true, '관제실, 새 글'], [false, '랜딩 페이지, 확인 필요 1']]);

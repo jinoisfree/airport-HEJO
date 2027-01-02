@@ -6,7 +6,8 @@ import { createStore } from '../../dashboard/webapp/js/store.js';
 import { createUi } from '../../dashboard/webapp/js/ui.js';
 
 const example = JSON.parse(readFileSync(new URL('../../../docs/api-examples/plugin/event-topic-updated-continuation.json', import.meta.url)));
-const { id: next, project_id: projectId, continued_from: old } = example.data.topic;
+const { continued_from: old, ...queriedTarget } = example.data.topic;
+const { id: next, project_id: projectId } = queriedTarget;
 const source = { ...example.data.topic, id: old, flight_no: 7, continued_from: undefined, dev_link: null };
 const other = { ...source, id: 'other', flight_no: 1 };
 const page = (items) => ({ items, page: { before: null, after: null, limit: 30 } });
@@ -35,7 +36,12 @@ async function room() {
   assert.equal(store.get().topicId, old);
   const emit = (topic = {}, data = {}) => events.onEvent({ type: example.event, id: example.id,
     data: { ...example.data, topic: { ...example.data.topic, ...topic }, ...data } });
-  return { api, store, session, emit, document };
+  const reconnect = () => {
+    events.onState('reconnecting');
+    events.onState('live');
+    events.onReady({ resumed: true });
+  };
+  return { api, store, session, emit, reconnect, events, document };
 }
 
 test('HJ106 실제 보고 있는 관제실 원본만 한 번 이어 열고 원본을 다시 볼 수 있다', async () => {
@@ -142,4 +148,66 @@ test('HJ106 자동 이동을 기다리다가 직접 후속 주제를 고르면 �
   assert.equal(store.get().topicId, next);
   assert.deepEqual(store.get().chat.items.map((item) => item.id), [note.id, latest.id]);
   assert.equal(store.get().drafts[next].text, '후속 초안');
+});
+
+test('자동 전환 첫 페이지가 재접속을 가로지르면 현재 세대의 대상과 페이지로만 연다', async (t) => {
+  const { api, store, session, emit, reconnect, events } = await room();
+  const late = Promise.withResolvers();
+  const currentPage = Promise.withResolvers();
+  const newest = { ...note, id: 'fresh' };
+  const stale = { ...note, id: 'late-old-page' };
+  const staleEvent = { ...note, id: 'late-old-event', seq: 2, delivery_id: 'old-delivery', state: 'streaming' };
+  const waiting = { ...note, id: 'fresh-user', seq: 2, author_kind: 'user', author_profile: null };
+  const queue = [{
+    id: 'fresh-delivery', message_id: 'fresh-user', recipient_profile: 'default', topic_session_id: 'session', state: 'queued',
+  }];
+  const freshPage = { ...page([newest, waiting]), delivery_queue: queue };
+  t.after(() => { late.resolve(page([stale])); currentPage.resolve(freshPage); });
+  const followed = [];
+  let reads = 0;
+  let targets = 0;
+  api.topic = (id) => { assert.equal(id, next); targets++; return queriedTarget; };
+  api.messages = (id, options) => {
+    if (id !== next) return page([]);
+    assert.equal(options.includeQueue, true);
+    reads++;
+    return reads === 1 ? late.promise : currentPage.promise;
+  };
+  session.onContinuation(() => followed.push(store.get().chat.items.map(({ id }) => id)));
+  emit();
+  events.onEvent({ type: 'message.created', data: { topic_id: next, message: staleEvent, deliveries: [] } });
+  reconnect();
+  await settle();
+  assert.equal(store.get().topicId, old);
+  assert.equal(store.get().chat.latestUnconfirmed, false);
+  late.resolve({ ...page([stale]), delivery_queue: [] });
+  await settle();
+  assert.deepEqual([reads, targets, store.get().topicId], [2, 1, old]);
+  const renamed = { ...queriedTarget, title: '새 제목' };
+  events.onEvent({ type: example.event, data: { ...example.data, topic: renamed, previous_status: renamed.status, reason: 'renamed' } });
+  currentPage.resolve(freshPage);
+  await settle();
+  assert.deepEqual([reads, targets, store.get().topicId], [2, 1, next]);
+  assert.equal(session.currentTopic().title, renamed.title);
+  assert.deepEqual(followed, [['fresh', 'fresh-user']]);
+  assert.deepEqual(store.get().chat.deliveryQueue, queue);
+});
+
+test('재접속 뒤 후속 주제가 보관됐으면 이전 페이지가 도착해도 열지 않는다', async () => {
+  const { api, store, emit, reconnect } = await room();
+  const late = Promise.withResolvers();
+  let reads = 0;
+  api.topic = () => ({ ...queriedTarget, archived: true });
+  api.messages = (id) => {
+    if (id !== next) return page([]);
+    reads++;
+    return late.promise;
+  };
+  emit();
+  reconnect();
+  await settle();
+  late.resolve(page([note]));
+  await settle();
+  assert.equal(store.get().topicId, old);
+  assert.equal(reads, 1);
 });

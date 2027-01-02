@@ -108,7 +108,7 @@ export function mountChat(root, deps) {
     const isCustomer = topic?.origin?.kind === 'customer';
     const isInstagram = isCustomer && topic.origin.source === 'instagram';
     const isSecret = Boolean(topic?.secret);
-    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.choiceAnswers, state.deliveries, buttons, isCustomer, isInstagram, isSecret)
+    if (rowsChanged(topicId, items, state.projects, state.projectId, state.photos, state.ratings, state.settingAnswers, state.smsAnswers, state.choiceAnswers, state.deliveries, state.stream, chat?.latestUnconfirmed, chat?.deliveryQueue, buttons, isCustomer, isInstagram, isSecret)
       || hasMoreAbove || high !== Infinity) renderRows(items, state, chat, { isCustomer, isInstagram, isSecret });
     watchPreview(state, topic);
     renderOlder(chat);
@@ -139,6 +139,7 @@ export function mountChat(root, deps) {
 
   function renderRows(items, state, chat, { isCustomer, isInstagram, isSecret }) {
     const visible = items.filter((message) => !isSilent(message));
+    const queue = state.stream === 'live' && Array.isArray(chat?.deliveryQueue) ? deliveriesByMessage(chat.deliveryQueue) : null;
     const range = extend(visible);
     const kept = new Set(range.map((message) => message.id));
     for (const [id, { row }] of entries) {
@@ -176,7 +177,7 @@ export function mountChat(root, deps) {
       row.update(message, contextOf(message, state, {
         isCustomer, isInstagram, isSecret, buttons: message.id === lastId ? buttons : null,
         isSolo: solo !== null && message.author_profile === solo, isLatest: message.id === latestId,
-      }));
+      }, queue));
       if (labels.has(message.id)) seat(dayNode(labels.get(message.id)));
       seat(row.node);
       if (loaded && before !== message) arrive(entry, before, { hadText, isLast: message.id === lastId, isInserted: message.seq < drawnSeq, state });
@@ -645,8 +646,17 @@ function soloOf({ projects, projectId }) {
 }
 
 /** 줄이 쓰는 값. 바뀐 줄만 다시 그리도록 상태의 참조나 참·거짓만 넘긴다. */
-function contextOf(message, { projects, projectId, photos, ratings, settingAnswers, smsAnswers, choiceAnswers, deliveries }, more) {
+function contextOf(message, { projects, projectId, photos, ratings, settingAnswers, smsAnswers, choiceAnswers, deliveries, stream, chat }, more, queue) {
   const { id, delivery_id: deliveryId } = message;
+  const recorded = deliveries[id] ?? NONE;
+  const active = queue?.get(id) ?? NONE;
+  let deliveryStatus = '';
+  if (message.author_kind === 'user' && !more.isCustomer && (recorded.length || active.length)) {
+    const displayed = queue === null ? recorded : active.concat(recorded.filter((entry) =>
+      !active.some(({ id }) => id === entry.id) && (entry.state === 'failed' || isAttachedToLiveReply(entry, chat.items))));
+    const isLive = stream === 'live' && !chat.latestUnconfirmed && chat.deliveryQueue !== null;
+    deliveryStatus = deliveryStatusText(displayed, { projects, projectId }, isLive);
+  }
   return {
     ...more, projects, projectId,
     photo: photos[message.author_profile] ?? null,
@@ -654,7 +664,50 @@ function contextOf(message, { projects, projectId, photos, ratings, settingAnswe
     settingAnswers: message.setting_changes ? settingAnswers : null,
     smsAnswers: message.sms_cards ? smsAnswers : null,
     choiceAnswers: message.choice_cards ? choiceAnswers : null,
-    deliveries: deliveries[id] ?? NONE,
+    deliveries: recorded,
+    deliveryStatus,
     retryable: message.author_kind === 'agent' && message.state === 'failed' && Boolean(deliveryId) && !message.follow_up,
   };
+}
+
+/** 끼워 넣은 전달은 원래 실행 중인 답을 공유하므로 일반 대기열에 없다. */
+function isAttachedToLiveReply({ id, reply_message_id: replyId, recipient_profile: profile, state }, messages) {
+  return Boolean(replyId) && (state === 'running' || state === 'queued') && messages.some((message) =>
+    message.id === replyId && message.author_kind === 'agent' && message.author_profile === profile
+      && message.state === 'streaming' && !message.reply_part && message.delivery_id && message.delivery_id !== id);
+}
+
+/** 서버 접수 순서에서 같은 세션의 대기만 센다. 답하는 중인 행이나 다른 세션은 차례에 넣지 않는다. */
+function deliveriesByMessage(queue) {
+  const byMessage = new Map();
+  const next = new Map();
+  for (const delivery of queue) {
+    const { message_id: id, topic_session_id: session, state } = delivery;
+    const list = byMessage.get(id) ?? [];
+    let position = null;
+    if (state === 'queued') {
+      position = (next.get(session) ?? 0) + 1;
+      next.set(session, position);
+    }
+    list.push({ ...delivery, position });
+    byMessage.set(id, list);
+  }
+  return byMessage;
+}
+
+/** 공개 전달 상태만 표시한다. 메시지 순번은 처리 순위의 근거가 아니다. */
+function deliveryStatusText(deliveries, context, isLive) {
+  return deliveries.flatMap(({ recipient_profile: profile, state, position }) => {
+    let status;
+    if (state === 'queued' || state === 'running') {
+      if (!isLive) status = '전달 상태 확인 중';
+      else if (state === 'running') status = '답하는 중';
+      else status = position ? `대기 ${position}번째` : '대기 중';
+    } else if (state === 'failed') {
+      status = '전달하지 못했어요';
+    } else {
+      return [];
+    }
+    return [`${nameOf(profile, context)} · ${status}`];
+  }).join(' / ');
 }

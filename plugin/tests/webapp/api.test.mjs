@@ -365,11 +365,15 @@ test('새 화면이 쓰는 요청의 방법, 주소, 본문', async () => {
 });
 
 test('보내기의 새 칸은 값이 있을 때만 싣는다', async () => {
-  const { api, calls } = fakeApi(reply(200, {}), reply(200, {}));
+  const { api, calls } = fakeApi(reply(200, {}), reply(200, {}), reply(201, {}));
   await api.send('t', { text: '가', to: ['a'], clientMessageId: 'c', attachments: ['att'], mode: 'steer', voice: { call_id: 'v' } });
   await api.send('t', { text: '나', to: [], clientMessageId: 'd', attachments: [] });
+  await api.send('t', { text: '승인', clientMessageId: 'card-m1-0', mode: 'queue', customerCardId: 'm1' });
   assert.deepEqual(calls[0].json, { text: '가', client_message_id: 'c', to: ['a'], attachments: ['att'], mode: 'steer', voice: { call_id: 'v' } });
   assert.deepEqual(calls[1].json, { text: '나', client_message_id: 'd' });
+  assert.deepEqual([calls[2].method, calls[2].url, calls[2].json], ['POST', PLUGIN + '/topics/t/messages', {
+    text: '승인', client_message_id: 'card-m1-0', mode: 'queue', customer_card_id: 'm1',
+  }]);
 });
 
 test('브라우저 조작의 세 요청은 그 카드의 제어 값을 싣고 다른 제출은 싣지 않는다', async () => {
